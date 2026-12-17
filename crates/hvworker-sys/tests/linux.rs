@@ -213,6 +213,8 @@ fn the_host_kernel_boots_far_enough_to_print() {
     let mut hypercalls: BTreeMap<u64, u32> = BTreeMap::new();
     let mut exits = 0u32;
     let mut hypercall_log: Vec<String> = Vec::new();
+    let mut channel_log: Vec<String> = Vec::new();
+    let mut outbox: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
     let mut ending = String::from("deadline");
     let canceller = partition.canceller();
     let finished = std::sync::atomic::AtomicBool::new(false);
@@ -236,6 +238,27 @@ fn the_host_kernel_boots_far_enough_to_print() {
                 }
             };
             exits += 1;
+            if let Some(message) = outbox.front() {
+                match partition.post_synic_message(0, 2, message) {
+                    Ok(()) => {
+                        channel_log.push(format!(
+                            "host channel message {}",
+                            u32::from_le_bytes([
+                                message[16],
+                                message[17],
+                                message[18],
+                                message[19]
+                            ])
+                        ));
+                        outbox.pop_front();
+                    }
+                    Err(error) => {
+                        if channel_log.len() < 60 {
+                            channel_log.push(format!("post failed: {error:?}"));
+                        }
+                    }
+                }
+            }
             let w = exit.union_words;
             if exit.reason == EXIT_IO_PORT {
                 let info = (w[2] >> 32) as u32;
@@ -297,6 +320,60 @@ fn the_host_kernel_boots_far_enough_to_print() {
                         w[3]
                     ));
                 }
+                if control & 0xffff == 0x5c && control & (1 << 16) == 0 {
+                    // HvPostMessage: connection id u32 @0, message type u32 @8, payload size u32 @12, payload @16.
+                    let input = memory
+                        .read(usize::try_from(w[3]).unwrap_or(0), 16 + 240)
+                        .unwrap_or_default();
+                    if input.len() >= 20 {
+                        let size = u32::from_le_bytes([input[12], input[13], input[14], input[15]])
+                            as usize;
+                        let payload = &input[16..(16 + size.min(240)).min(input.len())];
+                        let kind =
+                            u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                        channel_log.push(format!("guest channel message {kind} ({size} bytes)"));
+                        match kind {
+                            14 => outbox.push_back(version_response(true)),
+                            3 => {
+                                outbox.push_back(offer(HEARTBEAT_CLASS, [0x11; 16], 1));
+                                outbox.push_back(channel_message(4, &[]));
+                            }
+                            8 if payload.len() >= 0x18 => {
+                                // GPADL header: relid +8, gpadl +0xC; acknowledge with GPADL created (relid, gpadl, status 0).
+                                let count = u16::from_le_bytes([payload[0x12], payload[0x13]]);
+                                channel_log.push(format!(
+                                    "gpadl header: ranges {count}, pfns {}",
+                                    (payload.len().saturating_sub(0x1c)) / 8
+                                ));
+                                let mut body = [0u8; 12];
+                                body[0..8].copy_from_slice(&payload[8..16]);
+                                outbox.push_back(channel_message(10, &body));
+                            }
+                            5 if payload.len() >= 0x10 => {
+                                // OPEN: relid +8, open id +0xC; answer OPEN_RESULT with status 0.
+                                channel_log.push(format!(
+                                    "open: ring gpadl {:#x}, target vcpu {}",
+                                    u32::from_le_bytes([
+                                        payload[0x10],
+                                        payload[0x11],
+                                        payload[0x12],
+                                        payload[0x13]
+                                    ]),
+                                    u32::from_le_bytes([
+                                        payload[0x14],
+                                        payload[0x15],
+                                        payload[0x16],
+                                        payload[0x17]
+                                    ])
+                                ));
+                                let mut body = [0u8; 12];
+                                body[0..8].copy_from_slice(&payload[8..16]);
+                                outbox.push_back(channel_message(6, &body));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 partition
                     .set_registers(
                         0,
@@ -311,6 +388,26 @@ fn the_host_kernel_boots_far_enough_to_print() {
                         ],
                     )
                     .expect("answer hypercall");
+                while let Some(message) = outbox.front() {
+                    match partition.post_synic_message(0, 2, message) {
+                        Ok(()) => {
+                            channel_log.push(format!(
+                                "host channel message {}",
+                                u32::from_le_bytes([
+                                    message[16],
+                                    message[17],
+                                    message[18],
+                                    message[19]
+                                ])
+                            ));
+                            outbox.pop_front();
+                        }
+                        Err(error) => {
+                            channel_log.push(format!("post failed: {error:?}"));
+                            break;
+                        }
+                    }
+                }
             } else if exit.reason == EXIT_HALT {
                 ending = format!("halt at rip {:#x}", exit.rip);
                 break;
@@ -329,10 +426,48 @@ fn the_host_kernel_boots_far_enough_to_print() {
     );
     eprintln!("io ports (port: count): {ports:x?}");
     eprintln!("hypercall codes (code: count): {hypercalls:x?}");
+    for line in &channel_log {
+        eprintln!("vmbus: {line}");
+    }
     for line in &hypercall_log {
         eprintln!("hypercall: {line}");
     }
     eprintln!("----- serial output ({} bytes) -----", uart.output.len());
     eprintln!("{}", String::from_utf8_lossy(&uart.output));
     eprintln!("----- end -----");
+}
+
+/// The heartbeat device class, as the mixed-endian bytes of 57164f39-9115-4e78-ab55-382f3bd5422d.
+const HEARTBEAT_CLASS: [u8; 16] = [
+    0x39, 0x4f, 0x16, 0x57, 0x15, 0x91, 0x78, 0x4e, 0xab, 0x55, 0x38, 0x2f, 0x3b, 0xd5, 0x42, 0x2d,
+];
+
+/// A SynIC message of type 1 (channel) carrying one channel message.
+fn channel_message(kind: u32, body: &[u8]) -> Vec<u8> {
+    let mut message = vec![0u8; 256];
+    message[0..4].copy_from_slice(&1u32.to_le_bytes());
+    message[4] = u8::try_from(8 + body.len()).expect("channel message fits a SynIC message");
+    message[16..20].copy_from_slice(&kind.to_le_bytes());
+    message[24..24 + body.len()].copy_from_slice(body);
+    message
+}
+
+/// VERSION_RESPONSE: accepted byte at +8, message connection id 1 at +12, feature flags 0 at +0x14.
+fn version_response(accepted: bool) -> Vec<u8> {
+    let mut body = [0u8; 16];
+    body[0] = u8::from(accepted);
+    body[4..8].copy_from_slice(&1u32.to_le_bytes());
+    channel_message(15, &body)
+}
+
+/// OFFER (0xc4 bytes): class +8, instance +0x18, dedicated interrupt +0xbe, relid +0xb8, connection id +0xc0.
+fn offer(class: [u8; 16], instance: [u8; 16], relid: u32) -> Vec<u8> {
+    let mut body = [0u8; 0xc4 - 8];
+    body[0..16].copy_from_slice(&class);
+    body[16..32].copy_from_slice(&instance);
+    body[0xb8 - 8..0xbc - 8].copy_from_slice(&relid.to_le_bytes());
+    body[0xbc - 8] = 0xff;
+    body[0xbe - 8] = 1;
+    body[0xc0 - 8..0xc4 - 8].copy_from_slice(&(0x10 + relid).to_le_bytes());
+    channel_message(1, &body)
 }

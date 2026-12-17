@@ -72,6 +72,16 @@ channel 2 plus CMOS, and hypercall exits are answered with success. Log: 232 lin
   answered the hypercall but sent no VERSION_RESPONSE through the SynIC slot, so the guest waits. That reply, the offers
   and the GPADL handling are the next work (step 6).
 
+## VMBus handshake result (2026-12-17)
+
+The test now keeps a queue of host channel messages and posts them to SINT 2 after each guest HvPostMessage. The guest
+accepted the sequence version response, one heartbeat offer, all-offers-delivered, GPADL created and open result (see
+`ROADMAP.md` row `guest.linux`). Observations: a post made while the guest still holds the previous message in the slot
+fails with an HRESULT and succeeded when retried after the next hypercall, so a real runner needs a retry on the guest's
+message-slot-free signal (end of message) rather than on hypercalls; the guest reads the offer's relid, dedicated-interrupt
+bit and connection id from the layout in `docs/vmbus-observed.md`. The WSL initrd's `init` kills the kernel, so the next
+step needs an initrd of our own with a minimal init (a written file, not downloaded).
+
 ## Steps, each with what proves it
 
 1. **Read the kernel's configuration.** The version string and `CONFIG_HYPERV*` come from the compressed payload
