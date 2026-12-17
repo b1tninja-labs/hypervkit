@@ -45,6 +45,15 @@ are in the Linux boot protocol document, which is not in the local sources, and 
 fetching it (kernel.org documentation, a download) needs the owner's yes with source, filename and size, or it can be read
 from the kernel image's own header fields only as far as step 1 did.
 
+## Step 2 result (2026-12-17)
+
+With the kernel.org boot protocol files fetched (`docs/sources.md` S12), `hvworker-boot::boot::plan` lays out the whole guest
+memory image and the entry state; 16 tests check it against those files. Still not run in a partition. The loader fields
+it writes: `type_of_loader` 0xFF, `ramdisk_image`, `ramdisk_size`, `cmd_line_ptr`, `acpi_rsdp_addr`, `e820_entries` and the
+table. The next step is the runner: copy the segments into `GuestMemory`, set the registers (CR0, CR3, CR4, EFER, CS, DS, ES,
+SS, GDTR, RSI, RIP; the WHP register numbers are still to be read from `WinHvPlatformDefs.h`), add a 16550 on port 0x3F8, run
+with a wall-clock limit and read what the kernel prints.
+
 ## Steps, each with what proves it
 
 1. **Read the kernel's configuration.** The version string and `CONFIG_HYPERV*` come from the compressed payload

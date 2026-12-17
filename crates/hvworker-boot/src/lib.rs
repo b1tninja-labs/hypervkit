@@ -10,4 +10,5 @@
 #![allow(clippy::doc_markdown)]
 
 pub mod acpi;
+pub mod boot;
 pub mod setup;
