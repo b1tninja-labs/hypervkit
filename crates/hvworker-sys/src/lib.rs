@@ -180,4 +180,6 @@ impl Drop for Partition {
 }
 
 mod run;
-pub use run::{EXIT_HALT, EXIT_IO_PORT, ExitContext, GuestMemory, RegisterValue, Run, reg};
+pub use run::{
+    EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, ExitContext, GuestMemory, RegisterValue, Run, reg,
+};

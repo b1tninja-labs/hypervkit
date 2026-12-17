@@ -19,12 +19,20 @@ pub mod reg {
     pub const RFLAGS: u32 = 0x0000_0011;
     /// `WHvX64RegisterCs`.
     pub const CS: u32 = 0x0000_0013;
+    /// `WHvX64RegisterRsp`.
+    pub const RSP: u32 = 0x0000_0004;
+    /// `WHvX64RegisterSs`.
+    pub const SS: u32 = 0x0000_0014;
 }
 
 /// `WHvRunVpExitReasonX64IoPortAccess`.
 pub const EXIT_IO_PORT: u32 = 0x0000_0002;
 /// `WHvRunVpExitReasonX64Halt`.
 pub const EXIT_HALT: u32 = 0x0000_0008;
+/// `WHvRunVpExitReasonHypercall`.
+pub const EXIT_HYPERCALL: u32 = 0x0000_1005;
+/// `WHvRunVpExitReasonCanceled`.
+const EXIT_CANCELED: u32 = 0x0000_2001;
 /// Size of `WHV_RUN_VP_EXIT_CONTEXT` on x64 (header: 8 + 40 + a 22-word union).
 const EXIT_CONTEXT_SIZE: usize = 224;
 
@@ -150,6 +158,9 @@ pub struct ExitContext {
     pub port: u16,
     /// For an I/O port exit: `Rax`. Zero otherwise.
     pub rax: u64,
+    /// The first eight words of the exit union. For a hypercall exit (`WHV_X64_HYPERCALL_CONTEXT`): `Rax`, `Rbx`, `Rcx`,
+    /// `Rdx`, `R8`, `Rsi`, `Rdi`, reserved.
+    pub union_words: [u64; 8],
 }
 
 /// How a bounded run ended.
@@ -315,11 +326,12 @@ impl Partition {
             } else {
                 0
             },
+            union_words: core::array::from_fn(|i| context[6 + i]),
         };
-        Ok(if reason == EXIT_IO_PORT || reason == EXIT_HALT {
-            Run::Exited(exit)
-        } else {
+        Ok(if reason == EXIT_CANCELED {
             Run::TimedOut(reason)
+        } else {
+            Run::Exited(exit)
         })
     }
 }
