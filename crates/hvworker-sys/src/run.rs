@@ -67,6 +67,25 @@ impl GuestMemory {
         }
     }
 
+    /// Reads `len` bytes from `offset`. Returns `None` if the range does not fit.
+    #[must_use]
+    pub fn read(&self, offset: usize, len: usize) -> Option<Vec<u8>> {
+        let end = offset.checked_add(len)?;
+        if end > self.size {
+            return None;
+        }
+        let mut out = vec![0u8; len];
+        // SAFETY: `offset..end` lies inside the allocation; `out` has `len` bytes. The guest is stopped when callers read.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                self.base.cast::<u8>().add(offset),
+                out.as_mut_ptr(),
+                len,
+            );
+        };
+        Some(out)
+    }
+
     /// Copies `bytes` to `offset` in the memory. Returns `false` if it does not fit.
     pub fn write(&mut self, offset: usize, bytes: &[u8]) -> bool {
         let Some(end) = offset.checked_add(bytes.len()) else {
@@ -153,6 +172,20 @@ impl Partition {
         // caller drops the partition before the memory (see `tests/vp.rs`); the handle is live.
         let hr =
             unsafe { ffi::WHvMapGpaRange(self.handle, memory.base, gpa, memory.size as u64, 0x7) };
+        if hr < 0 { Err(HResult(hr)) } else { Ok(()) }
+    }
+
+    /// Sets a partition property from raw bytes (`WHvSetPartitionProperty`). Must be called before [`Partition::setup`]
+    /// for properties that cannot change after it.
+    ///
+    /// # Errors
+    ///
+    /// The failed `HRESULT`.
+    pub fn set_property_raw(&self, code: u32, bytes: &[u8]) -> Result<(), HResult> {
+        let size = u32::try_from(bytes.len()).map_err(|_| HResult(-2_147_024_809))?;
+        // SAFETY: `bytes` is a live buffer of `size` bytes; the handle is live.
+        let hr =
+            unsafe { ffi::WHvSetPartitionProperty(self.handle, code, bytes.as_ptr().cast(), size) };
         if hr < 0 { Err(HResult(hr)) } else { Ok(()) }
     }
 

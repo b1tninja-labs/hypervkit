@@ -1,0 +1,159 @@
+#![allow(clippy::doc_markdown)]
+//! Asks the guest's own CPUID for the Hyper-V interface leaves on a default partition and records what comes back.
+//!
+//! `#[ignore]`: creates a hypervisor partition and a virtual processor. The owner approved this step in chat on
+//! 2026-12-17. Run on purpose: `cargo test -p hvworker-sys --test cpuid -- --ignored --nocapture`.
+//!
+//! Guest (real mode, 16-bit code with 32-bit operands): CPUID leaves 1, 0x40000000 and 0x40000001 are stored at
+//! 0x100.., then `out 0x80,al; hlt`. The host reads the stored words after the I/O port exit.
+
+use hvworker_sys::{
+    EXIT_IO_PORT, GuestMemory, Partition, RegisterValue, Run, hypervisor_present, reg,
+};
+use std::time::Duration;
+
+const DS: u32 = 0x15;
+
+fn leaf(code: u32, at: u16, program: &mut Vec<u8>) {
+    program.extend([0x66, 0xB8]); // mov eax, imm32
+    program.extend(code.to_le_bytes());
+    program.extend([0x0F, 0xA2]); // cpuid
+    program.extend([0x66, 0xA3]); // mov [moffs16], eax
+    program.extend(at.to_le_bytes());
+    program.extend([0x66, 0x89, 0x1E]); // mov [disp16], ebx
+    program.extend((at + 4).to_le_bytes());
+    program.extend([0x66, 0x89, 0x0E]); // mov [disp16], ecx
+    program.extend((at + 8).to_le_bytes());
+    program.extend([0x66, 0x89, 0x16]); // mov [disp16], edx
+    program.extend((at + 12).to_le_bytes());
+}
+
+fn word(bytes: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
+}
+
+/// `WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks` (`WinHvPlatformDefs.h`); the buffer is
+/// `WHV_SYNTHETIC_PROCESSOR_FEATURES_BANKS`: `BanksCount` u32 (1), reserved u32, then one u64 bank.
+const SYNTHETIC_FEATURES_BANKS: u32 = 0x0000_100C;
+/// Bits of `WHV_SYNTHETIC_PROCESSOR_FEATURES`: HypervisorPresent 0, Hv1 1, AccessHypercallRegs 7, AccessVpIndex 8.
+/// (AccessSynicRegs, bit 4, is rejected by `WHvSetupPartition` with an invalid-parameter status; see the mask test.)
+const FEATURES: u64 = (1 << 0) | (1 << 1) | (1 << 7) | (1 << 8);
+
+#[test]
+#[ignore = "creates a hypervisor partition and a virtual processor on the host; run on purpose"]
+fn the_guest_reads_the_hyper_v_cpuid_leaves_on_a_default_partition() {
+    read_leaves(None);
+}
+
+#[test]
+#[ignore = "creates a hypervisor partition and a virtual processor on the host; run on purpose"]
+fn the_guest_reads_the_hyper_v_cpuid_leaves_after_setting_synthetic_features() {
+    read_leaves(Some(FEATURES));
+}
+
+fn read_leaves(features: Option<u64>) {
+    assert_eq!(hypervisor_present(), Ok(true));
+    let mut program = Vec::new();
+    leaf(1, 0x100, &mut program);
+    leaf(0x4000_0000, 0x110, &mut program);
+    leaf(0x4000_0001, 0x120, &mut program);
+    program.extend([0xB0, 0x01, 0xE6, 0x80, 0xF4]); // mov al,1; out 0x80,al; hlt
+    let mut memory = GuestMemory::new(0x1000).expect("host memory");
+    assert!(memory.write(0, &program));
+    let partition = Partition::create().expect("create");
+    partition.set_processor_count(1).expect("processor count");
+    if let Some(bits) = features {
+        let mut buffer = [0u8; 16];
+        buffer[..4].copy_from_slice(&1u32.to_le_bytes());
+        buffer[8..].copy_from_slice(&bits.to_le_bytes());
+        let set = partition.set_property_raw(SYNTHETIC_FEATURES_BANKS, &buffer);
+        eprintln!("set synthetic features {bits:#x}: {set:?}");
+        if set.is_err() {
+            return;
+        }
+    }
+    let setup = partition.setup();
+    eprintln!("setup after properties: {setup:?}");
+    if setup.is_err() {
+        return;
+    }
+    partition.map_gpa(&mut memory, 0).expect("map gpa");
+    partition.create_vp(0).expect("create vp");
+    partition
+        .set_registers(
+            0,
+            &[
+                (reg::RAX, RegisterValue::from_u64(0)),
+                (reg::RIP, RegisterValue::from_u64(0)),
+                (reg::RFLAGS, RegisterValue::from_u64(2)),
+                (reg::CS, RegisterValue::segment(0, 0xffff, 0, 0x9b)),
+                (DS, RegisterValue::segment(0, 0xffff, 0, 0x93)),
+            ],
+        )
+        .expect("registers");
+    let outcome = partition.run_bounded(0, Duration::from_secs(3));
+    eprintln!("run: {outcome:?}");
+    let stored = memory.read(0x100, 0x30);
+    partition.delete_vp(0).expect("delete vp");
+    drop(partition);
+    drop(memory);
+    let Run::Exited(exit) = outcome.expect("run") else {
+        panic!("timed out");
+    };
+    assert_eq!(exit.reason, EXIT_IO_PORT);
+    let stored = stored.expect("read");
+    eprintln!(
+        "leaf 1:          eax={:#x} ebx={:#x} ecx={:#x} edx={:#x}",
+        word(&stored, 0),
+        word(&stored, 1),
+        word(&stored, 2),
+        word(&stored, 3)
+    );
+    eprintln!(
+        "leaf 0x40000000: eax={:#x} ebx={:#x} ecx={:#x} edx={:#x}",
+        word(&stored, 4),
+        word(&stored, 5),
+        word(&stored, 6),
+        word(&stored, 7)
+    );
+    eprintln!(
+        "leaf 0x40000001: eax={:#x} ebx={:#x} ecx={:#x} edx={:#x}",
+        word(&stored, 8),
+        word(&stored, 9),
+        word(&stored, 10),
+        word(&stored, 11)
+    );
+    eprintln!(
+        "hypervisor-present bit (leaf 1 ecx bit 31): {}",
+        word(&stored, 2) >> 31
+    );
+}
+
+/// Which synthetic-feature masks `WHvSetupPartition` accepts, one empty partition per mask (no virtual processor).
+#[test]
+#[ignore = "creates hypervisor partitions on the host; run on purpose"]
+fn which_synthetic_feature_masks_setup_accepts() {
+    for bits in [
+        0u64,
+        1,
+        1 | 2,
+        1 | 2 | (1 << 7),
+        1 | 2 | (1 << 8),
+        1 | 2 | (1 << 4),
+        1 | 2 | (1 << 4) | (1 << 7) | (1 << 8),
+        1 | 2 | (1 << 7) | (1 << 8),
+    ] {
+        let partition = Partition::create().expect("create");
+        partition.set_processor_count(1).expect("processor count");
+        let mut buffer = [0u8; 16];
+        buffer[..4].copy_from_slice(&1u32.to_le_bytes());
+        buffer[8..].copy_from_slice(&bits.to_le_bytes());
+        let set = partition.set_property_raw(SYNTHETIC_FEATURES_BANKS, &buffer);
+        let setup = if set.is_ok() {
+            Some(partition.setup())
+        } else {
+            None
+        };
+        eprintln!("mask {bits:#x}: set {set:?}, setup {setup:?}");
+    }
+}
