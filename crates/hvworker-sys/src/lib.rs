@@ -21,6 +21,19 @@ mod ffi {
             size: u32,
             written: *mut u32,
         ) -> i32;
+        /// `HRESULT WHvCreatePartition(WHV_PARTITION_HANDLE*)`.
+        pub fn WHvCreatePartition(partition: *mut *mut core::ffi::c_void) -> i32;
+        /// `HRESULT WHvSetupPartition(WHV_PARTITION_HANDLE)`.
+        pub fn WHvSetupPartition(partition: *mut core::ffi::c_void) -> i32;
+        /// `HRESULT WHvDeletePartition(WHV_PARTITION_HANDLE)`.
+        pub fn WHvDeletePartition(partition: *mut core::ffi::c_void) -> i32;
+        /// `HRESULT WHvSetPartitionProperty(WHV_PARTITION_HANDLE, WHV_PARTITION_PROPERTY_CODE, const VOID*, UINT32)`.
+        pub fn WHvSetPartitionProperty(
+            partition: *mut core::ffi::c_void,
+            code: u32,
+            buffer: *const core::ffi::c_void,
+            size: u32,
+        ) -> i32;
     }
 }
 
@@ -48,5 +61,75 @@ pub fn hypervisor_present() -> Result<bool, HResult> {
         Err(HResult(hr))
     } else {
         Ok(value != 0)
+    }
+}
+
+/// `WHvPartitionPropertyCodeProcessorCount` (`WHV_PARTITION_PROPERTY_CODE`, `WinHvPlatformDefs.h`); the buffer is a `UINT32`.
+const PROPERTY_PROCESSOR_COUNT: u32 = 0x0000_1fff;
+
+/// A WHP partition handle that deletes the partition when dropped.
+///
+/// Partitions belong to the creating process: the hypervisor removes them when the process exits, and `Drop` removes
+/// them earlier.
+#[derive(Debug)]
+pub struct Partition {
+    handle: *mut core::ffi::c_void,
+}
+
+impl Partition {
+    /// Creates a partition object (`WHvCreatePartition`). No hypervisor partition exists until [`Partition::setup`].
+    ///
+    /// # Errors
+    ///
+    /// The failed `HRESULT`.
+    pub fn create() -> Result<Self, HResult> {
+        let mut handle: *mut core::ffi::c_void = core::ptr::null_mut();
+        #[allow(unsafe_code)]
+        // SAFETY: `handle` is a live out-pointer for the call.
+        let hr = unsafe { ffi::WHvCreatePartition(&raw mut handle) };
+        if hr < 0 {
+            Err(HResult(hr))
+        } else {
+            Ok(Self { handle })
+        }
+    }
+
+    /// Sets the processor count (`WHvSetPartitionProperty`, `ProcessorCount`). Must be called before [`Partition::setup`].
+    ///
+    /// # Errors
+    ///
+    /// The failed `HRESULT`.
+    pub fn set_processor_count(&self, count: u32) -> Result<(), HResult> {
+        #[allow(unsafe_code)]
+        // SAFETY: `self.handle` came from `WHvCreatePartition` and is not yet deleted; the buffer is a live 4-byte `UINT32`.
+        let hr = unsafe {
+            ffi::WHvSetPartitionProperty(
+                self.handle,
+                PROPERTY_PROCESSOR_COUNT,
+                core::ptr::addr_of!(count).cast(),
+                u32::try_from(size_of::<u32>()).unwrap_or(4),
+            )
+        };
+        if hr < 0 { Err(HResult(hr)) } else { Ok(()) }
+    }
+
+    /// Creates the hypervisor partition (`WHvSetupPartition`). No guest memory or virtual processor is created.
+    ///
+    /// # Errors
+    ///
+    /// The failed `HRESULT`.
+    pub fn setup(&self) -> Result<(), HResult> {
+        #[allow(unsafe_code)]
+        // SAFETY: `self.handle` came from `WHvCreatePartition` and is not yet deleted.
+        let hr = unsafe { ffi::WHvSetupPartition(self.handle) };
+        if hr < 0 { Err(HResult(hr)) } else { Ok(()) }
+    }
+}
+
+impl Drop for Partition {
+    fn drop(&mut self) {
+        #[allow(unsafe_code)]
+        // SAFETY: `self.handle` came from `WHvCreatePartition` and is deleted exactly once, here.
+        let _ = unsafe { ffi::WHvDeletePartition(self.handle) };
     }
 }
