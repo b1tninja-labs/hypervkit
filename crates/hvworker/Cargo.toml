@@ -1,0 +1,12 @@
+[package]
+name = "hvworker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hvworker: a user-mode virtual machine monitor on the Windows Hypervisor Platform (plan only)"
+readme = "../../README.md"
+publish = false # remove once the name is confirmed free: python names.py --crates hvworker
+
+[lints]
+workspace = true

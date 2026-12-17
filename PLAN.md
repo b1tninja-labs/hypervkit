@@ -1,0 +1,64 @@
+# hvworker plan
+
+Written 2026-12-17. `hvworker` is a working name (owner decision D1). A Rust project that hosts a virtual machine from
+its own process on Windows, so that the host side of a VM (the role `vmwp.exe` plays for a Hyper-V VM) is ours for the VMs
+we create. `ROADMAP.md` holds the rows, `docs/sources.md` the sources and what was read how, `docs/plan.md` the
+position in the portfolio.
+
+## Why it exists
+
+`hyperward` (the Hyper-V control library) found, by reading Microsoft's host binaries, that each integration service
+(heartbeat, data exchange, shutdown, time sync, VSS, guest service interface) is a host-side device class inside the VM's
+worker process, and that the worker offers each channel to the guest. A program outside that worker has nothing to attach
+to (`hyperward/docs/guest-service-re.md`). The owner's decision of 2026-12-17: if the only way in is our own worker, build
+one. This project is that.
+
+## What it is not
+
+- Not a way into VMs that Hyper-V already runs. Those stay under Microsoft's worker; `hyperward` manages them.
+- Not a replacement for Hyper-V's management stack, and not a hypervisor. It would sit on the Windows Hypervisor
+  Platform (WHP), Microsoft's user-mode API for third-party monitors.
+- Nothing runs a partition until the owner says so (D3). Research and codecs come first.
+
+## The central unknown
+
+Whether a WHP partition can present what a Windows or Linux guest needs to use VMBus and the integration services:
+Hyper-V-compatible CPUID leaves, the synthetic interrupt controller, hypercalls and synthetic timers. Microsoft's
+Learn pages for WHP list the synthetic-feature partition properties and a SynIC function group but **say nothing** about
+the guest seeing the Hyper-V interface or about VMBus (docs/sources.md, S3 and S4). The Hypervisor Top Level Functional
+Specification and a document on "requirements for implementing the Microsoft Hypervisor Interface" are published as PDFs,
+which this project has not yet read. Until those are read, the plan is conditional.
+
+A cheaper floor exists and is the default fallback: a guest that uses **virtio** devices needs no VMBus at all. The
+virtio specification is in the `primarysource` catalogue. A Linux guest can run that way; a Windows guest needs virtio
+drivers. Integration-service-like functions (heartbeat, key-value exchange, file copy) would then be our own guest agent
+over a virtio-vsock-style channel, not Microsoft's protocol.
+
+## Phases
+
+| Phase | What | Gate |
+|---|---|---|
+| P0 | Sources and feasibility: read the TLFS PDFs, the Hypervisor Interface requirements document, the Linux kernel's open VMBus guest code; record what WHP can expose. Documents only. | Rows `src.*` and `feas.*` `[ok]` |
+| P1 | Spike: create a WHP partition and run a trivial real-mode or long-mode program to a halt, with a software-only device model. | Owner says a partition may run on the dev host (D3) |
+| P2 | Boot a Linux guest on virtio (block, console, vsock). | P1 |
+| P3 | If P0 says it is possible: the Hyper-V synthetic interface (CPUID leaves, MSRs, SynIC, hypercalls, synthetic timers). | P0 verdict |
+| P4 | A host-side VMBus (offers, GPADLs, ring buffers) and the integration services, using the framing recorded in `hyperward` (`src/HyperWard.Guest/Ic`), ported. | P3 |
+| P5 | Windows guests, synthetic storage, network, video. | Out of scope until P4 works |
+
+## Language and unsafe code
+
+Rust. The workspace lint table forbids `unsafe`; WHP is a C API and needs it. Proposed (D2): one small crate,
+`hvworker-sys`, may allow `unsafe`, holds only the raw bindings and thin safe wrappers, and is covered by tests and a
+review row; every other crate keeps the `forbid`.
+
+## Owner decisions
+
+| Id | Question | Default taken |
+|---|---|---|
+| D1 | Name (`hvworker`, `vmmkit`, `whpkit`, other) | `hvworker`, working name; free on crates.io and PyPI 2026-12-17 |
+| D2 | May a bindings crate allow `unsafe` | Yes, one crate only |
+| D3 | May a WHP partition run on the development host, and under what rules (it shares the host with other people's Hyper-V VMs) | No partition runs |
+| D4 | First guest target (Linux on virtio, or Windows) | Linux on virtio |
+| D5 | Relation to `hyperward` (separate project that `hyperward` may drive, or folded in) | Separate project, no dependency either way |
+| D6 | Whether a virtio-only floor (no VMBus, no Microsoft integration services) is acceptable | Yes, as the fallback |
+| D7 | Whether a GitHub repository and board entries are created | No repository, no issues, no `projecthub sync` |

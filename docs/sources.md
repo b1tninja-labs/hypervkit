@@ -1,0 +1,13 @@
+# hvworker sources
+
+Written 2026-12-17. What was read, how, and what it supports. A fact enters `ROADMAP.md` only with a source here.
+
+| Id | Source | How read | What it gave | Limit |
+|---|---|---|---|---|
+| S1 | Microsoft's host-side binaries `vmiccore.dll`, `vmicvdev.dll`, `vmwp.exe` in `System32`, opened read-only in Ghidra (copies in Ghidra's project) | analysis recorded in `hyperward/docs/guest-service-re.md` | Each integration service is a host-side device class in the VM worker, offered over a VMBus pipe API; the message header and several operations | One Windows build; host side only; observed, not documented; some naming from memory |
+| S2 | virtio specification | `primarysource` `virtio_*` | **Not read yet** | none yet |
+| S3 | Microsoft Learn, Windows Hypervisor Platform: overview, `WHvCreatePartition`, partition property data types | fetched 2026-12-17 (<https://learn.microsoft.com/en-us/virtualization/api/hypervisor-platform/hypervisor-platform> and subpages) | `WinHvPlatform.dll` C API (Windows 10 1803 and later); groups for partitions, GPA memory, virtual processors, registers, a SynIC section (signal event, post message), notification ports, VPCI; exits for memory, I/O port, MSR, CPUID, exception, interrupt window, RDTSC; synthetic-feature partition properties | **Silent** on whether a guest sees the Hyper-V interface or VMBus, on the feature name, admin rights and coexistence with Hyper-V; no `WHvEmulator` page seen; not in the `primarysource` catalogue |
+| S4 | Microsoft Learn, Hypervisor Top Level Functional Specification landing page | fetched 2026-12-17 | The spec says VMBus is how child partitions reach devices; no new PDFs will be published; v6.0b and earlier are PDFs on GitHub; a separate "Requirements for Implementing the Microsoft Hypervisor Interface" PDF names the minimal interface | Subpages and PDFs **not read**; not in the catalogue |
+| S5 | Linux kernel `drivers/hv` (VMBus guest code) | **Not read yet** | An open implementation of the guest side | Licence (GPL) restricts copying; read for protocol facts only |
+| S6 | `primarysource` catalogue search (msdocs, openspecs) for WHP, VMBus, TLFS, Hyper-V sockets, third-party VMM support | searched 2026-12-17 | **Nothing**: no WHP reference, no VMBus document, no TLFS; only Hyper-V WMI and PowerShell pages, MS-HVRS, MS-HRL, MS-VHDX | A measured absence in this catalogue only |
+| S7 | Microsoft Learn, "make your own integration service" (Hyper-V sockets) | fetched 2026-12-17 | `AF_HYPERV` and `SOCKADDR_HV`; a service GUID is registered under `GuestCommunicationServices`; the `HV_GUID_*` wildcards | Concerns hvsockets, not VMBus offers |
