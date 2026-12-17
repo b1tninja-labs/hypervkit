@@ -7,5 +7,9 @@ name = "hvworker"
 version = "0.1.0"
 
 [[package]]
+name = "hvworker-hv"
+version = "0.1.0"
+
+[[package]]
 name = "hvworker-sys"
 version = "0.1.0"
