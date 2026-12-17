@@ -1,7 +1,7 @@
 //! The Windows Hypervisor Platform layer of `hvworker`: the only crate that may contain `unsafe` (`PLAN.md`, D2).
 //!
 //! Declarations come from the Windows SDK's `WinHvPlatform.h` and `WinHvPlatformDefs.h` (10.0.26100.0, read from disk:
-//! `docs/sources.md`, S9). This first step asks the platform one question and creates no partition.
+//! `docs/sources.md`, S9).
 
 /// A failed `HRESULT` from the platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,7 +11,7 @@ pub struct HResult(pub i32);
 const CAPABILITY_HYPERVISOR_PRESENT: u32 = 0;
 
 #[allow(unsafe_code)]
-mod ffi {
+pub(crate) mod ffi {
     #[link(name = "WinHvPlatform")]
     unsafe extern "system" {
         /// `HRESULT WHvGetCapability(WHV_CAPABILITY_CODE, VOID*, UINT32, UINT32*)`.
@@ -28,6 +28,43 @@ mod ffi {
         /// `HRESULT WHvDeletePartition(WHV_PARTITION_HANDLE)`.
         pub fn WHvDeletePartition(partition: *mut core::ffi::c_void) -> i32;
         /// `HRESULT WHvSetPartitionProperty(WHV_PARTITION_HANDLE, WHV_PARTITION_PROPERTY_CODE, const VOID*, UINT32)`.
+        /// `HRESULT WHvMapGpaRange(HANDLE, VOID*, UINT64 gpa, UINT64 size, UINT32 flags)`.
+        pub fn WHvMapGpaRange(
+            partition: *mut core::ffi::c_void,
+            source: *mut core::ffi::c_void,
+            gpa: u64,
+            size: u64,
+            flags: u32,
+        ) -> i32;
+        /// `HRESULT WHvCreateVirtualProcessor(HANDLE, UINT32 index, UINT32 flags)`.
+        pub fn WHvCreateVirtualProcessor(
+            partition: *mut core::ffi::c_void,
+            index: u32,
+            flags: u32,
+        ) -> i32;
+        /// `HRESULT WHvDeleteVirtualProcessor(HANDLE, UINT32 index)`.
+        pub fn WHvDeleteVirtualProcessor(partition: *mut core::ffi::c_void, index: u32) -> i32;
+        /// `HRESULT WHvSetVirtualProcessorRegisters(HANDLE, UINT32, const NAME*, UINT32 count, const VALUE*)`.
+        pub fn WHvSetVirtualProcessorRegisters(
+            partition: *mut core::ffi::c_void,
+            index: u32,
+            names: *const u32,
+            count: u32,
+            values: *const core::ffi::c_void,
+        ) -> i32;
+        /// `HRESULT WHvRunVirtualProcessor(HANDLE, UINT32, VOID* exit, UINT32 size)`.
+        pub fn WHvRunVirtualProcessor(
+            partition: *mut core::ffi::c_void,
+            index: u32,
+            exit: *mut core::ffi::c_void,
+            size: u32,
+        ) -> i32;
+        /// `HRESULT WHvCancelRunVirtualProcessor(HANDLE, UINT32, UINT32 flags)`.
+        pub fn WHvCancelRunVirtualProcessor(
+            partition: *mut core::ffi::c_void,
+            index: u32,
+            flags: u32,
+        ) -> i32;
         pub fn WHvSetPartitionProperty(
             partition: *mut core::ffi::c_void,
             code: u32,
@@ -73,7 +110,7 @@ const PROPERTY_PROCESSOR_COUNT: u32 = 0x0000_1fff;
 /// them earlier.
 #[derive(Debug)]
 pub struct Partition {
-    handle: *mut core::ffi::c_void,
+    pub(crate) handle: *mut core::ffi::c_void,
 }
 
 impl Partition {
@@ -133,3 +170,6 @@ impl Drop for Partition {
         let _ = unsafe { ffi::WHvDeletePartition(self.handle) };
     }
 }
+
+mod run;
+pub use run::{EXIT_HALT, EXIT_IO_PORT, ExitContext, GuestMemory, RegisterValue, Run, reg};

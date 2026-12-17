@@ -1,0 +1,271 @@
+//! Guest memory, one virtual processor, registers and a bounded run.
+//!
+//! Layouts are from the Windows SDK 10.0.26100.0 headers `WinHvPlatformDefs.h` (`docs/sources.md`, S9): the exit context
+//! is 224 bytes (`WHV_RUN_VP_EXIT_CONTEXT`: `ExitReason` u32 at 0, a 40-byte `WHV_VP_EXIT_CONTEXT` at 8 whose `Rip` is
+//! at +24, the exit union at 48); an I/O port exit holds its port as a u16 at +24 of the union and `Rax` at +32.
+
+#![allow(unsafe_code)]
+
+use crate::{HResult, Partition, ffi};
+use core::ffi::c_void;
+
+/// `WHvX64RegisterRax`, `WHvX64RegisterRip`, `WHvX64RegisterRflags`, `WHvX64RegisterCs` (`WHV_REGISTER_NAME`).
+pub mod reg {
+    /// `WHvX64RegisterRax`.
+    pub const RAX: u32 = 0x0000_0000;
+    /// `WHvX64RegisterRip`.
+    pub const RIP: u32 = 0x0000_0010;
+    /// `WHvX64RegisterRflags`.
+    pub const RFLAGS: u32 = 0x0000_0011;
+    /// `WHvX64RegisterCs`.
+    pub const CS: u32 = 0x0000_0013;
+}
+
+/// `WHvRunVpExitReasonX64IoPortAccess`.
+pub const EXIT_IO_PORT: u32 = 0x0000_0002;
+/// `WHvRunVpExitReasonX64Halt`.
+pub const EXIT_HALT: u32 = 0x0000_0008;
+/// Size of `WHV_RUN_VP_EXIT_CONTEXT` on x64 (header: 8 + 40 + a 22-word union).
+const EXIT_CONTEXT_SIZE: usize = 224;
+
+const MEM_COMMIT_RESERVE: u32 = 0x3000;
+const MEM_RELEASE: u32 = 0x8000;
+const PAGE_READWRITE: u32 = 0x04;
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn VirtualAlloc(addr: *mut c_void, size: usize, kind: u32, protect: u32) -> *mut c_void;
+    fn VirtualFree(addr: *mut c_void, size: usize, kind: u32) -> i32;
+}
+
+/// Page-aligned host memory that backs guest-physical memory.
+#[derive(Debug)]
+pub struct GuestMemory {
+    base: *mut c_void,
+    size: usize,
+}
+
+impl GuestMemory {
+    /// Allocates `size` zeroed bytes (a multiple of the 4 KiB page size).
+    ///
+    /// Returns `None` if the allocation fails.
+    #[must_use]
+    pub fn new(size: usize) -> Option<Self> {
+        // SAFETY: a plain allocation request; the result is checked for null.
+        let base = unsafe {
+            VirtualAlloc(
+                core::ptr::null_mut(),
+                size,
+                MEM_COMMIT_RESERVE,
+                PAGE_READWRITE,
+            )
+        };
+        if base.is_null() {
+            None
+        } else {
+            Some(Self { base, size })
+        }
+    }
+
+    /// Copies `bytes` to `offset` in the memory. Returns `false` if it does not fit.
+    pub fn write(&mut self, offset: usize, bytes: &[u8]) -> bool {
+        let Some(end) = offset.checked_add(bytes.len()) else {
+            return false;
+        };
+        if end > self.size {
+            return false;
+        }
+        // SAFETY: `offset..end` lies inside the allocation, which this value owns exclusively.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                self.base.cast::<u8>().add(offset),
+                bytes.len(),
+            );
+        };
+        true
+    }
+}
+
+impl Drop for GuestMemory {
+    fn drop(&mut self) {
+        // SAFETY: `base` came from `VirtualAlloc` and is released once, here.
+        unsafe { VirtualFree(self.base, 0, MEM_RELEASE) };
+    }
+}
+
+/// A `WHV_REGISTER_VALUE` (16 bytes, 16-byte aligned).
+#[derive(Debug, Clone, Copy)]
+#[repr(C, align(16))]
+pub struct RegisterValue(pub [u8; 16]);
+
+impl RegisterValue {
+    /// A 64-bit register value.
+    #[must_use]
+    pub fn from_u64(value: u64) -> Self {
+        let mut bytes = [0u8; 16];
+        bytes[..8].copy_from_slice(&value.to_le_bytes());
+        Self(bytes)
+    }
+
+    /// A segment register (`WHV_X64_SEGMENT_REGISTER`: base u64, limit u32, selector u16, attributes u16).
+    #[must_use]
+    pub fn segment(base: u64, limit: u32, selector: u16, attributes: u16) -> Self {
+        let mut bytes = [0u8; 16];
+        bytes[..8].copy_from_slice(&base.to_le_bytes());
+        bytes[8..12].copy_from_slice(&limit.to_le_bytes());
+        bytes[12..14].copy_from_slice(&selector.to_le_bytes());
+        bytes[14..16].copy_from_slice(&attributes.to_le_bytes());
+        Self(bytes)
+    }
+}
+
+/// What the virtual processor stopped on, decoded from the exit context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExitContext {
+    /// `WHV_RUN_VP_EXIT_REASON`.
+    pub reason: u32,
+    /// The instruction pointer at the exit (`WHV_VP_EXIT_CONTEXT.Rip`).
+    pub rip: u64,
+    /// For an I/O port exit: the port. Zero otherwise.
+    pub port: u16,
+    /// For an I/O port exit: `Rax`. Zero otherwise.
+    pub rax: u64,
+}
+
+/// How a bounded run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Run {
+    /// The processor exited on its own.
+    Exited(ExitContext),
+    /// The time limit passed and the run was cancelled; the exit reason is the cancel reason.
+    TimedOut(u32),
+}
+
+impl Partition {
+    /// Maps `memory` at guest-physical address `gpa` as readable, writable and executable (`WHvMapGpaRange`).
+    ///
+    /// # Errors
+    ///
+    /// The failed `HRESULT`.
+    pub fn map_gpa(&self, memory: &mut GuestMemory, gpa: u64) -> Result<(), HResult> {
+        // SAFETY: `memory` owns a live page-aligned allocation of `size` bytes that outlives the mapping because the
+        // caller drops the partition before the memory (see `tests/vp.rs`); the handle is live.
+        let hr =
+            unsafe { ffi::WHvMapGpaRange(self.handle, memory.base, gpa, memory.size as u64, 0x7) };
+        if hr < 0 { Err(HResult(hr)) } else { Ok(()) }
+    }
+
+    /// Creates virtual processor `index` (`WHvCreateVirtualProcessor`).
+    ///
+    /// # Errors
+    ///
+    /// The failed `HRESULT`.
+    pub fn create_vp(&self, index: u32) -> Result<(), HResult> {
+        // SAFETY: the handle is live.
+        let hr = unsafe { ffi::WHvCreateVirtualProcessor(self.handle, index, 0) };
+        if hr < 0 { Err(HResult(hr)) } else { Ok(()) }
+    }
+
+    /// Deletes virtual processor `index` (`WHvDeleteVirtualProcessor`).
+    ///
+    /// # Errors
+    ///
+    /// The failed `HRESULT`.
+    pub fn delete_vp(&self, index: u32) -> Result<(), HResult> {
+        // SAFETY: the handle is live.
+        let hr = unsafe { ffi::WHvDeleteVirtualProcessor(self.handle, index) };
+        if hr < 0 { Err(HResult(hr)) } else { Ok(()) }
+    }
+
+    /// Sets registers of virtual processor `index` (`WHvSetVirtualProcessorRegisters`).
+    ///
+    /// # Errors
+    ///
+    /// The failed `HRESULT`, or `E_INVALIDARG` if there are more than `u32::MAX` registers.
+    pub fn set_registers(
+        &self,
+        index: u32,
+        registers: &[(u32, RegisterValue)],
+    ) -> Result<(), HResult> {
+        let names: Vec<u32> = registers.iter().map(|r| r.0).collect();
+        let values: Vec<RegisterValue> = registers.iter().map(|r| r.1).collect();
+        let count = u32::try_from(registers.len()).map_err(|_| HResult(-2_147_024_809))?;
+        // SAFETY: `names` and `values` are live arrays of `count` elements; the handle is live.
+        let hr = unsafe {
+            ffi::WHvSetVirtualProcessorRegisters(
+                self.handle,
+                index,
+                names.as_ptr(),
+                count,
+                values.as_ptr().cast(),
+            )
+        };
+        if hr < 0 { Err(HResult(hr)) } else { Ok(()) }
+    }
+
+    /// Runs virtual processor `index` until it exits or `limit` passes, then cancels it (`WHvRunVirtualProcessor`).
+    ///
+    /// The run never lasts longer than `limit` plus the time the cancel takes, so a guest that never exits cannot hang
+    /// the caller.
+    ///
+    /// # Errors
+    ///
+    /// The failed `HRESULT` of the run.
+    pub fn run_bounded(&self, index: u32, limit: std::time::Duration) -> Result<Run, HResult> {
+        let handle = self.handle as usize;
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let mut context = [0u64; EXIT_CONTEXT_SIZE / 8];
+        let hr = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let start = std::time::Instant::now();
+                while start.elapsed() < limit {
+                    if done.load(std::sync::atomic::Ordering::Acquire) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                if !done.load(std::sync::atomic::Ordering::Acquire) {
+                    // SAFETY: the handle outlives this scope; cancelling a run is the documented way to stop it.
+                    unsafe { ffi::WHvCancelRunVirtualProcessor(handle as *mut c_void, index, 0) };
+                }
+            });
+            // SAFETY: `context` is a live, 8-aligned buffer of the size passed; the handle is live.
+            let hr = unsafe {
+                ffi::WHvRunVirtualProcessor(
+                    self.handle,
+                    index,
+                    context.as_mut_ptr().cast(),
+                    u32::try_from(EXIT_CONTEXT_SIZE).unwrap_or(224),
+                )
+            };
+            done.store(true, std::sync::atomic::Ordering::Release);
+            hr
+        });
+        if hr < 0 {
+            return Err(HResult(hr));
+        }
+        let reason = u32::try_from(context[0] & 0xffff_ffff).unwrap_or(0);
+        // Words: [0] reason+reserved, [1] ExecutionState..Reserved2, [2..4) Cs, [4] Rip (offset 32), union from word 6.
+        let rip = context[4];
+        let exit = ExitContext {
+            reason,
+            rip,
+            port: if reason == EXIT_IO_PORT {
+                u16::try_from(context[6 + 3] & 0xffff).unwrap_or(0)
+            } else {
+                0
+            },
+            rax: if reason == EXIT_IO_PORT {
+                context[6 + 4]
+            } else {
+                0
+            },
+        };
+        Ok(if reason == EXIT_IO_PORT || reason == EXIT_HALT {
+            Run::Exited(exit)
+        } else {
+            Run::TimedOut(reason)
+        })
+    }
+}
