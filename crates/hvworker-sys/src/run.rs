@@ -189,6 +189,27 @@ impl Partition {
         if hr < 0 { Err(HResult(hr)) } else { Ok(()) }
     }
 
+    /// Posts a message into a virtual processor's `SynIC` message slot for `sint` (`WHvPostVirtualProcessorSynicMessage`).
+    /// `message` is a 256-byte `HV_MESSAGE` (16-byte header, 240-byte payload).
+    ///
+    /// # Errors
+    ///
+    /// The failed `HRESULT`.
+    pub fn post_synic_message(&self, vp: u32, sint: u32, message: &[u8]) -> Result<(), HResult> {
+        let size = u32::try_from(message.len()).map_err(|_| HResult(-2_147_024_809))?;
+        // SAFETY: `message` is a live buffer of `size` bytes; the handle is live.
+        let hr = unsafe {
+            ffi::WHvPostVirtualProcessorSynicMessage(
+                self.handle,
+                vp,
+                sint,
+                message.as_ptr().cast(),
+                size,
+            )
+        };
+        if hr < 0 { Err(HResult(hr)) } else { Ok(()) }
+    }
+
     /// Creates virtual processor `index` (`WHvCreateVirtualProcessor`).
     ///
     /// # Errors

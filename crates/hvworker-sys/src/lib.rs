@@ -27,6 +27,14 @@ pub(crate) mod ffi {
         pub fn WHvSetupPartition(partition: *mut core::ffi::c_void) -> i32;
         /// `HRESULT WHvDeletePartition(WHV_PARTITION_HANDLE)`.
         pub fn WHvDeletePartition(partition: *mut core::ffi::c_void) -> i32;
+        /// `HRESULT WHvPostVirtualProcessorSynicMessage(HANDLE, UINT32 vp, UINT32 sint, const VOID*, UINT32 size)`.
+        pub fn WHvPostVirtualProcessorSynicMessage(
+            partition: *mut core::ffi::c_void,
+            vp: u32,
+            sint: u32,
+            message: *const core::ffi::c_void,
+            size: u32,
+        ) -> i32;
         /// `HRESULT WHvSetPartitionProperty(WHV_PARTITION_HANDLE, WHV_PARTITION_PROPERTY_CODE, const VOID*, UINT32)`.
         /// `HRESULT WHvMapGpaRange(HANDLE, VOID*, UINT64 gpa, UINT64 size, UINT32 flags)`.
         pub fn WHvMapGpaRange(
