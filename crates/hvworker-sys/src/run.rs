@@ -23,6 +23,22 @@ pub mod reg {
     pub const RSP: u32 = 0x0000_0004;
     /// `WHvX64RegisterSs`.
     pub const SS: u32 = 0x0000_0014;
+    /// `WHvX64RegisterDs`.
+    pub const DS: u32 = 0x0000_0015;
+    /// `WHvX64RegisterEs`.
+    pub const ES: u32 = 0x0000_0012;
+    /// `WHvX64RegisterRsi`.
+    pub const RSI: u32 = 0x0000_0006;
+    /// `WHvX64RegisterGdtr`.
+    pub const GDTR: u32 = 0x0000_001B;
+    /// `WHvX64RegisterCr0`.
+    pub const CR0: u32 = 0x0000_001C;
+    /// `WHvX64RegisterCr3`.
+    pub const CR3: u32 = 0x0000_001E;
+    /// `WHvX64RegisterCr4`.
+    pub const CR4: u32 = 0x0000_001F;
+    /// `WHvX64RegisterEfer`.
+    pub const EFER: u32 = 0x0000_2001;
 }
 
 /// `WHvRunVpExitReasonX64IoPortAccess`.
@@ -135,6 +151,15 @@ impl RegisterValue {
         Self(bytes)
     }
 
+    /// A descriptor-table register (`WHV_X64_TABLE_REGISTER`: three pad words, limit u16, base u64).
+    #[must_use]
+    pub fn table(base: u64, limit: u16) -> Self {
+        let mut bytes = [0u8; 16];
+        bytes[6..8].copy_from_slice(&limit.to_le_bytes());
+        bytes[8..16].copy_from_slice(&base.to_le_bytes());
+        Self(bytes)
+    }
+
     /// A segment register (`WHV_X64_SEGMENT_REGISTER`: base u64, limit u32, selector u16, attributes u16).
     #[must_use]
     pub fn segment(base: u64, limit: u32, selector: u16, attributes: u16) -> Self {
@@ -161,6 +186,8 @@ pub struct ExitContext {
     /// The first eight words of the exit union. For a hypercall exit (`WHV_X64_HYPERCALL_CONTEXT`): `Rax`, `Rbx`, `Rcx`,
     /// `Rdx`, `R8`, `Rsi`, `Rdi`, reserved.
     pub union_words: [u64; 8],
+    /// The length of the instruction that caused the exit (`WHV_VP_EXIT_CONTEXT.InstructionLength`, 4 bits).
+    pub instruction_length: u8,
 }
 
 /// How a bounded run ended.
@@ -269,19 +296,51 @@ impl Partition {
         if hr < 0 { Err(HResult(hr)) } else { Ok(()) }
     }
 
+    /// Runs virtual processor `index` until it exits (`WHvRunVirtualProcessor`), with no time limit of its own.
+    ///
+    /// Pair it with a [`Canceller`] on another thread when the guest may never exit. A cancelled run reports
+    /// [`Run::TimedOut`].
+    ///
+    /// # Errors
+    ///
+    /// The failed `HRESULT` of the run.
+    pub fn run_once(&self, index: u32) -> Result<Run, HResult> {
+        let mut context = [0u64; EXIT_CONTEXT_SIZE / 8];
+        // SAFETY: `context` is a live, 8-aligned buffer of the size passed; the handle is live.
+        let hr = unsafe {
+            ffi::WHvRunVirtualProcessor(
+                self.handle,
+                index,
+                context.as_mut_ptr().cast(),
+                u32::try_from(EXIT_CONTEXT_SIZE).unwrap_or(224),
+            )
+        };
+        if hr < 0 {
+            return Err(HResult(hr));
+        }
+        Ok(decode(&context))
+    }
+
+    /// A handle that can cancel a run from another thread. It must not be used after the partition is dropped.
+    #[must_use]
+    pub fn canceller(&self) -> Canceller {
+        Canceller {
+            handle: self.handle as usize,
+        }
+    }
+
     /// Runs virtual processor `index` until it exits or `limit` passes, then cancels it (`WHvRunVirtualProcessor`).
     ///
     /// The run never lasts longer than `limit` plus the time the cancel takes, so a guest that never exits cannot hang
-    /// the caller.
+    /// the caller. It starts a thread per call; use [`Partition::run_once`] with a [`Canceller`] for many exits.
     ///
     /// # Errors
     ///
     /// The failed `HRESULT` of the run.
     pub fn run_bounded(&self, index: u32, limit: std::time::Duration) -> Result<Run, HResult> {
-        let handle = self.handle as usize;
+        let canceller = self.canceller();
         let done = std::sync::atomic::AtomicBool::new(false);
-        let mut context = [0u64; EXIT_CONTEXT_SIZE / 8];
-        let hr = std::thread::scope(|scope| {
+        std::thread::scope(|scope| {
             scope.spawn(|| {
                 let start = std::time::Instant::now();
                 while start.elapsed() < limit {
@@ -291,47 +350,54 @@ impl Partition {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
                 if !done.load(std::sync::atomic::Ordering::Acquire) {
-                    // SAFETY: the handle outlives this scope; cancelling a run is the documented way to stop it.
-                    unsafe { ffi::WHvCancelRunVirtualProcessor(handle as *mut c_void, index, 0) };
+                    canceller.cancel(index);
                 }
             });
-            // SAFETY: `context` is a live, 8-aligned buffer of the size passed; the handle is live.
-            let hr = unsafe {
-                ffi::WHvRunVirtualProcessor(
-                    self.handle,
-                    index,
-                    context.as_mut_ptr().cast(),
-                    u32::try_from(EXIT_CONTEXT_SIZE).unwrap_or(224),
-                )
-            };
+            let result = self.run_once(index);
             done.store(true, std::sync::atomic::Ordering::Release);
-            hr
-        });
-        if hr < 0 {
-            return Err(HResult(hr));
-        }
-        let reason = u32::try_from(context[0] & 0xffff_ffff).unwrap_or(0);
-        // Words: [0] reason+reserved, [1] ExecutionState..Reserved2, [2..4) Cs, [4] Rip (offset 32), union from word 6.
-        let rip = context[4];
-        let exit = ExitContext {
-            reason,
-            rip,
-            port: if reason == EXIT_IO_PORT {
-                u16::try_from(context[6 + 3] & 0xffff).unwrap_or(0)
-            } else {
-                0
-            },
-            rax: if reason == EXIT_IO_PORT {
-                context[6 + 4]
-            } else {
-                0
-            },
-            union_words: core::array::from_fn(|i| context[6 + i]),
-        };
-        Ok(if reason == EXIT_CANCELED {
-            Run::TimedOut(reason)
-        } else {
-            Run::Exited(exit)
+            result
         })
+    }
+}
+
+/// Cancels a run of a virtual processor from another thread (`WHvCancelRunVirtualProcessor`).
+#[derive(Debug, Clone, Copy)]
+pub struct Canceller {
+    handle: usize,
+}
+
+impl Canceller {
+    /// Asks the run of virtual processor `index` to return. The caller must keep the partition alive until this thread
+    /// has stopped using the canceller.
+    pub fn cancel(&self, index: u32) {
+        // SAFETY: the handle came from a live partition that the caller keeps alive; cancelling a run is the
+        // documented way to stop it.
+        unsafe { ffi::WHvCancelRunVirtualProcessor(self.handle as *mut c_void, index, 0) };
+    }
+}
+
+fn decode(context: &[u64; EXIT_CONTEXT_SIZE / 8]) -> Run {
+    let reason = u32::try_from(context[0] & 0xffff_ffff).unwrap_or(0);
+    // Words: [0] reason+reserved, [1] ExecutionState..Reserved2, [2..4) Cs, [4] Rip (offset 32), union from word 6.
+    let exit = ExitContext {
+        reason,
+        rip: context[4],
+        port: if reason == EXIT_IO_PORT {
+            u16::try_from(context[6 + 3] & 0xffff).unwrap_or(0)
+        } else {
+            0
+        },
+        rax: if reason == EXIT_IO_PORT {
+            context[6 + 4]
+        } else {
+            0
+        },
+        union_words: core::array::from_fn(|i| context[6 + i]),
+        instruction_length: u8::try_from((context[1] >> 16) & 0xf).unwrap_or(0),
+    };
+    if reason == EXIT_CANCELED {
+        Run::TimedOut(reason)
+    } else {
+        Run::Exited(exit)
     }
 }

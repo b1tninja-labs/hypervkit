@@ -54,6 +54,24 @@ table. The next step is the runner: copy the segments into `GuestMemory`, set th
 SS, GDTR, RSI, RIP; the WHP register numbers are still to be read from `WinHvPlatformDefs.h`), add a 16550 on port 0x3F8, run
 with a wall-clock limit and read what the kernel prints.
 
+## First boot result (2026-12-17)
+
+Steps 3 to 5 are done in part by `crates/hvworker-sys/tests/linux.rs` (ignored test, 60 s limit): the planned memory image is
+copied into a 256 MiB `GuestMemory`, the 64-bit entry state is set, port I/O exits feed a 16550 on 0x3F8 and a small 8254
+channel 2 plus CMOS, and hypercall exits are answered with success. Log: 232 lines of kernel output in the scratch folder
+(not in the repository). What it showed:
+
+- The kernel accepts our tables and our DSDT (ACPI interpreter enabled, AML loaded).
+- Hyper-V is detected through the CPUID leaves and MSRs the partition properties give it.
+- Timing needs help: with no PIT tick source and no frequency MSRs the kernel hangs in TSC calibration, then in the delay
+  loop; `tsc_early_khz=3000000 lpj=12000000` gets past both. A real answer is to offer the frequency MSRs (misc bit 8) if the
+  hypervisor can, or to emulate a timer.
+- Harmless AMD MSR errors (`0xc0010140`, `0xc001001f`) come from the host CPU being AMD.
+- No PCI (expected): `PCI: Fatal: No config space access function found`.
+- **VMBus:** the guest's first message is HvPostMessage with connection id 4 carrying INITIATE_CONTACT for version 5.3. We
+  answered the hypercall but sent no VERSION_RESPONSE through the SynIC slot, so the guest waits. That reply, the offers
+  and the GPADL handling are the next work (step 6).
+
 ## Steps, each with what proves it
 
 1. **Read the kernel's configuration.** The version string and `CONFIG_HYPERV*` come from the compressed payload
