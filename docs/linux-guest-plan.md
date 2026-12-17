@@ -35,6 +35,16 @@ MADT (local APIC entries), a FADT and a DSDT that declares the VMBus device (the
 device; the exact `_HID` and resources are to be read from it, S10, not from memory). This adds work to step 2, which is
 now the largest step. `CONFIG_EFI=y` is set as well, but a direct 64-bit boot-protocol entry does not need EFI.
 
+## Step 2 progress (2026-12-17)
+
+`crates/hvworker-boot` now holds the bzImage setup-header reader and the ACPI table builder (RSDP, XSDT, FADT, MADT, DSDT with
+the VMBus device), with 9 unit tests. The ACPI layouts were read from ACPI 6.6 through the `uefi` tools; the header offsets
+and the "VMBus" id string come from the host kernel image. **Left in step 2:** the `boot_params` (zero page) writer with
+the e820 map, the command line and the initramfs fields, the GDT, identity page tables and the 64-bit entry. These offsets
+are in the Linux boot protocol document, which is not in the local sources, and the plan does not take them from memory:
+fetching it (kernel.org documentation, a download) needs the owner's yes with source, filename and size, or it can be read
+from the kernel image's own header fields only as far as step 1 did.
+
 ## Steps, each with what proves it
 
 1. **Read the kernel's configuration.** The version string and `CONFIG_HYPERV*` come from the compressed payload

@@ -1,0 +1,11 @@
+[package]
+name = "hvworker-boot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hvworker-boot: the Linux bzImage setup header and the ACPI tables a guest needs to find its processors and the VMBus device; pure Rust, no OS calls"
+publish = false
+
+[lints]
+workspace = true
