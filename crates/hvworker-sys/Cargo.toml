@@ -1,0 +1,17 @@
+[package]
+name = "hvworker-sys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hvworker-sys: the only crate in hvworker that may use unsafe, a thin layer over WinHvPlatform.dll"
+publish = false
+
+# Not `workspace = true`: the workspace forbids unsafe_code and this crate is the one place it is allowed (PLAN.md D2).
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }

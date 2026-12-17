@@ -12,7 +12,7 @@ Rows are `Status | Obligation | Anchor | Test`. An `[ok]` row names a test that 
 | [open] | `src.virtio` Read the virtio specification parts for block, console and vsock through `primarysource` | primarysource `virtio_*` | none: a reading |
 | [open] | `feas.synic` Decide from the sources whether a WHP partition can show a guest the Hyper-V interface (CPUID leaves, SynIC, hypercalls, synthetic timers) | PLAN.md, central unknown | none: a recorded verdict, owner reviews |
 | [open] | `feas.coexist` Record whether and how WHP runs beside Hyper-V's own VMs on one host | PLAN.md D3 | none: a recorded verdict |
-| [open] | `sys.bindings` `hvworker-sys`: bindings to `WinHvPlatform.dll` with the `unsafe` confined to that crate | PLAN.md D2 | (to be written) |
+| [part] | `sys.bindings` `hvworker-sys`: bindings to `WinHvPlatform.dll` with the `unsafe` confined to that crate. Done: `WHvGetCapability` for `HypervisorPresent` only (no partition). Open: everything else | PLAN.md D2; docs/sources.md S9 | `crates/hvworker-sys/tests/capability.rs::the_capability_query_returns_an_answer_and_creates_nothing` (passed 2026-12-17; the host answered `Ok(true)`) |
 | [open] | `spike.partition` Create, set up and delete a partition and a virtual processor without running a guest | docs/sources.md S3 | (to be written; needs D3 before it runs) |
 | [open] | `spike.run` Run a trivial guest to a halt and decode every exit | docs/sources.md S3 | (to be written; needs D3) |
 | [open] | `dev.memory` Guest memory map and the memory-access exit path | docs/sources.md S3 | (to be written) |
