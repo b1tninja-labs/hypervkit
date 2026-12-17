@@ -16,6 +16,25 @@ it from its own path at run time. It is a Microsoft-built kernel for a Hyper-V g
 Alternative if it lacks what we need: a guest image from a distribution. That is a download and needs the owner's yes with
 source, filename and size. This plan does not ask for it.
 
+## Step 1 result (2026-12-17, read-only, in memory)
+
+The protected-mode payload (header fields `payload_offset` 0x2cc, `payload_length` 0xf079f0) is gzip. Decompressed in
+memory (62,006,104 bytes, nothing written to disk) it reports `Linux version 6.6.87.2-microsoft-standard-WSL2` and carries
+an embedded configuration (`IKCFG_ST`). Built in (`=y`): `CONFIG_HYPERV`, `HYPERV_UTILS`, `HYPERV_TIMER`, `HYPERV_BALLOON`,
+`HYPERV_NET`, `HYPERV_STORAGE`, `HYPERV_KEYBOARD`, `HYPERV_VSOCKETS`, `PCI_HYPERV`, `HYPERV_IOMMU`, `HYPERVISOR_GUEST`,
+`PARAVIRT`, `X86_X2APIC`, `RELOCATABLE`, `SERIAL_8250`, `SERIAL_8250_CONSOLE`, `BLK_DEV_INITRD`; and for the virtio
+fallback `VIRTIO_MMIO`, `VIRTIO_PCI`, `VIRTIO_CONSOLE`, `VIRTIO_NET`, `VIRTIO_FS`, `VIRTIO_BALLOON`. A module only
+(`=m`): `VIRTIO_BLK`, `VIRTIO_VSOCKETS`, `UIO_HV_GENERIC`. `CONFIG_PHYSICAL_START` is 0x1000000. `CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES` is
+not set, so a virtio-mmio device needs a device tree or ACPI entry, not a command-line `virtio_mmio.device=`.
+
+So the unknown "does this kernel have `hv_vmbus`" is answered yes: the VMBus bus driver is part of `CONFIG_HYPERV`, and the
+utilities (`hv_utils`: heartbeat, KVP, shutdown, time sync) are built in. The VMBus driver is built into this kernel
+because `CONFIG_HYPERV=y` is set. The same configuration has `CONFIG_ACPI=y`, `CONFIG_OF` not set and `CONFIG_X86_MPPARSE` not
+set, so **the guest finds its processors and the VMBus device only through ACPI tables**: step 2 must also build an RSDP, a
+MADT (local APIC entries), a FADT and a DSDT that declares the VMBus device (the 2012 requirements paper names the ACPI
+device; the exact `_HID` and resources are to be read from it, S10, not from memory). This adds work to step 2, which is
+now the largest step. `CONFIG_EFI=y` is set as well, but a direct 64-bit boot-protocol entry does not need EFI.
+
 ## Steps, each with what proves it
 
 1. **Read the kernel's configuration.** The version string and `CONFIG_HYPERV*` come from the compressed payload
@@ -43,7 +62,7 @@ source, filename and size. This plan does not ask for it.
 
 ## What is unknown and may stop the plan
 
-- Whether this kernel has `hv_vmbus` at all (step 1).
+- ~~Whether this kernel has `hv_vmbus` at all~~: answered yes in step 1 (see above); how it finds VMBus (ACPI) is open.
 - Event signalling: whether the guest uses monitor pages, `HvSignalEvent` with the connection id from the offer, or
   both (`docs/vmbus-observed.md`, Unknown). Step 5 shows it.
 - Whether the guest needs a host timer source (synthetic timers, time reference counter) to boot: the feature mask may
