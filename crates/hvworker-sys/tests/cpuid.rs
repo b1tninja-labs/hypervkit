@@ -157,3 +157,118 @@ fn which_synthetic_feature_masks_setup_accepts() {
         eprintln!("mask {bits:#x}: set {set:?}, setup {setup:?}");
     }
 }
+
+/// `WHvPartitionPropertyCodeLocalApicEmulationMode` (`WinHvPlatformDefs.h`); the buffer is a `UINT32` enum:
+/// 0 none, 1 xApic, 2 x2Apic.
+const LOCAL_APIC_EMULATION_MODE: u32 = 0x0000_1005;
+
+/// Does `WHvSetupPartition` accept the SynIC bit when the hypervisor emulates the local APIC, or with related bits?
+#[test]
+#[ignore = "creates hypervisor partitions on the host; run on purpose"]
+fn does_setup_accept_synic_with_apic_emulation() {
+    let base: u64 = 1 | 2 | (1 << 7) | (1 << 8);
+    for apic in [0u32, 1, 2] {
+        for extra in [
+            0u64,
+            1 << 4,
+            (1 << 4) | (1 << 5),
+            (1 << 4) | (1 << 6),
+            (1 << 4) | (1 << 5) | (1 << 6),
+            1 << 6,
+        ] {
+            let bits = base | extra;
+            let partition = Partition::create().expect("create");
+            partition.set_processor_count(1).expect("processor count");
+            let apic_set =
+                partition.set_property_raw(LOCAL_APIC_EMULATION_MODE, &apic.to_le_bytes());
+            let mut buffer = [0u8; 16];
+            buffer[..4].copy_from_slice(&1u32.to_le_bytes());
+            buffer[8..].copy_from_slice(&bits.to_le_bytes());
+            let set = partition.set_property_raw(SYNTHETIC_FEATURES_BANKS, &buffer);
+            let setup = if set.is_ok() {
+                Some(partition.setup())
+            } else {
+                None
+            };
+            eprintln!("apic {apic} ({apic_set:?}) mask {bits:#x}: set {set:?}, setup {setup:?}");
+        }
+    }
+}
+
+fn msr_read(msr: u32, at: u16, program: &mut Vec<u8>) {
+    program.extend([0x66, 0xB9]); // mov ecx, imm32
+    program.extend(msr.to_le_bytes());
+    program.extend([0x0F, 0x32]); // rdmsr
+    program.extend([0x66, 0xA3]); // mov [moffs16], eax
+    program.extend(at.to_le_bytes());
+    program.extend([0x66, 0x89, 0x16]); // mov [disp16], edx
+    program.extend((at + 4).to_le_bytes());
+}
+
+/// With xApic emulation and the SynIC bits accepted, what does the guest see: the privilege leaf and the SynIC MSRs.
+///
+/// Indices are from `hvworker-hv` (TLFS 6.0b): VP_INDEX 0x40000002, SCONTROL 0x40000080, SVERSION 0x40000081.
+#[test]
+#[ignore = "creates a hypervisor partition and a virtual processor on the host; run on purpose"]
+fn the_guest_reads_the_synic_msrs_with_apic_emulation() {
+    let mut program = Vec::new();
+    leaf(0x4000_0003, 0x100, &mut program);
+    msr_read(0x4000_0002, 0x110, &mut program);
+    msr_read(0x4000_0081, 0x118, &mut program);
+    program.extend([0x66, 0xB9]); // mov ecx, SCONTROL
+    program.extend(0x4000_0080u32.to_le_bytes());
+    program.extend([0x66, 0xB8, 1, 0, 0, 0]); // mov eax, 1
+    program.extend([0x66, 0xBA, 0, 0, 0, 0]); // mov edx, 0
+    program.extend([0x0F, 0x30]); // wrmsr
+    msr_read(0x4000_0080, 0x120, &mut program);
+    program.extend([0xB0, 0x01, 0xE6, 0x80, 0xF4]);
+    let mut memory = GuestMemory::new(0x1000).expect("host memory");
+    assert!(memory.write(0, &program));
+    let partition = Partition::create().expect("create");
+    partition.set_processor_count(1).expect("processor count");
+    partition
+        .set_property_raw(LOCAL_APIC_EMULATION_MODE, &1u32.to_le_bytes())
+        .expect("apic mode");
+    let mut buffer = [0u8; 16];
+    buffer[..4].copy_from_slice(&1u32.to_le_bytes());
+    buffer[8..].copy_from_slice(&(FEATURES | (1 << 4) | (1 << 5) | (1 << 6)).to_le_bytes());
+    partition
+        .set_property_raw(SYNTHETIC_FEATURES_BANKS, &buffer)
+        .expect("features");
+    partition.setup().expect("setup");
+    partition.map_gpa(&mut memory, 0).expect("map gpa");
+    partition.create_vp(0).expect("create vp");
+    partition
+        .set_registers(
+            0,
+            &[
+                (reg::RAX, RegisterValue::from_u64(0)),
+                (reg::RIP, RegisterValue::from_u64(0)),
+                (reg::RFLAGS, RegisterValue::from_u64(2)),
+                (reg::CS, RegisterValue::segment(0, 0xffff, 0, 0x9b)),
+                (DS, RegisterValue::segment(0, 0xffff, 0, 0x93)),
+            ],
+        )
+        .expect("registers");
+    let outcome = partition.run_bounded(0, Duration::from_secs(3));
+    eprintln!("run: {outcome:?}");
+    let stored = memory.read(0x100, 0x30);
+    partition.delete_vp(0).expect("delete vp");
+    drop(partition);
+    drop(memory);
+    let stored = stored.expect("read");
+    eprintln!(
+        "leaf 0x40000003: eax={:#x} ebx={:#x} ecx={:#x} edx={:#x}",
+        word(&stored, 0),
+        word(&stored, 1),
+        word(&stored, 2),
+        word(&stored, 3)
+    );
+    eprintln!("VP_INDEX: {:#x}:{:#x}", word(&stored, 5), word(&stored, 4));
+    eprintln!("SVERSION: {:#x}:{:#x}", word(&stored, 7), word(&stored, 6));
+    eprintln!(
+        "SCONTROL after write 1: {:#x}:{:#x}",
+        word(&stored, 9),
+        word(&stored, 8)
+    );
+}
