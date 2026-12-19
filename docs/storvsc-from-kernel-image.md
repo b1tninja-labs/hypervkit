@@ -1,0 +1,245 @@
+# What the Linux hv_storvsc driver says about the storage channel wire protocol
+
+Question: the WSL2 guest binds `hv_storvsc` when `ba6163d9-04a1-4d29-b605-72e2ffb1dc7f` is offered, sends one packet
+(`docs/vmbus-storage-plan.md`, "Observed") and, unanswered, fails its probe with -110 about 5 s later. What does the driver
+send, what does it accept as a reply, and in what order? This note records wire facts read from the driver's code and type
+information in the kernel image. It is read-only analysis: no guest was run, nothing was copied or written to disk from the
+image, and nothing in the repository's code changed.
+
+Tags, as in `docs/kvp-investigation.md`:
+
+- **confirmed**: read directly from bytes of the image (its BTF type information, a constant, a compare, a call) or from the
+  earlier probe run in `docs/vmbus-storage-plan.md`.
+- **inferred**: follows from confirmed facts plus a reading of what the code is for; every name below is mine unless it is a
+  BTF name, which the image carries.
+
+## 1. Image, method and licensing posture
+
+Image: `C:\Program Files\WSL\tools\kernel` (the Linux 6.6.87.2 kernel of the earlier notes, a bzImage whose embedded gzip
+stream at file offset 17100 holds a statically linked x86-64 `vmlinux`). A script kept in the session scratchpad
+(outside the repository) read the file read-only into memory, expanded the stream in memory (the same method as
+`docs/kvp-investigation.md` section 1) and worked on the buffer. Two sources were used:
+
+1. The `.BTF` section of the ELF (type information, 6,050,732 bytes). It gives struct layouts, member offsets and enum
+   values by name: `struct vstor_packet`, `vmscsi_request`, `vmstorage_channel_properties`, `vmstorage_protocol_version`,
+   `enum vstor_packet_operation`, `struct storvsc_device`, `struct Scsi_Host`. Confirmed.
+2. Disassembly with Capstone of the `drivers/scsi/storvsc_drv.c` text (virtual addresses `0xffffffff81bfbd00` to
+   `0xffffffff81bfe400`; functions are located by the immediate addresses of their log strings, because the image has no
+   symbol table in the ELF). Used for constants, compares, call order and timeouts. Confirmed unless tagged.
+
+Licensing posture: the image is GPL-licensed software. This note records observed wire facts (sizes, offsets, operation
+codes, version numbers, timeouts, which fields a receiver tests). It reproduces no code, no listing and no source text, and
+no disassembly is in the repository. `CONFIG_HZ=250` (from the image's embedded configuration) converts jiffy constants to
+seconds.
+
+## 2. The first packet seen, decoded
+
+Observed (`docs/vmbus-storage-plan.md`): `06 00 02 00 0a 00 01 00 fd ff ff ff ff ff ff ff | 07 00 00 00 01 00 00 00 ...`
+
+| Bytes | Field | Value | Tag |
+|---|---|---|---|
+| 0..2 | VMBus descriptor type | 6, inband data | confirmed (the driver sends type 6, `r8d = 6`) |
+| 2..4 | offset8 | 2 (payload starts at 16) | confirmed; the callback reads it at descriptor +2 |
+| 4..6 | len8 | 10 (80 bytes: 16 + 64) | confirmed; the callback reads it at descriptor +4 |
+| 6..8 | flags | 1, completion requested | confirmed (driver passes flags 1) |
+| 8..16 | transaction id | `0xfffffffffffffffd` (-3) | confirmed |
+| 16..20 | vstor_packet.operation | 7 = `VSTOR_OPERATION_BEGIN_INITIALIZATION` | confirmed (BTF enum, and the driver sets 7 first) |
+| 20..24 | vstor_packet.flags | 1 | confirmed (set by `storvsc_execute_vstor_op`) |
+
+The transaction id -3 is the id the driver hard-codes for its one synchronous "init request" slot; a second constant, -4,
+is the reset request slot (confirmed: the id-to-address helper returns -3 and -4 unchanged, and the completion callback
+maps -3 to the init request and -4 to the reset request). Every handshake packet therefore carries txid -3 and the host must
+echo exactly that value.
+
+## 3. `struct vstor_packet`: 64 bytes (confirmed, BTF)
+
+| Offset | Size | Field | Notes |
+|---|---|---|---|
+| 0 | 4 | `operation` | enum below |
+| 4 | 4 | `flags` | request side sets 1 (`REQUEST_COMPLETION_FLAG`, inferred name) on every packet it sends; the guest never tests this field on a reply |
+| 8 | 4 | `status` | 0 on success; the guest tests it on replies |
+| 12 | 52 | union | one of the layouts below; the packet is always sent and copied as 64 bytes |
+
+Operation codes (BTF enum, confirmed):
+
+| Code | Name | Sent by guest in the init handshake |
+|---|---|---|
+| 1 | `COMPLETE_IO` | no; this is what the guest requires in a reply |
+| 2 | `REMOVE_DEVICE` | no; host-initiated, txid 0 |
+| 3 | `EXECUTE_SRB` | no; one per SCSI command (section 7) |
+| 4 / 5 / 6 | `RESET_LUN` / `RESET_ADAPTER` / `RESET_BUS` | no |
+| 7 | `BEGIN_INITIALIZATION` | yes, first |
+| 8 | `END_INITIALIZATION` | yes |
+| 9 | `QUERY_PROTOCOL_VERSION` | yes |
+| 10 | `QUERY_PROPERTIES` | yes |
+| 11 | `ENUMERATE_BUS` | no; host-initiated, txid 0 |
+| 12 | `FCHBA_DATA` | only on the Fibre Channel binding |
+| 13 | `CREATE_SUB_CHANNELS` | only if the host advertises multi-channel |
+
+Union layouts (confirmed, BTF; offsets from the start of the packet):
+
+`version` (QUERY_PROTOCOL_VERSION), at 12:
+
+| Offset | Size | Field |
+|---|---|---|
+| 12 | 2 | `major_minor` |
+| 14 | 2 | `revision` (the guest sends 0) |
+
+`storage_channel_properties` (QUERY_PROPERTIES reply), at 12, 24 bytes:
+
+| Offset | Size | Field | Use by the driver |
+|---|---|---|---|
+| 12 | 4 | `reserved` | not read |
+| 16 | 2 | `max_channel_cnt` | sub-channel ceiling |
+| 18 | 2 | `reserved1` | not read |
+| 20 | 4 | `flags` | bit 0 tested: multi-channel supported (inferred meaning; confirmed that only bit 0 is tested in the code read) |
+| 24 | 4 | `max_transfer_bytes` | stored; see section 6 |
+| 28 | 8 | `reserved2` | not read |
+
+`sub_channel_count` (CREATE_SUB_CHANNELS), a u16 at 12.
+
+`vm_srb` (`vmscsi_request`, 52 bytes, EXECUTE_SRB request and its completion), at 12:
+
+| Offset in vm_srb | Packet offset | Size | Field |
+|---|---|---|---|
+| 0 | 12 | 2 | `length` (the driver writes 0x34 = 52 on the path read) |
+| 2 | 14 | 1 | `srb_status` |
+| 3 | 15 | 1 | `scsi_status` |
+| 4 | 16 | 1 | `port_number` |
+| 5 | 17 | 1 | `path_id` |
+| 6 | 18 | 1 | `target_id` |
+| 7 | 19 | 1 | `lun` |
+| 8 | 20 | 1 | `cdb_length` |
+| 9 | 21 | 1 | `sense_info_length` (the driver writes 0x14 = 20) |
+| 10 | 22 | 1 | `data_in` (0 write, 1 read, set by the driver) |
+| 11 | 23 | 1 | `reserved` |
+| 12 | 24 | 4 | `data_transfer_length` |
+| 16 | 28 | 20 | union: `cdb[16]`, or `sense_data[20]` in a completion |
+| 36 | 48 | 2 | `reserve` |
+| 38 | 50 | 1 | `queue_tag` |
+| 39 | 51 | 1 | `queue_action` |
+| 40 | 52 | 4 | `srb_flags` (0x80 write direction and 0x40 read direction, inferred from the direction switch; 0x8 and 0x1 are also set) |
+| 44 | 56 | 4 | `time_out_value` (the driver writes 60) |
+| 48 | 60 | 4 | `queue_sort_ey` (BTF spelling) |
+
+`wwn_packet` (36 bytes) is the Fibre Channel layout and is not needed for the SCSI binding.
+
+## 4. The init handshake (confirmed from the disassembly of the connect function unless tagged)
+
+Every step is one guest packet, type 6, flags 1, 64-byte payload, txid -3, followed by a wait of 1250 jiffies = 5 s for the
+completion (confirmed: constant 0x4e2, HZ 250; the observed -110 about 5 s after the unanswered first packet agrees). A wait
+that times out returns -110 and the probe fails. The channel is opened first (`vmbus_open`, ring GPADL, as observed) and
+the callback that fills the completion is the channel callback.
+
+1. `BEGIN_INITIALIZATION` (7): packet zeroed except operation 7, flags 1. The send helper is asked to check the reply:
+   **reply operation must be 1 and `status` must be 0**, otherwise the step returns -22 (confirmed: compare with 1 and
+   with 0 after the wait).
+2. `QUERY_PROTOCOL_VERSION` (9), once per candidate, in this order: `0x0602`, `0x0600`, `0x0501` (confirmed: three dwords
+   in the read-only data the loop walks; the value goes in `major_minor`, `revision` 0). Here the helper does **not** check
+   the reply; the caller does:
+   - reply operation != 1: the handshake fails with -22 and no further candidate is tried;
+   - reply operation 1 and `status` 0: this version is accepted and stored in a driver-wide variable (later code
+     compares it with 0x501, 0x600 and 0x601 to choose request layouts);
+   - reply operation 1 and `status` != 0: try the next candidate;
+   - all three refused: the driver logs "Obsolete Hyper-V version" and fails with -22.
+   Reading `0x0602` as major 6 minor 2 (`major << 8 | minor`) is inferred.
+3. `QUERY_PROPERTIES` (10): zeroed packet with operation 10. Reply must be operation 1, `status` 0 (checked by the
+   helper). The driver then reads, from the reply payload: `max_channel_cnt` (offset 16), `flags` (20) and
+   `max_transfer_bytes` (24). It does not read `status` again, and it does not read any path id or target id from the
+   reply (confirmed: no store of those fields in this function; the device's path and target bytes are never written in the
+   driver text I read, so they stay at their allocation value, 0 inferred).
+4. Fibre Channel binding only: `FCHBA_DATA` (12). Not sent for the SCSI class.
+5. `END_INITIALIZATION` (8): zeroed packet, operation 8. Reply: operation 1, `status` 0 (helper check).
+6. Multi-channel, only if `flags` bit 0 of step 3 is set and `min(max_channel_cnt, online CPUs - 1)` is greater than 0
+   (confirmed shape; "online CPUs" is inferred from a global the code subtracts 1 from): `CREATE_SUB_CHANNELS` (13) with
+   `sub_channel_count` at offset 12 (operation 13 and flags 1 are stored together as one 8-byte value). Wait 0x9c4 = 2500 jiffies = 10 s. The reply is accepted only as operation 1 and `status` 0; any other
+   reply logs "Failed to create sub-channel: op=%d, sts=%d" and the probe still continues without sub-channels (the
+   function returns 0). Offering `max_channel_cnt` 0 and `flags` 0 avoids the step.
+
+After step 5 (or 6) `storvsc_connect_to_vsp` returns 0 and `storvsc_probe` continues to register the SCSI host and scan it
+(section 6).
+
+## 5. How the guest validates a reply (confirmed, `storvsc_on_channel_callback`)
+
+For each packet read from the inbound ring:
+
+- Payload length is `len8 * 8 - offset8 * 8` from the descriptor. If the transaction id is non-zero the payload must be at
+  least 64 bytes; if it is 0 (unsolicited) at least 4. A shorter packet logs "Invalid pkt: id=%llu, len=%u, minlen=%u" and
+  is dropped, so the handshake times out.
+- The descriptor type and flags are **not** inspected. The transaction id decides what the packet is.
+- Transaction id -3 (init) or -4 (reset): the driver copies exactly 64 bytes of payload into the request's packet and
+  completes it. No other test happens in the callback; the tests of section 4 are made by the waiting code.
+- Transaction id 0: unsolicited. Operation 1 (`COMPLETE_IO`) is rejected ("Invalid packet with ID of 0"); 2 and 11 start
+  a rescan or removal; 12 carries FC world-wide names.
+- Any other id is looked up in the driver's request table (index = id - 1). An id with no outstanding request logs
+  "Incorrect transaction ID" and is dropped. A found request is completed through `storvsc_on_io_completion` (section 7), which
+  acts only on operation 1.
+
+## 6. Reply to the first packet, and what the later replies must carry
+
+The first reply, to `BEGIN_INITIALIZATION`, is fully determined by the guest-side code:
+
+| Part | Bytes (hex) | Notes |
+|---|---|---|
+| Descriptor | `06 00 02 00 0a 00 00 00 fd ff ff ff ff ff ff ff` | type 6, offset8 2, len8 10, flags 0, txid -3. Type and flags are not tested; type 6 and flags 0 are my choice (what the real host sends is not observed). |
+| Payload, 64 bytes | `01 00 00 00 00 00 00 00 00 00 00 00` then 52 zero bytes | operation 1, flags 0 (not tested), status 0 |
+
+The ring trailer (previous-write index) is the existing ring code's concern. Confidence: **high that this satisfies the
+guest** (every tested field is listed above and nothing else is tested); **unverified against a real Hyper-V reply** (the
+real host's `flags` value and descriptor flags are unknown). That is enough to move the guest to step 2.
+
+Second reply (`QUERY_PROTOCOL_VERSION` 0x0602): same shape with operation 1, `status` 0; the guest then records 0x0602.
+To make it fall back instead, reply `status` != 0 and see the 0x0600 packet.
+
+Third reply (`QUERY_PROPERTIES`): operation 1, `status` 0, then the 24-byte properties at offset 12. A least-risk
+content is `max_channel_cnt` 0 and `flags` 0 (no sub-channels) and a non-zero `max_transfer_bytes`. The driver derives the
+host's limits from the value (confirmed in the probe): `max_transfer_bytes` rounded down to a multiple of 4096 gives
+`sg_tablesize = bytes / 4096 + 1` and `max_sectors = bytes / 512` (BTF names `Scsi_Host.sg_tablesize` and `max_sectors`).
+A value of 0 would give one segment and zero sectors, so it must not be 0. Which value Hyper-V uses is **not** recorded here.
+
+Fixed driver choices, not read from the host (confirmed from constants stored into `Scsi_Host`): for the SCSI binding
+`max_channel` 7, `max_id` 2, `max_lun` 255; for the IDE binding `max_channel` 0, `max_id` 1, `max_lun` 64. The `port_number`
+the driver puts in each request is the guest's own `host_no`, not a host value.
+
+Fourth reply (`END_INITIALIZATION`): operation 1, `status` 0.
+
+## 7. After initialization: the request shape
+
+This section was read less closely than sections 4 to 6.
+
+- `EXECUTE_SRB` (3): operation 3 and flags 1 at the start of the packet; in `vm_srb` the driver writes `length` 0x34,
+  `sense_info_length` 0x14, `port_number`, `path_id`, `target_id`, `lun`, `cdb_length`, `data_in`, `data_transfer_length`,
+  `srb_flags`, `time_out_value` 60, and the CDB at packet offset 28. A command with no data goes as an ordinary type-6
+  packet of 64 bytes with a request id from the driver's table (a small integer, not an address). A command with data
+  goes through the multipage-buffer (GPA direct) send helper; the descriptor layout of that packet type is **not**
+  decoded here.
+- Completion: a packet whose transaction id is the request's id, payload at least 64 bytes, **operation 1**. The driver
+  reads from `vm_srb`: `srb_status` (packet offset 14), `scsi_status` (15), `sense_info_length` (21), `data_transfer_length`
+  (24) and `sense_data` (28, up to 20 bytes). An operation other than 1 is ignored and the request later times out.
+  `srb_status` success is 1 (inferred from a branch that stores 1 on some INQUIRY completions; the SRB_STATUS table
+  itself was not read). A short completion (`data_transfer_length` smaller than requested) is how the driver computes
+  the residual (inferred).
+
+## 8. Unconfirmed list
+
+1. The exact `flags` and descriptor flags a real Hyper-V reply carries; the guest ignores both, but the real host's
+   choice is not recorded.
+2. Which `max_transfer_bytes`, `max_channel_cnt` and `flags` the real host reports for a SCSI controller.
+3. Whether path id and target id are always 0 (the driver never loads them from a reply; the allocation's zeroing was not
+   checked).
+4. The SRB status table beyond success, the `srb_flags` bit meanings (names inferred), and the pre-0x600 request layout
+   (the version-gated branch of the request builder was not decoded).
+5. The GPA-direct send packet layout for commands with data, and the transfer-page and range structures it carries.
+6. How the host enumerates LUNs (the guest scans targets 0..1 and LUNs up to 255 with INQUIRY / REPORT LUNS; which of
+   those the host answers is a SCSI-layer question, not a wire one).
+7. The sub-channel offer sequence after `CREATE_SUB_CHANNELS` (offers are VMBus channel messages, not storage packets).
+8. The reset request path (txid -4), `RESET_*` operations and the unsolicited `ENUMERATE_BUS`/`REMOVE_DEVICE` handling.
+9. Behaviour of the Fibre Channel class `FCHBA_DATA` exchange.
+10. That any of this matches what Windows guests send: the sources here are the Linux driver only.
+
+## 9. Biggest remaining gaps
+
+The handshake sequence and the validity tests are settled by the guest's own code; the gaps are in what a real host
+actually sends (limits, flags) and in the data path (GPA-direct packets and completion statuses), which a first
+`EXECUTE_SRB` run would expose directly because the guest prints the packets it sends. No responder was written for this
+note.
