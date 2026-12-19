@@ -26,19 +26,40 @@ pub const MAC_TABLE_CAP: usize = 256;
 pub const POLL_BUDGET: usize = 64;
 /// Default age, in ticks, after which a learned entry is no longer used.
 pub const DEFAULT_AGE_TICKS: u64 = 300;
+/// Entries one port may own in the MAC table (**chosen**, not observed): 8 ports times 32 is the global cap, so one port
+/// can fill only its share and over quota it evicts its own oldest entry.
+pub const PORT_MAC_QUOTA: usize = 32;
+/// Default hold-down, in ticks (**chosen**): an entry refreshed on one port less than this many ticks ago is not moved
+/// to another port; the move is refused and counted (`move_refused`). 0 turns the hold-down off.
+pub const DEFAULT_MOVE_HOLD_TICKS: u64 = 10;
+/// Group-addressed frames (broadcast, multicast, unknown-unicast flood) one egress queue holds at most (**chosen**): a
+/// storm of them cannot fill the 256-frame queue against known unicast.
+pub const EGRESS_GROUP_FRAMES: usize = 64;
 /// Upper bound on queued frame bytes over the whole switch (8 ports, ingress plus egress, 1 MiB each).
 pub const TOTAL_MEMORY_CAP: usize = MAX_PORTS * QUEUE_BYTES * 2;
 
-/// Handle of a port. Slot numbers are reused after [`Switch::remove_port`].
+/// Handle of a port. Slot numbers are reused after [`Switch::remove_port`], but every added port gets a new
+/// generation, so a handle kept past its port's removal never reaches the port that took the slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct PortId(u8);
+pub struct PortId {
+    slot: u8,
+    generation: u32,
+}
 
 impl PortId {
     /// The slot number, `0..MAX_PORTS`.
     #[must_use]
     pub fn index(self) -> usize {
-        usize::from(self.0)
+        usize::from(self.slot)
     }
+}
+
+/// Whether `dst` is one of the link-local group addresses 01-80-C2-00-00-00 to 01-80-C2-00-00-0F, which a bridge does
+/// not relay. The range 00..=0F is the implementer's reading of IEEE 802.1Q Table 8-1, **unconfirmed**: 802.1Q is not
+/// imported in `primarysource`; 802.1X-2020 Table 11-1 confirms 00, 03 and 0B as filtered by bridges.
+#[must_use]
+pub fn is_link_local_group(dst: &[u8]) -> bool {
+    dst.len() >= 6 && dst[..5] == [0x01, 0x80, 0xC2, 0x00, 0x00] && dst[5] <= 0x0F
 }
 
 /// Why a frame was dropped at ingress.
@@ -54,6 +75,10 @@ pub enum DropReason {
     BadSource,
     /// The port's ingress queue was full (frames or bytes).
     QueueFull,
+    /// Destination is a link-local group address (01-80-C2-00-00-00 to 0F): never relayed.
+    LinkLocalGroup,
+    /// Source MAC is all zero.
+    ZeroSource,
 }
 
 /// Error from [`Switch::add_port`].
@@ -108,6 +133,12 @@ pub struct Counters {
     pub dropped_bad_source: u64,
     /// Dropped at ingress because the ingress queue was full.
     pub queue_full: u64,
+    /// Dropped: link-local group destination (01-80-C2-00-00-00 to 0F).
+    pub dropped_link_local: u64,
+    /// Dropped: all-zero source.
+    pub dropped_zero_source: u64,
+    /// Group-addressed frame not delivered because the egress queue already held [`EGRESS_GROUP_FRAMES`] of them.
+    pub storm_dropped: u64,
     /// Not delivered because the destination's egress queue was full.
     pub egress_full: u64,
     /// Not delivered because the learned destination is the ingress port.
@@ -125,6 +156,8 @@ impl Counters {
             .saturating_add(self.dropped_oversize)
             .saturating_add(self.dropped_bad_source)
             .saturating_add(self.queue_full)
+            .saturating_add(self.dropped_link_local)
+            .saturating_add(self.dropped_zero_source)
     }
 
     fn add(&mut self, o: &Counters) {
@@ -138,6 +171,11 @@ impl Counters {
         self.dropped_oversize = self.dropped_oversize.saturating_add(o.dropped_oversize);
         self.dropped_bad_source = self.dropped_bad_source.saturating_add(o.dropped_bad_source);
         self.queue_full = self.queue_full.saturating_add(o.queue_full);
+        self.dropped_link_local = self.dropped_link_local.saturating_add(o.dropped_link_local);
+        self.dropped_zero_source = self
+            .dropped_zero_source
+            .saturating_add(o.dropped_zero_source);
+        self.storm_dropped = self.storm_dropped.saturating_add(o.storm_dropped);
         self.egress_full = self.egress_full.saturating_add(o.egress_full);
         self.filtered = self.filtered.saturating_add(o.filtered);
         self.learned = self.learned.saturating_add(o.learned);
@@ -155,14 +193,20 @@ pub struct SwitchCounters {
     pub aged: u64,
     /// Addresses seen on a different port than the table said.
     pub moved: u64,
+    /// Moves refused by the hold-down: a frame claimed an address another port refreshed recently.
+    pub move_refused: u64,
+    /// Entries a port evicted of its own because it was over [`PORT_MAC_QUOTA`].
+    pub quota_evicted: u64,
     /// Polls run.
     pub polls: u64,
 }
 
 #[derive(Debug, Default)]
 struct Queue {
-    frames: VecDeque<Arc<[u8]>>,
+    /// The flag marks a group-addressed frame (counted against [`EGRESS_GROUP_FRAMES`] on egress queues).
+    frames: VecDeque<(Arc<[u8]>, bool)>,
     bytes: usize,
+    group_frames: usize,
 }
 
 impl Queue {
@@ -174,20 +218,29 @@ impl Queue {
                 .is_some_and(|b| b <= QUEUE_BYTES)
     }
 
-    fn push(&mut self, f: Arc<[u8]>) {
+    fn push(&mut self, f: Arc<[u8]>, group: bool) {
         self.bytes = self.bytes.saturating_add(f.len());
-        self.frames.push_back(f);
+        self.group_frames += usize::from(group);
+        self.frames.push_back((f, group));
     }
 
     fn pop(&mut self) -> Option<Arc<[u8]>> {
-        let f = self.frames.pop_front()?;
+        let (f, group) = self.frames.pop_front()?;
         self.bytes = self.bytes.saturating_sub(f.len());
+        self.group_frames -= usize::from(group);
         Some(f)
+    }
+
+    fn clear(&mut self) -> usize {
+        let n = self.frames.len();
+        *self = Queue::default();
+        n
     }
 }
 
 #[derive(Debug, Default)]
 struct Port {
+    generation: u32,
     ingress: Queue,
     egress: Queue,
     counters: Counters,
@@ -209,6 +262,9 @@ pub struct Switch {
     cursor: usize,
     counters: SwitchCounters,
     retired: Counters,
+    next_generation: u32,
+    move_hold_ticks: u64,
+    port_quota: usize,
 }
 
 impl Default for Switch {
@@ -234,7 +290,20 @@ impl Switch {
             cursor: 0,
             counters: SwitchCounters::default(),
             retired: Counters::default(),
+            next_generation: 0,
+            move_hold_ticks: DEFAULT_MOVE_HOLD_TICKS,
+            port_quota: PORT_MAC_QUOTA,
         }
+    }
+
+    /// Set the move hold-down (see [`DEFAULT_MOVE_HOLD_TICKS`]); 0 allows every move at once.
+    pub fn set_move_hold_ticks(&mut self, ticks: u64) {
+        self.move_hold_ticks = ticks;
+    }
+
+    /// Set the per-port MAC table quota (at least 1; see [`PORT_MAC_QUOTA`]).
+    pub fn set_port_mac_quota(&mut self, entries: usize) {
+        self.port_quota = entries.max(1);
     }
 
     /// Add a port in the lowest free slot.
@@ -244,9 +313,17 @@ impl Switch {
     pub fn add_port(&mut self) -> Result<PortId, SwitchError> {
         for (i, slot) in self.ports.iter_mut().enumerate() {
             if slot.is_none() {
-                *slot = Some(Port::default());
+                self.next_generation = self.next_generation.wrapping_add(1);
+                let generation = self.next_generation;
+                *slot = Some(Port {
+                    generation,
+                    ..Port::default()
+                });
                 // i < MAX_PORTS = 8, so the cast cannot truncate.
-                return Ok(PortId(u8::try_from(i).map_err(|_| SwitchError::PortLimit)?));
+                return Ok(PortId {
+                    slot: u8::try_from(i).map_err(|_| SwitchError::PortLimit)?,
+                    generation,
+                });
             }
         }
         Err(SwitchError::PortLimit)
@@ -255,14 +332,14 @@ impl Switch {
     /// Remove a port: its queued frames are discarded and its learned addresses forgotten.
     /// Returns `false` if it was not present.
     pub fn remove_port(&mut self, port: PortId) -> bool {
-        let Some(slot) = self.ports.get_mut(port.index()) else {
+        if self.port(port).is_none() {
             return false;
-        };
-        let Some(p) = slot.take() else {
+        }
+        let Some(p) = self.ports[port.index()].take() else {
             return false;
         };
         self.retired.add(&p.counters);
-        self.table.retain(|e| e.port != port.0);
+        self.table.retain(|e| e.port != port.slot);
         true
     }
 
@@ -277,11 +354,7 @@ impl Switch {
     /// # Errors
     /// [`SendError::NoSuchPort`], or [`SendError::Dropped`] with the reason (counted on the port).
     pub fn send(&mut self, port: PortId, frame: &[u8]) -> Result<(), SendError> {
-        let p = self
-            .ports
-            .get_mut(port.index())
-            .and_then(Option::as_mut)
-            .ok_or(SendError::NoSuchPort)?;
+        let p = self.port_mut(port).ok_or(SendError::NoSuchPort)?;
         let reason = if frame.is_empty() {
             Some(DropReason::Empty)
         } else if frame.len() < MIN_FRAME {
@@ -290,6 +363,10 @@ impl Switch {
             Some(DropReason::Oversize)
         } else if frame[6] & 1 != 0 {
             Some(DropReason::BadSource)
+        } else if frame[6..12] == [0u8; 6] {
+            Some(DropReason::ZeroSource)
+        } else if is_link_local_group(&frame[0..6]) {
+            Some(DropReason::LinkLocalGroup)
         } else if !p.ingress.fits(frame.len()) {
             Some(DropReason::QueueFull)
         } else {
@@ -303,13 +380,15 @@ impl Switch {
                 DropReason::Oversize => &mut c.dropped_oversize,
                 DropReason::BadSource => &mut c.dropped_bad_source,
                 DropReason::QueueFull => &mut c.queue_full,
+                DropReason::LinkLocalGroup => &mut c.dropped_link_local,
+                DropReason::ZeroSource => &mut c.dropped_zero_source,
             };
             *n = n.saturating_add(1);
             return Err(SendError::Dropped(r));
         }
         p.counters.rx = p.counters.rx.saturating_add(1);
         p.counters.rx_bytes = p.counters.rx_bytes.saturating_add(frame.len() as u64);
-        p.ingress.push(Arc::from(frame));
+        p.ingress.push(Arc::from(frame), false);
         Ok(())
     }
 
@@ -347,8 +426,13 @@ impl Switch {
 
     /// Remove and return the oldest frame delivered to `port`.
     pub fn take(&mut self, port: PortId) -> Option<Vec<u8>> {
-        let f = self.ports.get_mut(port.index())?.as_mut()?.egress.pop()?;
+        let f = self.port_mut(port)?.egress.pop()?;
         Some(f.to_vec())
+    }
+
+    /// Discard every frame waiting in the egress queue of `port` without copying it; returns how many.
+    pub fn clear_egress(&mut self, port: PortId) -> usize {
+        self.port_mut(port).map_or(0, |p| p.egress.clear())
     }
 
     /// Frames waiting in the egress queue of `port`.
@@ -392,7 +476,7 @@ impl Switch {
         self.table
             .iter()
             .find(|e| e.mac == mac && !self.expired(e, now))
-            .map(|e| PortId(e.port))
+            .map(|e| self.id_of(usize::from(e.port)))
     }
 
     /// Total queued frame bytes over all ports (never above [`TOTAL_MEMORY_CAP`]).
@@ -405,7 +489,25 @@ impl Switch {
     }
 
     fn port(&self, port: PortId) -> Option<&Port> {
-        self.ports.get(port.index())?.as_ref()
+        self.ports
+            .get(port.index())?
+            .as_ref()
+            .filter(|p| p.generation == port.generation)
+    }
+
+    fn port_mut(&mut self, port: PortId) -> Option<&mut Port> {
+        self.ports
+            .get_mut(port.index())?
+            .as_mut()
+            .filter(|p| p.generation == port.generation)
+    }
+
+    fn id_of(&self, slot: usize) -> PortId {
+        PortId {
+            // Indices are below MAX_PORTS = 8.
+            slot: u8::try_from(slot).unwrap_or(0),
+            generation: self.ports[slot].as_ref().map_or(0, |p| p.generation),
+        }
     }
 
     fn expired(&self, e: &Entry, now: u64) -> bool {
@@ -414,18 +516,45 @@ impl Switch {
 
     /// Learn `src` on `port` at `now`.
     ///
-    /// Eviction rule: when the table is full and `src` is new, expired entries are removed first
+    /// A known address seen on another port moves only if its entry was last refreshed `move_hold_ticks` or more
+    /// ago (or is expired); otherwise the move is refused and counted (`move_refused`) and the frame is still
+    /// forwarded. A port that owns [`PORT_MAC_QUOTA`] entries evicts its own oldest before adding another
+    /// (`quota_evicted`), so it cannot push out another port's entries.
+    ///
+    /// Eviction rule at the global cap: when the table is full and `src` is new, expired entries are removed first
     /// (counted as `aged`); if none expired, the entry with the smallest `last_seen` is evicted, ties
     /// going to the earliest-inserted one (counted as `evicted`). Learning therefore never fails.
     fn learn(&mut self, src: [u8; 6], port: usize, now: u64) {
         let port_u8 = u8::try_from(port).unwrap_or(0);
-        if let Some(e) = self.table.iter_mut().find(|e| e.mac == src) {
+        if let Some(i) = self.table.iter().position(|e| e.mac == src) {
+            let e = self.table[i];
             if e.port != port_u8 {
-                e.port = port_u8;
+                let held = !self.expired(&e, now)
+                    && now.saturating_sub(e.last_seen) < self.move_hold_ticks;
+                if held {
+                    self.counters.move_refused = self.counters.move_refused.saturating_add(1);
+                    return;
+                }
+                self.table[i].port = port_u8;
                 self.counters.moved = self.counters.moved.saturating_add(1);
             }
-            e.last_seen = now.max(e.last_seen);
+            self.table[i].last_seen = now.max(e.last_seen);
             return;
+        }
+        let owned = self.table.iter().filter(|e| e.port == port_u8).count();
+        if owned >= self.port_quota {
+            let mut victim = None;
+            let mut oldest = u64::MAX;
+            for (i, e) in self.table.iter().enumerate() {
+                if e.port == port_u8 && e.last_seen < oldest {
+                    oldest = e.last_seen;
+                    victim = Some(i);
+                }
+            }
+            if let Some(v) = victim {
+                self.table.remove(v);
+                self.counters.quota_evicted = self.counters.quota_evicted.saturating_add(1);
+            }
         }
         if self.table.len() >= MAC_TABLE_CAP {
             let before = self.table.len();
@@ -471,35 +600,46 @@ impl Switch {
                     p.counters.filtered = p.counters.filtered.saturating_add(1);
                 }
             }
-            Some(t) => self.enqueue(from, t.index(), frame, out),
+            Some(t) => self.enqueue(from, t.index(), frame, false, out),
             None => {
                 if let Some(p) = self.ports[from].as_mut() {
                     p.counters.flooded = p.counters.flooded.saturating_add(1);
                 }
                 for to in 0..MAX_PORTS {
                     if to != from {
-                        self.enqueue(from, to, frame, out);
+                        self.enqueue(from, to, frame, true, out);
                     }
                 }
             }
         }
     }
 
-    fn enqueue(&mut self, from: usize, to: usize, frame: &Arc<[u8]>, out: &mut Vec<Delivery>) {
+    fn enqueue(
+        &mut self,
+        from: usize,
+        to: usize,
+        frame: &Arc<[u8]>,
+        group: bool,
+        out: &mut Vec<Delivery>,
+    ) {
+        let (to_id, from_id) = (self.id_of(to), self.id_of(from));
         let Some(p) = self.ports[to].as_mut() else {
             return;
         };
+        if group && p.egress.group_frames >= EGRESS_GROUP_FRAMES {
+            p.counters.storm_dropped = p.counters.storm_dropped.saturating_add(1);
+            return;
+        }
         if !p.egress.fits(frame.len()) {
             p.counters.egress_full = p.counters.egress_full.saturating_add(1);
             return;
         }
-        p.egress.push(Arc::clone(frame));
+        p.egress.push(Arc::clone(frame), group);
         p.counters.tx = p.counters.tx.saturating_add(1);
         p.counters.tx_bytes = p.counters.tx_bytes.saturating_add(frame.len() as u64);
-        // Indices are below MAX_PORTS = 8.
         out.push(Delivery {
-            to: PortId(u8::try_from(to).unwrap_or(0)),
-            from: PortId(u8::try_from(from).unwrap_or(0)),
+            to: to_id,
+            from: from_id,
             len: frame.len(),
         });
     }

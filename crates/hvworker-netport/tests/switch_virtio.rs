@@ -7,7 +7,9 @@ mod common;
 
 use common::{BCAST, Guest, eth};
 use hvworker_netport::SwitchHandle;
-use hvworker_netswitch::{MAX_FRAME, POLL_BUDGET, QUEUE_FRAMES, Switch, TOTAL_MEMORY_CAP};
+use hvworker_netswitch::{
+    EGRESS_GROUP_FRAMES, MAX_FRAME, POLL_BUDGET, QUEUE_FRAMES, Switch, TOTAL_MEMORY_CAP,
+};
 
 const MAC_A: [u8; 6] = [0x02, 0, 0, 0, 0, 0xa1];
 const MAC_B: [u8; 6] = [0x02, 0, 0, 0, 0, 0xb2];
@@ -152,11 +154,14 @@ fn a_flooding_port_cannot_starve_another_port_ingress_or_egress() {
             let _ = h.pump(10 + t, POLL_BUDGET);
         }
     }
-    assert_eq!(b.port.pending(), QUEUE_FRAMES);
-    assert!(b.port.switch_counters().egress_full > 0);
+    // A broadcast flood stops at the group allowance of the egress queue (EGRESS_GROUP_FRAMES), counted as
+    // `storm_dropped` (before the storm cap this test pinned a full queue of 256 and `egress_full`).
+    assert_eq!(b.port.pending(), EGRESS_GROUP_FRAMES);
+    assert!(b.port.switch_counters().storm_dropped > 0);
+    assert_eq!(b.port.switch_counters().egress_full, 0);
     // C's egress queue overflowed too (it was not reading either).
-    assert!(c.port.switch_counters().egress_full > 0);
-    assert!(h.counters().totals.egress_full >= b.port.switch_counters().egress_full);
+    assert!(c.port.switch_counters().storm_dropped > 0);
+    assert!(h.counters().totals.storm_dropped >= b.port.switch_counters().storm_dropped);
 
     // A new frame from C still gets through to A while B is stuck.
     let again = eth(MAC_A, MAC_C, b"C to A again");

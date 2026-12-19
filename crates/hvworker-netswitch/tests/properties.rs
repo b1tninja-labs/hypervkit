@@ -123,6 +123,8 @@ fn random_traffic_keeps_every_bound_and_never_echoes() {
 fn table_cap_holds_under_many_sources() {
     let mut r = Rng(7);
     let mut s = Switch::new();
+    // Two ports own at most 2 * PORT_MAC_QUOTA entries; lift the quota to exercise the global cap.
+    s.set_port_mac_quota(MAC_TABLE_CAP + 1);
     let a = s.add_port().unwrap();
     let b = s.add_port().unwrap();
     for n in 0..5000u64 {

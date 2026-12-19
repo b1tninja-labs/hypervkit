@@ -14,6 +14,13 @@
 //! (over [`hvworker_vm::netvsc::MAX_INJECT_FRAME`]) is counted in [`PortStats::inject_refused`]; a full netvsc
 //! inject queue leaves the frame in the port's egress queue ([`PortStats::rx_deferred`]), where the switch bounds
 //! it and counts `egress_full`. Nothing is dropped silently.
+//!
+//! **Lock order.** A netvsc responder calls [`SwitchSink::on_frame`] while it holds its own lock, so the order is
+//! responder, then switch. Nothing here takes a responder lock while holding the switch lock. [`NetvscPort::deliver`]
+//! and [`NetvscPort::reset`] take the port's delivery lock first, then the switch lock (released before the link's
+//! queue lock is taken); the link's queue lock and the per-port statistics lock are leaves, held for no other
+//! acquisition. The delivery lock is what keeps a reset from interleaving with a delivery between taking a frame
+//! from the port and injecting it.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -21,12 +28,19 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use hvworker_netswitch::{Counters, SendError, Switch, SwitchCounters, SwitchError};
 use hvworker_netswitch::{Delivery, PortId};
 use hvworker_virtio::net::NetBackend;
-use hvworker_vm::netvsc::{FrameSink, MAX_INJECT_QUEUE, NetvscLink};
+use hvworker_vm::netvsc::{FrameSink, InjectRefused, MAX_INJECT_QUEUE, NetvscLink};
+
+/// The largest forward step of the tick one pump accepts (2^32, **chosen**). A caller's first tick is taken as it is;
+/// after that a larger jump is applied only as far as this step and counted in [`SwitchHandle::tick_jumps`], so one
+/// bogus tick cannot expire the whole MAC table at once.
+pub const MAX_TICK_STEP: u64 = 1 << 32;
 
 struct Inner {
     switch: Switch,
+    primed: bool,
     last_tick: u64,
     tick_regressions: u64,
+    tick_jumps: u64,
 }
 
 /// A shared switch. Cloning shares it.
@@ -69,8 +83,10 @@ impl SwitchHandle {
         Self {
             inner: Arc::new(Mutex::new(Inner {
                 switch,
+                primed: false,
                 last_tick: 0,
                 tick_regressions: 0,
+                tick_jumps: 0,
             })),
         }
     }
@@ -89,18 +105,29 @@ impl SwitchHandle {
             handle: self.clone(),
             id,
             stats: Mutex::new(PortStats::default()),
+            deliver: Mutex::new(None),
         })))
     }
 
     /// Run [`Switch::poll`] at tick `now` for at most `budget` ingress frames.
     ///
     /// `now` should never go backwards. If it does, the switch is run at the last tick instead and
-    /// [`SwitchHandle::tick_regressions`] counts it, so MAC ageing cannot be rewound.
+    /// [`SwitchHandle::tick_regressions`] counts it, so MAC ageing cannot be rewound. A step forward of more than
+    /// [`MAX_TICK_STEP`] is applied as that step and counted in [`SwitchHandle::tick_jumps`]; the first tick ever
+    /// given is taken as it is.
     #[must_use]
     pub fn pump(&self, now: u64, budget: usize) -> PumpReport {
         let mut g = self.lock();
-        let tick = if now < g.last_tick {
+        let tick = if !g.primed {
+            g.primed = true;
+            g.last_tick = now;
+            now
+        } else if now < g.last_tick {
             g.tick_regressions = g.tick_regressions.saturating_add(1);
+            g.last_tick
+        } else if now - g.last_tick > MAX_TICK_STEP {
+            g.tick_jumps = g.tick_jumps.saturating_add(1);
+            g.last_tick += MAX_TICK_STEP;
             g.last_tick
         } else {
             g.last_tick = now;
@@ -123,6 +150,12 @@ impl SwitchHandle {
     #[must_use]
     pub fn tick_regressions(&self) -> u64 {
         self.lock().tick_regressions
+    }
+
+    /// How often [`SwitchHandle::pump`] was given a tick more than [`MAX_TICK_STEP`] ahead of the last one.
+    #[must_use]
+    pub fn tick_jumps(&self) -> u64 {
+        self.lock().tick_jumps
     }
 
     /// Frame bytes queued in the switch (never above `TOTAL_MEMORY_CAP`).
@@ -177,6 +210,9 @@ struct PortInner {
     handle: SwitchHandle,
     id: PortId,
     stats: Mutex<PortStats>,
+    /// Serialises [`NetvscPort::deliver`] and [`NetvscPort::reset`]; holds the frame a delivery took but the
+    /// guest's inject queue could not accept yet.
+    deliver: Mutex<Option<Vec<u8>>>,
 }
 
 impl Drop for PortInner {
@@ -275,13 +311,7 @@ impl SwitchPort {
     /// Frames the device already sent stay queued on the switch: they were sent.
     #[must_use]
     pub fn reset(&self) -> usize {
-        let mut n = 0usize;
-        {
-            let mut g = self.0.handle.lock();
-            while g.switch.take(self.0.id).is_some() {
-                n += 1;
-            }
-        }
+        let n = self.0.handle.lock().switch.clear_egress(self.0.id);
         let mut s = self.stats_mut();
         s.flushed = s.flushed.saturating_add(n as u64);
         s.resets = s.resets.saturating_add(1);
@@ -373,38 +403,72 @@ impl NetvscPort {
 
     /// Move up to `budget` delivered frames into the guest's inject queue; returns how many were injected.
     ///
-    /// Stops, with the frame still on the port, when the inject queue holds [`MAX_INJECT_QUEUE`] frames. A frame
-    /// the queue refuses for its size is dropped and counted in [`PortStats::inject_refused`].
+    /// Stops, with the frame still on the port, when the inject queue holds [`MAX_INJECT_QUEUE`] frames. If the
+    /// queue fills between that check and the injection (another injector), the frame is kept in the port's
+    /// deferred slot and tried first at the next call; only a refusal for size drops a frame, counted in
+    /// [`PortStats::inject_refused`]. A reset cannot interleave with a delivery: both hold the port's delivery lock.
     #[must_use]
     pub fn deliver(&self, budget: usize) -> usize {
+        self.deliver_with(budget, &mut || {})
+    }
+
+    /// [`NetvscPort::deliver`] with a hook run after a frame was taken and before it is injected (tests).
+    fn deliver_with(&self, budget: usize, between: &mut dyn FnMut()) -> usize {
+        let mut deferred = self
+            .port
+            .0
+            .deliver
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut injected = 0usize;
         for _ in 0..budget {
             if self.link.queue_len() >= MAX_INJECT_QUEUE {
-                if self.port.pending() > 0 {
+                if deferred.is_some() || self.port.pending() > 0 {
                     let mut s = self.port.stats_mut();
                     s.rx_deferred = s.rx_deferred.saturating_add(1);
                 }
                 break;
             }
-            let Some(frame) = self.port.take() else {
+            let Some(frame) = deferred.take().or_else(|| self.port.take()) else {
                 break;
             };
-            if self.link.inject_frame(&frame).is_ok() {
-                injected += 1;
-            } else {
-                // Too short cannot happen (the switch took only 14 bytes or more) and a full queue was checked
-                // above, so this is a frame over `MAX_INJECT_FRAME`: counted, not silent.
-                let mut s = self.port.stats_mut();
-                s.inject_refused = s.inject_refused.saturating_add(1);
+            between();
+            match self.link.inject_frame(&frame) {
+                Ok(()) => injected += 1,
+                Err(InjectRefused::QueueFull) => {
+                    // Someone else filled the queue meanwhile: keep the frame, in order, for the next call.
+                    *deferred = Some(frame);
+                    let mut s = self.port.stats_mut();
+                    s.rx_deferred = s.rx_deferred.saturating_add(1);
+                    break;
+                }
+                Err(InjectRefused::TooShort | InjectRefused::TooLong) => {
+                    // Too short cannot happen (the switch took only 14 bytes or more), so this is a frame over
+                    // `MAX_INJECT_FRAME`: counted, not silent.
+                    let mut s = self.port.stats_mut();
+                    s.inject_refused = s.inject_refused.saturating_add(1);
+                }
             }
         }
         injected
     }
 
-    /// The guest session was reset: drop what waits for it, on the port and in the inject queue.
+    /// The guest session was reset: drop what waits for it, on the port, in the deferred slot and in the inject
+    /// queue. Returns the number of frames dropped.
     #[must_use]
     pub fn reset(&self) -> usize {
+        let mut deferred = self
+            .port
+            .0
+            .deliver
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut n = self.port.reset();
+        if deferred.take().is_some() {
+            n += 1;
+            let mut s = self.port.stats_mut();
+            s.flushed = s.flushed.saturating_add(1);
+        }
         while self.link.pop_injected().is_some() {
             n += 1;
         }
@@ -444,6 +508,14 @@ impl Pump {
         self.netvsc.push(port);
     }
 
+    /// Stop moving deliveries for `port` and drop the pump's clone of its [`NetvscPort`], so the slot is freed once
+    /// the owner's clones are gone too. Returns whether the port was registered.
+    pub fn remove_netvsc(&mut self, port: PortId) -> bool {
+        let before = self.netvsc.len();
+        self.netvsc.retain(|p| p.port.id() != port);
+        self.netvsc.len() != before
+    }
+
     /// Poll the switch at `now` (at most `budget` ingress frames), then move deliveries into every netvsc port,
     /// at most `budget` frames each.
     #[must_use]
@@ -451,5 +523,116 @@ impl Pump {
         let switch = self.handle.pump(now, budget);
         let injected = self.netvsc.iter().map(|p| p.deliver(budget)).sum();
         PumpOutcome { switch, injected }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::TryLockError;
+
+    use super::*;
+
+    fn eth(dst: [u8; 6], src: [u8; 6], tag: u8) -> Vec<u8> {
+        let mut f = vec![0u8; 60];
+        f[0..6].copy_from_slice(&dst);
+        f[6..12].copy_from_slice(&src);
+        f[12] = 0x08;
+        f[14] = tag;
+        f
+    }
+
+    const A: [u8; 6] = [2, 0, 0, 0, 0, 1];
+    const B: [u8; 6] = [2, 0, 0, 0, 0, 2];
+
+    /// A netvsc port `B` that has `n` frames (tags `0..n`) waiting in its egress queue from a sender port.
+    fn netvsc_with_waiting(n: u8) -> (SwitchHandle, NetvscPort, SwitchPort, NetvscLink) {
+        let h = SwitchHandle::new();
+        let sender = h.attach().unwrap();
+        let link = NetvscLink::new();
+        let np = NetvscPort::new(h.attach().unwrap(), link.clone());
+        // Teach the switch where B is, then send known unicast.
+        np.port().send(&eth([0xff; 6], B, 0)).unwrap();
+        let _ = h.pump(0, 64);
+        while sender.take().is_some() {}
+        for t in 0..n {
+            sender.send(&eth(B, A, t)).unwrap();
+        }
+        let _ = h.pump(1, 64);
+        (h, np, sender, link)
+    }
+
+    #[test]
+    fn a_delivery_holds_the_port_delivery_lock_between_taking_and_injecting() {
+        let (_h, np, _s, link) = netvsc_with_waiting(3);
+        let mut calls = 0;
+        let injected = np.deliver_with(8, &mut || {
+            calls += 1;
+            // A reset (or a second delivery) would block here: the lock is held across the window.
+            assert!(
+                matches!(
+                    np.port().0.deliver.try_lock().map(|_| ()),
+                    Err(TryLockError::WouldBlock)
+                ),
+                "a reset could interleave between take and inject"
+            );
+        });
+        assert_eq!((injected, calls), (3, 3));
+        assert_eq!(link.queue_len(), 3);
+    }
+
+    #[test]
+    fn a_frame_refused_because_the_queue_filled_meanwhile_is_kept_in_order_not_lost() {
+        let (_h, np, _s, link) = netvsc_with_waiting(3);
+        let mut filled = false;
+        let injected = np.deliver_with(8, &mut || {
+            if !filled {
+                filled = true;
+                // Another injector fills the guest's queue after the length check and before this injection.
+                for _ in 0..MAX_INJECT_QUEUE {
+                    link.inject_frame(&eth(A, B, 0xee)).unwrap();
+                }
+            }
+        });
+        assert_eq!(injected, 0);
+        let st = np.port().stats();
+        assert_eq!(st.inject_refused, 0, "a full queue is not a size refusal");
+        assert_eq!(st.rx_deferred, 1);
+        // The guest drains; the kept frame (tag 0) goes first, then 1 and 2: nothing lost, order kept.
+        while link.pop_injected().is_some() {}
+        assert_eq!(np.deliver(8), 3);
+        let tags: Vec<u8> = std::iter::from_fn(|| link.pop_injected())
+            .map(|f| f[14])
+            .collect();
+        assert_eq!(tags, [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_reset_drops_the_kept_frame_too() {
+        let (_h, np, _s, link) = netvsc_with_waiting(2);
+        let mut filled = false;
+        let _ = np.deliver_with(8, &mut || {
+            if !filled {
+                filled = true;
+                for _ in 0..MAX_INJECT_QUEUE {
+                    link.inject_frame(&eth(A, B, 0xee)).unwrap();
+                }
+            }
+        });
+        // 1 kept + 1 still on the port + 64 in the link.
+        assert_eq!(np.reset(), 1 + 1 + MAX_INJECT_QUEUE);
+        assert_eq!(np.deliver(8), 0);
+        assert_eq!(link.queue_len(), 0);
+    }
+
+    #[test]
+    fn the_wiring_and_the_link_reconcile_after_a_run() {
+        let (_h, np, _s, link) = netvsc_with_waiting(10);
+        assert_eq!(np.deliver(4), 4);
+        assert_eq!(np.reset(), 4 + 6);
+        let st = np.port().stats();
+        // 4 were handed to the guest, 6 were flushed from the port; the 4 handed over were taken back by the reset.
+        assert_eq!((st.rx_frames, st.flushed), (4, 6));
+        assert_eq!(link.popped(), 4);
+        assert_eq!(link.queue_len(), 0);
     }
 }

@@ -331,3 +331,41 @@ expiry on the injected clock, the 64-frame limit, and three fixed-seed xorshift 
 valid frames, random DHCP option areas under valid checksums). One mutation was tried (ICMP checksum check disabled):
 `a_wrong_icmp_or_ip_checksum_is_dropped` failed; restored. Nothing here ran a guest, so the peer has not answered a real Linux
 guest's ARP, DHCP client or ping: that is M3 and needs the owner's word.
+
+## 12. Switch review fixes
+
+Written 2026-12-19 after a read-only review of `hvworker-netswitch`, `hvworker-netport` and the netvsc inject queue. Every
+bound below is **chosen**, none observed. Each fix has a test that was shown to fail with the fix disabled by hand (a one-line
+mutation, restored); the check was run with `cargo test` over the three net crates and `-p hvworker-vm --lib netvsc`.
+
+| # | Finding | Change | Counter | Tests (all fail with the change disabled unless noted) |
+|---|---|---|---|---|
+| 1 | A port could steal another's learned address | **Move hold-down** (`DEFAULT_MOVE_HOLD_TICKS` = 10, `Switch::set_move_hold_ticks`, 0 turns it off): an entry refreshed on one port less than 10 ticks ago is not moved to another; the frame is still forwarded, the entry is not refreshed. Chosen over a bound MAC set because it needs no per-attach configuration and keeps every existing flow; it does not stop a thief that waits for the owner to go quiet for 10 ticks, nor one that wins the race to a new address (a bound set would; not built). | `move_refused` | `a_port_cannot_steal_an_address_another_port_refreshed_recently`, `a_move_is_allowed_once_the_hold_down_has_passed_or_is_switched_off` |
+| 2 | One port could evict every other port's entries | Per-port quota `PORT_MAC_QUOTA` = 32 (8 x 32 = the 256 cap); over quota a port evicts its own oldest entry. The global cap and its expired-first rule are unchanged. | `quota_evicted` (switch) | `one_port_cannot_evict_another_ports_entries`, `over_quota_a_port_evicts_its_own_oldest_entry` |
+| 3 | `originate` read the front frame, then popped later; a reset in between dropped a frame nobody read | `NetvscLink` has an epoch bumped by `pop_injected`; the responder claims the front frame only if the epoch is unchanged (`pop_claimed`) and otherwise discards its copy. `NetvscLink::popped()` added. | `popped` | `a_reset_between_the_responders_read_and_pop_does_not_cost_the_next_frame` (fails without the epoch check), `concurrent_responder_pops_and_resets_account_for_every_frame_exactly_once` (a regression net: it passed with the epoch check disabled on the runs made, the race window is narrow) |
+| 4 | `deliver` and `reset` could interleave between taking a frame and injecting it | A per-port delivery lock held across both; a reset waits for a delivery in flight. This is a lock, not the epoch the review suggested: a frame taken before a reset cannot exist after it, so there is nothing to drop and count. | | `a_delivery_holds_the_port_delivery_lock_between_taking_and_injecting` (deterministic: a hook asserts `try_lock` would block), `a_reset_never_lets_a_frame_from_before_it_reach_the_guest_after_it` and `two_concurrent_deliveries_lose_nothing_and_keep_the_order` (thread stress, barrier-started, fixed counts, no sleeps; they did **not** fail when the lock was replaced by a private one, so they are nets, not proof) |
+| 5 | A `QueueFull` from a concurrent injector counted the frame as `inject_refused` and lost it | `deliver` matches the refusal: `QueueFull` keeps the frame in a per-port deferred slot, delivered first on the next call (counted in `rx_deferred`); only a size refusal drops. `reset` also clears the slot. | `rx_deferred` | `a_frame_refused_because_the_queue_filled_meanwhile_is_kept_in_order_not_lost`, `a_reset_drops_the_kept_frame_too` |
+| 6 | A broadcast flood could fill an egress queue against unicast | `EGRESS_GROUP_FRAMES` = 64 of the 256 for group-addressed frames (broadcast, multicast, unknown-unicast flood) per egress queue. | `storm_dropped` (receiving port) | `a_broadcast_flood_does_not_starve_unicast`, `a_flooding_port_cannot_starve_another_port_ingress_or_egress` |
+| 7 | Stale `PortId` after slot reuse (ABA) | `PortId` carries a generation; every `add_port` gets a new one; `send`, `take`, counters, `remove_port` and `clear_egress` refuse an old id. `Delivery` ids and `lookup` carry the current generation. | | `a_stale_port_id_does_not_reach_the_port_that_reused_the_slot`, `a_detached_ports_stale_clone_of_its_id_cannot_send_on_the_new_port` (passes without the fix: it only checks the netport side) |
+| 8 | `Pump` kept a clone of a netvsc port forever | `Pump::remove_netvsc(PortId) -> bool`. | | `removing_the_netvsc_port_from_the_pump_frees_the_slot` |
+| 9 | Link-local group destinations and a zero source | Dropped at ingress and counted: destination 01-80-C2-00-00-00 to 01-80-C2-00-00-0F, and source 00-00-00-00-00-00. **Range partly unconfirmed**: IEEE 802.1Q is not imported in `primarysource` (only 802.1X-2020 and 802E-2020); 802.1X-2020 Table 11-1 (`ieee802_read` 802.1X-2020 section 11.1.1) shows 00, 03 and 0B filtered by bridges. The full 00..0F range is the implementer's reading of 802.1Q Table 8-1, implemented conservatively. | `dropped_link_local`, `dropped_zero_source` | `link_local_group_destinations_and_a_zero_source_are_dropped_and_counted` |
+| 10 | Tick jumps | The first tick is taken as given; later a step above `MAX_TICK_STEP` = 2^32 is applied as that step only. A step cap was chosen over refusing, so a caller on epoch milliseconds is not locked out. | `tick_jumps` (separate from `tick_regressions`) | `the_tick_guards_count_a_regression_and_a_forward_jump_separately` |
+| 11 | `reset` drained with a copy per frame under the global lock | `Switch::clear_egress(port) -> usize`. | | `clear_egress_counts_and_empties_without_touching_ingress` and every reset test |
+| 12 | Lock order undocumented | Documented in the `hvworker-netport` module header: responder, then switch; delivery lock before the switch lock; link queue lock and stats lock are leaves. `NetvscLink::popped` added. | `popped` | `the_wiring_and_the_link_reconcile_after_a_run`, `a_reset_on_the_link_while_frames_are_injected_keeps_the_counts_consistent` |
+
+**Assertions changed (honestly, each because the fix changes what the old test pinned):**
+
+- `port_limit_is_eight_and_slots_are_reused`: a reused slot has the same index but is no longer an equal `PortId`.
+- `mac_moves_between_ports`: the move now happens at tick `DEFAULT_MOVE_HOLD_TICKS` instead of tick 1 (a move at tick 1 is refused).
+- `full_table_evicts_oldest_and_never_exceeds_cap`, `full_table_prefers_removing_expired_entries` and `properties::table_cap_holds_under_many_sources`:
+  one or two ports cannot own 256 entries any more; they lift the quota with `set_port_mac_quota(MAC_TABLE_CAP + 1)` to reach the global cap.
+- `egress_overflow_is_counted_not_silent`: sends known unicast instead of broadcast (broadcast now stops at 64).
+- `poll_budget_is_capped_at_64`: drains the receiver before the last poll (its broadcasts had filled the 64 allowed).
+- `switch_virtio::a_flooding_port_cannot_starve_another_port_ingress_or_egress`: the stuck receiver holds 64 broadcasts and counts `storm_dropped` (was 256 and `egress_full`).
+- `hvworker-netpeer` `one_poll_takes_at_most_64_frames_and_the_rest_wait`: the 100 requests are unicast to the peer (after teaching the switch its address) because 100 broadcasts can no longer wait in one egress queue; `arp_replies` is 101 (one for the teaching request).
+
+**Tests added without a fix of their own:** ageing boundary (`now - last_seen == age_ticks` is live; one more is not), poll budget below the port count, counter reconciliation
+(`tx + filtered + egress_full + storm_dropped` equals unicast frames plus flooded frames times ports minus one; a pure flood has `tx = rx * (ports - 1)`), virtio `SwitchBackend::reset`
+(`a_virtio_backend_reset_flushes_the_port_counts_it_and_keeps_what_the_guest_sent`). The ageing-boundary and budget-rotation tests were checked by mutation (`>` to `>=`, cursor never advancing).
+
+**Not done:** a per-port bound MAC set (finding 1, alternative); the responder-side `originate` was not driven from a second thread against `reset` (only the link primitives were); nothing here ran a guest.

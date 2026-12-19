@@ -926,8 +926,13 @@ fn bad_configurations_are_refused() {
 #[test]
 fn one_poll_takes_at_most_64_frames_and_the_rest_wait() {
     let mut n = Net::new(dhcp_cfg(100, 4, 60));
+    // Teach the switch the peer's address first, then send unicast requests: the switch holds at most 64
+    // group-addressed frames per egress queue (EGRESS_GROUP_FRAMES), so 100 broadcasts could not wait for the peer.
+    n.one(&arp_request(MAC_A, IP_A, PEER_IP), 0);
+    let mut unicast = arp_request(MAC_A, IP_A, PEER_IP);
+    unicast[0..6].copy_from_slice(&PEER_MAC);
     for _ in 0..100 {
-        n.host.send(&arp_request(MAC_A, IP_A, PEER_IP)).unwrap();
+        n.host.send(&unicast).unwrap();
     }
     // the switch itself moves at most its own poll budget (64) per pump
     for _ in 0..2 {
@@ -939,7 +944,7 @@ fn one_poll_takes_at_most_64_frames_and_the_rest_wait() {
     assert_eq!(n.peer.counters().polls_limited, 1);
     let r = n.peer.poll(0);
     assert_eq!(r.frames, 36);
-    assert_eq!(n.peer.counters().arp_replies, 100);
+    assert_eq!(n.peer.counters().arp_replies, 101);
     assert_eq!(n.peer.counters().polls_limited, 1);
 }
 

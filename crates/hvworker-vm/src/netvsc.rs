@@ -492,6 +492,11 @@ struct Inbound {
     queued: u64,
     refused_full: u64,
     refused_size: u64,
+    /// Bumped by every [`NetvscLink::pop_injected`]: a frame the responder read before it is no longer the front.
+    epoch: u64,
+    /// Frames removed from the queue, by the responder or by [`NetvscLink::pop_injected`]; `queued` is
+    /// `popped` plus the frames still waiting.
+    popped: u64,
 }
 
 /// The two ends a test or a host needs besides the responder itself: the sink the guest's frames reach and the queue
@@ -557,28 +562,48 @@ impl NetvscLink {
     /// stands in for the guest; the responder uses the same queue, so a frame taken here is never delivered.
     #[must_use]
     pub fn pop_injected(&self) -> Option<Vec<u8>> {
-        self.inbound
+        let mut q = self
+            .inbound
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .frames
-            .pop_front()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.epoch = q.epoch.wrapping_add(1);
+        let f = q.frames.pop_front();
+        q.popped = q.popped.saturating_add(u64::from(f.is_some()));
+        f
     }
 
-    fn front(&self) -> Option<Vec<u8>> {
+    /// Frames removed from the queue so far, by the responder and by [`NetvscLink::pop_injected`]. For
+    /// reconciliation: frames accepted by `inject_frame` equal `popped` plus [`NetvscLink::queue_len`].
+    #[must_use]
+    pub fn popped(&self) -> u64 {
         self.inbound
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .frames
-            .front()
-            .cloned()
+            .popped
     }
 
-    fn pop(&self) {
-        self.inbound
+    /// The oldest waiting frame and the epoch it was read at; pass the epoch to `pop_claimed`.
+    fn front(&self) -> Option<(Vec<u8>, u64)> {
+        let q = self
+            .inbound
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .frames
-            .pop_front();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.frames.front().cloned().map(|f| (f, q.epoch))
+    }
+
+    /// Remove the front frame if no [`NetvscLink::pop_injected`] ran since `front` returned `epoch`. `false`
+    /// means a reset took the frame (and possibly more) meanwhile: the caller must discard its copy, and the
+    /// frame now at the front, which it never read, stays queued.
+    fn pop_claimed(&self, epoch: u64) -> bool {
+        let mut q = self
+            .inbound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if q.epoch != epoch || q.frames.pop_front().is_none() {
+            return false;
+        }
+        q.popped = q.popped.saturating_add(1);
+        true
     }
 
     fn counters(&self) -> (u64, u64, u64) {
@@ -1460,7 +1485,7 @@ impl NetvscResponder {
     fn originate(&mut self, memory: &mut ProbeMemory<'_>) -> Vec<Reply> {
         let mut replies = Vec::new();
         while replies.len() < MAX_REPLIES_PER_PACKET {
-            let Some(frame) = self.link.front() else {
+            let Some((frame, epoch)) = self.link.front() else {
                 break;
             };
             let Some(handle) = self.recv_gpadl else {
@@ -1475,7 +1500,11 @@ impl NetvscResponder {
             let offset = usize::try_from(section * RECV_SECTION_SIZE).unwrap_or(usize::MAX);
             // The queue holds only frames `inject_frame` accepted, which fit a section; checked again here.
             let fits = message.len() <= RECV_SECTION_SIZE as usize;
-            self.link.pop();
+            if !self.link.pop_claimed(epoch) {
+                // A reset took the frame between the read and now; publishing it would deliver a frame from
+                // before the reset, and popping again would drop one nobody read.
+                continue;
+            }
             if !fits || memory.write_gpadl(handle, offset, &message).is_err() {
                 bump(&mut self.stats.inject_write_errors);
                 // A failing write (a receive buffer the guest unmapped, a spent budget) is not retried this poll.
@@ -3079,6 +3108,102 @@ mod tests {
         let r = NetvscResponder::with_link(link);
         let s = r.stats();
         assert_eq!((s.inject_queued, s.inject_refused_full), (64, 3));
+    }
+
+    #[test]
+    fn a_reset_between_the_responders_read_and_pop_does_not_cost_the_next_frame() {
+        let link = NetvscLink::new();
+        link.inject_frame(&eth(1, 0x0800, 60)).unwrap();
+        link.inject_frame(&eth(2, 0x0800, 60)).unwrap();
+        let (read, epoch) = link.front().unwrap();
+        assert_eq!(read, eth(1, 0x0800, 60));
+        // The host's reset takes the first frame after the responder read it.
+        assert_eq!(link.pop_injected(), Some(eth(1, 0x0800, 60)));
+        // The responder's pop must not take the second frame, which it never read.
+        assert!(!link.pop_claimed(epoch));
+        assert_eq!(link.queue_len(), 1);
+        let (next, epoch) = link.front().unwrap();
+        assert_eq!(next, eth(2, 0x0800, 60));
+        assert!(link.pop_claimed(epoch));
+        assert!(!link.pop_claimed(epoch), "nothing left to claim");
+        assert_eq!(link.popped(), 2);
+        assert_eq!(link.counters().0, link.popped() + link.queue_len() as u64);
+    }
+
+    #[test]
+    fn concurrent_responder_pops_and_resets_account_for_every_frame_exactly_once() {
+        use std::sync::{Barrier, atomic::AtomicBool, atomic::Ordering};
+        const N: usize = 3000;
+        let link = NetvscLink::new();
+        let barrier = Arc::new(Barrier::new(3));
+        let done = Arc::new(AtomicBool::new(false));
+        let tag = |f: &[u8]| usize::from(f[5]) | (usize::from(f[4]) << 8);
+        let mk = |i: usize| {
+            eth(i as u8, 0x0800, 60)
+                .into_iter()
+                .enumerate()
+                .map(|(k, b)| match k {
+                    4 => (i >> 8) as u8,
+                    _ => b,
+                })
+                .collect::<Vec<u8>>()
+        };
+        let producer = {
+            let (link, barrier, done) = (link.clone(), barrier.clone(), done.clone());
+            std::thread::spawn(move || {
+                barrier.wait();
+                for i in 0..N {
+                    while link.inject_frame(&mk(i)).is_err() {
+                        std::thread::yield_now();
+                    }
+                }
+                done.store(true, Ordering::SeqCst);
+            })
+        };
+        let responder = {
+            let (link, barrier, done) = (link.clone(), barrier.clone(), done.clone());
+            std::thread::spawn(move || {
+                barrier.wait();
+                let mut got = Vec::new();
+                loop {
+                    let finished = done.load(Ordering::SeqCst);
+                    match link.front() {
+                        Some((f, epoch)) => {
+                            if link.pop_claimed(epoch) {
+                                got.push(tag(&f));
+                            }
+                        }
+                        None if finished => break,
+                        None => std::thread::yield_now(),
+                    }
+                }
+                got
+            })
+        };
+        let reset = {
+            let (link, barrier, done) = (link.clone(), barrier.clone(), done.clone());
+            std::thread::spawn(move || {
+                barrier.wait();
+                let mut got = Vec::new();
+                loop {
+                    let finished = done.load(Ordering::SeqCst);
+                    match link.pop_injected() {
+                        Some(f) => got.push(tag(&f)),
+                        None if finished => break,
+                        None => std::thread::yield_now(),
+                    }
+                }
+                got
+            })
+        };
+        producer.join().unwrap();
+        let mut all = responder.join().unwrap();
+        all.extend(reset.join().unwrap());
+        all.sort_unstable();
+        // Every frame was taken by exactly one of the two, none lost and none twice.
+        assert_eq!(all, (0..N).collect::<Vec<_>>());
+        assert_eq!(link.popped(), N as u64);
+        assert_eq!(link.queue_len(), 0);
     }
 
     #[test]
