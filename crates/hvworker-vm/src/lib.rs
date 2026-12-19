@@ -15,6 +15,7 @@ pub mod clock;
 pub mod devices;
 pub mod hypercall;
 pub mod initrd;
+pub mod pci_host;
 pub mod services;
 pub mod vm;
 
@@ -22,5 +23,6 @@ pub use bus::{IoAccess, PortBus};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use devices::{CmosStub, Pit, Uart16550};
 pub use hypercall::{Effect, HypercallHandler, HypercallOutcome};
+pub use pci_host::PciHost;
 pub use services::{IcChannel, IcKind, IcResults};
-pub use vm::{Ending, MAX_CPUS, RunReport, Vm, VmError};
+pub use vm::{Ending, MAX_CPUS, RunReport, Vm, VmConfig, VmError};

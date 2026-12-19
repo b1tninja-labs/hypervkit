@@ -40,7 +40,9 @@ version = "0.1.0"
 dependencies = [
  "hvworker-boot",
  "hvworker-hv",
+ "hvworker-pci",
  "hvworker-sys",
+ "hvworker-virtio",
  "hvworker-vmbus",
 ]
 

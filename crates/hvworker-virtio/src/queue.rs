@@ -373,6 +373,16 @@ impl Queue {
         self.next_used = new;
         let avail = self.layout.driver;
         if self.event_idx {
+            // `avail_event` (the u16 after the used ring) tells the driver which new available index it must notify
+            // for (`virtio:virtio-1.4§2.7.10`: "the device ... uses avail_event ... to suppress notifications"); left
+            // at 0 the driver kicks for the first buffer only and every later buffer waits for a host poll (seen with
+            // the Linux virtio_console driver, 2026-12-19: its second `hvc0` write was never kicked).
+            let avail_event = self.next_avail.to_le_bytes();
+            write_mem(
+                mem,
+                used + 4 + 8 * u64::from(self.layout.size),
+                &avail_event,
+            )?;
             let used_event = read_u16(mem, avail + 4 + 2 * u64::from(self.layout.size))?;
             Ok(need_event(used_event, new, old))
         } else {
@@ -716,6 +726,44 @@ mod tests {
         q.set_no_notify(&mut m, true).unwrap();
         assert!(m.read(USED, &mut b));
         assert_eq!(b, [0, 0], "EVENT_IDX: device must write 0");
+    }
+
+    #[test]
+    fn with_event_idx_the_device_publishes_avail_event_after_each_used_buffer() {
+        let mut m = VecMemory::new(0x4000);
+        let mut q = Queue::new(layout(4), false, true).unwrap();
+        // Two chains available (descriptors 0 and 1, one byte each), avail idx 2.
+        for i in 0..2u64 {
+            put_desc(
+                &mut m,
+                DESC,
+                i,
+                Descriptor {
+                    addr: 0x100,
+                    len: 1,
+                    flags: 0,
+                    next: 0,
+                },
+            );
+            assert!(m.write(AVAIL + 4 + 2 * i, &u16::try_from(i).unwrap().to_le_bytes()));
+        }
+        assert!(m.write(AVAIL + 2, &2u16.to_le_bytes()));
+        let avail_event = USED + 4 + 8 * 4;
+        let read = |m: &VecMemory| {
+            let mut b = [0u8; 2];
+            assert!(m.read(avail_event, &mut b));
+            u16::from_le_bytes(b)
+        };
+        let first = q.pop(&m).unwrap().unwrap();
+        q.push_used(&mut m, first.head, 0).unwrap();
+        assert_eq!(
+            read(&m),
+            1,
+            "the driver must notify only for the buffer after the one consumed"
+        );
+        let second = q.pop(&m).unwrap().unwrap();
+        q.push_used(&mut m, second.head, 0).unwrap();
+        assert_eq!(read(&m), 2);
     }
 
     #[test]

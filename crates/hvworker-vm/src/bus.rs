@@ -112,6 +112,11 @@ impl PortBus {
         }
     }
 
+    /// Counts one access to `port` that a device outside the bus served.
+    pub fn count(&mut self, port: u16) {
+        *self.counts.entry(port).or_default() += 1;
+    }
+
     /// Counts the access and performs it against `rax`, returning the new `rax`: for an `in` the merged result, for an
     /// `out` the register unchanged.
     pub fn handle(&mut self, port: u16, access: IoAccess, rax: u64) -> u64 {

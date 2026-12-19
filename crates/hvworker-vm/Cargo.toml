@@ -12,6 +12,8 @@ hvworker-sys = { path = "../hvworker-sys" }
 hvworker-boot = { path = "../hvworker-boot" }
 hvworker-hv = { path = "../hvworker-hv" }
 hvworker-vmbus = { path = "../hvworker-vmbus" }
+hvworker-pci = { path = "../hvworker-pci" }
+hvworker-virtio = { path = "../hvworker-virtio" }
 
 [lints]
 workspace = true

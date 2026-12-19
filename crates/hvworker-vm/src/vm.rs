@@ -13,11 +13,13 @@
 use crate::bus::{IoAccess, PortBus};
 use crate::clock::{Clock, SystemClock};
 use crate::hypercall::{Effect, HypercallHandler};
+use crate::pci_host::PciHost;
 use crate::services::{HEARTBEAT_CLASS, IcChannel, IcKind, IcResults, TIMESYNC_CLASS};
 use hvworker_boot::boot::{self, BOOT_CS, BOOT_DS, BootError};
+use hvworker_sys::mmio::{self, MmioKind};
 use hvworker_sys::{
-    EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, ExitContext, GuestMemory, HResult, Partition,
-    RegisterValue, Run, hypervisor_present, reg,
+    EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, EXIT_MEMORY_ACCESS, ExitContext, GuestMemory, HResult,
+    InterruptControl, Partition, RegisterValue, Run, hypervisor_present, reg,
 };
 use hvworker_vmbus::message::Offer;
 use hvworker_vmbus::{Host, HvMessage, PageMemory};
@@ -61,6 +63,8 @@ pub enum VmError {
     Memory(u64),
     /// A segment of the boot plan did not fit the guest memory.
     Segment(u64),
+    /// The PCI host (the console and its bus) could not be built.
+    Pci(String),
     /// A platform call failed; the name is the call.
     Platform(&'static str, HResult),
 }
@@ -75,6 +79,7 @@ impl fmt::Display for VmError {
             }
             Self::Memory(bytes) => write!(f, "could not allocate {bytes} bytes of guest memory"),
             Self::Segment(gpa) => write!(f, "boot segment at {gpa:#x} does not fit the memory"),
+            Self::Pci(why) => write!(f, "pci host: {why}"),
             Self::Platform(call, HResult(code)) => write!(f, "{call} failed: {code:#x}"),
         }
     }
@@ -147,6 +152,18 @@ pub struct RunReport {
     pub channels: Vec<ChannelSummary>,
     /// What the IC exchanges showed.
     pub ic: IcResults,
+    /// Everything the guest wrote to the virtio console (empty when the VM has none).
+    pub console_output: Vec<u8>,
+    /// The virtio console's device status register at the end of the run; `None` when the VM has no PCI console.
+    pub console_status: Option<u32>,
+    /// Whether the guest driver set DRIVER_OK on the console at any time.
+    pub console_driver_ok: bool,
+    /// MSI-X messages injected into the guest, and interrupts dropped (undecodable message, INTx).
+    pub msi_delivered: u32,
+    /// Interrupts the monitor could not deliver.
+    pub msi_dropped: u32,
+    /// The PCI and console events, one line each.
+    pub pci_log: Vec<String>,
 }
 
 impl RunReport {
@@ -160,6 +177,12 @@ impl RunReport {
     #[must_use]
     pub fn hypercalls(&self, code: u16) -> u32 {
         self.hypercall_counts.get(&code).copied().unwrap_or(0)
+    }
+
+    /// The console output as text (invalid UTF-8 is replaced).
+    #[must_use]
+    pub fn console_text(&self) -> String {
+        String::from_utf8_lossy(&self.console_output).into_owned()
     }
 
     /// Prints the report to standard error in the prototype's layout.
@@ -180,6 +203,18 @@ impl RunReport {
         }
         for line in &self.hypercall_log {
             eprintln!("hypercall: {line}");
+        }
+        for line in &self.pci_log {
+            eprintln!("pci: {line}");
+        }
+        if let Some(status) = self.console_status {
+            eprintln!(
+                "console: status {status:#x} driver_ok_seen {} msi {} dropped {} output {:?}",
+                self.console_driver_ok,
+                self.msi_delivered,
+                self.msi_dropped,
+                self.console_text()
+            );
         }
         eprintln!("----- serial output ({} bytes) -----", self.serial.len());
         eprintln!("{}", self.serial_text());
@@ -236,6 +271,14 @@ trait Hypervisor: Sync {
     fn set_registers(&self, vp: u32, registers: &[(u32, RegisterValue)]) -> Result<(), HResult>;
     fn post_synic_message(&self, vp: u32, sint: u32, message: &[u8]) -> Result<(), HResult>;
     fn signal_synic_event(&self, vp: u32, sint: u8, flag: u16) -> Result<bool, HResult>;
+    /// Reads registers of processor `vp`. The scripted test hypervisor has none.
+    fn get_registers(&self, _vp: u32, _names: &[u32]) -> Result<Vec<RegisterValue>, HResult> {
+        Err(HResult(-1))
+    }
+    /// Asks the platform to deliver an interrupt. The scripted test hypervisor has none.
+    fn request_interrupt(&self, _control: InterruptControl) -> Result<(), HResult> {
+        Err(HResult(-1))
+    }
 }
 
 impl Hypervisor for Partition {
@@ -257,6 +300,14 @@ impl Hypervisor for Partition {
 
     fn signal_synic_event(&self, vp: u32, sint: u8, flag: u16) -> Result<bool, HResult> {
         Partition::signal_synic_event(self, vp, sint, flag)
+    }
+
+    fn get_registers(&self, vp: u32, names: &[u32]) -> Result<Vec<RegisterValue>, HResult> {
+        Partition::get_registers(self, vp, names)
+    }
+
+    fn request_interrupt(&self, control: InterruptControl) -> Result<(), HResult> {
+        Partition::request_interrupt(self, control)
     }
 }
 
@@ -287,6 +338,8 @@ struct Monitor {
     vmbus_log: Vec<String>,
     vp_exits: Vec<u32>,
     ticks: u32,
+    /// The PCI bus and its console, when the VM was configured with one.
+    pci: Option<PciHost>,
 }
 
 impl Monitor {
@@ -310,6 +363,7 @@ impl Monitor {
             vmbus_log: Vec::new(),
             vp_exits: vec![0; count],
             ticks: 0,
+            pci: None,
         }
     }
 
@@ -336,12 +390,30 @@ impl Monitor {
                 })
                 .collect(),
             ic: self.results,
+            console_output: self
+                .pci
+                .as_ref()
+                .map(|p| p.output().to_vec())
+                .unwrap_or_default(),
+            console_status: self.pci.as_ref().map(PciHost::status),
+            console_driver_ok: self.pci.as_ref().is_some_and(PciHost::driver_ok_seen),
+            msi_delivered: self.pci.as_ref().map_or(0, |p| p.delivered),
+            msi_dropped: self.pci.as_ref().map_or(0, |p| p.dropped),
+            pci_log: self
+                .pci
+                .as_ref()
+                .map(|p| p.log().to_vec())
+                .unwrap_or_default(),
         }
     }
 
     /// A processor's run was cancelled by the canceller: service the channels and post what is queued.
     fn tick(&mut self, hv: &impl Hypervisor) {
         self.ticks += 1;
+        if let Some(pci) = self.pci.as_mut() {
+            pci.pump(&mut self.memory);
+        }
+        self.deliver_msi(hv);
         self.housekeep(hv);
     }
 
@@ -367,6 +439,12 @@ impl Monitor {
         self.post_next(hv, vp, "");
         let answered = match exit.reason {
             EXIT_IO_PORT => self.io_exit(hv, vp, exit),
+            EXIT_MEMORY_ACCESS => match self.memory_exit(hv, vp, exit) {
+                Ok(done) => done,
+                Err(why) => {
+                    return Step::End(Ending::Unhandled(format!("{why}: {exit:x?}")));
+                }
+            },
             EXIT_HYPERCALL => self.hypercall_exit(hv, vp, exit),
             EXIT_HALT => return Step::End(Ending::Halt { rip: exit.rip }),
             _ => return Step::End(Ending::Unhandled(format!("{exit:x?}"))),
@@ -377,8 +455,105 @@ impl Monitor {
                 exit.rip
             )));
         }
+        self.deliver_msi(hv);
         self.housekeep(hv);
         Step::Continue
+    }
+
+    /// Injects the MSI-X messages the console has raised (or that the guest's unmasking released). A message that does
+    /// not decode as an x86 MSI, or that the platform refuses, is logged and dropped.
+    fn deliver_msi(&mut self, hv: &impl Hypervisor) {
+        let Some(pci) = self.pci.as_mut() else {
+            return;
+        };
+        for message in pci.take_messages() {
+            let Some(control) = InterruptControl::from_msi(message.address, message.data) else {
+                pci.dropped += 1;
+                pci.note(format!(
+                    "msi {:#x}/{:#x} does not decode; dropped",
+                    message.address, message.data
+                ));
+                continue;
+            };
+            match hv.request_interrupt(control) {
+                Ok(()) => {
+                    pci.delivered += 1;
+                    if pci.delivered <= 20 {
+                        pci.note(format!(
+                            "msi {:#x}/{:#x} -> vector {:#x} destination {}",
+                            message.address, message.data, control.vector, control.destination
+                        ));
+                    }
+                }
+                Err(error) => {
+                    pci.dropped += 1;
+                    pci.note(format!("request_interrupt {control:?} failed: {error:?}"));
+                }
+            }
+        }
+    }
+
+    /// A memory-access exit: a load or store to a BAR of the console. `Ok` carries the result of answering the exit;
+    /// `Err` says why the access cannot be served (no PCI host, no instruction bytes, an instruction the decoder does
+    /// not handle, an address no BAR decodes), which ends the run.
+    fn memory_exit(
+        &mut self,
+        hv: &impl Hypervisor,
+        vp: u32,
+        exit: &ExitContext,
+    ) -> Result<Result<(), HResult>, String> {
+        let access = exit
+            .memory_access()
+            .ok_or_else(|| "memory exit without detail".to_string())?;
+        let pci = self
+            .pci
+            .as_mut()
+            .ok_or_else(|| format!("memory access at {:#x} with no PCI host", access.gpa))?;
+        let bytes = access.instruction();
+        if bytes.is_empty() {
+            return Err(format!(
+                "memory access at {:#x} came with no instruction bytes",
+                access.gpa
+            ));
+        }
+        let names: Vec<u32> = (0..16).collect();
+        let registers = hv
+            .get_registers(vp, &names)
+            .map_err(|e| format!("reading registers for the decoder: {e:?}"))?;
+        let mut file = [0u64; 16];
+        for (slot, value) in file.iter_mut().zip(&registers) {
+            *slot = value.as_u64();
+        }
+        let op = mmio::decode(bytes, &file).map_err(|e| {
+            format!(
+                "instruction {bytes:02x?} at {:#x} not decoded ({e:?}), access at {:#x}",
+                exit.rip, access.gpa
+            )
+        })?;
+        let next = exit.rip + u64::from(op.length);
+        match op.kind {
+            MmioKind::Read { dest_reg, size, .. } => {
+                let Some(loaded) = pci.mmio_read(access.gpa, usize::from(size), &mut self.memory)
+                else {
+                    return Err(format!("no BAR decodes the read at {:#x}", access.gpa));
+                };
+                let old = file[usize::from(dest_reg & 15)];
+                let new = op.kind.apply_read(old, loaded);
+                Ok(hv.set_registers(
+                    vp,
+                    &[
+                        (u32::from(dest_reg & 15), RegisterValue::from_u64(new)),
+                        (reg::RIP, RegisterValue::from_u64(next)),
+                    ],
+                ))
+            }
+            MmioKind::Write { value, size } => {
+                if !pci.mmio_write(access.gpa, usize::from(size), value, &mut self.memory) {
+                    return Err(format!("no BAR decodes the write at {:#x}", access.gpa));
+                }
+                Ok(hv.set_registers(vp, &[(reg::RIP, RegisterValue::from_u64(next))]))
+            }
+        }
     }
 
     /// Posts the message at the front of processor `vp`'s outbox to its SINT 2, if there is one. A refused post (the guest
@@ -448,7 +623,13 @@ impl Monitor {
         exit: &ExitContext,
     ) -> Result<(), HResult> {
         let access = IoAccess::decode(exit.union_words[2]);
-        let rax = self.bus.handle(exit.port, access, exit.union_words[4]);
+        let rax = match self.pci.as_mut() {
+            Some(pci) if PciHost::claims_port(exit.port) => {
+                self.bus.count(exit.port);
+                pci.port_io(exit.port, access, exit.union_words[4])
+            }
+            _ => self.bus.handle(exit.port, access, exit.union_words[4]),
+        };
         hv.set_registers(
             vp,
             &[
@@ -689,6 +870,18 @@ fn send_reply(answers: &[mpsc::Sender<Reply>], vp: u32, reply: Reply) {
     }
 }
 
+/// The devices a [`Vm`] is built with, beyond the always-present serial port, PIT, CMOS and `VMBus` services.
+#[derive(Clone, Debug, Default)]
+pub struct VmConfig {
+    /// Declare a PCI host bridge and put one virtio console (modern virtio-pci, MSI-X) on it.
+    pub console: bool,
+    /// Bytes the console hands the guest as input, from the first receive buffer it supplies.
+    pub console_input: Vec<u8>,
+    /// Bytes the console hands the guest only after the guest has written something to it: a port nobody has opened
+    /// discards its input, so a host that wants a reply read (or echoed) sends it once the guest is demonstrably there.
+    pub console_reply: Vec<u8>,
+}
+
 /// A partition, its virtual processors and everything the monitor keeps for them.
 pub struct Vm {
     // The partition is declared first so that it is dropped, and its mapping with it, before the memory it maps (the
@@ -740,13 +933,74 @@ impl Vm {
         cpus: u8,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, VmError> {
+        Self::boot_linux_configured(
+            kernel,
+            initrd,
+            cmdline,
+            ram,
+            cpus,
+            clock,
+            &VmConfig::default(),
+        )
+    }
+
+    /// As [`Vm::boot_linux`], with the devices of `config`: with `console` the ACPI tables declare a PCI host bridge
+    /// ([`PciHost::bridge`]) and one virtio console is on bus 0 slot [`crate::pci_host::CONSOLE_SLOT`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Vm::boot_linux`], and [`VmError::Pci`] if the console cannot be built.
+    pub fn boot_linux_with_config(
+        kernel: &[u8],
+        initrd: &[u8],
+        cmdline: &str,
+        ram: u64,
+        cpus: u8,
+        config: &VmConfig,
+    ) -> Result<Self, VmError> {
+        Self::boot_linux_configured(
+            kernel,
+            initrd,
+            cmdline,
+            ram,
+            cpus,
+            Arc::new(SystemClock::new()),
+            config,
+        )
+    }
+
+    fn boot_linux_configured(
+        kernel: &[u8],
+        initrd: &[u8],
+        cmdline: &str,
+        ram: u64,
+        cpus: u8,
+        clock: Arc<dyn Clock>,
+        config: &VmConfig,
+    ) -> Result<Self, VmError> {
         if cpus == 0 || cpus > MAX_CPUS {
             return Err(VmError::InvalidProcessorCount(cpus));
         }
         if hypervisor_present() != Ok(true) {
             return Err(VmError::NoHypervisor);
         }
-        let plan = boot::plan(kernel, initrd, cmdline, ram, cpus).map_err(VmError::Boot)?;
+        let pci = if config.console {
+            Some(
+                PciHost::new(&config.console_input, &config.console_reply)
+                    .map_err(|e| VmError::Pci(e.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let plan = boot::plan_with_pci(
+            kernel,
+            initrd,
+            cmdline,
+            ram,
+            cpus,
+            pci.as_ref().map(|_| PciHost::bridge()),
+        )
+        .map_err(VmError::Boot)?;
         let size = usize::try_from(ram).map_err(|_| VmError::Memory(ram))?;
         let mut memory = GuestMemory::new(size).ok_or(VmError::Memory(ram))?;
         for segment in &plan.segments {
@@ -802,16 +1056,23 @@ impl Vm {
             )
             .map_err(platform("WHvSetVirtualProcessorRegisters"))?;
 
-        Ok(Self {
-            partition,
-            monitor: Monitor::new(memory, clock, u32::from(cpus)),
-        })
+        let mut monitor = Monitor::new(memory, clock, u32::from(cpus));
+        monitor.pci = pci;
+        Ok(Self { partition, monitor })
     }
 
     /// What the VM has seen so far, ending as `ending`.
     #[must_use]
     pub fn report(&self, ending: Ending, elapsed: Duration) -> RunReport {
         self.monitor.report(ending, elapsed)
+    }
+
+    /// Queues host input for the console. Does nothing without one; returns how many bytes were accepted.
+    pub fn push_console_input(&mut self, bytes: &[u8]) -> usize {
+        self.monitor
+            .pci
+            .as_mut()
+            .map_or(0, |pci| pci.push_input(bytes))
     }
 
     /// Runs the processors until the guest halts, an exit cannot be handled, a call fails or `deadline` has passed.
@@ -907,6 +1168,12 @@ mod tests {
             serial: b"login:".to_vec(),
             channels: Vec::new(),
             ic: IcResults::default(),
+            console_output: Vec::new(),
+            console_status: None,
+            console_driver_ok: false,
+            msi_delivered: 0,
+            msi_dropped: 0,
+            pci_log: Vec::new(),
         };
         assert_eq!(report.hypercalls(0x5d), 4);
         assert_eq!(report.hypercalls(0x5c), 0);
