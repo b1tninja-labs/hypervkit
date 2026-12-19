@@ -1,0 +1,372 @@
+//! A VMBus ring buffer over guest memory the caller provides.
+//!
+//! The ring is the page frame numbers of half a GPADL: page 0 is the header (write index u32 at +0, read index u32 at
+//! +4), the remaining pages are the data area. Indices are byte offsets into the data area. A packet is 16 header
+//! bytes (type u16, data offset u16 and length u16 in 8-byte units, flags u16, transaction id u64), the payload padded
+//! to 8 bytes and an 8-byte trailer holding the old write index shifted left by 32.
+
+use std::collections::HashMap;
+
+/// The guest physical memory a ring lives in. The caller decides what backs it.
+pub trait PageMemory {
+    /// `len` bytes at `gpa`, or `None` if any of them is not backed.
+    fn read(&self, gpa: u64, len: usize) -> Option<Vec<u8>>;
+    /// Writes `bytes` at `gpa`; `false` if any of them is not backed.
+    fn write(&mut self, gpa: u64, bytes: &[u8]) -> bool;
+}
+
+/// A sparse in-memory [`PageMemory`] of 4 KiB pages, created on first write; reading an unwritten page fails.
+#[derive(Clone, Debug, Default)]
+pub struct SparseMemory {
+    pages: HashMap<u64, Box<[u8; 4096]>>,
+}
+
+impl SparseMemory {
+    /// An empty memory.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Backs the page with this frame number with zeros, if it is not backed yet.
+    pub fn map_page(&mut self, pfn: u64) {
+        self.pages.entry(pfn).or_insert_with(|| Box::new([0; 4096]));
+    }
+}
+
+impl PageMemory for SparseMemory {
+    fn read(&self, gpa: u64, len: usize) -> Option<Vec<u8>> {
+        let mut out = Vec::with_capacity(len);
+        let mut at = gpa;
+        while out.len() < len {
+            let page = self.pages.get(&(at >> 12))?;
+            let inside = usize::try_from(at & 0xfff).ok()?;
+            let n = (4096 - inside).min(len - out.len());
+            out.extend_from_slice(&page[inside..inside + n]);
+            at += u64::try_from(n).ok()?;
+        }
+        Some(out)
+    }
+
+    fn write(&mut self, gpa: u64, bytes: &[u8]) -> bool {
+        let mut at = gpa;
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let Some(page) = self.pages.get_mut(&(at >> 12)) else {
+                return false;
+            };
+            let inside = usize::try_from(at & 0xfff).unwrap_or(0);
+            let n = (4096 - inside).min(rest.len());
+            page[inside..inside + n].copy_from_slice(&rest[..n]);
+            rest = &rest[n..];
+            at += u64::try_from(n).unwrap_or(0);
+        }
+        true
+    }
+}
+
+/// Splits a GPADL's page frame numbers into the guest's send ring and receive ring at `downstream_offset` pages, the
+/// value the guest put in its OPEN. The host reads the first and writes the second. `None` unless the offset leaves
+/// both rings at least a header page and one data page.
+#[must_use]
+pub fn split_gpadl(pfns: &[u64], downstream_offset: u32) -> Option<(Ring, Ring)> {
+    let offset = usize::try_from(downstream_offset).ok()?;
+    if offset == 0 || offset >= pfns.len() {
+        return None;
+    }
+    Some((
+        Ring::new(pfns[..offset].to_vec())?,
+        Ring::new(pfns[offset..].to_vec())?,
+    ))
+}
+
+/// One ring: the page frame numbers of its header page followed by its data pages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ring {
+    pages: Vec<u64>,
+}
+
+impl Ring {
+    /// A ring over `pages` (header page first); `None` with fewer than two pages.
+    #[must_use]
+    pub fn new(pages: Vec<u64>) -> Option<Self> {
+        (pages.len() >= 2).then_some(Self { pages })
+    }
+
+    /// The page frame numbers, header first.
+    #[must_use]
+    pub fn pages(&self) -> &[u64] {
+        &self.pages
+    }
+
+    /// Size of the data area in bytes.
+    #[must_use]
+    pub fn data_size(&self) -> usize {
+        (self.pages.len() - 1) * 4096
+    }
+
+    fn head(&self) -> u64 {
+        self.pages[0] << 12
+    }
+
+    /// The guest physical address of byte `offset` of the data area.
+    #[must_use]
+    pub fn byte_gpa(&self, offset: usize) -> u64 {
+        (self.pages[1 + offset / 4096] << 12) + (offset % 4096) as u64
+    }
+
+    fn indices(&self, memory: &impl PageMemory) -> Option<(usize, usize)> {
+        let h = memory.read(self.head(), 8)?;
+        let write = u32::from_le_bytes([h[0], h[1], h[2], h[3]]);
+        let read = u32::from_le_bytes([h[4], h[5], h[6], h[7]]);
+        Some((usize::try_from(write).ok()?, usize::try_from(read).ok()?))
+    }
+
+    /// Bytes `at..at + len` of the data area, wrapping; an unbacked page reads as zeros.
+    fn read_wrapped(&self, memory: &impl PageMemory, at: usize, len: usize) -> Vec<u8> {
+        let size = self.data_size();
+        let mut out = Vec::with_capacity(len);
+        while out.len() < len {
+            let pos = (at + out.len()) % size;
+            let n = (4096 - pos % 4096).min(len - out.len());
+            match memory.read(self.byte_gpa(pos), n) {
+                Some(bytes) => out.extend_from_slice(&bytes),
+                None => out.resize(out.len() + n, 0),
+            }
+        }
+        out
+    }
+
+    fn write_wrapped(&self, memory: &mut impl PageMemory, at: usize, bytes: &[u8]) -> bool {
+        let size = self.data_size();
+        let mut done = 0;
+        let mut ok = true;
+        while done < bytes.len() {
+            let pos = (at + done) % size;
+            let n = (4096 - pos % 4096).min(bytes.len() - done);
+            ok &= memory.write(self.byte_gpa(pos), &bytes[done..done + n]);
+            done += n;
+        }
+        ok
+    }
+
+    /// Writes one inband packet (type 6, transaction id 1, no flags). Returns `false`, writing nothing, when the
+    /// header is unreadable, the payload is too long for the length field, a data page is unbacked or fewer than
+    /// `total + 1` bytes are free (8 bytes always stay free).
+    pub fn write(&self, memory: &mut impl PageMemory, payload: &[u8]) -> bool {
+        self.write_packet(memory, 6, 1, 0, payload)
+    }
+
+    /// Writes one packet of any type, transaction id and flags; otherwise as [`Ring::write`].
+    pub fn write_packet(
+        &self,
+        memory: &mut impl PageMemory,
+        packet_type: u16,
+        transaction_id: u64,
+        flags: u16,
+        payload: &[u8],
+    ) -> bool {
+        let Some((write, read)) = self.indices(memory) else {
+            return false;
+        };
+        let size = self.data_size();
+        if write >= size || read >= size {
+            return false;
+        }
+        let padded = payload.len().div_ceil(8) * 8;
+        let total = 16 + padded + 8;
+        let used = (write + size - read) % size;
+        if size - used <= total {
+            return false;
+        }
+        let Ok(length) = u16::try_from((16 + padded) / 8) else {
+            return false;
+        };
+        let mut packet = Vec::with_capacity(total);
+        packet.extend_from_slice(&packet_type.to_le_bytes());
+        packet.extend_from_slice(&2u16.to_le_bytes()); // data offset, 8-byte units
+        packet.extend_from_slice(&length.to_le_bytes());
+        packet.extend_from_slice(&flags.to_le_bytes());
+        packet.extend_from_slice(&transaction_id.to_le_bytes());
+        packet.extend_from_slice(payload);
+        packet.resize(16 + padded, 0);
+        packet.extend_from_slice(&((write as u64) << 32).to_le_bytes());
+        if !self.write_wrapped(memory, write, &packet) {
+            return false;
+        }
+        let Ok(next) = u32::try_from((write + total) % size) else {
+            return false;
+        };
+        memory.write(self.head(), &next.to_le_bytes())
+    }
+
+    /// Reads every packet between the read and write indices, advancing the read index past each (packet length plus
+    /// the 8-byte trailer). Each result is the whole packet, header included. Stops on equal or out-of-range indices
+    /// or a packet whose length is under 16, over the ring size or short of its own data offset.
+    pub fn read(&self, memory: &mut impl PageMemory) -> Vec<Vec<u8>> {
+        let size = self.data_size();
+        let mut out = Vec::new();
+        while let Some((write, read)) = self.indices(memory) {
+            if write == read || write >= size || read >= size {
+                break;
+            }
+            let header = self.read_wrapped(memory, read, 8);
+            let off = (usize::from(header[2]) | usize::from(header[3]) << 8) * 8;
+            let len = (usize::from(header[4]) | usize::from(header[5]) << 8) * 8;
+            if len < 16 || len > size || off > len {
+                break;
+            }
+            out.push(self.read_wrapped(memory, read, len));
+            let Ok(next) = u32::try_from((read + len + 8) % size) else {
+                break;
+            };
+            if !memory.write(self.head() + 4, &next.to_le_bytes()) {
+                break;
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ring(pages: u64, base: u64) -> (Ring, SparseMemory) {
+        let mut mem = SparseMemory::new();
+        let pfns: Vec<u64> = (0..pages).map(|i| base + i * 3).collect(); // deliberately discontiguous
+        for pfn in &pfns {
+            mem.map_page(*pfn);
+        }
+        (Ring::new(pfns).unwrap(), mem)
+    }
+
+    #[test]
+    fn sparse_memory_reads_across_pages_and_refuses_unbacked() {
+        let mut m = SparseMemory::new();
+        m.map_page(1);
+        m.map_page(2);
+        assert!(m.write(0x1ffe, &[1, 2, 3, 4]));
+        assert_eq!(m.read(0x1ffe, 4), Some(vec![1, 2, 3, 4]));
+        assert!(m.read(0x2ffe, 4).is_none());
+        assert!(!m.write(0x2ffe, &[0; 4]));
+    }
+
+    #[test]
+    fn write_produces_the_prototype_packet() {
+        let (ring, mut mem) = ring(3, 0x100);
+        assert!(ring.write(&mut mem, &[0xaa; 12]));
+        // 16 header + 16 padded payload + 8 trailer = 40 bytes; write index advanced to 40.
+        assert_eq!(mem.read(0x100 << 12, 8).unwrap(), [40, 0, 0, 0, 0, 0, 0, 0]);
+        let data = mem.read(0x103 << 12, 40).unwrap();
+        assert_eq!(data[0..2], 6u16.to_le_bytes());
+        assert_eq!(data[2..4], 2u16.to_le_bytes());
+        assert_eq!(data[4..6], 4u16.to_le_bytes()); // (16 + 16) / 8
+        assert_eq!(data[6..8], [0, 0]);
+        assert_eq!(data[8..16], 1u64.to_le_bytes());
+        assert_eq!(data[16..28], [0xaa; 12]);
+        assert_eq!(data[28..32], [0; 4]);
+        assert_eq!(data[32..40], 0u64.to_le_bytes()); // old write index 0 << 32
+        // The next packet's trailer carries the old write index 40 shifted left by 32.
+        assert!(ring.write(&mut mem, &[1; 8]));
+        let data = mem.read((0x103 << 12) + 40, 32).unwrap();
+        assert_eq!(data[24..32], (40u64 << 32).to_le_bytes());
+    }
+
+    #[test]
+    fn read_returns_whole_packets_and_advances_the_read_index() {
+        let (ring, mut mem) = ring(3, 0x200);
+        assert!(ring.read(&mut mem).is_empty());
+        assert!(ring.write(&mut mem, b"hello"));
+        assert!(ring.write(&mut mem, b"world!!!!"));
+        let packets = ring.read(&mut mem);
+        assert_eq!(packets.len(), 2);
+        assert_eq!(packets[0].len(), 24);
+        assert_eq!(&packets[0][16..21], b"hello");
+        assert_eq!(&packets[1][16..25], b"world!!!!");
+        let head = mem.read(0x200 << 12, 8).unwrap();
+        assert_eq!(head[0..4], head[4..8]);
+        assert_eq!(u32::from_le_bytes(head[4..8].try_into().unwrap()), 32 + 40);
+        assert!(ring.read(&mut mem).is_empty());
+    }
+
+    #[test]
+    fn packets_wrap_around_the_end_of_the_data_area() {
+        // Two data pages: 8192 bytes. 1000-byte payloads make 1024-byte packets, so the ninth wraps.
+        let (ring, mut mem) = ring(3, 0x300);
+        let mut seen = 0u8;
+        for round in 0..40u8 {
+            let payload = vec![round; 1000];
+            assert!(ring.write(&mut mem, &payload), "write {round}");
+            let packets = ring.read(&mut mem);
+            assert_eq!(packets.len(), 1, "read {round}");
+            assert_eq!(packets[0].len(), 16 + 1000);
+            assert_eq!(&packets[0][16..], &payload[..]);
+            seen += 1;
+        }
+        assert_eq!(seen, 40);
+        let head = mem.read(0x300 << 12, 8).unwrap();
+        let write = u32::from_le_bytes(head[0..4].try_into().unwrap());
+        assert_eq!(write, 40 * 1024 % 8192);
+        assert_eq!(head[0..4], head[4..8]);
+    }
+
+    #[test]
+    fn a_packet_straddling_the_wrap_and_a_page_boundary_reads_back_intact() {
+        let (ring, mut mem) = ring(3, 0x400);
+        // Park both indices 100 bytes before the end of the data area.
+        let near_end = 8192u32 - 100;
+        let mut head = [0u8; 8];
+        head[0..4].copy_from_slice(&near_end.to_le_bytes());
+        head[4..8].copy_from_slice(&near_end.to_le_bytes());
+        assert!(mem.write(0x400 << 12, &head));
+        let payload: Vec<u8> = (0..=199u8).collect();
+        assert!(ring.write(&mut mem, &payload));
+        let packets = ring.read(&mut mem);
+        assert_eq!(packets.len(), 1);
+        assert_eq!(&packets[0][16..216], &payload[..]);
+        // 16 + 200 + 8 = 224 bytes from 8092 wraps to 124.
+        let head = mem.read(0x400 << 12, 8).unwrap();
+        assert_eq!(u32::from_le_bytes(head[0..4].try_into().unwrap()), 124);
+        assert_eq!(head[0..4], head[4..8]);
+    }
+
+    #[test]
+    fn a_full_ring_refuses_and_keeps_eight_bytes_free() {
+        let (ring, mut mem) = ring(2, 0x500); // 4096 data bytes
+        // A packet of 4096 bytes would leave nothing free; 4088 leaves 8.
+        assert!(!ring.write(&mut mem, &vec![0; 4072]));
+        assert!(ring.write(&mut mem, &vec![0; 4064]));
+        assert!(!ring.write(&mut mem, &[]));
+        assert_eq!(ring.read(&mut mem).len(), 1);
+        assert!(ring.write(&mut mem, &[0; 8]));
+    }
+
+    #[test]
+    fn unreadable_headers_and_garbage_indices_stop_cleanly() {
+        let ring = Ring::new(vec![0x600, 0x601]).unwrap();
+        let mut mem = SparseMemory::new();
+        assert!(!ring.write(&mut mem, &[0; 8]));
+        assert!(ring.read(&mut mem).is_empty());
+        mem.map_page(0x600);
+        mem.map_page(0x601);
+        let mut head = [0u8; 8];
+        head[0..4].copy_from_slice(&5000u32.to_le_bytes());
+        assert!(mem.write(0x600 << 12, &head));
+        assert!(ring.read(&mut mem).is_empty());
+        assert!(!ring.write(&mut mem, &[0; 8]));
+        assert!(Ring::new(vec![1]).is_none());
+    }
+
+    #[test]
+    fn split_gpadl_takes_the_downstream_offset() {
+        let pfns: Vec<u64> = (10..18).collect();
+        let (send, recv) = split_gpadl(&pfns, 4).unwrap();
+        assert_eq!(send.pages(), &[10, 11, 12, 13]);
+        assert_eq!(recv.pages(), &[14, 15, 16, 17]);
+        assert!(split_gpadl(&pfns, 0).is_none());
+        assert!(split_gpadl(&pfns, 8).is_none());
+        assert!(split_gpadl(&pfns, 1).is_none());
+        assert_eq!(send.byte_gpa(4097), (12 << 12) + 1);
+    }
+}

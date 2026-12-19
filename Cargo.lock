@@ -20,3 +20,7 @@ version = "0.1.0"
 dependencies = [
  "hvworker-boot",
 ]
+
+[[package]]
+name = "hvworker-vmbus"
+version = "0.1.0"

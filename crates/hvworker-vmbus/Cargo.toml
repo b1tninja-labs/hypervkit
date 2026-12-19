@@ -1,0 +1,11 @@
+[package]
+name = "hvworker-vmbus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hvworker-vmbus: VMBus channel messages, SynIC message wrapper, ring buffers over page memory and a host-side negotiation state machine; pure Rust, no OS calls"
+publish = false
+
+[lints]
+workspace = true

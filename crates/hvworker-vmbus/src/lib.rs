@@ -1,0 +1,20 @@
+//! VMBus protocol logic, pure and free of I/O: channel messages as observed in Microsoft's binaries
+//! (`docs/vmbus-observed.md`), the SynIC `HV_MESSAGE` wrapper, ring buffers over a [`PageMemory`] and a [`Host`]
+//! state machine that answers a guest's channel messages. Nothing here touches a partition; a caller owns the
+//! guest memory and posts the messages the host produces.
+//!
+//! Layouts are the ones the first-boot prototype in `hvworker-sys/tests/linux.rs` used against a real guest kernel;
+//! offsets are from the start of the channel message unless a name says otherwise.
+
+#![allow(clippy::doc_markdown)] // VMBus, SynIC and the message names are prose, not code
+#![cfg_attr(test, allow(clippy::assert_is_empty))]
+
+pub mod host;
+pub mod message;
+pub mod ring;
+pub mod synic;
+
+pub use host::{Host, OpenChannel};
+pub use message::{GuestMessage, HostMessage};
+pub use ring::{PageMemory, Ring, SparseMemory};
+pub use synic::HvMessage;
