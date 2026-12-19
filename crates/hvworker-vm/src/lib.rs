@@ -23,6 +23,8 @@ pub use bus::{IoAccess, PortBus};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use devices::{CmosStub, Pit, Uart16550};
 pub use hypercall::{Effect, HypercallHandler, HypercallOutcome};
-pub use pci_host::PciHost;
+pub use pci_host::{PciDeviceReport, PciDevices, PciHost};
 pub use services::{IcChannel, IcKind, IcResults};
-pub use vm::{ConsoleInput, Ending, MAX_CPUS, RunReport, Vm, VmConfig, VmError, WakeCounts};
+pub use vm::{
+    BalloonControl, ConsoleInput, Ending, MAX_CPUS, RunReport, Vm, VmConfig, VmError, WakeCounts,
+};

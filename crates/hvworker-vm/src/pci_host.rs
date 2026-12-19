@@ -1,11 +1,14 @@
-//! The PCI host the monitor drives: a [`PciBus`] with one virtio console on it, the port I/O of configuration mechanism #1,
-//! the BAR memory accesses and the MSI-X messages the device asks for. Plain data and logic, no partition: the unit tests
+//! The PCI host the monitor drives: a [`PciBus`] with a list of virtio devices on it (a console, a network device, a
+//! balloon, in that order, at consecutive slots from [`FIRST_DEVICE_SLOT`]), the port I/O of configuration mechanism #1,
+//! the BAR memory accesses and the MSI-X messages the devices ask for. Plain data and logic, no partition: the unit tests
 //! drive it the way the monitor does.
 //!
 //! The windows the guest may place BARs in are the constants below; [`PciHost::bridge`] is the ACPI description of them.
-//! RAM is at guest-physical 0 and the runner's usual 256 MiB ends far below [`MEM32_BASE`], and `MEM64_BASE` is above any
-//! RAM this runner allocates (the memory is one block starting at 0 and sized by the caller), so neither window overlaps RAM
-//! or the I/O APIC / local APIC pages (`0xFEC0_0000`, `0xFEE0_0000`).
+//! The guest (not this host) assigns each device's BAR a slice of the mem64 window, 0x8000 bytes each, and
+//! [`PciBus::decode`] routes an access to the device whose BAR holds it. RAM is at guest-physical 0 and the runner's usual
+//! 256 MiB ends far below [`MEM32_BASE`], and `MEM64_BASE` is above any RAM this runner allocates (the memory is one block
+//! starting at 0 and sized by the caller), so neither window overlaps RAM or the I/O APIC / local APIC pages
+//! (`0xFEC0_0000`, `0xFEE0_0000`).
 
 use crate::bus::{IoAccess, merge_read};
 use hvworker_boot::acpi::{PciBridge, PciWindows};
@@ -13,8 +16,10 @@ use hvworker_pci::{
     BarHandler, BarHit, CONFIG_ADDRESS_PORT, CONFIG_DATA_PORT, Function, MsixMessage, PciBus,
     PciError, Space,
 };
+use hvworker_virtio::balloon::BalloonDevice;
 use hvworker_virtio::console::ConsoleDevice;
-use hvworker_virtio::mmio::status;
+use hvworker_virtio::mmio::{MmioEvent, status};
+use hvworker_virtio::net::{EchoBackend, NetDevice};
 use hvworker_virtio::pci::PciSetupError;
 use hvworker_virtio::{GuestMemory, VirtioPciDevice};
 use std::fmt;
@@ -25,8 +30,12 @@ pub const HOST_BRIDGE_SLOT: u8 = 0;
 const HOST_BRIDGE_VENDOR: u16 = 0x1B36;
 /// Device id of the host bridge function: 0x0008 (the QEMU PCIe host bridge), unconfirmed from memory.
 const HOST_BRIDGE_DEVICE: u16 = 0x0008;
-/// The slot of the console function on bus 0.
-pub const CONSOLE_SLOT: u8 = 3;
+/// The slot of the first virtio device on bus 0; the next ones take the slots after it.
+pub const FIRST_DEVICE_SLOT: u8 = 3;
+/// The slot of the console function on bus 0 when the host has one (it is always the first device).
+pub const CONSOLE_SLOT: u8 = FIRST_DEVICE_SLOT;
+/// The MAC address of the network device: locally administered (bit 1 of the first octet), unicast.
+pub const NET_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x01];
 /// Base of the 32-bit window the guest may place BARs in (outside RAM, below the APIC pages).
 pub const MEM32_BASE: u64 = 0xC000_0000;
 /// Length of the 32-bit window: 256 MiB, ending at `0xD000_0000`.
@@ -35,15 +44,40 @@ pub const MEM32_LEN: u64 = 0x1000_0000;
 pub const MEM64_BASE: u64 = 0x40_0000_0000;
 /// Length of the 64-bit window: 64 GiB.
 pub const MEM64_LEN: u64 = 0x10_0000_0000;
-/// Largest queue the console offers.
+/// Largest queue the devices offer.
 const QUEUE_SIZE_MAX: u16 = 256;
 /// Most lines kept in the PCI log.
 const LOG_LIMIT: usize = 200;
 
+/// Which devices the PCI host carries and what they start with.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PciDevices {
+    /// A virtio console.
+    pub console: bool,
+    /// Bytes the console hands the guest as input from the first receive buffer.
+    pub console_input: Vec<u8>,
+    /// Bytes the console hands the guest only after the guest has written something to it.
+    pub console_reply: Vec<u8>,
+    /// A virtio network device with an [`EchoBackend`] and the MAC address [`NET_MAC`].
+    pub net: bool,
+    /// A virtio memory balloon.
+    pub balloon: bool,
+    /// A balloon target set the moment the balloon driver reaches DRIVER_OK (a configuration change after probe).
+    pub balloon_target_pages: Option<u32>,
+}
+
+impl PciDevices {
+    /// Whether any device is asked for.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        self.console || self.net || self.balloon
+    }
+}
+
 /// Why the PCI host could not be built.
 #[derive(Debug)]
 pub enum PciHostError {
-    /// The console could not be put behind the transport.
+    /// A device could not be put behind the transport.
     Setup(PciSetupError),
     /// The function could not be put on the bus.
     Bus(PciError),
@@ -52,7 +86,7 @@ pub enum PciHostError {
 impl fmt::Display for PciHostError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Setup(e) => write!(f, "virtio console: {e}"),
+            Self::Setup(e) => write!(f, "virtio device: {e}"),
             Self::Bus(e) => write!(f, "pci bus: {e}"),
         }
     }
@@ -82,33 +116,152 @@ impl GuestMemory for VirtioMem<'_> {
     }
 }
 
+type Net = NetDevice<EchoBackend>;
+
+/// One of the devices behind the transport.
+enum Kind {
+    Console(VirtioPciDevice<ConsoleDevice>),
+    Net(VirtioPciDevice<Net>),
+    Balloon(VirtioPciDevice<BalloonDevice>),
+}
+
+/// Applies the same expression to whichever device `$kind` holds.
+macro_rules! each {
+    ($kind:expr, $d:ident => $e:expr) => {
+        match $kind {
+            Kind::Console($d) => $e,
+            Kind::Net($d) => $e,
+            Kind::Balloon($d) => $e,
+        }
+    };
+}
+
+/// A device and what the host has seen it do.
+struct Device {
+    slot: u8,
+    name: &'static str,
+    kind: Kind,
+    driver_ok_seen: bool,
+    /// Accepted queue notifications, by queue index.
+    notifies: Vec<u64>,
+    /// MSI-X messages injected for this device.
+    delivered: u32,
+}
+
+impl Device {
+    fn new(slot: u8, name: &'static str, kind: Kind) -> Result<(Self, Function), PciHostError> {
+        let function = each!(&kind, d => d.function()).map_err(PciHostError::Setup)?;
+        let queues = each!(&kind, d => d.vector_count()) - 1;
+        Ok((
+            Self {
+                slot,
+                name,
+                kind,
+                driver_ok_seen: false,
+                notifies: vec![0; queues],
+                delivered: 0,
+            },
+            function,
+        ))
+    }
+
+    fn status(&self) -> u32 {
+        each!(&self.kind, d => d.mmio().status())
+    }
+
+    fn bar_read(&mut self, offset: u64, size: usize) -> u64 {
+        each!(&mut self.kind, d => d.bar_read(offset, size))
+    }
+
+    fn bar_write(
+        &mut self,
+        offset: u64,
+        size: usize,
+        value: u64,
+        mem: &mut dyn GuestMemory,
+    ) -> MmioEvent {
+        let event = each!(&mut self.kind, d => d.bar_write(offset, size, value, mem));
+        if let MmioEvent::QueueNotify(q) = event {
+            if let Some(count) = self.notifies.get_mut(usize::from(q)) {
+                *count += 1;
+            }
+        }
+        event
+    }
+
+    fn pump(&mut self, mem: &mut dyn GuestMemory) {
+        each!(&mut self.kind, d => d.pump(mem));
+    }
+
+    fn take_interrupts(&mut self, function: &mut Function) -> hvworker_virtio::pci::Interrupts {
+        each!(&mut self.kind, d => d.take_interrupts(function))
+    }
+}
+
 struct Handler<'a, 'm> {
-    device: &'a mut VirtioPciDevice<ConsoleDevice>,
+    slots: &'a mut [Device],
     mem: &'a mut VirtioMem<'m>,
 }
 
 impl BarHandler for Handler<'_, '_> {
     fn read(&mut self, hit: BarHit, data: &mut [u8]) {
-        let value = self.device.bar_read(hit.offset, data.len());
+        let Some(slot) = self.slots.iter_mut().find(|s| s.slot == hit.device) else {
+            data.fill(0);
+            return;
+        };
+        let value = slot.bar_read(hit.offset, data.len());
         data.copy_from_slice(&value.to_le_bytes()[..data.len()]);
     }
 
     fn write(&mut self, hit: BarHit, data: &[u8]) {
+        let Some(slot) = self.slots.iter_mut().find(|s| s.slot == hit.device) else {
+            return;
+        };
         let mut bytes = [0u8; 8];
         let n = data.len().min(8);
         bytes[..n].copy_from_slice(&data[..n]);
-        self.device
-            .bar_write(hit.offset, n, u64::from_le_bytes(bytes), self.mem);
+        slot.bar_write(hit.offset, n, u64::from_le_bytes(bytes), self.mem);
     }
 }
 
-/// The PCI bus with the console on it.
+/// What the host saw one device do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PciDeviceReport {
+    /// "console", "net" or "balloon".
+    pub name: &'static str,
+    /// The slot on bus 0.
+    pub slot: u8,
+    /// The device status register as the driver left it.
+    pub status: u32,
+    /// Whether the driver set DRIVER_OK at any time.
+    pub driver_ok_seen: bool,
+    /// Accepted queue notifications, by queue index (a notification is accepted only after DRIVER_OK).
+    pub queue_notifies: Vec<u64>,
+    /// MSI-X messages injected for this device.
+    pub msi_delivered: u32,
+    /// Device counters by name (frames, pages, ...).
+    pub counters: Vec<(&'static str, u64)>,
+}
+
+impl PciDeviceReport {
+    /// The counter `name`, 0 when absent.
+    #[must_use]
+    pub fn counter(&self, name: &str) -> u64 {
+        self.counters
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(0, |(_, v)| *v)
+    }
+}
+
+/// The PCI bus with its virtio devices on it.
 pub struct PciHost {
     bus: PciBus,
-    console: VirtioPciDevice<ConsoleDevice>,
-    driver_ok_seen: bool,
+    slots: Vec<Device>,
     /// Input held back until the guest has written to the console (an unopened `hvc` port discards what it receives).
     reply: Vec<u8>,
+    /// A balloon target to apply when the balloon driver first reaches DRIVER_OK.
+    balloon_deferred: Option<u32>,
     log: Vec<String>,
     /// MSI-X messages delivered, over the life of the host.
     pub delivered: u32,
@@ -132,10 +285,21 @@ impl PciHost {
     ///
     /// [`PciHostError`] when the device or the function is refused.
     pub fn new(input: &[u8], reply: &[u8]) -> Result<Self, PciHostError> {
-        let mut dev = ConsoleDevice::new(QUEUE_SIZE_MAX);
-        dev.push_input(input);
-        let console = VirtioPciDevice::new(dev).map_err(PciHostError::Setup)?;
-        let function = console.function().map_err(PciHostError::Setup)?;
+        Self::with_devices(&PciDevices {
+            console: true,
+            console_input: input.to_vec(),
+            console_reply: reply.to_vec(),
+            ..PciDevices::default()
+        })
+    }
+
+    /// A bus with the devices of `devices`, in the order console, net, balloon, at consecutive slots from
+    /// [`FIRST_DEVICE_SLOT`].
+    ///
+    /// # Errors
+    ///
+    /// [`PciHostError`] when a device or a function is refused.
+    pub fn with_devices(devices: &PciDevices) -> Result<Self, PciHostError> {
         let mut bus = PciBus::new();
         // Linux's mechanism #1 probe accepts the bus only if device 0 is a host bridge (or a VGA controller): without
         // this function it logs "PCI: Fatal: No config space access function found" (first run, 2026-12-19).
@@ -145,12 +309,46 @@ impl PciHost {
             .map_err(PciHostError::Bus)?;
         bus.add(HOST_BRIDGE_SLOT, bridge)
             .map_err(PciHostError::Bus)?;
-        bus.add(CONSOLE_SLOT, function).map_err(PciHostError::Bus)?;
+        let mut kinds: Vec<(&'static str, Kind)> = Vec::new();
+        let mut reply = Vec::new();
+        if devices.console {
+            let mut dev = ConsoleDevice::new(QUEUE_SIZE_MAX);
+            dev.push_input(&devices.console_input);
+            reply.clone_from(&devices.console_reply);
+            kinds.push((
+                "console",
+                Kind::Console(VirtioPciDevice::new(dev).map_err(PciHostError::Setup)?),
+            ));
+        }
+        if devices.net {
+            let dev = NetDevice::new(QUEUE_SIZE_MAX, NET_MAC, EchoBackend::new());
+            kinds.push((
+                "net",
+                Kind::Net(VirtioPciDevice::new(dev).map_err(PciHostError::Setup)?),
+            ));
+        }
+        if devices.balloon {
+            let dev = BalloonDevice::new(QUEUE_SIZE_MAX);
+            kinds.push((
+                "balloon",
+                Kind::Balloon(VirtioPciDevice::new(dev).map_err(PciHostError::Setup)?),
+            ));
+        }
+        let mut slots = Vec::new();
+        for (index, (name, kind)) in kinds.into_iter().enumerate() {
+            let number = u8::try_from(index)
+                .ok()
+                .and_then(|i| FIRST_DEVICE_SLOT.checked_add(i))
+                .ok_or(PciHostError::Bus(PciError::BadDevice(u8::MAX)))?;
+            let (slot, function) = Device::new(number, name, kind)?;
+            bus.add(number, function).map_err(PciHostError::Bus)?;
+            slots.push(slot);
+        }
         Ok(Self {
             bus,
-            console,
-            driver_ok_seen: false,
-            reply: reply.to_vec(),
+            slots,
+            reply,
+            balloon_deferred: devices.balloon_target_pages,
             log: Vec::new(),
             delivered: 0,
             dropped: 0,
@@ -188,7 +386,7 @@ impl PciHost {
         let data = data.get_mut(..size)?;
         let mut mem = VirtioMem(memory);
         let mut handler = Handler {
-            device: &mut self.console,
+            slots: &mut self.slots,
             mem: &mut mem,
         };
         if !self.bus.bar_read(Space::Memory, gpa, data, &mut handler) {
@@ -211,109 +409,245 @@ impl PciHost {
         let Some(data) = bytes.get(..size) else {
             return false;
         };
-        let before = self.console.device().output().len();
+        let before = self.output().len();
         let mut mem = VirtioMem(memory);
         let mut handler = Handler {
-            device: &mut self.console,
+            slots: &mut self.slots,
             mem: &mut mem,
         };
         let hit = self.bus.bar_write(Space::Memory, gpa, data, &mut handler);
         if hit {
             self.after_access();
-            let after = self.console.device().output().len();
+            let after = self.output().len();
             if after != before {
+                let text = String::from_utf8_lossy(&self.output()[before..]).into_owned();
                 self.note(format!(
-                    "guest wrote {} console bytes (write of {size} bytes at {gpa:#x}): {:?}",
+                    "guest wrote {} console bytes (write of {size} bytes at {gpa:#x}): {text:?}",
                     after - before,
-                    String::from_utf8_lossy(&self.console.device().output()[before..])
                 ));
             }
         }
         hit
     }
 
-    /// Serves the queues for host-produced work (console input). Input held back for "after the guest wrote" is released
-    /// here once the console has output.
+    /// Serves the queues for host-produced work (console input, frames the network backend has queued). Input held
+    /// back for "after the guest wrote" is released here once the console has output.
     pub fn pump(&mut self, memory: &mut hvworker_sys::GuestMemory) {
-        if !self.reply.is_empty() && !self.console.device().output().is_empty() {
+        if !self.reply.is_empty() && !self.output().is_empty() {
             let reply = std::mem::take(&mut self.reply);
-            let taken = self.console.device_mut().push_input(&reply);
+            let taken = self.push_input(&reply);
             self.note(format!("reply of {taken} bytes released to the guest"));
         }
-        let pending = self.console.device().pending_input();
-        if pending > 0 {
-            self.console.pump(&mut VirtioMem(memory));
-            self.after_access();
-            let left = self.console.device().pending_input();
-            if left != pending {
+        let pending = self.pending_input();
+        let mut mem = VirtioMem(memory);
+        for slot in &mut self.slots {
+            match &mut slot.kind {
+                Kind::Console(_) if pending == 0 => {}
+                _ => slot.pump(&mut mem),
+            }
+        }
+        self.after_access();
+        let left = self.pending_input();
+        if left != pending {
+            self.note(format!(
+                "{} input bytes delivered to receive buffers ({left} still waiting)",
+                pending - left
+            ));
+        }
+    }
+
+    /// Notes the device statuses and records transitions in the log; applies a deferred balloon target.
+    fn after_access(&mut self) {
+        let mut lines = Vec::new();
+        let mut balloon_ready = false;
+        for slot in &mut self.slots {
+            let status = slot.status();
+            if status & status::DRIVER_OK != 0 && !slot.driver_ok_seen {
+                slot.driver_ok_seen = true;
+                lines.push(format!("virtio {} reached DRIVER_OK", slot.name));
+                balloon_ready |= matches!(slot.kind, Kind::Balloon(_));
+            }
+        }
+        for line in lines {
+            self.note(line);
+        }
+        if balloon_ready {
+            if let Some(pages) = self.balloon_deferred.take() {
+                let changed = self.set_balloon_target(pages);
                 self.note(format!(
-                    "{} input bytes delivered to receive buffers ({left} still waiting)",
-                    pending - left
+                    "balloon target set to {pages} pages after DRIVER_OK (changed: {changed})"
                 ));
             }
         }
     }
 
-    /// Notes the device status and records transitions in the log.
-    fn after_access(&mut self) {
-        let status = self.console.mmio().status();
-        if status & status::DRIVER_OK != 0 && !self.driver_ok_seen {
-            self.driver_ok_seen = true;
-            self.note("virtio console reached DRIVER_OK".to_string());
+    /// Asks the guest's balloon driver for `pages` pages (4 KiB units): sets the target and raises a configuration
+    /// change. Returns whether the target changed; false also when there is no balloon.
+    pub fn set_balloon_target(&mut self, pages: u32) -> bool {
+        for slot in &mut self.slots {
+            if let Kind::Balloon(d) = &mut slot.kind {
+                let changed = d.device_mut().set_target_pages(pages);
+                if changed {
+                    d.config_changed();
+                }
+                return changed;
+            }
         }
+        false
     }
 
-    /// The MSI-X messages to inject now: what the device raised since the last call, and the vectors the guest has
-    /// just unmasked.
-    pub fn take_messages(&mut self) -> Vec<MsixMessage> {
-        let Some(function) = self.bus.function_mut(CONSOLE_SLOT) else {
-            return Vec::new();
-        };
-        let interrupts = self.console.take_interrupts(function);
-        let mut messages = interrupts.messages;
-        if let Some(function) = self.bus.function_mut(CONSOLE_SLOT) {
-            messages.extend(function.msix_drain_pending().into_iter().map(|p| p.1));
+    /// The MSI-X messages to inject now, each with the index (in [`PciHost::device_reports`]) of the device that raised
+    /// it: what the devices raised since the last call, and the vectors the guest has just unmasked.
+    pub fn take_messages(&mut self) -> Vec<(usize, MsixMessage)> {
+        let mut out = Vec::new();
+        let mut intx = 0;
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            let Some(function) = self.bus.function_mut(slot.slot) else {
+                continue;
+            };
+            let interrupts = slot.take_interrupts(function);
+            out.extend(interrupts.messages.into_iter().map(|m| (index, m)));
+            if let Some(function) = self.bus.function_mut(slot.slot) {
+                out.extend(
+                    function
+                        .msix_drain_pending()
+                        .into_iter()
+                        .map(|p| (index, p.1)),
+                );
+            }
+            if interrupts.intx {
+                intx += 1;
+            }
         }
-        if interrupts.intx {
+        for _ in 0..intx {
             self.dropped += 1;
             self.note("INTx requested (not delivered: no I/O APIC)".to_string());
         }
-        messages
+        out
     }
 
-    /// The function on the bus.
+    /// Counts a delivered message against the device with index `device`.
+    pub fn count_delivered(&mut self, device: usize) {
+        self.delivered += 1;
+        if let Some(slot) = self.slots.get_mut(device) {
+            slot.delivered += 1;
+        }
+    }
+
+    /// The console function on the bus.
     #[must_use]
     pub fn function(&self) -> Option<&Function> {
-        self.bus.function(CONSOLE_SLOT)
+        self.bus.function(self.console_slot()?)
     }
 
-    /// The device status register as the driver left it.
+    fn console_slot(&self) -> Option<u8> {
+        self.console().map(|(slot, _)| slot.slot)
+    }
+
+    fn console(&self) -> Option<(&Device, &VirtioPciDevice<ConsoleDevice>)> {
+        self.slots.iter().find_map(|s| match &s.kind {
+            Kind::Console(d) => Some((s, d)),
+            _ => None,
+        })
+    }
+
+    fn console_mut(&mut self) -> Option<&mut VirtioPciDevice<ConsoleDevice>> {
+        self.slots.iter_mut().find_map(|s| match &mut s.kind {
+            Kind::Console(d) => Some(d),
+            _ => None,
+        })
+    }
+
+    /// The console's device status register as the driver left it (0 without a console).
     #[must_use]
     pub fn status(&self) -> u32 {
-        self.console.mmio().status()
+        self.console().map_or(0, |(s, _)| s.status())
     }
 
-    /// Whether the driver has set DRIVER_OK at any time.
+    /// Whether the console driver has set DRIVER_OK at any time.
     #[must_use]
     pub fn driver_ok_seen(&self) -> bool {
-        self.driver_ok_seen
+        self.console().is_some_and(|(s, _)| s.driver_ok_seen)
     }
 
     /// Everything the guest has written to the console.
     #[must_use]
     pub fn output(&self) -> &[u8] {
-        self.console.device().output()
+        self.console().map_or(&[], |(_, d)| d.device().output())
     }
 
-    /// Bytes of host input the guest has not yet received.
+    /// Bytes of host input the console has not yet handed to the guest.
     #[must_use]
     pub fn pending_input(&self) -> usize {
-        self.console.device().pending_input()
+        self.console()
+            .map_or(0, |(_, d)| d.device().pending_input())
     }
 
-    /// Queues host input for the guest.
+    /// Queues host input for the console.
     pub fn push_input(&mut self, bytes: &[u8]) -> usize {
-        self.console.device_mut().push_input(bytes)
+        self.console_mut()
+            .map_or(0, |d| d.device_mut().push_input(bytes))
+    }
+
+    /// What the host saw each device do, in slot order.
+    #[must_use]
+    pub fn device_reports(&self) -> Vec<PciDeviceReport> {
+        self.slots
+            .iter()
+            .map(|slot| {
+                let counters = match &slot.kind {
+                    Kind::Console(d) => vec![
+                        ("output_bytes", d.device().output().len() as u64),
+                        ("pending_input", d.device().pending_input() as u64),
+                    ],
+                    Kind::Net(d) => vec![
+                        ("transmitted", d.device().transmitted()),
+                        ("received", d.device().received()),
+                        ("dropped_rx", d.device().dropped_rx()),
+                    ],
+                    Kind::Balloon(d) => vec![
+                        ("target_pages", u64::from(d.device().target_pages())),
+                        ("actual_pages", u64::from(d.device().actual_pages())),
+                        ("inflated", d.device().inflated_pages().len() as u64),
+                        ("unknown_deflates", d.device().unknown_deflates()),
+                        ("stats_updates", d.device().stats_updates()),
+                    ],
+                };
+                PciDeviceReport {
+                    name: slot.name,
+                    slot: slot.slot,
+                    status: slot.status(),
+                    driver_ok_seen: slot.driver_ok_seen,
+                    queue_notifies: slot.notifies.clone(),
+                    msi_delivered: slot.delivered,
+                    counters,
+                }
+            })
+            .collect()
+    }
+
+    /// Every page frame number the balloon driver has inflated and not deflated (empty without a balloon).
+    #[must_use]
+    pub fn balloon_inflated(&self) -> Vec<u32> {
+        self.slots
+            .iter()
+            .find_map(|s| match &s.kind {
+                Kind::Balloon(d) => Some(d.device().inflated_pages().iter().copied().collect()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// The Ethernet frames the guest has sent through the network device, in order (empty without one).
+    #[must_use]
+    pub fn net_frames(&self) -> Vec<Vec<u8>> {
+        self.slots
+            .iter()
+            .find_map(|s| match &s.kind {
+                Kind::Net(d) => Some(d.device().backend().seen().to_vec()),
+                _ => None,
+            })
+            .unwrap_or_default()
     }
 
     /// The log lines so far.
@@ -338,6 +672,16 @@ mod tests {
         IoAccess { write, size }
     }
 
+    fn all_devices() -> PciHost {
+        PciHost::with_devices(&PciDevices {
+            console: true,
+            net: true,
+            balloon: true,
+            ..PciDevices::default()
+        })
+        .unwrap()
+    }
+
     #[test]
     fn the_mechanism_one_ports_are_claimed_and_nothing_else() {
         for p in 0xCF8..=0xCFF {
@@ -348,9 +692,7 @@ mod tests {
         assert!(!PciHost::claims_port(0x3f8));
     }
 
-    #[test]
-    fn the_console_is_found_by_a_scan_through_the_ports() {
-        let mut host = PciHost::new(&[], &[]).unwrap();
+    fn scan(host: &mut PciHost) -> Vec<(u64, u64)> {
         let mut found = Vec::new();
         for slot in 0..32u64 {
             host.port_io(0xCF8, port(true, 4), 0x8000_0000 | slot << 11);
@@ -359,7 +701,60 @@ mod tests {
                 found.push((slot, id));
             }
         }
-        assert_eq!(found, [(0, 0x0008_1b36), (3, 0x1043_1af4)]);
+        found
+    }
+
+    #[test]
+    fn the_console_is_found_by_a_scan_through_the_ports() {
+        let mut host = PciHost::new(&[], &[]).unwrap();
+        assert_eq!(scan(&mut host), [(0, 0x0008_1b36), (3, 0x1043_1af4)]);
+    }
+
+    #[test]
+    fn devices_take_consecutive_slots_in_the_order_console_net_balloon() {
+        let mut host = all_devices();
+        assert_eq!(
+            scan(&mut host),
+            [
+                (0, 0x0008_1b36),
+                (3, 0x1043_1af4),
+                (4, 0x1041_1af4),
+                (5, 0x1045_1af4)
+            ]
+        );
+        let names: Vec<_> = host
+            .device_reports()
+            .iter()
+            .map(|r| (r.name, r.slot))
+            .collect();
+        assert_eq!(names, [("console", 3), ("net", 4), ("balloon", 5)]);
+    }
+
+    #[test]
+    fn without_a_console_the_first_device_takes_slot_three() {
+        let mut host = PciHost::with_devices(&PciDevices {
+            net: true,
+            balloon: true,
+            ..PciDevices::default()
+        })
+        .unwrap();
+        assert_eq!(
+            scan(&mut host),
+            [(0, 0x0008_1b36), (3, 0x1041_1af4), (4, 0x1045_1af4)]
+        );
+        assert_eq!(host.status(), 0);
+        assert!(host.output().is_empty());
+        assert!(host.function().is_none());
+    }
+
+    /// Programs BAR 0 of `slot` to `base` and turns memory decoding on.
+    fn place(host: &mut PciHost, slot: u64, base: u64) {
+        host.port_io(0xCF8, port(true, 4), 0x8000_0000 | slot << 11 | 0x10);
+        host.port_io(0xCFC, port(true, 4), base & 0xffff_ffff);
+        host.port_io(0xCF8, port(true, 4), 0x8000_0000 | slot << 11 | 0x14);
+        host.port_io(0xCFC, port(true, 4), base >> 32);
+        host.port_io(0xCF8, port(true, 4), 0x8000_0000 | slot << 11 | 0x04);
+        host.port_io(0xCFC, port(true, 2), 0x2);
     }
 
     #[test]
@@ -375,5 +770,56 @@ mod tests {
         // The common configuration structure: num_queues (le16 at +0x12) is 2 for the console.
         assert_eq!(host.mmio_read(MEM32_BASE + 0x12, 2, &mut memory), Some(2));
         assert!(host.mmio_write(MEM32_BASE + 0x14, 1, 0, &mut memory));
+    }
+
+    #[test]
+    fn each_device_answers_at_its_own_slice_of_the_window() {
+        let mut host = all_devices();
+        let mut memory = hvworker_sys::GuestMemory::new(1 << 20).unwrap();
+        // Consecutive 0x8000-byte slices of the 64-bit window, handed out the way the guest would.
+        for (slot, offset) in [(3u64, 0u64), (4, 0x8000), (5, 0x1_0000)] {
+            place(&mut host, slot, MEM64_BASE + offset);
+        }
+        // num_queues at +0x12: console 2, net 2, balloon 3 (inflate, deflate, stats).
+        let queues = |host: &mut PciHost, memory: &mut _, offset: u64| {
+            host.mmio_read(MEM64_BASE + offset + 0x12, 2, memory)
+        };
+        assert_eq!(queues(&mut host, &mut memory, 0), Some(2));
+        assert_eq!(queues(&mut host, &mut memory, 0x8000), Some(2));
+        assert_eq!(queues(&mut host, &mut memory, 0x1_0000), Some(3));
+        // The device id lives in the config space; the device-specific structure tells them apart too: the net MAC is
+        // the first six bytes at +0x2000.
+        let mac: Vec<u8> = (0..6)
+            .map(|i| {
+                host.mmio_read(MEM64_BASE + 0x8000 + 0x2000 + i, 1, &mut memory)
+                    .unwrap()
+                    .to_le_bytes()[0]
+            })
+            .collect();
+        assert_eq!(mac, NET_MAC);
+        // Past the last slice nothing decodes.
+        assert_eq!(host.mmio_read(MEM64_BASE + 0x1_8000, 2, &mut memory), None);
+    }
+
+    #[test]
+    fn a_balloon_target_raises_a_configuration_change_only_when_it_changes() {
+        let mut host = all_devices();
+        assert!(host.set_balloon_target(64));
+        assert!(!host.set_balloon_target(64));
+        assert_eq!(host.device_reports()[2].counter("target_pages"), 64);
+        let mut none = PciHost::new(&[], &[]).unwrap();
+        assert!(!none.set_balloon_target(64));
+    }
+
+    #[test]
+    fn the_reports_start_empty_with_one_counter_slot_per_queue() {
+        let host = all_devices();
+        let reports = host.device_reports();
+        assert_eq!(reports.len(), 3);
+        assert_eq!(reports[0].queue_notifies, [0, 0]);
+        assert_eq!(reports[2].queue_notifies, [0, 0, 0]);
+        assert!(reports.iter().all(|r| !r.driver_ok_seen && r.status == 0));
+        assert!(host.balloon_inflated().is_empty());
+        assert!(host.net_frames().is_empty());
     }
 }

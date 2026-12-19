@@ -548,6 +548,33 @@ fn a_pushed_console_input_wakes_the_monitor_promptly() {
 }
 
 #[test]
+fn a_balloon_target_pushed_through_the_handle_reaches_the_balloon_at_the_next_wake() {
+    use crate::pci_host::PciDevices;
+    let hv = Fake::new(1);
+    let (mut m, _) = monitor(1);
+    m.pci = Some(
+        PciHost::with_devices(&PciDevices {
+            console: true,
+            balloon: true,
+            ..PciDevices::default()
+        })
+        .unwrap(),
+    );
+    let handle = m.balloon_control();
+    handle.set_target_pages(512);
+    assert_eq!(
+        m.pci.as_ref().unwrap().device_reports()[1].counter("target_pages"),
+        0
+    );
+    m.service(&hv, WakeReason::Input);
+    let reports = m.pci.as_ref().unwrap().device_reports();
+    assert_eq!(reports[1].counter("target_pages"), 512);
+    assert_eq!(m.wake_counts.input, 1);
+    // Once taken, a second wake does not set it again.
+    assert!(m.balloon_queue.lock().unwrap().is_none());
+}
+
+#[test]
 fn a_queued_host_message_is_retried_on_the_outbox_interval_once_the_clock_reaches_it() {
     let hv = Fake::new(1);
     let (mut m, clock) = monitor(1);

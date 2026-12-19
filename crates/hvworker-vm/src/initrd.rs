@@ -15,6 +15,11 @@ fn sleeper_elf() -> Vec<u8> {
 
 /// A static x86-64 ELF whose only segment holds `code`, entered at its first byte.
 fn elf(code: &[u8]) -> Vec<u8> {
+    elf_with_flags(code, 5)
+}
+
+/// As [`elf`], with the segment's `p_flags` (4 read, 2 write, 1 execute).
+fn elf_with_flags(code: &[u8], flags: u32) -> Vec<u8> {
     let mut elf = Vec::new();
     elf.extend_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     elf.extend_from_slice(&2u16.to_le_bytes()); // executable
@@ -28,7 +33,7 @@ fn elf(code: &[u8]) -> Vec<u8> {
         elf.extend_from_slice(&v.to_le_bytes());
     }
     elf.extend_from_slice(&1u32.to_le_bytes()); // PT_LOAD
-    elf.extend_from_slice(&5u32.to_le_bytes()); // R+X
+    elf.extend_from_slice(&flags.to_le_bytes());
     elf.extend_from_slice(&0u64.to_le_bytes());
     elf.extend_from_slice(&LOAD_ADDRESS.to_le_bytes());
     elf.extend_from_slice(&LOAD_ADDRESS.to_le_bytes());
@@ -141,6 +146,158 @@ pub fn hvc_writer_initrd(message: &[u8]) -> Vec<u8> {
     ])
 }
 
+/// The EtherType of the frame [`net_sender_initrd`]'s init sends: 0x88B5, IEEE 802 "local experimental ethertype 1"
+/// (unconfirmed: from the author's memory, not read from a source).
+pub const NET_PROBE_ETHERTYPE: u16 = 0x88b5;
+/// The destination MAC of that frame (locally administered).
+pub const NET_PROBE_DST: [u8; 6] = [0x02, 0, 0, 0, 0, 0x02];
+/// Its source MAC: the address of the host's virtio-net device ([`crate::pci_host::NET_MAC`]).
+pub const NET_PROBE_SRC: [u8; 6] = crate::pci_host::NET_MAC;
+/// Its payload.
+const NET_PROBE_PAYLOAD: &[u8] = b"hvworker raw frame over virtio-net";
+
+/// The Ethernet frame the init of [`net_sender_initrd`] sends once a second: [`NET_PROBE_DST`], [`NET_PROBE_SRC`],
+/// [`NET_PROBE_ETHERTYPE`], the payload, zero padding to 60 bytes (the minimum without the frame check sequence).
+#[must_use]
+pub fn net_probe_frame() -> Vec<u8> {
+    let mut frame = Vec::new();
+    frame.extend_from_slice(&NET_PROBE_DST);
+    frame.extend_from_slice(&NET_PROBE_SRC);
+    frame.extend_from_slice(&NET_PROBE_ETHERTYPE.to_be_bytes());
+    frame.extend_from_slice(NET_PROBE_PAYLOAD);
+    frame.resize(frame.len().max(60), 0);
+    frame
+}
+
+/// Where a `rip`-relative field points: a piece of the data that follows the code.
+#[derive(Clone, Copy)]
+enum Data {
+    IfrUp,
+    IfrIndex,
+    SockAddr,
+    Timespec,
+    Frame,
+}
+
+/// The code of the network sender: open a raw packet socket, bring `eth0` up (`SIOCSIFFLAGS`), look up its index
+/// (`SIOCGIFINDEX`), then once a second `sendto` the probe frame on that interface. No error is checked: the host sees
+/// what arrived. The data follows the code and is written to (the index goes into the address), so the segment is
+/// writable ([`net_sender_initrd`]).
+fn net_sender_code() -> Vec<u8> {
+    const LEA_RSI: [u8; 3] = [0x48, 0x8d, 0x35];
+    const LEA_RDX: [u8; 3] = [0x48, 0x8d, 0x15];
+    const LEA_RDI: [u8; 3] = [0x48, 0x8d, 0x3d];
+    const LEA_R8: [u8; 3] = [0x4c, 0x8d, 0x05];
+    const SYSCALL: [u8; 2] = [0x0f, 0x05];
+    const MOV_RDI_R12: [u8; 3] = [0x4c, 0x89, 0xe7];
+    const SIOCSIFFLAGS: u32 = 0x8914;
+    const SIOCGIFINDEX: u32 = 0x8933;
+    const IFINDEX_AT: u32 = 16; // ifr_ifindex in struct ifreq
+    let frame = net_probe_frame();
+    let mut code: Vec<u8> = Vec::new();
+    let mut fixups: Vec<(usize, Data, u32)> = Vec::new();
+    // Emits `prefix` and a rel32 to `target` (+ `extra`).
+    let mut reference = |code: &mut Vec<u8>, prefix: &[u8], target: Data, extra: u32| {
+        code.extend_from_slice(prefix);
+        fixups.push((code.len(), target, extra));
+        code.extend_from_slice(&[0; 4]);
+    };
+    let imm = |code: &mut Vec<u8>, opcode: u8, value: u32| {
+        code.push(opcode);
+        code.extend_from_slice(&value.to_le_bytes());
+    };
+    // r12 = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_...)).
+    imm(&mut code, 0xb8, 41);
+    imm(&mut code, 0xbf, 17);
+    imm(&mut code, 0xbe, 3);
+    imm(&mut code, 0xba, u32::from(NET_PROBE_ETHERTYPE.swap_bytes()));
+    code.extend_from_slice(&SYSCALL);
+    code.extend_from_slice(&[0x49, 0x89, 0xc4]); // mov r12, rax
+    // ioctl(r12, SIOCSIFFLAGS, &ifr_up)
+    imm(&mut code, 0xb8, 16);
+    code.extend_from_slice(&MOV_RDI_R12);
+    imm(&mut code, 0xbe, SIOCSIFFLAGS);
+    reference(&mut code, &LEA_RDX, Data::IfrUp, 0);
+    code.extend_from_slice(&SYSCALL);
+    // ioctl(r12, SIOCGIFINDEX, &ifr_index); sockaddr.ifindex = ifr_index.ifindex
+    imm(&mut code, 0xb8, 16);
+    code.extend_from_slice(&MOV_RDI_R12);
+    imm(&mut code, 0xbe, SIOCGIFINDEX);
+    reference(&mut code, &LEA_RDX, Data::IfrIndex, 0);
+    code.extend_from_slice(&SYSCALL);
+    reference(&mut code, &[0x8b, 0x05], Data::IfrIndex, IFINDEX_AT); // mov eax, [ifr_index + 16]
+    reference(&mut code, &[0x89, 0x05], Data::SockAddr, 4); // mov [sockaddr + 4], eax
+    // loop: sendto(r12, frame, len, 0, &sockaddr, 20); nanosleep(&one_second, 0)
+    let top = code.len();
+    imm(&mut code, 0xb8, 44);
+    code.extend_from_slice(&MOV_RDI_R12);
+    reference(&mut code, &LEA_RSI, Data::Frame, 0);
+    imm(&mut code, 0xba, u32::try_from(frame.len()).unwrap_or(60));
+    code.extend_from_slice(&[0x45, 0x31, 0xd2]); // xor r10d, r10d
+    reference(&mut code, &LEA_R8, Data::SockAddr, 0);
+    code.extend_from_slice(&[0x41, 0xb9]); // mov r9d, sizeof(sockaddr_ll) up to the address
+    code.extend_from_slice(&20u32.to_le_bytes());
+    code.extend_from_slice(&SYSCALL);
+    imm(&mut code, 0xb8, 35);
+    reference(&mut code, &LEA_RDI, Data::Timespec, 0);
+    code.extend_from_slice(&[0x31, 0xf6]); // xor esi, esi
+    code.extend_from_slice(&SYSCALL);
+    code.push(0xe9); // jmp top
+    let back = i32::try_from(top).unwrap_or(0) - i32::try_from(code.len() + 4).unwrap_or(0);
+    code.extend_from_slice(&back.to_le_bytes());
+
+    let ifr = |flags: u16| {
+        let mut ifr = [0u8; 40];
+        ifr[..5].copy_from_slice(b"eth0\0");
+        ifr[16..18].copy_from_slice(&flags.to_le_bytes());
+        ifr
+    };
+    let at = |code: &mut Vec<u8>, bytes: &[u8]| {
+        let place = code.len();
+        code.extend_from_slice(bytes);
+        place
+    };
+    let ifr_up = at(&mut code, &ifr(1)); // IFF_UP
+    let ifr_index = at(&mut code, &ifr(0));
+    let mut sockaddr = [0u8; 24];
+    sockaddr[..2].copy_from_slice(&17u16.to_le_bytes()); // AF_PACKET
+    sockaddr[2..4].copy_from_slice(&NET_PROBE_ETHERTYPE.to_be_bytes());
+    sockaddr[11] = 6; // sll_halen
+    sockaddr[12..18].copy_from_slice(&NET_PROBE_DST);
+    let sockaddr_at = at(&mut code, &sockaddr);
+    let mut timespec = [0u8; 16];
+    timespec[..8].copy_from_slice(&1u64.to_le_bytes()); // one second
+    let timespec_at = at(&mut code, &timespec);
+    let frame_at = at(&mut code, &frame);
+    for (field_at, target, extra) in fixups {
+        let place = match target {
+            Data::IfrUp => ifr_up,
+            Data::IfrIndex => ifr_index,
+            Data::SockAddr => sockaddr_at,
+            Data::Timespec => timespec_at,
+            Data::Frame => frame_at,
+        };
+        let rel = i32::try_from(place).unwrap_or(0) + i32::try_from(extra).unwrap_or(0)
+            - i32::try_from(field_at + 4).unwrap_or(0);
+        code[field_at..field_at + 4].copy_from_slice(&rel.to_le_bytes());
+    }
+    code
+}
+
+/// An initramfs of one file, `/init`: a static x86-64 ELF that brings `eth0` up and sends [`net_probe_frame`] on it
+/// through an `AF_PACKET` socket once a second, with raw system calls (no libc, no shell, no device nodes: the
+/// ioctls and the socket need none). The segment is readable, writable and executable because the program keeps its
+/// data and patches the interface index into it.
+#[must_use]
+pub fn net_sender_initrd() -> Vec<u8> {
+    cpio(&[(
+        "init",
+        0o100_755,
+        (0, 0),
+        &elf_with_flags(&net_sender_code(), 7),
+    )])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,5 +387,25 @@ mod tests {
                 ("TRAILER!!!".to_string(), 0, 0),
             ]
         );
+    }
+
+    #[test]
+    fn the_net_sender_is_a_writable_segment_that_ends_with_its_frame() {
+        let code = net_sender_code();
+        let frame = net_probe_frame();
+        assert_eq!(frame.len(), 60);
+        assert_eq!(&frame[12..14], [0x88, 0xb5]);
+        assert!(code.ends_with(&frame));
+        // socket(17, 3, htons(0x88b5)): mov eax, 41 ... mov edx, 0xb588 ... syscall.
+        assert_eq!(code[..5], [0xb8, 41, 0, 0, 0]);
+        assert_eq!(code[15..20], [0xba, 0x88, 0xb5, 0, 0]);
+        // Every rip-relative reference resolves inside the image.
+        let elf = elf_with_flags(&code, 7);
+        assert_eq!(
+            u32::from_le_bytes(elf[0x40 + 4..0x40 + 8].try_into().unwrap()),
+            7
+        );
+        let cpio = net_sender_initrd();
+        assert_eq!(&cpio[..6], b"070701");
     }
 }

@@ -9,7 +9,7 @@
 
 use hvworker_vm::{
     Ending, RunReport, Vm, VmConfig,
-    initrd::{hvc_writer_initrd, sleeper_initrd},
+    initrd::{hvc_writer_initrd, net_probe_frame, net_sender_initrd, sleeper_initrd},
 };
 use std::time::Duration;
 
@@ -95,6 +95,7 @@ fn boot_with_console(cpus: u8) -> RunReport {
         console: true,
         console_input: Vec::new(),
         console_reply: HVC_REPLY.to_vec(),
+        ..VmConfig::default()
     };
     let mut vm = Vm::boot_linux_with_config(&kernel, &initrd, COMMAND_LINE, RAM, cpus, &config)
         .expect("boot");
@@ -150,5 +151,156 @@ fn pci_console_binds_and_carries_data() {
         "msi delivered: {}",
         report.msi_delivered
     );
+    assert_eq!(report.msi_dropped, 0);
+}
+
+/// Boots with the console, the network device and the balloon on the PCI host, running `initrd`.
+fn boot_with_devices(cpus: u8, initrd: &[u8], config: &VmConfig) -> RunReport {
+    let kernel = std::fs::read(KERNEL).expect("kernel");
+    let mut vm =
+        Vm::boot_linux_with_config(&kernel, initrd, COMMAND_LINE, RAM, cpus, config).expect("boot");
+    drop(kernel);
+    let report = vm.run(Duration::from_secs(60));
+    drop(vm);
+    report.print();
+    report
+}
+
+fn assert_not_failed(report: &RunReport) {
+    assert!(
+        !matches!(report.ending, Ending::Failed(_)),
+        "the run failed: {}",
+        report.ending
+    );
+}
+
+#[test]
+#[ignore = "boots the host's WSL2 kernel with PCI virtio console, net and balloon in a hypervisor partition for up to a minute; run on purpose"]
+fn pci_net_and_balloon_bind() {
+    assert_three_devices_bind(1);
+}
+
+#[test]
+#[ignore = "boots the host's WSL2 kernel on two processors with PCI virtio console, net and balloon for up to a minute; run on purpose"]
+fn pci_devices_bind_on_two_processors() {
+    assert_three_devices_bind(2);
+}
+
+fn assert_three_devices_bind(cpus: u8) {
+    let config = VmConfig {
+        console: true,
+        net: true,
+        balloon: true,
+        ..VmConfig::default()
+    };
+    let report = boot_with_devices(cpus, &hvc_writer_initrd(HVC_MESSAGE), &config);
+    assert_not_failed(&report);
+    let serial = report.serial_text();
+    // What the kernel prints: enumeration (the device ids are 0x1040 + the virtio device id: net 1, balloon 5), the BAR
+    // each got (consecutive 0x8000-byte slices of the 64-bit window) and the transport enabling it. `virtio_net` and
+    // `virtio_balloon` print nothing at probe and no `eth0` line appears without a userspace, so their binding is
+    // shown by the device model: DRIVER_OK with FEATURES_OK.
+    for needle in [
+        "pci 0000:00:03.0: [1af4:1043] type 00 class 0x078000",
+        "pci 0000:00:04.0: [1af4:1041] type 00 class 0x020000",
+        "pci 0000:00:05.0: [1af4:1045] type 00 class 0x",
+        "pci 0000:00:04.0: BAR 0: assigned [mem 0x4000008000-0x400000ffff 64bit]",
+        "pci 0000:00:05.0: BAR 0: assigned [mem 0x4000010000-0x4000017fff 64bit]",
+        "virtio-pci 0000:00:04.0: enabling device",
+        "virtio-pci 0000:00:05.0: enabling device",
+    ] {
+        assert!(serial.contains(needle), "the serial log lacks {needle:?}");
+    }
+    let names: Vec<_> = report
+        .pci_devices
+        .iter()
+        .map(|d| (d.name, d.slot))
+        .collect();
+    assert_eq!(names, [("console", 3), ("net", 4), ("balloon", 5)]);
+    for device in &report.pci_devices {
+        assert!(
+            device.driver_ok_seen,
+            "{} never reached DRIVER_OK: {device:?}",
+            device.name
+        );
+        assert_eq!(
+            device.status & 0xf,
+            0xf,
+            "{} status {:#x}",
+            device.name,
+            device.status
+        );
+    }
+    // The console carried the init's message, which needs its interrupt.
+    assert!(report.pci_devices[0].msi_delivered >= 1);
+    assert_eq!(report.msi_dropped, 0);
+}
+
+#[test]
+#[ignore = "boots the host's WSL2 kernel with a PCI virtio net device in a hypervisor partition for up to a minute; run on purpose"]
+fn pci_net_carries_a_raw_frame_and_echoes_it() {
+    let config = VmConfig {
+        console: true,
+        net: true,
+        ..VmConfig::default()
+    };
+    let report = boot_with_devices(1, &net_sender_initrd(), &config);
+    assert_not_failed(&report);
+    let probe = net_probe_frame();
+    let net = report
+        .pci_devices
+        .iter()
+        .find(|d| d.name == "net")
+        .expect("net device");
+    assert!(net.driver_ok_seen, "{net:?}");
+    assert!(
+        report.net_frames.contains(&probe),
+        "the probe frame never reached the backend; frames seen: {} ({net:?})",
+        report.net_frames.len()
+    );
+    assert!(
+        net.queue_notifies[0] >= 1,
+        "no receive buffers kicked: {net:?}"
+    );
+    assert!(net.queue_notifies[1] >= 1, "no transmit kick: {net:?}");
+    assert!(net.counter("transmitted") >= 1, "{net:?}");
+    assert!(
+        net.counter("received") >= 1,
+        "the echo never reached a receive buffer: {net:?}"
+    );
+    assert!(net.msi_delivered >= 1, "{net:?}");
+    assert_eq!(report.msi_dropped, 0);
+}
+
+/// Pages the host asks the balloon for: 8 MiB of the guest's 256 MiB.
+const BALLOON_TARGET_PAGES: u32 = 2048;
+
+#[test]
+#[ignore = "boots the host's WSL2 kernel with a PCI virtio balloon in a hypervisor partition for up to a minute; run on purpose"]
+fn pci_balloon_target_reaches_the_driver() {
+    let config = VmConfig {
+        console: true,
+        balloon: true,
+        balloon_target_pages: Some(BALLOON_TARGET_PAGES),
+        ..VmConfig::default()
+    };
+    let report = boot_with_devices(1, &sleeper_initrd(), &config);
+    assert_not_failed(&report);
+    let balloon = report
+        .pci_devices
+        .iter()
+        .find(|d| d.name == "balloon")
+        .expect("balloon");
+    assert!(balloon.driver_ok_seen, "{balloon:?}");
+    assert_eq!(
+        balloon.counter("target_pages"),
+        u64::from(BALLOON_TARGET_PAGES)
+    );
+    assert!(
+        !report.balloon_inflated.is_empty(),
+        "the guest driver never inflated: {balloon:?}"
+    );
+    assert!(balloon.queue_notifies[0] >= 1, "{balloon:?}");
+    assert!(balloon.msi_delivered >= 1, "{balloon:?}");
     assert_eq!(report.msi_dropped, 0);
 }

@@ -13,7 +13,7 @@
 use crate::bus::{IoAccess, PortBus};
 use crate::clock::{Clock, SystemClock};
 use crate::hypercall::{Effect, HypercallHandler};
-use crate::pci_host::PciHost;
+use crate::pci_host::{PciDeviceReport, PciDevices, PciHost};
 use crate::services::{HEARTBEAT_CLASS, IcChannel, IcKind, IcResults, TIMESYNC_CLASS};
 use hvworker_boot::boot::{self, BOOT_CS, BOOT_DS, BootError};
 use hvworker_sys::mmio::{self, MmioKind};
@@ -206,6 +206,13 @@ pub struct RunReport {
     pub msi_dropped: u32,
     /// The PCI and console events, one line each.
     pub pci_log: Vec<String>,
+    /// What each PCI device did, in slot order: name, slot, final status, DRIVER_OK seen, queue notifications, MSI-X
+    /// messages delivered, counters. Empty when the VM has no PCI host.
+    pub pci_devices: Vec<PciDeviceReport>,
+    /// Page frame numbers the balloon driver inflated and had not deflated at the end (empty without a balloon).
+    pub balloon_inflated: Vec<u32>,
+    /// The Ethernet frames the guest sent through the network device (empty without one).
+    pub net_frames: Vec<Vec<u8>>,
 }
 
 impl RunReport {
@@ -259,6 +266,18 @@ impl RunReport {
                 self.msi_delivered,
                 self.msi_dropped,
                 self.console_text()
+            );
+        }
+        for device in &self.pci_devices {
+            eprintln!(
+                "pci device {} slot {}: status {:#x} driver_ok_seen {} notifies {:?} msi {} {:?}",
+                device.name,
+                device.slot,
+                device.status,
+                device.driver_ok_seen,
+                device.queue_notifies,
+                device.msi_delivered,
+                device.counters
             );
         }
         eprintln!("----- serial output ({} bytes) -----", self.serial.len());
@@ -393,6 +412,8 @@ struct Monitor {
     inbox: mpsc::Receiver<Request>,
     /// Bytes [`ConsoleInput`] handles queued and the monitor has not yet given the console.
     input_queue: Arc<Mutex<Vec<u8>>>,
+    /// A balloon target [`BalloonControl`] handles queued and the monitor has not yet given the balloon.
+    balloon_queue: Arc<Mutex<Option<u32>>>,
 }
 
 /// A handle for feeding the console from another thread while [`Vm::run`] is running. Cloneable; the bytes reach the
@@ -417,6 +438,26 @@ impl ConsoleInput {
     #[cfg(test)]
     fn recompute(&self) {
         let _ = self.wake.send(Request::Recompute);
+    }
+}
+
+/// A handle for setting the balloon target from another thread while [`Vm::run`] is running. Cloneable; the monitor is
+/// woken, sets the target and raises the balloon's configuration-change interrupt at once. Taken from
+/// [`Vm::balloon_control`].
+#[derive(Clone)]
+pub struct BalloonControl {
+    target: Arc<Mutex<Option<u32>>>,
+    wake: mpsc::Sender<Request>,
+}
+
+impl BalloonControl {
+    /// Asks the guest for `pages` pages (4 KiB units) in the balloon. Does nothing for the guest when the VM has no
+    /// balloon.
+    pub fn set_target_pages(&self, pages: u32) {
+        if let Ok(mut target) = self.target.lock() {
+            *target = Some(pages);
+        }
+        let _ = self.wake.send(Request::Wake(WakeReason::Input));
     }
 }
 
@@ -448,6 +489,14 @@ impl Monitor {
             requests,
             inbox,
             input_queue: Arc::new(Mutex::new(Vec::new())),
+            balloon_queue: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn balloon_control(&self) -> BalloonControl {
+        BalloonControl {
+            target: self.balloon_queue.clone(),
+            wake: self.requests.clone(),
         }
     }
 
@@ -465,9 +514,20 @@ impl Monitor {
             .lock()
             .map(|mut queue| std::mem::take(&mut *queue))
             .unwrap_or_default();
+        let target = self
+            .balloon_queue
+            .lock()
+            .ok()
+            .and_then(|mut target| target.take());
         if let Some(pci) = self.pci.as_mut() {
             if !bytes.is_empty() {
                 pci.push_input(&bytes);
+            }
+            if let Some(pages) = target {
+                let changed = pci.set_balloon_target(pages);
+                pci.note(format!(
+                    "balloon target {pages} pages from the host (changed: {changed})"
+                ));
             }
         }
     }
@@ -510,6 +570,21 @@ impl Monitor {
                 .pci
                 .as_ref()
                 .map(|p| p.log().to_vec())
+                .unwrap_or_default(),
+            pci_devices: self
+                .pci
+                .as_ref()
+                .map(PciHost::device_reports)
+                .unwrap_or_default(),
+            balloon_inflated: self
+                .pci
+                .as_ref()
+                .map(PciHost::balloon_inflated)
+                .unwrap_or_default(),
+            net_frames: self
+                .pci
+                .as_ref()
+                .map(PciHost::net_frames)
                 .unwrap_or_default(),
         }
     }
@@ -630,7 +705,7 @@ impl Monitor {
         let Some(pci) = self.pci.as_mut() else {
             return;
         };
-        for message in pci.take_messages() {
+        for (device, message) in pci.take_messages() {
             let Some(control) = InterruptControl::from_msi(message.address, message.data) else {
                 pci.dropped += 1;
                 pci.note(format!(
@@ -641,7 +716,7 @@ impl Monitor {
             };
             match hv.request_interrupt(control) {
                 Ok(()) => {
-                    pci.delivered += 1;
+                    pci.count_delivered(device);
                     if pci.delivered <= 20 {
                         pci.note(format!(
                             "msi {:#x}/{:#x} -> vector {:#x} destination {}",
@@ -1094,13 +1169,35 @@ fn send_reply(answers: &[mpsc::Sender<Reply>], vp: u32, reply: Reply) {
 /// The devices a [`Vm`] is built with, beyond the always-present serial port, PIT, CMOS and `VMBus` services.
 #[derive(Clone, Debug, Default)]
 pub struct VmConfig {
-    /// Declare a PCI host bridge and put one virtio console (modern virtio-pci, MSI-X) on it.
+    /// Declare a PCI host bridge and put one virtio console (modern virtio-pci, MSI-X) on it. The PCI devices
+    /// (console, `net`, `balloon`) take consecutive slots from [`crate::pci_host::FIRST_DEVICE_SLOT`] in that order.
     pub console: bool,
     /// Bytes the console hands the guest as input, from the first receive buffer it supplies.
     pub console_input: Vec<u8>,
     /// Bytes the console hands the guest only after the guest has written something to it: a port nobody has opened
     /// discards its input, so a host that wants a reply read (or echoed) sends it once the guest is demonstrably there.
     pub console_reply: Vec<u8>,
+    /// Put a virtio network device on the PCI host (declaring the bridge): an echo peer behind it, MAC address
+    /// [`crate::pci_host::NET_MAC`]. Every frame the guest sends comes back with source and destination swapped.
+    pub net: bool,
+    /// Put a virtio memory balloon on the PCI host (declaring the bridge). Its target starts at zero pages.
+    pub balloon: bool,
+    /// A balloon target the monitor sets the moment the balloon driver reaches DRIVER_OK, so that the driver learns of
+    /// it through a configuration-change interrupt after probe. Needs `balloon`.
+    pub balloon_target_pages: Option<u32>,
+}
+
+impl VmConfig {
+    fn pci_devices(&self) -> PciDevices {
+        PciDevices {
+            console: self.console,
+            console_input: self.console_input.clone(),
+            console_reply: self.console_reply.clone(),
+            net: self.net,
+            balloon: self.balloon,
+            balloon_target_pages: self.balloon_target_pages,
+        }
+    }
 }
 
 /// A partition, its virtual processors and everything the monitor keeps for them.
@@ -1165,7 +1262,7 @@ impl Vm {
         )
     }
 
-    /// As [`Vm::boot_linux`], with the devices of `config`: with `console` the ACPI tables declare a PCI host bridge
+    /// As [`Vm::boot_linux`], with the devices of `config`: with `console`, `net` or `balloon` the ACPI tables declare a PCI host bridge
     /// ([`PciHost::bridge`]) and one virtio console is on bus 0 slot [`crate::pci_host::CONSOLE_SLOT`].
     ///
     /// # Errors
@@ -1205,11 +1302,9 @@ impl Vm {
         if hypervisor_present() != Ok(true) {
             return Err(VmError::NoHypervisor);
         }
-        let pci = if config.console {
-            Some(
-                PciHost::new(&config.console_input, &config.console_reply)
-                    .map_err(|e| VmError::Pci(e.to_string()))?,
-            )
+        let devices = config.pci_devices();
+        let pci = if devices.any() {
+            Some(PciHost::with_devices(&devices).map_err(|e| VmError::Pci(e.to_string()))?)
         } else {
             None
         };
@@ -1304,6 +1399,21 @@ impl Vm {
             .pci
             .as_mut()
             .map_or(0, |pci| pci.push_input(bytes))
+    }
+
+    /// Sets the balloon target before or between runs and raises the configuration change. Returns whether the target
+    /// changed; false without a balloon.
+    pub fn set_balloon_target(&mut self, pages: u32) -> bool {
+        self.monitor
+            .pci
+            .as_mut()
+            .is_some_and(|pci| pci.set_balloon_target(pages))
+    }
+
+    /// A handle that sets the balloon target from another thread during [`Vm::run`] (see [`BalloonControl`]).
+    #[must_use]
+    pub fn balloon_control(&self) -> BalloonControl {
+        self.monitor.balloon_control()
     }
 
     /// A handle that feeds the console from another thread during [`Vm::run`] (see [`ConsoleInput`]).
@@ -1415,6 +1525,9 @@ mod tests {
             msi_delivered: 0,
             msi_dropped: 0,
             pci_log: Vec::new(),
+            pci_devices: Vec::new(),
+            balloon_inflated: Vec::new(),
+            net_frames: Vec::new(),
         };
         assert_eq!(report.hypercalls(0x5d), 4);
         assert_eq!(report.hypercalls(0x5c), 0);
