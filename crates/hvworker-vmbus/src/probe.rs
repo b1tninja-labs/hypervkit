@@ -1,0 +1,612 @@
+//! The probe channel of stages S0 and N0 (`docs/vmbus-storage-plan.md`): a channel offered with any class and
+//! instance GUID that accepts what the guest sets up, records what the guest writes, and says nothing unless a
+//! [`ProbeResponder`] is installed.
+//!
+//! # What is decoded, and what is not
+//!
+//! Only the common packet descriptor is decoded: type u16, data offset u16 and length u16 (8-byte units), flags u16
+//! (bit 0 completion requested) and transaction id u64, with the payload padded to 8 bytes
+//! (`docs/vmbus-observed.md`, "Rings and packets", read from `vmbkmcl.sys`). The type values named by [`PacketKind`]
+//! (6 inband, 7 transfer pages, 9 GPA direct, 0xb completion) come from the same page, whose names are marked
+//! medium confidence. **No layout for the body of a transfer-page, GPA-direct or completion packet is confirmed**:
+//! the `primarysource` catalogue holds no VMBus document (`docs/sources.md` S6), so those bodies are recorded raw
+//! and never interpreted. Every other type value is [`PacketKind::Other`]. Nothing here acts on a packet's meaning.
+//!
+//! # Bounds
+//!
+//! The guest chooses everything it writes. At most [`MAX_PROBE_PACKETS`] packets and [`MAX_PROBE_BYTES`] bytes are
+//! held undrained; a packet past either is counted in [`ProbeStats`] and not stored, though the ring is still
+//! consumed and the responder still called. Non-packet events are held up to [`MAX_PROBE_EVENTS`]. One poll reads
+//! at most [`MAX_PROBE_PACKETS_PER_POLL`] packets of at most [`MAX_PROBE_BYTES`] bytes each. The 256 GPADL and 256
+//! channel caps of the host apply unchanged. All caps are the host's choice, not observed values.
+
+use std::fmt;
+use std::sync::{Arc, Mutex};
+
+use crate::message::{Offer, Open};
+use crate::ring::{PageMemory, Ring};
+
+/// Most bytes of packets, replies and stall dumps held undrained.
+pub const MAX_PROBE_BYTES: usize = 1 << 20;
+/// Most packet records held undrained.
+pub const MAX_PROBE_PACKETS: usize = 4096;
+/// Most non-packet records (opens, closes, GPADLs, stalls, replies) held undrained.
+pub const MAX_PROBE_EVENTS: usize = 1024;
+/// Most packets one poll takes from a ring; the rest wait for the next poll.
+pub const MAX_PROBE_PACKETS_PER_POLL: usize = 4096;
+/// Most replies taken from the responder for one packet; the rest are counted as dropped.
+pub const MAX_REPLIES_PER_PACKET: usize = 16;
+/// Bytes of ring recorded when a ring cannot be read past.
+pub const STALL_DUMP: usize = 64;
+
+/// A channel, by its relid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ChannelId(pub u32);
+
+impl fmt::Display for ChannelId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ch{}", self.0)
+    }
+}
+
+/// The packet descriptor type. Values are from `docs/vmbus-observed.md`; see the module notes for confidence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PacketKind {
+    /// 6.
+    Inband,
+    /// 7. Body layout unconfirmed.
+    TransferPages,
+    /// 9. Body layout unconfirmed.
+    GpaDirect,
+    /// 0xb. Body layout unconfirmed.
+    Completion,
+    /// Any other value, raw.
+    Other(u16),
+}
+
+impl PacketKind {
+    /// The kind of a raw descriptor type.
+    #[must_use]
+    pub fn from_raw(raw: u16) -> Self {
+        match raw {
+            6 => Self::Inband,
+            7 => Self::TransferPages,
+            9 => Self::GpaDirect,
+            0xb => Self::Completion,
+            other => Self::Other(other),
+        }
+    }
+
+    /// The raw descriptor type.
+    #[must_use]
+    pub fn raw(self) -> u16 {
+        match self {
+            Self::Inband => 6,
+            Self::TransferPages => 7,
+            Self::GpaDirect => 9,
+            Self::Completion => 0xb,
+            Self::Other(raw) => raw,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Inband => "inband",
+            Self::TransferPages => "transfer-pages",
+            Self::GpaDirect => "gpa-direct",
+            Self::Completion => "completion",
+            Self::Other(_) => "unknown",
+        }
+    }
+}
+
+/// One packet the guest wrote, verbatim.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Packet {
+    /// Byte offset of the packet's first byte in the ring's data area.
+    pub ring_offset: usize,
+    /// Raw descriptor type.
+    pub packet_type: u16,
+    /// Data offset, in 8-byte units, as the guest wrote it.
+    pub data_offset: u16,
+    /// Length, in 8-byte units, as the guest wrote it (descriptor included, trailer not).
+    pub length: u16,
+    /// Flags (bit 0: completion requested).
+    pub flags: u16,
+    /// Transaction id.
+    pub transaction_id: u64,
+    /// The whole packet from the descriptor on, trailer excluded, padding included.
+    pub bytes: Vec<u8>,
+}
+
+impl Packet {
+    /// Decodes the descriptor of a packet as [`Ring::read`] returns it; `None` under 16 bytes.
+    #[must_use]
+    pub fn from_bytes(ring_offset: usize, bytes: Vec<u8>) -> Option<Self> {
+        let h = bytes.get(..16)?;
+        let u16_at = |i: usize| u16::from_le_bytes([h[i], h[i + 1]]);
+        Some(Self {
+            ring_offset,
+            packet_type: u16_at(0),
+            data_offset: u16_at(2),
+            length: u16_at(4),
+            flags: u16_at(6),
+            transaction_id: u64::from_le_bytes(h[8..16].try_into().ok()?),
+            bytes,
+        })
+    }
+
+    /// The decoded type.
+    #[must_use]
+    pub fn kind(&self) -> PacketKind {
+        PacketKind::from_raw(self.packet_type)
+    }
+
+    /// Whether bit 0 of the flags (completion requested) is set.
+    #[must_use]
+    pub fn completion_requested(&self) -> bool {
+        self.flags & 1 != 0
+    }
+
+    /// The bytes from the guest's data offset on, padding included; empty if the offset is past the packet.
+    #[must_use]
+    pub fn payload(&self) -> &[u8] {
+        let at = usize::from(self.data_offset) * 8;
+        self.bytes.get(at..).unwrap_or(&[])
+    }
+}
+
+/// A packet the host writes to the guest's receive ring.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reply {
+    /// Raw descriptor type.
+    pub packet_type: u16,
+    /// Flags.
+    pub flags: u16,
+    /// Transaction id.
+    pub transaction_id: u64,
+    /// Payload; padded to 8 bytes by the ring.
+    pub payload: Vec<u8>,
+}
+
+impl Reply {
+    /// An inband (type 6) reply.
+    #[must_use]
+    pub fn inband(transaction_id: u64, payload: Vec<u8>) -> Self {
+        Self {
+            packet_type: 6,
+            flags: 0,
+            transaction_id,
+            payload,
+        }
+    }
+}
+
+/// Scripted behaviour for a probe channel. Without one the probe never writes to the guest.
+pub trait ProbeResponder {
+    /// Called once per packet the guest wrote, in ring order, including packets past the recording caps. The replies
+    /// are written in order to the guest's receive ring; at most [`MAX_REPLIES_PER_PACKET`] are used.
+    fn on_packet(&mut self, packet: &Packet) -> Vec<Reply>;
+}
+
+/// What a record says happened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProbeEvent {
+    /// The guest opened the channel.
+    Opened {
+        /// The guest's open id.
+        open_id: u32,
+        /// The ring GPADL handle.
+        ring_gpadl: u32,
+        /// Downstream offset in pages.
+        downstream_offset: u32,
+        /// Target vCPU.
+        target_vcpu: u32,
+        /// The 120 user-data bytes of the OPEN, raw.
+        user_data: Vec<u8>,
+    },
+    /// The guest closed the channel, or unloaded.
+    Closed,
+    /// A GPADL for this channel completed (`true`) or its ranges did not parse (`false`).
+    Gpadl {
+        /// GPADL handle.
+        gpadl: u32,
+        /// Whether it completed.
+        created: bool,
+        /// Page frame numbers it carries.
+        pages: usize,
+    },
+    /// A packet the guest wrote.
+    Packet(Packet),
+    /// The guest's send ring has a descriptor the probe will not read past: indices out of range, a length under 16
+    /// or past the ring or the per-packet cap. `bytes` is up to [`STALL_DUMP`] raw ring bytes at the read index.
+    Stalled {
+        /// Write index as the guest left it.
+        write: usize,
+        /// Read index.
+        read: usize,
+        /// Raw bytes at the read index (empty if the index is out of range).
+        bytes: Vec<u8>,
+        /// Byte offset of `bytes[0]` in the data area.
+        ring_offset: usize,
+    },
+    /// A packet the responder asked for; `written` is false if the ring had no room or was unreadable.
+    Reply {
+        /// Byte offset the reply went to (the guest receive ring's write index before it).
+        ring_offset: usize,
+        /// The reply.
+        reply: Reply,
+        /// Whether the ring took it.
+        written: bool,
+    },
+}
+
+/// One entry of the structured log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProbeRecord {
+    /// Sequence number: assigned to every event the probe sees, stored or not, so a gap marks events dropped at a
+    /// cap. Strictly increasing per probe and never reused after a drain.
+    pub seq: u64,
+    /// The channel.
+    pub channel: ChannelId,
+    /// Size of the ring data area the offsets refer to (0 if none).
+    pub ring_size: usize,
+    /// The event.
+    pub event: ProbeEvent,
+}
+
+/// Counters over the life of a probe; none is reset by a drain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProbeStats {
+    /// Packets the guest wrote that were read.
+    pub packets_seen: u64,
+    /// Packet bytes read.
+    pub bytes_seen: u64,
+    /// Packets not stored for want of room under the caps.
+    pub packets_overflowed: u64,
+    /// Bytes of those packets.
+    pub bytes_overflowed: u64,
+    /// Non-packet records not stored for want of room.
+    pub events_overflowed: u64,
+    /// Replies written to the guest.
+    pub replies_sent: u64,
+    /// Replies the ring refused or that exceeded [`MAX_REPLIES_PER_PACKET`].
+    pub replies_dropped: u64,
+    /// Distinct stalled ring states recorded.
+    pub stalls: u64,
+}
+
+#[derive(Clone)]
+struct SharedResponder(Arc<Mutex<dyn ProbeResponder + Send>>);
+
+impl fmt::Debug for SharedResponder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ProbeResponder")
+    }
+}
+
+/// State of one probe channel; owned by [`crate::Host`].
+#[derive(Clone, Debug)]
+pub(crate) struct Probe {
+    pub(crate) name: String,
+    pub(crate) class: [u8; 16],
+    pub(crate) instance: [u8; 16],
+    id: ChannelId,
+    responder: Option<SharedResponder>,
+    records: Vec<ProbeRecord>,
+    stored_bytes: usize,
+    stored_packets: usize,
+    next_seq: u64,
+    last_stall: Option<(usize, usize)>,
+    ring_size: usize,
+    pub(crate) stats: ProbeStats,
+}
+
+impl Probe {
+    pub(crate) fn new(id: ChannelId, offer: &Offer, name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            class: offer.class,
+            instance: offer.instance,
+            id,
+            responder: None,
+            records: Vec::new(),
+            stored_bytes: 0,
+            stored_packets: 0,
+            next_seq: 0,
+            last_stall: None,
+            ring_size: 0,
+            stats: ProbeStats::default(),
+        }
+    }
+
+    pub(crate) fn set_responder(&mut self, responder: Box<dyn ProbeResponder + Send>) {
+        self.responder = Some(SharedResponder(Arc::new(Mutex::new(ResponderBox(
+            responder,
+        )))));
+    }
+
+    pub(crate) fn drain(&mut self) -> Vec<ProbeRecord> {
+        self.stored_bytes = 0;
+        self.stored_packets = 0;
+        std::mem::take(&mut self.records)
+    }
+
+    fn push(&mut self, event: ProbeEvent, cost: usize) {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let is_packet = matches!(event, ProbeEvent::Packet(_));
+        let room = if is_packet {
+            self.stored_packets < MAX_PROBE_PACKETS
+        } else {
+            self.records.len() - self.stored_packets < MAX_PROBE_EVENTS
+        } && self.stored_bytes.saturating_add(cost) <= MAX_PROBE_BYTES;
+        if !room {
+            if is_packet {
+                self.stats.packets_overflowed += 1;
+                self.stats.bytes_overflowed += cost as u64;
+            } else {
+                self.stats.events_overflowed += 1;
+            }
+            return;
+        }
+        self.stored_bytes += cost;
+        self.stored_packets += usize::from(is_packet);
+        self.records.push(ProbeRecord {
+            seq,
+            channel: self.id,
+            ring_size: self.ring_size,
+            event,
+        });
+    }
+
+    pub(crate) fn note_open(&mut self, open: &Open) {
+        self.last_stall = None;
+        let cost = open.user_data.len();
+        self.push(
+            ProbeEvent::Opened {
+                open_id: open.open_id,
+                ring_gpadl: open.ring_gpadl,
+                downstream_offset: open.downstream_offset,
+                target_vcpu: open.target_vcpu,
+                user_data: open.user_data.clone(),
+            },
+            cost,
+        );
+    }
+
+    pub(crate) fn note_closed(&mut self) {
+        self.push(ProbeEvent::Closed, 0);
+    }
+
+    pub(crate) fn note_gpadl(&mut self, gpadl: u32, created: bool, pages: usize) {
+        self.push(
+            ProbeEvent::Gpadl {
+                gpadl,
+                created,
+                pages,
+            },
+            0,
+        );
+    }
+
+    /// Reads what the guest wrote to `send`, records it, and writes the responder's replies to `recv`. Returns the
+    /// number of packets read.
+    pub(crate) fn poll(&mut self, send: &Ring, recv: &Ring, memory: &mut impl PageMemory) -> usize {
+        let size = send.data_size();
+        self.ring_size = size;
+        let Some((write, read)) = send.indices(memory) else {
+            return 0;
+        };
+        if write >= size || read >= size {
+            self.stall(send, memory, write, read, false);
+            return 0;
+        }
+        let mut at = read;
+        let raw = send.read_limited(memory, MAX_PROBE_PACKETS_PER_POLL, MAX_PROBE_BYTES);
+        let taken = raw.len();
+        for bytes in raw {
+            let next = (at + bytes.len() + 8) % size;
+            let Some(packet) = Packet::from_bytes(at, bytes) else {
+                break;
+            };
+            at = next;
+            self.on_packet(packet, recv, memory);
+        }
+        if taken < MAX_PROBE_PACKETS_PER_POLL {
+            if let Some((write, read)) = send.indices(memory) {
+                let size_ok = write < size && read < size;
+                if !size_ok || write != read {
+                    self.stall(send, memory, write, read, size_ok);
+                }
+            }
+        }
+        taken
+    }
+
+    fn stall(
+        &mut self,
+        ring: &Ring,
+        memory: &impl PageMemory,
+        write: usize,
+        read: usize,
+        in_range: bool,
+    ) {
+        if self.last_stall == Some((write, read)) {
+            return;
+        }
+        self.last_stall = Some((write, read));
+        self.stats.stalls += 1;
+        let bytes = if in_range {
+            ring.peek(memory, read, STALL_DUMP)
+        } else {
+            Vec::new()
+        };
+        let cost = bytes.len();
+        self.push(
+            ProbeEvent::Stalled {
+                write,
+                read,
+                bytes,
+                ring_offset: read,
+            },
+            cost,
+        );
+    }
+
+    fn on_packet(&mut self, packet: Packet, recv: &Ring, memory: &mut impl PageMemory) {
+        self.stats.packets_seen += 1;
+        let cost = packet.bytes.len();
+        self.stats.bytes_seen += cost as u64;
+        let replies = match &self.responder {
+            Some(r) => {
+                let mut guard =
+                    r.0.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut replies = guard.on_packet(&packet);
+                drop(guard);
+                if replies.len() > MAX_REPLIES_PER_PACKET {
+                    self.stats.replies_dropped += (replies.len() - MAX_REPLIES_PER_PACKET) as u64;
+                    replies.truncate(MAX_REPLIES_PER_PACKET);
+                }
+                replies
+            }
+            None => Vec::new(),
+        };
+        self.push(ProbeEvent::Packet(packet), cost);
+        for reply in replies {
+            let ring_offset = recv.indices(memory).map_or(0, |(w, _)| w);
+            let written = recv.write_packet(
+                memory,
+                reply.packet_type,
+                reply.transaction_id,
+                reply.flags,
+                &reply.payload,
+            );
+            if written {
+                self.stats.replies_sent += 1;
+            } else {
+                self.stats.replies_dropped += 1;
+            }
+            let cost = reply.payload.len();
+            self.push(
+                ProbeEvent::Reply {
+                    ring_offset,
+                    reply,
+                    written,
+                },
+                cost,
+            );
+        }
+    }
+}
+
+struct ResponderBox(Box<dyn ProbeResponder + Send>);
+
+impl ProbeResponder for ResponderBox {
+    fn on_packet(&mut self, packet: &Packet) -> Vec<Reply> {
+        self.0.on_packet(packet)
+    }
+}
+
+fn hexdump(f: &mut fmt::Formatter<'_>, base: usize, ring_size: usize, bytes: &[u8]) -> fmt::Result {
+    for (i, chunk) in bytes.chunks(16).enumerate() {
+        let mut off = base + i * 16;
+        if ring_size != 0 {
+            off %= ring_size;
+        }
+        write!(f, "    {off:06x}  ")?;
+        for j in 0..16 {
+            match chunk.get(j) {
+                Some(b) => write!(f, "{b:02x} ")?,
+                None => f.write_str("   ")?,
+            }
+            if j == 7 {
+                f.write_str(" ")?;
+            }
+        }
+        f.write_str(" |")?;
+        for b in chunk {
+            let c = if b.is_ascii_graphic() || *b == b' ' {
+                char::from(*b)
+            } else {
+                '.'
+            };
+            write!(f, "{c}")?;
+        }
+        f.write_str("|\n")?;
+    }
+    Ok(())
+}
+
+impl fmt::Display for ProbeRecord {
+    /// One header line, then a hexdump whose left column is the byte offset in the ring's data area.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "#{} {} ", self.seq, self.channel)?;
+        match &self.event {
+            ProbeEvent::Opened {
+                open_id,
+                ring_gpadl,
+                downstream_offset,
+                target_vcpu,
+                user_data,
+            } => {
+                writeln!(
+                    f,
+                    "open id={open_id:#x} ring-gpadl={ring_gpadl:#x} downstream={downstream_offset} vcpu={target_vcpu}"
+                )?;
+                hexdump(f, 0, 0, user_data)
+            }
+            ProbeEvent::Closed => writeln!(f, "closed"),
+            ProbeEvent::Gpadl {
+                gpadl,
+                created,
+                pages,
+            } => writeln!(
+                f,
+                "gpadl {gpadl:#x} {} pages={pages}",
+                if *created { "created" } else { "failed" }
+            ),
+            ProbeEvent::Packet(p) => {
+                writeln!(
+                    f,
+                    "packet @{:#x} type={:#x}({}) flags={:#06x} txid={:#x} data-offset={} length={} bytes={}",
+                    p.ring_offset,
+                    p.packet_type,
+                    p.kind().name(),
+                    p.flags,
+                    p.transaction_id,
+                    p.data_offset,
+                    p.length,
+                    p.bytes.len()
+                )?;
+                hexdump(f, p.ring_offset, self.ring_size, &p.bytes)
+            }
+            ProbeEvent::Stalled {
+                write,
+                read,
+                bytes,
+                ring_offset,
+            } => {
+                writeln!(f, "stalled write={write:#x} read={read:#x}")?;
+                hexdump(f, *ring_offset, self.ring_size, bytes)
+            }
+            ProbeEvent::Reply {
+                ring_offset,
+                reply,
+                written,
+            } => {
+                writeln!(
+                    f,
+                    "reply @{ring_offset:#x} type={:#x}({}) flags={:#06x} txid={:#x} {}",
+                    reply.packet_type,
+                    PacketKind::from_raw(reply.packet_type).name(),
+                    reply.flags,
+                    reply.transaction_id,
+                    if *written { "written" } else { "NOT written" }
+                )?;
+                hexdump(f, *ring_offset + 16, self.ring_size, &reply.payload)
+            }
+        }
+    }
+}

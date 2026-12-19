@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use crate::message::{
     self, GPADL_HEADER_PFNS, GpadlHeader, GuestMessage, Offer, Open, VersionResponse,
 };
-use crate::ring::{Ring, split_gpadl};
+use crate::probe::{ChannelId, Probe, ProbeRecord, ProbeResponder, ProbeStats};
+use crate::ring::{PageMemory, Ring, split_gpadl};
 use crate::synic::HvMessage;
 
 /// Protocol versions the host accepts (`vmbusr.sys`), as `major << 16 | minor`.
@@ -62,6 +63,7 @@ pub struct Host {
     version: Option<u32>,
     gpadls: BTreeMap<u32, Gpadl>,
     channels: Vec<OpenChannel>,
+    probes: BTreeMap<u32, Probe>,
 }
 
 impl Host {
@@ -103,6 +105,81 @@ impl Host {
         )
     }
 
+    /// Offers a probe channel with any class and instance GUID (mixed-endian bytes as in [`Offer`]); see
+    /// [`crate::probe`]. It is appended after the offers the host already has, which are unchanged, with the next
+    /// free relid. `name` is for the monitor's log only. The host accepts the guest's GPADLs and OPEN for it as for any
+    /// offer; call [`Host::poll_probes`] to read what the guest writes.
+    pub fn offer_probe(&mut self, class: [u8; 16], instance: [u8; 16], name: &str) -> ChannelId {
+        let next = self
+            .offers
+            .iter()
+            .map(|o| o.relid)
+            .chain(self.probes.keys().copied())
+            .max()
+            .map_or(1, |m| m.saturating_add(1));
+        let offer = Offer::new(class, instance, next);
+        let id = ChannelId(next);
+        self.probes.insert(next, Probe::new(id, &offer, name));
+        self.offers.push(offer);
+        id
+    }
+
+    /// Installs the scripted responder of a probe, replacing any; `false` if `id` is not a probe of this host.
+    pub fn set_probe_responder(
+        &mut self,
+        id: ChannelId,
+        responder: Box<dyn ProbeResponder + Send>,
+    ) -> bool {
+        self.probes
+            .get_mut(&id.0)
+            .map(|p| p.set_responder(responder))
+            .is_some()
+    }
+
+    /// Reads, from guest memory, every packet the guest has written to each open probe channel's send ring, records
+    /// it, and writes the responder's replies (if any) to the guest's receive ring. Returns the packets read. The
+    /// caller signals the guest if it wants replies seen; this does not.
+    pub fn poll_probes(&mut self, memory: &mut impl PageMemory) -> usize {
+        let relids: Vec<u32> = self.probes.keys().copied().collect();
+        let mut total = 0;
+        for relid in relids {
+            let Some((send, recv)) = self.rings(relid) else {
+                continue;
+            };
+            if let Some(p) = self.probes.get_mut(&relid) {
+                total += p.poll(&send, &recv, memory);
+            }
+        }
+        total
+    }
+
+    /// Takes the records of a probe, oldest first, leaving it empty (a second call returns nothing until more
+    /// happens). Sequence numbers continue; counters in [`Host::probe_stats`] are not reset. Empty for an unknown id.
+    pub fn drain_probe(&mut self, id: ChannelId) -> Vec<ProbeRecord> {
+        self.probes
+            .get_mut(&id.0)
+            .map(Probe::drain)
+            .unwrap_or_default()
+    }
+
+    /// The counters of a probe.
+    #[must_use]
+    pub fn probe_stats(&self, id: ChannelId) -> Option<ProbeStats> {
+        self.probes.get(&id.0).map(|p| p.stats)
+    }
+
+    /// The name a probe was offered with.
+    #[must_use]
+    pub fn probe_name(&self, id: ChannelId) -> Option<&str> {
+        self.probes.get(&id.0).map(|p| p.name.as_str())
+    }
+
+    /// The (class, instance) GUID bytes a probe was offered with.
+    #[must_use]
+    pub fn probe_guids(&self, id: ChannelId) -> Option<([u8; 16], [u8; 16])> {
+        self.probes.get(&id.0).map(|p| (p.class, p.instance))
+    }
+
     /// Handles one guest channel message (the payload of its HvPostMessage) and returns the SynIC messages to post,
     /// in order. Unparseable or unhandled messages produce nothing.
     pub fn handle(&mut self, message: &[u8]) -> Vec<HvMessage> {
@@ -122,14 +199,25 @@ impl Host {
                 out.push(message::all_offers_delivered());
                 out
             }
-            GuestMessage::GpadlHeader(h) => self.gpadl_header(&h),
+            GuestMessage::GpadlHeader(h) => {
+                let replies = self.gpadl_header(&h);
+                if !replies.is_empty() {
+                    self.note_probe_gpadl(h.gpadl);
+                }
+                replies
+            }
             GuestMessage::GpadlBody(b) => {
                 let relid = self.gpadls.get(&b.gpadl).map_or(0, |g| g.relid);
                 match self.gpadls.get_mut(&b.gpadl) {
                     Some(g) if g.pfns.is_none() => {
                         let want = g.range_len - g.data.len();
                         g.data.extend_from_slice(&b.data[..b.data.len().min(want)]);
-                        Self::finish_gpadl(g, relid, b.gpadl).into_iter().collect()
+                        let reply: Vec<Vec<u8>> =
+                            Self::finish_gpadl(g, relid, b.gpadl).into_iter().collect();
+                        if !reply.is_empty() {
+                            self.note_probe_gpadl(b.gpadl);
+                        }
+                        reply
                     }
                     _ => Vec::new(),
                 }
@@ -140,11 +228,19 @@ impl Host {
                     vec![message::open_result(open.relid, open.open_id, OPEN_REFUSED)]
                 } else {
                     let reply = message::open_result(open.relid, open.open_id, 0);
+                    if let Some(p) = self.probes.get_mut(&open.relid) {
+                        p.note_open(&open);
+                    }
                     self.channels.push(OpenChannel { open });
                     vec![reply]
                 }
             }
             GuestMessage::Close { relid } => {
+                if self.channels.iter().any(|c| c.open.relid == relid) {
+                    if let Some(p) = self.probes.get_mut(&relid) {
+                        p.note_closed();
+                    }
+                }
                 self.channels.retain(|c| c.open.relid != relid);
                 Vec::new()
             }
@@ -153,6 +249,11 @@ impl Host {
                 vec![message::gpadl_torndown(gpadl)]
             }
             GuestMessage::Unload => {
+                for c in &self.channels {
+                    if let Some(p) = self.probes.get_mut(&c.open.relid) {
+                        p.note_closed();
+                    }
+                }
                 self.version = None;
                 self.gpadls.clear();
                 self.channels.clear();
@@ -161,6 +262,16 @@ impl Host {
             GuestMessage::RelIdReleased { .. } | GuestMessage::Other(_) => Vec::new(),
         };
         replies.into_iter().filter_map(HvMessage::channel).collect()
+    }
+
+    fn note_probe_gpadl(&mut self, gpadl: u32) {
+        let Some(g) = self.gpadls.get(&gpadl) else {
+            return;
+        };
+        let (relid, pages) = (g.relid, g.pfns.as_ref().map(Vec::len));
+        if let Some(p) = self.probes.get_mut(&relid) {
+            p.note_gpadl(gpadl, pages.is_some(), pages.unwrap_or(0));
+        }
     }
 
     fn gpadl_header(&mut self, h: &GpadlHeader) -> Vec<Vec<u8>> {

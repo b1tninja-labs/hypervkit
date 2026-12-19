@@ -11,10 +11,12 @@
 
 pub mod host;
 pub mod message;
+pub mod probe;
 pub mod ring;
 pub mod synic;
 
 pub use host::{Host, OpenChannel};
 pub use message::{GuestMessage, HostMessage};
+pub use probe::{ChannelId, Packet, ProbeRecord, ProbeResponder, ProbeStats, Reply};
 pub use ring::{PageMemory, Ring, SparseMemory};
 pub use synic::HvMessage;

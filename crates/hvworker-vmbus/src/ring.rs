@@ -124,11 +124,21 @@ impl Ring {
         (self.pages[1 + offset / 4096] << 12) + (offset % 4096) as u64
     }
 
-    fn indices(&self, memory: &impl PageMemory) -> Option<(usize, usize)> {
+    /// The (write, read) indices in the ring's header page, as the guest left them and without checking them against
+    /// [`Ring::data_size`]. `None` if the header page is not backed.
+    #[must_use]
+    pub fn indices(&self, memory: &impl PageMemory) -> Option<(usize, usize)> {
         let h = memory.read(self.head(), 8)?;
         let write = u32::from_le_bytes([h[0], h[1], h[2], h[3]]);
         let read = u32::from_le_bytes([h[4], h[5], h[6], h[7]]);
         Some((usize::try_from(write).ok()?, usize::try_from(read).ok()?))
+    }
+
+    /// Bytes `at..at + len` of the data area, wrapping; an unbacked page reads as zeros. `len` is the caller's to
+    /// bound.
+    #[must_use]
+    pub fn peek(&self, memory: &impl PageMemory, at: usize, len: usize) -> Vec<u8> {
+        self.read_wrapped(memory, at, len)
     }
 
     /// Bytes `at..at + len` of the data area, wrapping; an unbacked page reads as zeros.
@@ -213,6 +223,17 @@ impl Ring {
     /// the 8-byte trailer). Each result is the whole packet, header included. Stops on equal or out-of-range indices
     /// or a packet whose length is under 16, over the ring size or short of its own data offset.
     pub fn read(&self, memory: &mut impl PageMemory) -> Vec<Vec<u8>> {
+        self.read_limited(memory, usize::MAX, usize::MAX)
+    }
+
+    /// As [`Ring::read`], but returns at most `max_packets` packets and stops at a packet longer than `max_len`
+    /// bytes (header included), leaving it and everything after it unread.
+    pub fn read_limited(
+        &self,
+        memory: &mut impl PageMemory,
+        max_packets: usize,
+        max_len: usize,
+    ) -> Vec<Vec<u8>> {
         let size = self.data_size();
         let mut out = Vec::new();
         // The bytes the indices say are pending, taken once: a guest that lays packets so the read index steps past the
@@ -221,14 +242,17 @@ impl Ring {
             Some((write, read)) if write < size && read < size => (write + size - read) % size,
             _ => return out,
         };
-        while let Some((write, read)) = self.indices(memory) {
+        while out.len() < max_packets {
+            let Some((write, read)) = self.indices(memory) else {
+                break;
+            };
             if write == read || write >= size || read >= size {
                 break;
             }
             let header = self.read_wrapped(memory, read, 8);
             let off = (usize::from(header[2]) | usize::from(header[3]) << 8) * 8;
             let len = (usize::from(header[4]) | usize::from(header[5]) << 8) * 8;
-            if len < 16 || len > size || off > len || len + 8 > pending {
+            if len < 16 || len > size || len > max_len || off > len || len + 8 > pending {
                 break;
             }
             pending -= len + 8;
