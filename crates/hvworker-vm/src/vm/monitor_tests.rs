@@ -4,6 +4,7 @@ use super::*;
 use crate::clock::ManualClock;
 use hvworker_vmbus::message::{self, InitiateContact, Open};
 use std::sync::Mutex;
+use std::sync::atomic::AtomicU32;
 
 const RAM: usize = 1 << 20;
 /// A guest page the tests put HvPostMessage inputs in.
@@ -22,6 +23,8 @@ struct Fake {
     signals: Mutex<Vec<(u32, u8, u16)>>,
     /// (processor, RAX, RIP, whether processor 0 was inside `run_once` at that moment).
     answers: Mutex<Vec<(u32, u64, u64, bool)>>,
+    /// Calls of `cancel`, over all processors.
+    cancel_calls: AtomicU32,
 }
 
 impl Fake {
@@ -35,6 +38,7 @@ impl Fake {
             refuse_posts_to: Mutex::new(None),
             signals: Mutex::new(Vec::new()),
             answers: Mutex::new(Vec::new()),
+            cancel_calls: AtomicU32::new(0),
         }
     }
 
@@ -88,6 +92,7 @@ impl Hypervisor for Fake {
     }
 
     fn cancel(&self, vp: u32) {
+        self.cancel_calls.fetch_add(1, Ordering::AcqRel);
         self.cancelled[vp as usize].store(true, Ordering::Release);
     }
 
@@ -253,12 +258,28 @@ fn each_channels_event_flag_goes_to_the_processor_its_open_names() {
     assert_eq!(m.channel_vp.get(&2), Some(&1));
     assert_eq!(m.channels.len(), 2);
     assert!(hv.signals.lock().unwrap().is_empty());
+    // Both negotiations fall due the instant after the delay, and nothing sooner is due.
+    let opened = clock.now();
+    assert_eq!(
+        m.next_due(),
+        Some((
+            opened + crate::services::NEGOTIATE_DELAY + Duration::from_nanos(1),
+            WakeReason::Timer
+        ))
+    );
+    assert!(!m.wake_if_due(&hv), "not due yet");
     clock.advance(Duration::from_millis(400)); // past the negotiation delay of both
-    m.tick(&hv);
+    assert!(m.wake_if_due(&hv));
     let mut signals = hv.signals.lock().unwrap().clone();
     signals.sort_unstable();
     assert_eq!(signals, [(0, 2, 1), (1, 2, 2)]);
-    assert_eq!(m.ticks, 1);
+    assert_eq!(
+        m.wake_counts,
+        WakeCounts {
+            timer: 1,
+            ..WakeCounts::default()
+        }
+    );
 }
 
 #[test]
@@ -272,7 +293,7 @@ fn an_open_that_names_no_processor_of_the_vm_signals_processor_zero() {
     }
     guest_posts(&mut m, &hv, 0, &open(2, 0xe2, 7));
     clock.advance(Duration::from_millis(400));
-    m.tick(&hv);
+    m.service(&hv, WakeReason::Timer);
     assert_eq!(*hv.signals.lock().unwrap(), [(0, 2, 2)]);
 }
 
@@ -364,7 +385,9 @@ fn the_deadline_ends_a_run_in_which_no_processor_exits() {
     let ending = run_vps(&hv, &mut m, started, Duration::from_millis(180));
     assert_eq!(ending, Ending::Deadline);
     assert!(started.elapsed() >= Duration::from_millis(180));
-    assert!(m.ticks >= 2, "ticks: {}", m.ticks);
+    // Nothing was due, so nothing woke the monitor before the deadline, and the only cancel was the one that ended the run.
+    assert_eq!(m.wake_counts.total(), 0);
+    assert_eq!((m.cancels, hv.cancel_calls.load(Ordering::Acquire)), (1, 2));
     assert_eq!(m.vp_exits, [0, 0]);
 }
 
@@ -392,6 +415,161 @@ fn one_processor_behaves_as_before() {
     let (mut m, _) = monitor(1);
     let ending = run_vps(&hv, &mut m, Instant::now(), Duration::from_secs(30));
     assert_eq!(ending, Ending::Halt { rip: 0x200 });
-    assert_eq!((m.vp_exits.clone(), m.ticks), (vec![2], 1));
+    assert_eq!(m.vp_exits, [2]);
+    assert_eq!(m.wake_counts.cancelled, 1);
     assert_eq!(m.report(ending, Duration::ZERO).serial, b"a");
+}
+
+/// Opens the heartbeat channel (relid 1) on processor 0, with the clock at zero, as the guest would.
+fn open_heartbeat(m: &mut Monitor, hv: &Fake) {
+    guest_posts(m, hv, 0, &contact(0));
+    let pfns: Vec<u64> = (0x20..0x28).collect();
+    for payload in message::gpadl_messages(1, 0xe1, &pfns).unwrap() {
+        guest_posts(m, hv, 0, &payload);
+    }
+    guest_posts(m, hv, 0, &open(1, 0xe1, 0));
+    assert_eq!(m.channels.len(), 1);
+}
+
+#[test]
+fn no_cancel_is_issued_when_nothing_is_due() {
+    // An open channel whose negotiation is due 300 ms after the (manual, never advancing) clock's zero, and a run of 250
+    // ms: the old 50 ms canceller would have cancelled both processors about five times.
+    let hv = Fake::new(2);
+    let (mut m, _) = monitor(2);
+    open_heartbeat(&mut m, &hv);
+    let started = Instant::now();
+    let ending = run_vps(&hv, &mut m, started, Duration::from_millis(250));
+    assert_eq!(ending, Ending::Deadline);
+    assert_eq!(m.wake_counts.total(), 0);
+    // One cancel of each processor, to end the run, and no other.
+    assert_eq!(hv.cancel_calls.load(Ordering::Acquire), 2);
+    assert_eq!(m.cancels, 1);
+}
+
+#[test]
+fn a_nothing_due_monitor_with_no_channel_has_no_timeout_but_the_deadline() {
+    let (m, _) = monitor(1);
+    assert_eq!(m.next_due(), None);
+    assert_eq!(m.wait_for_due(), None);
+}
+
+#[test]
+fn the_deadline_ends_the_run_within_one_wake_even_with_a_later_timer_pending() {
+    let hv = Fake::new(2);
+    let (mut m, _) = monitor(2);
+    open_heartbeat(&mut m, &hv);
+    assert!(m.next_due().is_some());
+    let deadline = Duration::from_millis(120);
+    let started = Instant::now();
+    let ending = run_vps(&hv, &mut m, started, deadline);
+    let elapsed = started.elapsed();
+    assert_eq!(ending, Ending::Deadline);
+    assert!(elapsed >= deadline, "{elapsed:?}");
+    assert!(
+        elapsed < deadline + Duration::from_millis(100),
+        "ended {elapsed:?} after a {deadline:?} deadline"
+    );
+    assert_eq!(m.wake_counts.total(), 0);
+}
+
+#[test]
+fn a_timer_that_falls_due_wakes_the_monitor_once_and_sends_the_negotiation() {
+    let hv = Fake::new(1);
+    let (mut m, clock) = monitor(1);
+    open_heartbeat(&mut m, &hv);
+    let waker = m.console_input();
+    assert!(hv.signals.lock().unwrap().is_empty());
+    let signalled = std::thread::scope(|scope| {
+        let hv = &hv;
+        let helper = scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            clock.advance(Duration::from_millis(400));
+            waker.recompute();
+            wait_until("the negotiation signal", || {
+                !hv.signals.lock().unwrap().is_empty()
+            });
+        });
+        let ending = run_vps(hv, &mut m, Instant::now(), Duration::from_millis(500));
+        helper.join().unwrap();
+        ending
+    });
+    assert_eq!(signalled, Ending::Deadline);
+    assert_eq!(*hv.signals.lock().unwrap(), [(0, 2, 1)]);
+    assert_eq!(
+        m.wake_counts,
+        WakeCounts {
+            timer: 1,
+            ..WakeCounts::default()
+        }
+    );
+    assert_eq!(m.channels[0].stage, 1);
+}
+
+#[test]
+fn a_pushed_console_input_wakes_the_monitor_promptly() {
+    // The clock never advances, so no timer and no retry can fire: only the waker can make the monitor deliver the
+    // message queued for processor 0, far sooner than the 5 s deadline.
+    let hv = Fake::new(1);
+    let (mut m, _) = monitor(1);
+    m.pci = Some(PciHost::new(&[], &[]).unwrap());
+    m.outboxes[0].push_back(
+        HvMessage::channel(message::channel_message(20, &[0; 8]))
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    );
+    let waker = m.console_input();
+    let started = Instant::now();
+    let latency = std::thread::scope(|scope| {
+        let hv = &hv;
+        let helper = scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            let woken = Instant::now();
+            waker.push(b"hi");
+            wait_until("the queued message to be posted", || {
+                !hv.posts.lock().unwrap().is_empty()
+            });
+            woken.elapsed()
+        });
+        let ending = run_vps(hv, &mut m, started, Duration::from_millis(400));
+        assert_eq!(ending, Ending::Deadline);
+        helper.join().unwrap()
+    });
+    assert!(latency < Duration::from_millis(200), "{latency:?}");
+    assert_eq!(hv.posted_to(0), [20]);
+    assert_eq!(m.wake_counts.input, 1);
+    assert_eq!(
+        m.pci.as_ref().unwrap().pending_input(),
+        2,
+        "queued for the guest's receive buffers"
+    );
+    assert_eq!(m.wake_counts.poll, 0, "the clock never advanced");
+}
+
+#[test]
+fn a_queued_host_message_is_retried_on_the_outbox_interval_once_the_clock_reaches_it() {
+    let hv = Fake::new(1);
+    let (mut m, clock) = monitor(1);
+    m.outboxes[0].push_back(
+        HvMessage::channel(message::channel_message(21, &[0; 8]))
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    );
+    assert_eq!(
+        m.next_due(),
+        Some((OUTBOX_RETRY, WakeReason::Poll)),
+        "from the last servicing pass, at zero"
+    );
+    assert!(!m.wake_if_due(&hv));
+    clock.advance(OUTBOX_RETRY);
+    assert!(m.wake_if_due(&hv));
+    assert_eq!(hv.posted_to(0), [21]);
+    assert_eq!(m.wake_counts.poll, 1);
+    assert_eq!(
+        m.next_due(),
+        None,
+        "the outbox is empty and no channel waits"
+    );
 }

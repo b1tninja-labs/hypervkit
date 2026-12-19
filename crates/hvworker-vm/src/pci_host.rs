@@ -305,6 +305,12 @@ impl PciHost {
         self.console.device().output()
     }
 
+    /// Bytes of host input the guest has not yet received.
+    #[must_use]
+    pub fn pending_input(&self) -> usize {
+        self.console.device().pending_input()
+    }
+
     /// Queues host input for the guest.
     pub fn push_input(&mut self, bytes: &[u8]) -> usize {
         self.console.device_mut().push_input(bytes)

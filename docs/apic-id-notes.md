@@ -185,3 +185,64 @@ All of these create a partition; run them only with the owner's go-ahead for par
   (10.0.26100.10248 per the guest log line 232), and whether it is accepted together with the synthetic feature banks.
 - Whether `WHvPartitionPropertyCodeDisableSmt` changes the leaves.
 - That the cause is WHP's leaves rather than anything the monitor did: there is no recorded run with one VP that prints leaf 1 EBX.
+
+## 10. Measured on 2026-12-19: leaves, decision, result
+
+Tags as above; everything here is [R] as a recorded run unless marked. Host: AMD Ryzen 9 9950X3D, WHP build 10.0.26100. Test:
+`crates/hvworker-sys/tests/apic.rs` (`cargo test -p hvworker-sys --test apic -- --ignored --nocapture`; log
+`D:\temp\claude\s\783438191693\scratchpad\apic.log`). One partition, 2 VPs, xApic mode, no memory mapped, no guest code run, read
+through the new `Partition::cpuid_output` (`WHvGetVirtualProcessorCpuidOutput`, works after `create_vp`).
+
+Registers: VP 0: `InitialApicId` (0x200C) = 0, `ApicId` (0x3002) = 0. VP 1: both = 1. Hypothesis 3 is ruled out.
+
+| Leaf | VP 0 | VP 1 |
+|---|---|---|
+| 0x0 | eax 0xd, "AuthenticAMD" | same |
+| 0x1 | eax 00b40f40, ebx **00000800**, ecx 76d83203, edx 078bfbff | ebx **01000800**, rest same |
+| 0x4 (0..3), 0xB (0..3), 0x1F (0..3) | all zero | all zero |
+| 0x8000_0001 | ecx 004003f3 (TOPOEXT bit 22 set), edx 2fd3fbff | same |
+| 0x8000_0008 | eax 3030, ebx 60020015, ecx **00000000**, edx 00010000 | same |
+| 0x8000_001E | eax **0**, ebx 0, ecx 0, edx 0 | eax **1**, ebx 0, ecx 0, edx 0 |
+
+Reading: leaf 1 EBX[31:24] is the VP index; but EDX bit 28 (HTT) is clear and EBX[23:16] = 0; leaf 0x8000_0008 has NC = 0 and
+ApicIdSize = 0; leaf 0xB and 0x1F are all zero (leaf 0 max is 0xd, so 0xB is in range but empty); leaf 0x8000_001E reports the
+extended APIC id (EAX) but core id 0 and 1 thread per core on both. Nothing tells a guest that more than one logical processor
+shares a package, so package id = APIC id. **Hypothesis 1 is confirmed** (2 was close: 0x8000_001E is consistent in EAX but its
+other fields describe one core). Not run: `DisableSmt`.
+
+### Decision and implementation
+
+Smallest fix = section 7 step 2, reduced to what WHP accepts. `hvworker_hv::cpuid::topology_overrides(cpus)` returns two
+`WHV_X64_CPUID_RESULT2` entries for `cpus >= 2` (none for 1): leaf 1 (EDX bit 28; EBX[23:16] = `cpus` rounded up to a power of
+two) and leaf 0x8000_0008 (ECX[7:0] = `cpus - 1`, ECX[15:12] = ceil(log2 `cpus`)). `Partition::set_cpuid_results2` sets property
+0x100D; `vm.rs` calls it right after `LocalApicEmulationMode`, before `WHvSetupPartition`.
+
+Findings from the rejected variants (read back with the apic test, `HVWORKER_APIC_OVERRIDE=1`, `HVWORKER_APIC_ONLY=<hex leaf>`,
+`HVWORKER_APIC_FLAGS=<n>`):
+
+- `Mask` is a bit mask of the bits of `Output` that replace WHP's default: leaf 1 with mask EBX 0x00ff0000 gave EBX
+  00020800 (VP 0) and 01020800 (VP 1), i.e. the per-VP APIC id byte survived; EDX 078bfbff -> 178bfbff. Leaf 0x8000_0008 ECX
+  became 00001001.
+- `WHvSetPartitionProperty(0x100D)` accepts a `VpSpecific` (flag 2) entry, but `WHvSetupPartition` then fails with
+  0xC035000E (-1070268402), for leaf 1 (vp 0) and for leaf 0x8000_001E (flags 2 and 3). Two entries for the same leaf with
+  flags 0 also made the run fail (not read further). So per-VP values cannot be set this way on this build, and leaf 0x8000_001E
+  (core id = VP index) is not overridden. Its EAX is already per VP. [U: whether the core id 0 on both VPs matters to the
+  guest; the boot below shows no sibling warning.]
+- No leaf 0xB or 0x1F is added (the kernel did not need it).
+
+### Linux boots (`hvworker-vm`, `tests/linux.rs`, 60 s deadline each, logs `boot2.log`, `boot1.log` in the scratchpad)
+
+- 2 CPUs (`two_processors_boot_and_exchange_ic`, passed): `smp: Brought up 1 node, 2 CPUs`, **`smpboot: Max logical packages: 1`**
+  (was 2), **no `Converting physical ... to logical die` line**, heartbeat and time sync asserts held. Exits per VP
+  [42988, 201] (earlier recorded VP 1 count 436 was from a different run length; not compared like for like).
+- 1 CPU (`the_host_kernel_boots_and_answers_the_integration_components`, passed): `Brought up 1 node, 1 CPU`, `Max logical
+  packages: 1`, override list omitted.
+- Unchanged and unrelated: the unchecked `WRMSR 0xc001001f` call trace (`amd_bus_cpu_online`) is in the 2-CPU log and was
+  there before.
+
+### Unconfirmed
+
+- Linux's reading of the leaves (still recalled, not read from source); the guest shows no `lscpu`/sysfs evidence of
+  `physical_package_id`, only the `smpboot` lines.
+- Per-VP `VpSpecific` entries: the cause of 0xC035000E (flag, ordering, or this build) is not known.
+- `WHvPartitionPropertyCodeDisableSmt` was not tried.

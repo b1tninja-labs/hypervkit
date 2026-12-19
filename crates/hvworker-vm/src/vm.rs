@@ -25,9 +25,9 @@ use hvworker_vmbus::message::Offer;
 use hvworker_vmbus::{Host, HvMessage, PageMemory};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::{self, Write as _};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// `WHvPartitionPropertyCodeExtendedVmExits`.
@@ -47,8 +47,16 @@ const SINT: u32 = 2;
 /// The most virtual processors a [`Vm`] runs. Each has a host thread and an outbox; the limit is a sanity bound, not a
 /// measured one: only 1 and 2 have been run (`docs/smp-plan.md`).
 pub const MAX_CPUS: u8 = 8;
-/// How often the run loop cancels the processor so that it can poll the rings and the deadline.
-const TICK: Duration = Duration::from_millis(50);
+/// How long after the last servicing pass the monitor looks again while a host message is still queued for a processor
+/// (`Monitor::outboxes`). The one case that needs it: a post is refused while the guest holds the previous message in the
+/// `SynIC` slot, and the guest's end-of-message write that frees the slot is handled by the hypervisor and produces no exit,
+/// so nothing else would say that a retry can succeed.
+const OUTBOX_RETRY: Duration = Duration::from_millis(10);
+/// How long after the last servicing pass the monitor looks again while an IC channel waits for the guest's reply. The one
+/// case that needs it: a guest that writes its reply to the ring without raising the host's signal (a guest that skips the
+/// signal when it believes the ring was not empty, or one that signals through the monitor page, which has not been
+/// observed); with a signal the reply arrives as an exit. Once every channel has answered nothing polls.
+const REPLY_POLL: Duration = Duration::from_millis(50);
 
 /// Why a partition could not be built or started.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,6 +133,36 @@ pub struct ChannelSummary {
     pub age: Duration,
 }
 
+/// Why the monitor woke without an exit, counted over the life of the [`Vm`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WakeCounts {
+    /// A host timer was due: an IC channel's negotiation delay ran out.
+    pub timer: u32,
+    /// A queued host message (10 ms) or an unanswered IC request (50 ms) had waited that long with no exit.
+    pub poll: u32,
+    /// Something host-side produced work for a device (console input) and said so through the monitor's waker.
+    pub input: u32,
+    /// A processor's run ended without an exit, for a reason this monitor did not give.
+    pub cancelled: u32,
+}
+
+impl WakeCounts {
+    /// All wake-ups.
+    #[must_use]
+    pub fn total(&self) -> u32 {
+        self.timer + self.poll + self.input + self.cancelled
+    }
+}
+
+/// Why the monitor woke.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WakeReason {
+    Timer,
+    Poll,
+    Input,
+    Cancelled,
+}
+
 /// What a run saw. Counts are cumulative over the life of the [`Vm`].
 #[derive(Clone, Debug)]
 pub struct RunReport {
@@ -134,8 +172,12 @@ pub struct RunReport {
     pub exits: u32,
     /// Exits handled per virtual processor, indexed by processor number.
     pub vp_exits: Vec<u32>,
-    /// Cancellation ticks, over all processors (a processor was interrupted by the 50 ms canceller).
-    pub ticks: u32,
+    /// Servicing passes the monitor made without an exit to cause them (the sum of [`RunReport::wake_counts`]).
+    pub wakeups: u32,
+    /// Those passes by reason.
+    pub wake_counts: WakeCounts,
+    /// Times the monitor cancelled the processors: once per run that ended, to stop the others. Nothing else cancels.
+    pub cancels: u32,
     /// Wall-clock time of the last run.
     pub elapsed: Duration,
     /// I/O port accesses by port.
@@ -192,7 +234,10 @@ impl RunReport {
             self.ending, self.exits, self.elapsed
         );
         eprintln!("exits per vp: {:?}", self.vp_exits);
-        eprintln!("channels: {:?} ticks {}", self.channels, self.ticks);
+        eprintln!(
+            "channels: {:?} wakeups {} {:?} cancels {}",
+            self.channels, self.wakeups, self.wake_counts, self.cancels
+        );
         eprintln!("io ports (port: count): {:x?}", self.port_counts);
         eprintln!(
             "hypercall codes (code: count): {:x?}",
@@ -337,9 +382,42 @@ struct Monitor {
     results: IcResults,
     vmbus_log: Vec<String>,
     vp_exits: Vec<u32>,
-    ticks: u32,
+    wake_counts: WakeCounts,
+    cancels: u32,
+    /// Clock time of the last servicing pass, from an exit or a wake-up; the retry and poll intervals run from it.
+    last_service: Duration,
     /// The PCI bus and its console, when the VM was configured with one.
     pci: Option<PciHost>,
+    /// Where processor threads and wakers send; the monitor holds the sender so that it can hand out [`Waker`]s.
+    requests: mpsc::Sender<Request>,
+    inbox: mpsc::Receiver<Request>,
+    /// Bytes [`ConsoleInput`] handles queued and the monitor has not yet given the console.
+    input_queue: Arc<Mutex<Vec<u8>>>,
+}
+
+/// A handle for feeding the console from another thread while [`Vm::run`] is running. Cloneable; the bytes reach the
+/// guest as soon as it has receive buffers, and the monitor is woken to deliver them at once rather than at some later
+/// poll. Taken from [`Vm::console_input`].
+#[derive(Clone)]
+pub struct ConsoleInput {
+    queue: Arc<Mutex<Vec<u8>>>,
+    wake: mpsc::Sender<Request>,
+}
+
+impl ConsoleInput {
+    /// Queues `bytes` for the console and wakes the monitor. Does nothing for the guest when the VM has no console.
+    pub fn push(&self, bytes: &[u8]) {
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.extend_from_slice(bytes);
+        }
+        let _ = self.wake.send(Request::Wake(WakeReason::Input));
+    }
+
+    /// The monitor recomputes how long to wait. No servicing pass is made.
+    #[cfg(test)]
+    fn recompute(&self) {
+        let _ = self.wake.send(Request::Recompute);
+    }
 }
 
 impl Monitor {
@@ -347,6 +425,7 @@ impl Monitor {
         let services = default_services();
         let host = Host::new(services.iter().map(|(_, offer)| offer.clone()).collect());
         let count = usize::try_from(cpus).unwrap_or(1);
+        let (requests, inbox) = mpsc::channel();
         Self {
             memory,
             bus: PortBus::new(clock.clone()),
@@ -362,8 +441,34 @@ impl Monitor {
             results: IcResults::default(),
             vmbus_log: Vec::new(),
             vp_exits: vec![0; count],
-            ticks: 0,
+            wake_counts: WakeCounts::default(),
+            cancels: 0,
+            last_service: Duration::ZERO,
             pci: None,
+            requests,
+            inbox,
+            input_queue: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn console_input(&self) -> ConsoleInput {
+        ConsoleInput {
+            queue: self.input_queue.clone(),
+            wake: self.requests.clone(),
+        }
+    }
+
+    /// Moves what [`ConsoleInput::push`] queued into the console.
+    fn take_pushed_input(&mut self) {
+        let bytes = self
+            .input_queue
+            .lock()
+            .map(|mut queue| std::mem::take(&mut *queue))
+            .unwrap_or_default();
+        if let Some(pci) = self.pci.as_mut() {
+            if !bytes.is_empty() {
+                pci.push_input(&bytes);
+            }
         }
     }
 
@@ -373,7 +478,9 @@ impl Monitor {
             ending,
             exits: self.vp_exits.iter().sum(),
             vp_exits: self.vp_exits.clone(),
-            ticks: self.ticks,
+            wakeups: self.wake_counts.total(),
+            wake_counts: self.wake_counts,
+            cancels: self.cancels,
             elapsed,
             port_counts: self.bus.counts().clone(),
             hypercall_counts: self.hypercalls.counts().clone(),
@@ -407,23 +514,76 @@ impl Monitor {
         }
     }
 
-    /// A processor's run was cancelled by the canceller: service the channels and post what is queued.
-    fn tick(&mut self, hv: &impl Hypervisor) {
-        self.ticks += 1;
+    /// The monitor woke with no exit to answer: count why, pump the console, deliver its interrupts and service the
+    /// channels and outboxes. No processor is cancelled: the hypervisor and the guest memory are reachable from this
+    /// thread while the processors run, as `housekeep` already relied on when an exit of one processor posted to another.
+    fn service(&mut self, hv: &impl Hypervisor, reason: WakeReason) {
+        match reason {
+            WakeReason::Timer => self.wake_counts.timer += 1,
+            WakeReason::Poll => self.wake_counts.poll += 1,
+            WakeReason::Input => self.wake_counts.input += 1,
+            WakeReason::Cancelled => self.wake_counts.cancelled += 1,
+        }
+        if reason == WakeReason::Input {
+            self.take_pushed_input();
+        }
+        self.pump_console();
+        self.deliver_msi(hv);
+        self.housekeep(hv, true);
+    }
+
+    fn pump_console(&mut self) {
         if let Some(pci) = self.pci.as_mut() {
             pci.pump(&mut self.memory);
         }
-        self.deliver_msi(hv);
-        self.housekeep(hv);
     }
 
-    /// What the prototype did before every run: step the channel exchanges and, once a channel is open, offer each
-    /// processor the message at the front of its outbox.
-    fn housekeep(&mut self, hv: &impl Hypervisor) {
+    /// The earliest clock time at which something is due without an exit, and what it is. `None` when nothing is: the
+    /// monitor then waits for an exit, a waker or the deadline.
+    fn next_due(&self) -> Option<(Duration, WakeReason)> {
+        let mut best: Option<(Duration, WakeReason)> = None;
+        let mut consider = |at: Duration, why: WakeReason| {
+            if best.is_none_or(|(earliest, _)| at < earliest) {
+                best = Some((at, why));
+            }
+        };
+        for at in self.channels.iter().filter_map(IcChannel::negotiation_due) {
+            consider(at, WakeReason::Timer);
+        }
+        if self.outboxes.iter().any(|outbox| !outbox.is_empty()) {
+            consider(self.last_service + OUTBOX_RETRY, WakeReason::Poll);
+        }
+        if self.channels.iter().any(|c| (1..=2).contains(&c.stage)) {
+            consider(self.last_service + REPLY_POLL, WakeReason::Poll);
+        }
+        best
+    }
+
+    /// Services the monitor if something is due at the clock's time now. Returns whether it did.
+    fn wake_if_due(&mut self, hv: &impl Hypervisor) -> bool {
+        match self.next_due() {
+            Some((at, reason)) if at <= self.clock.now() => {
+                self.service(hv, reason);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// How long the monitor may block for the next thing that is due, `None` for nothing.
+    fn wait_for_due(&self) -> Option<Duration> {
+        self.next_due()
+            .map(|(at, _)| at.saturating_sub(self.clock.now()))
+    }
+
+    /// What the prototype did before every run: step the channel exchanges and, once a channel is open (or at a wake-up,
+    /// which exists to deliver what is queued), offer each processor the message at the front of its outbox.
+    fn housekeep(&mut self, hv: &impl Hypervisor, woken: bool) {
+        self.last_service = self.clock.now();
         self.service_channels(hv);
-        if !self.channels.is_empty() {
+        if woken || !self.channels.is_empty() {
             for vp in 0..self.cpus {
-                self.post_next(hv, vp, "(tick)");
+                self.post_next(hv, vp, "(wake)");
             }
         }
     }
@@ -455,8 +615,12 @@ impl Monitor {
                 exit.rip
             )));
         }
+        if exit.reason == EXIT_MEMORY_ACCESS {
+            // A device register was touched, perhaps a queue kick: serve the host input the console was holding for it.
+            self.pump_console();
+        }
         self.deliver_msi(hv);
-        self.housekeep(hv);
+        self.housekeep(hv, false);
         Step::Continue
     }
 
@@ -741,14 +905,22 @@ fn next_rip(exit: &ExitContext) -> u64 {
     exit.rip + u64::from(exit.instruction_length)
 }
 
-/// A processor thread's message to the monitor.
+/// A message to the monitor: from a processor thread, or from a [`ConsoleInput`].
 enum Request {
     /// The processor exited; the monitor answers with a [`Reply`].
     Exit(u32, ExitContext),
-    /// The processor's run was cancelled and the deadline has not passed; the monitor answers with a [`Reply`].
-    Tick(u32),
+    /// The processor's run ended without an exit and the deadline has not passed (the monitor cancels only to stop the
+    /// run, so this is a stop in progress or a cancel from elsewhere); the monitor answers with a [`Reply`].
+    Cancelled(u32),
     /// The processor stops for this reason and needs no answer.
     Finished(Ending),
+    /// The processor's thread is ending; the last message it sends.
+    Gone,
+    /// Host work is ready for a device; the monitor makes a servicing pass.
+    Wake(WakeReason),
+    /// Nothing to service; the monitor recomputes how long to wait.
+    #[cfg(test)]
+    Recompute,
 }
 
 /// The monitor's answer to a processor thread.
@@ -758,7 +930,21 @@ enum Reply {
 }
 
 /// One processor's thread: run, hand every exit to the monitor, wait for its answer. Holds no lock while in `run_once`.
+/// Sends [`Request::Gone`] last, so that the monitor knows when every thread has ended.
 fn vp_loop(
+    hv: &impl Hypervisor,
+    vp: u32,
+    requests: &mpsc::Sender<Request>,
+    replies: &mpsc::Receiver<Reply>,
+    stop: &AtomicBool,
+    started: Instant,
+    deadline: Duration,
+) {
+    run_vp(hv, vp, requests, replies, stop, started, deadline);
+    let _ = requests.send(Request::Gone);
+}
+
+fn run_vp(
     hv: &impl Hypervisor,
     vp: u32,
     requests: &mpsc::Sender<Request>,
@@ -778,7 +964,7 @@ fn vp_loop(
                     let _ = requests.send(Request::Finished(Ending::Deadline));
                     return;
                 }
-                ask(Request::Tick(vp))
+                ask(Request::Cancelled(vp))
             }
             Err(error) => {
                 let _ = requests.send(Request::Finished(Ending::Failed(format!("{error:?}"))));
@@ -792,7 +978,12 @@ fn vp_loop(
 }
 
 /// Runs `cpus` processors, one thread each, with this thread as the monitor, until one of them ends the run or `deadline`
-/// passes. A canceller thread interrupts every processor every 50 ms (a tick).
+/// passes.
+///
+/// The monitor (this thread) blocks on its request channel for at most the time to the next thing that is due: the
+/// deadline, or whatever [`Monitor::next_due`] names (an IC negotiation delay, a retry of a refused post, a poll for an
+/// unanswered IC request). With nothing due it waits for the deadline alone. It cancels the processors once, to end the
+/// run; a servicing pass needs no processor to leave `run_once`.
 fn run_vps(
     hv: &impl Hypervisor,
     monitor: &mut Monitor,
@@ -801,21 +992,11 @@ fn run_vps(
 ) -> Ending {
     let stop = AtomicBool::new(false);
     let cpus = monitor.cpus;
-    let (requests, inbox) = mpsc::channel::<Request>();
+    let requests = monitor.requests.clone();
     let mut answers = Vec::new();
     let mut ending: Option<Ending> = None;
+    let mut cancels = 0u32;
     std::thread::scope(|scope| {
-        scope.spawn(|| {
-            while started.elapsed() < deadline && !stop.load(Ordering::Acquire) {
-                std::thread::sleep(TICK);
-                for vp in 0..cpus {
-                    hv.cancel(vp);
-                }
-            }
-            for vp in 0..cpus {
-                hv.cancel(vp);
-            }
-        });
         for vp in 0..cpus {
             let (answer, replies) = mpsc::channel();
             answers.push(answer);
@@ -824,30 +1005,69 @@ fn run_vps(
             scope.spawn(move || vp_loop(hv, vp, &requests, &replies, stop, started, deadline));
         }
         drop(requests);
-        let finish = |reason: Ending, ending: &mut Option<Ending>| {
+        let mut finish = |reason: Ending, ending: &mut Option<Ending>| {
             // A real reason outranks the deadline, whichever processor reported first.
             if ending.is_none() || (*ending == Some(Ending::Deadline) && reason != Ending::Deadline)
             {
                 *ending = Some(reason);
             }
-            stop.store(true, Ordering::Release);
-            for vp in 0..cpus {
-                hv.cancel(vp);
+            if !stop.swap(true, Ordering::AcqRel) {
+                for vp in 0..cpus {
+                    hv.cancel(vp);
+                }
+                cancels += 1;
             }
         };
-        for request in inbox {
+        let mut live = cpus;
+        while live > 0 {
+            let request = if stop.load(Ordering::Acquire) {
+                // Stopping: every processor was cancelled and will say `Gone`.
+                match monitor.inbox.recv() {
+                    Ok(request) => request,
+                    Err(_) => break,
+                }
+            } else {
+                let left = deadline.saturating_sub(started.elapsed());
+                let wait = monitor.wait_for_due().map_or(left, |due| due.min(left));
+                match monitor.inbox.recv_timeout(wait) {
+                    Ok(request) => request,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if started.elapsed() >= deadline {
+                            finish(Ending::Deadline, &mut ending);
+                        } else {
+                            monitor.wake_if_due(hv);
+                        }
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            };
             let (from, outcome) = match request {
+                Request::Gone => {
+                    live -= 1;
+                    continue;
+                }
+                #[cfg(test)]
+                Request::Recompute => continue,
+                Request::Wake(reason) => {
+                    if !stop.load(Ordering::Acquire) {
+                        monitor.service(hv, reason);
+                    }
+                    continue;
+                }
                 Request::Finished(reason) => {
                     finish(reason, &mut ending);
                     continue;
                 }
-                Request::Exit(from, _) | Request::Tick(from) if stop.load(Ordering::Acquire) => {
+                Request::Exit(from, _) | Request::Cancelled(from)
+                    if stop.load(Ordering::Acquire) =>
+                {
                     send_reply(&answers, from, Reply::Stop);
                     continue;
                 }
                 Request::Exit(from, exit) => (from, monitor.handle_exit(hv, from, &exit)),
-                Request::Tick(from) => {
-                    monitor.tick(hv);
+                Request::Cancelled(from) => {
+                    monitor.service(hv, WakeReason::Cancelled);
                     (from, Step::Continue)
                 }
             };
@@ -861,6 +1081,7 @@ fn run_vps(
         }
         stop.store(true, Ordering::Release);
     });
+    monitor.cancels += cancels;
     ending.unwrap_or(Ending::Deadline)
 }
 
@@ -1018,6 +1239,16 @@ impl Vm {
         partition
             .set_property_raw(LOCAL_APIC_EMULATION_MODE, &1u32.to_le_bytes())
             .map_err(platform("LocalApicEmulationMode"))?;
+        // Topology leaves (HTT, NC, ApicIdSize) so that the processors share one package; empty for one processor.
+        let topology: Vec<_> = hvworker_hv::cpuid::topology_overrides(u32::from(cpus))
+            .iter()
+            .map(hvworker_hv::cpuid::CpuidResult2::to_bytes)
+            .collect();
+        if !topology.is_empty() {
+            partition
+                .set_cpuid_results2(&topology)
+                .map_err(platform("CpuidResultList2"))?;
+        }
         partition
             .set_property_raw(SYNTHETIC_FEATURES_BANKS, &features_buffer(SYNTHETIC_MASK))
             .map_err(platform("SyntheticProcessorFeaturesBanks"))?;
@@ -1075,12 +1306,20 @@ impl Vm {
             .map_or(0, |pci| pci.push_input(bytes))
     }
 
+    /// A handle that feeds the console from another thread during [`Vm::run`] (see [`ConsoleInput`]).
+    #[must_use]
+    pub fn console_input(&self) -> ConsoleInput {
+        self.monitor.console_input()
+    }
+
     /// Runs the processors until the guest halts, an exit cannot be handled, a call fails or `deadline` has passed.
     ///
-    /// One host thread runs each processor; this thread handles their exits one at a time. A canceller thread interrupts
-    /// every processor every 50 ms (a "tick"); on each tick, and after each exit, the monitor services the opened channels,
-    /// posts at most one queued message per processor and the deadline is checked. A halt, an unhandled exit or a failure
-    /// on any processor ends the run for all of them.
+    /// One host thread runs each processor; this thread handles their exits one at a time. It is event-driven: it blocks
+    /// until an exit arrives, a waker calls, something is due (an IC negotiation delay; a retry while a host message is
+    /// queued or an IC reply is awaited) or the deadline passes, and a processor is cancelled only to end the run. After
+    /// each exit and each wake-up the monitor services the opened channels and posts at most one queued message per
+    /// processor. A halt, an unhandled exit or a failure on any processor ends the run for all of them.
+    /// [`RunReport::wake_counts`] says what woke it.
     pub fn run(&mut self, deadline: Duration) -> RunReport {
         let started = Instant::now();
         let ending = run_vps(&self.partition, &mut self.monitor, started, deadline);
@@ -1159,7 +1398,9 @@ mod tests {
             ending: Ending::Deadline,
             exits: 0,
             vp_exits: vec![0, 0],
-            ticks: 0,
+            wakeups: 0,
+            wake_counts: WakeCounts::default(),
+            cancels: 0,
             elapsed: Duration::ZERO,
             port_counts: BTreeMap::new(),
             hypercall_counts: counts,

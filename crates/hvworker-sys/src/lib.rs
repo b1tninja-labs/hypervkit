@@ -93,6 +93,15 @@ pub(crate) mod ffi {
             interrupt: *const core::ffi::c_void,
             size: u32,
         ) -> i32;
+        /// `HRESULT WHvGetVirtualProcessorCpuidOutput(HANDLE, UINT32 vp, UINT32 eax, UINT32 ecx, WHV_CPUID_OUTPUT*)`
+        /// (`WinHvPlatform.h:644-650`, x64 only).
+        pub fn WHvGetVirtualProcessorCpuidOutput(
+            partition: *mut core::ffi::c_void,
+            vp: u32,
+            eax: u32,
+            ecx: u32,
+            output: *mut u32,
+        ) -> i32;
         pub fn WHvSetPartitionProperty(
             partition: *mut core::ffi::c_void,
             code: u32,
@@ -207,9 +216,11 @@ impl Drop for Partition {
     }
 }
 
+mod cpuid;
 mod interrupt;
 pub mod mmio;
 mod run;
+pub use cpuid::{CPUID_RESULT2_SIZE, CpuidOutput, PROPERTY_CPUID_RESULT_LIST2};
 pub use interrupt::{DestinationMode, InterruptControl, InterruptType, TriggerMode};
 pub use run::{
     AccessType, Canceller, EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, EXIT_MEMORY_ACCESS,

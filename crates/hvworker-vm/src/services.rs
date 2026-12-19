@@ -125,6 +125,13 @@ impl IcChannel {
         now.saturating_sub(self.opened)
     }
 
+    /// The clock time at which the negotiation request becomes due (the first instant [`IcChannel::service`] sends it),
+    /// or `None` once it has been sent.
+    #[must_use]
+    pub fn negotiation_due(&self) -> Option<Duration> {
+        (self.stage == 0).then(|| self.opened + NEGOTIATE_DELAY + Duration::from_nanos(1))
+    }
+
     /// Writes `packet` to the guest's receive ring and, if it fitted, calls `signal(relid)` and logs what it returns.
     /// The write is logged as `ic <what> written: <bool>`; the signal is raised even if the write failed, as the
     /// prototype's was.

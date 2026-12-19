@@ -1,4 +1,9 @@
-//! hvworker: a Rust crate
+//! hvworker: the command-line front end of the virtual machine monitor.
+//!
+//! The library holds the pure part (argument parsing and validation, in [`cli`]); `main.rs` is the thin shell that
+//! touches the platform.
+
+pub mod cli;
 
 /// The name of this crate, as Cargo knows it.
 #[must_use]

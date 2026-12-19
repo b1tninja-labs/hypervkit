@@ -133,6 +133,117 @@ pub fn minimal_leaf(leaf: u32, privileges: u64) -> Option<CpuidResult> {
     }
 }
 
+/// `WHV_X64_CPUID_RESULT2_FLAGS` `SubleafSpecific` (`WinHvPlatformDefs.h:2624-2627`).
+pub const RESULT2_SUBLEAF_SPECIFIC: u32 = 1;
+/// `WHV_X64_CPUID_RESULT2_FLAGS` `VpSpecific` (`WinHvPlatformDefs.h:2624-2627`).
+pub const RESULT2_VP_SPECIFIC: u32 = 2;
+/// Size of one encoded `WHV_X64_CPUID_RESULT2` (`WinHvPlatformDefs.h:2645-2655`).
+pub const RESULT2_SIZE: usize = 48;
+
+/// One `WHV_X64_CPUID_RESULT2` list element (`WinHvPlatformDefs.h:2645-2655`). What `mask` means is not documented in
+/// the header; the builder below sets it to the bits of `output` that are meant to replace WHP's default
+/// (`docs/apic-id-notes.md`, section 10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CpuidResult2 {
+    /// The leaf (EAX of the CPUID instruction).
+    pub function: u32,
+    /// The sub-leaf (ECX), used when [`RESULT2_SUBLEAF_SPECIFIC`] is set.
+    pub index: u32,
+    /// The virtual processor, used when [`RESULT2_VP_SPECIFIC`] is set.
+    pub vp_index: u32,
+    /// [`RESULT2_SUBLEAF_SPECIFIC`] and [`RESULT2_VP_SPECIFIC`].
+    pub flags: u32,
+    /// The replacement values.
+    pub output: CpuidResult,
+    /// Which bits of `output` apply.
+    pub mask: CpuidResult,
+}
+
+impl CpuidResult2 {
+    /// The 48-byte little-endian encoding the platform reads.
+    #[must_use]
+    pub fn to_bytes(&self) -> [u8; RESULT2_SIZE] {
+        let words = [
+            self.function,
+            self.index,
+            self.vp_index,
+            self.flags,
+            self.output.eax,
+            self.output.ebx,
+            self.output.ecx,
+            self.output.edx,
+            self.mask.eax,
+            self.mask.ebx,
+            self.mask.ecx,
+            self.mask.edx,
+        ];
+        let mut out = [0u8; RESULT2_SIZE];
+        for (chunk, word) in out.chunks_exact_mut(4).zip(words) {
+            chunk.copy_from_slice(&word.to_le_bytes());
+        }
+        out
+    }
+}
+
+/// `ceil(log2(n))` for `n >= 1` (0 for 1 and 0).
+fn ceil_log2(n: u32) -> u32 {
+    n.next_power_of_two().trailing_zeros()
+}
+
+/// The topology overrides that make `cpus` virtual processors look like cores of one package on an AMD-style host.
+///
+/// Measured on 2026-12-19 (`docs/apic-id-notes.md`, section 10): WHP answers leaf 1 with the right initial APIC id in
+/// EBX[31:24] but HTT clear and EBX[23:16] = 0, leaf 0x8000_0008 with NC = 0 and ApicIdSize = 0, and leaf 0x8000_001E with
+/// core id 0 on every processor, so a guest derives package id = APIC id. The list sets, for `cpus >= 2`:
+///
+/// - leaf 1: EDX bit 28 (HTT), EBX[23:16] = `cpus` rounded up to a power of two (same on every processor);
+/// - leaf 0x8000_0008: ECX[7:0] = NC = `cpus - 1`, ECX[15:12] = ApicIdSize = `ceil(log2(cpus))` (same on every
+///   processor);
+///
+/// Leaf 0x8000_001E (core id = processor index) is not set: a `VpSpecific` entry makes `WHvSetupPartition` fail with
+/// 0xC035000E on this build (`docs/apic-id-notes.md`, section 10). For `cpus < 2` the list is empty. The APIC ids
+/// themselves are left to the platform, which reports processor `v` as id `v`.
+#[must_use]
+pub fn topology_overrides(cpus: u32) -> Vec<CpuidResult2> {
+    if cpus < 2 {
+        return Vec::new();
+    }
+    let zero = CpuidResult::default();
+    let bits = ceil_log2(cpus);
+    vec![
+        CpuidResult2 {
+            function: 1,
+            index: 0,
+            vp_index: 0,
+            flags: 0,
+            output: CpuidResult {
+                ebx: cpus.next_power_of_two() << 16,
+                edx: 1 << 28,
+                ..zero
+            },
+            mask: CpuidResult {
+                ebx: 0x00ff_0000,
+                edx: 1 << 28,
+                ..zero
+            },
+        },
+        CpuidResult2 {
+            function: 0x8000_0008,
+            index: 0,
+            vp_index: 0,
+            flags: 0,
+            output: CpuidResult {
+                ecx: (cpus - 1) | (bits << 12),
+                ..zero
+            },
+            mask: CpuidResult {
+                ecx: 0x0000_f0ff,
+                ..zero
+            },
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,5 +312,48 @@ mod tests {
         assert_eq!(r.eax, 0x60);
         assert_eq!(r.ebx, (1 << 4) | (1 << 5));
         assert_eq!((r.ecx, r.edx), (0, 0));
+    }
+
+    #[test]
+    fn one_processor_gets_no_overrides() {
+        assert_eq!(topology_overrides(0).len(), 0);
+        assert_eq!(topology_overrides(1).len(), 0);
+    }
+
+    #[test]
+    fn two_processors_topology_arithmetic() {
+        let list = topology_overrides(2);
+        assert_eq!(list.len(), 2);
+        let leaf1 = list[0];
+        assert_eq!(leaf1.function, 1);
+        assert_eq!(leaf1.output.edx, 1 << 28);
+        assert_eq!(leaf1.output.ebx >> 16, 2);
+        assert_eq!(leaf1.mask.ebx, 0x00ff_0000);
+        let leaf8 = list[1];
+        assert_eq!(leaf8.function, 0x8000_0008);
+        assert_eq!(leaf8.output.ecx & 0xff, 1, "NC = cpus - 1");
+        assert_eq!((leaf8.output.ecx >> 12) & 0xf, 1, "ApicIdSize = log2(2)");
+    }
+
+    #[test]
+    fn three_processors_round_up_to_a_power_of_two() {
+        let list = topology_overrides(3);
+        assert_eq!(list[0].output.ebx >> 16, 4);
+        assert_eq!(list[1].output.ecx & 0xff, 2);
+        assert_eq!((list[1].output.ecx >> 12) & 0xf, 2);
+        assert_eq!(ceil_log2(1), 0);
+        assert_eq!(ceil_log2(4), 2);
+        assert_eq!(ceil_log2(5), 3);
+    }
+
+    #[test]
+    fn entries_encode_to_the_header_layout() {
+        let bytes = topology_overrides(2)[1].to_bytes();
+        assert_eq!(bytes.len(), 48);
+        let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        assert_eq!(word(0), 0x8000_0008, "Function");
+        assert_eq!(word(12), 0, "Flags");
+        assert_eq!(word(24), 0x1001, "Output.Ecx");
+        assert_eq!(word(40), 0xf0ff, "Mask.Ecx");
     }
 }

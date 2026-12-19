@@ -10,3 +10,7 @@ publish = false # remove once the name is confirmed free: python names.py --crat
 
 [lints]
 workspace = true
+
+[dependencies]
+hvworker-sys = { path = "../hvworker-sys" }
+hvworker-vm = { path = "../hvworker-vm" }

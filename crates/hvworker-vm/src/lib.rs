@@ -25,4 +25,4 @@ pub use devices::{CmosStub, Pit, Uart16550};
 pub use hypercall::{Effect, HypercallHandler, HypercallOutcome};
 pub use pci_host::PciHost;
 pub use services::{IcChannel, IcKind, IcResults};
-pub use vm::{Ending, MAX_CPUS, RunReport, Vm, VmConfig, VmError};
+pub use vm::{ConsoleInput, Ending, MAX_CPUS, RunReport, Vm, VmConfig, VmError, WakeCounts};
