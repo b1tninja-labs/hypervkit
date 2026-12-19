@@ -41,6 +41,31 @@
 //! catalogue (ACPI 6.6 §21.1 only says MCFG is defined elsewhere), so it is **from memory and unconfirmed**; `PNP0A08`
 //! semantics and any `_OSC` method are PCI Firmware territory and **not read**; no `_PRT` is emitted.
 
+//! # ACPI power management and soft-off (optional)
+//!
+//! [`build_with_pm`] gives the FADT a PM1a register block and the DSDT an `\_S5_` object, so that a guest kernel can power
+//! the machine off with a port write. Sources, all read through `primarysource` `uefi_read` on 2026-12-19 (ACPI 6.6):
+//!
+//! - §5.2.9 Table 5.9 (FADT): `SCI_INT` at 46 (u16), `SMI_CMD` 48 (u32), `ACPI_ENABLE` 52, `ACPI_DISABLE` 53, `PM1a_EVT_BLK` 56,
+//!   `PM1a_CNT_BLK` 64 (u32 system port addresses), `PM1_EVT_LEN` 88 (>= 4), `PM1_CNT_LEN` 89 (>= 2), `X_PM1a_EVT_BLK` 148 and
+//!   `X_PM1a_CNT_BLK` 172 (12-byte Generic Address Structures; when non-zero they win over the 32-bit fields), `SLEEP_CONTROL_REG`
+//!   244 and `SLEEP_STATUS_REG` 256. With `HW_REDUCED_ACPI` (flag bit 20) the OS ignores offsets 46 to 108 and 148 to 232, so
+//!   power management needs the flag clear. Table 5.10: `PWR_BUTTON` bit 4 and `SLP_BUTTON` bit 5 set mean "no fixed-feature
+//!   button", `FIX_RTC` bit 6 set means no RTC wake status in fixed registers.
+//! - §4.8.3.2.1 Table 4.13 (PM1 control register, byte or word accesses, read/write): `SCI_EN` bit 0 (hardware sets it; "for ACPI
+//!   only platforms ... SCI_EN is always set", §4.8.3.1.1), `SLP_TYPx` bits 12:10, `SLP_EN` bit 13 (write-only, reads zero).
+//!   §4.8.3.1.1 Table 4.11 (PM1 status register at `PM1a_EVT_BLK`, bits cleared by writing 1; the enable register follows it,
+//!   `PM1_EVT_LEN / 2` bytes each).
+//! - §7.4.2 Table 7.11 (`\_Sx` returns a Package whose first byte-sized element is the `PM1a_CNT.SLP_TYP` value, the second
+//!   `PM1b_CNT.SLP_TYP`, then two reserved); the text says S0 and S5 "must always be supported regardless of the presence of
+//!   `_S5`". §20.2.5.4: `DefPackage := PackageOp(0x12) PkgLength NumElements(ByteData) PackageElementList`; `NameOp` 0x08 as
+//!   before.
+//!
+//! **Not confirmed from any source read**: that the Linux kernel's legacy (non-reduced) sleep path wants `SCI_INT`, `SMI_CMD`
+//! or `ACPI_ENABLE` set to anything for a platform whose `SCI_EN` already reads 1 (from memory it skips the enable handshake
+//! when `SCI_EN` is set), and how it treats an `SCI_INT` for which no interrupt controller exists: see
+//! `docs/vmbus-observed.md` for what a guest did.
+
 // Every cast narrows a value that the match arm or the validated range has already bounded.
 #![allow(clippy::cast_possible_truncation)]
 
@@ -286,6 +311,48 @@ impl PciBridge {
     }
 }
 
+/// The fixed-hardware power-management registers to declare (see the module docs): a PM1a event block (status and enable
+/// registers, 4 bytes) and a PM1a control block (2 bytes) in I/O space, and the `\_S5_` sleep type the control block must
+/// be given with `SLP_EN` to power off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PowerManagement {
+    /// `PM1a_EVT_BLK`: the port of the 2-byte status register; the 2-byte enable register follows it.
+    pub pm1a_evt_blk: u16,
+    /// `PM1a_CNT_BLK`: the port of the 2-byte control register.
+    pub pm1a_cnt_blk: u16,
+    /// `SCI_INT`: the interrupt the SCI is wired to. The guest model never raises it.
+    pub sci_int: u16,
+    /// The `SLP_TYPa` value in `\_S5_` (3 bits).
+    pub slp_typ_s5: u8,
+    /// Describe the hardware-reduced sleep registers instead of PM1a: `HW_REDUCED_ACPI` stays set (so the guest installs no
+    /// SCI handler, which it cannot do without an interrupt controller), `SLEEP_CONTROL_REG` is `sleep_control` and
+    /// `SLEEP_STATUS_REG` is `sleep_status`, both 8-bit I/O registers (§4.8.3.7: `SLP_TYP` bits 4:2, `SLP_EN` bit 5).
+    pub hw_reduced: bool,
+    /// `SLEEP_CONTROL_REG` port (hardware-reduced only).
+    pub sleep_control: u16,
+    /// `SLEEP_STATUS_REG` port (hardware-reduced only).
+    pub sleep_status: u16,
+}
+
+impl PowerManagement {
+    /// Length of the event block in bytes (`PM1_EVT_LEN`, which must be at least 4).
+    pub const EVT_LEN: u8 = 4;
+    /// Length of the control block in bytes (`PM1_CNT_LEN`, which must be at least 2).
+    pub const CNT_LEN: u8 = 2;
+}
+
+/// A Generic Address Structure for a register in system I/O space (address space id 1), 16 bits wide, access size word
+/// (ACPI 6.6 §5.2.3.2; read through the FADT's field list only, so the layout is **from memory and unconfirmed**: space id,
+/// bit width, bit offset, access size, 64-bit address).
+fn io_gas(port: u16, bits: u8, access_size: u8) -> [u8; 12] {
+    let mut gas = [0u8; 12];
+    gas[0] = 1;
+    gas[1] = bits;
+    gas[3] = access_size;
+    gas[4..12].copy_from_slice(&u64::from(port).to_le_bytes());
+    gas
+}
+
 /// ACPI 6.6 §6.4.3.5 general flags: Min Address Fixed (bit 2) and Max Address Fixed (bit 3), positive decode.
 const FIXED_RANGE: u8 = 0x0C;
 
@@ -348,10 +415,29 @@ fn pci_device(bridge: &PciBridge) -> Vec<u8> {
     device(*b"PCI0", &body)
 }
 
-fn dsdt(pci: Option<&PciBridge>) -> Vec<u8> {
+/// `Name(_S5_, Package(){SLP_TYPa, 0, 0, 0})` in the root scope (§7.4.2 Table 7.11, §20.2.5.4).
+fn name_s5(slp_typ_a: u8) -> Vec<u8> {
+    let mut elements = Vec::new();
+    elements.extend(integer(u64::from(slp_typ_a)));
+    elements.extend(integer(0)); // SLP_TYPb: no PM1b
+    elements.extend(integer(0)); // reserved
+    elements.extend(integer(0)); // reserved
+    let mut body = vec![4u8]; // NumElements
+    body.extend(elements);
+    let mut package = with_pkg_length(&[0x12], &body);
+    let mut out = vec![0x08];
+    out.extend(b"_S5_");
+    out.append(&mut package);
+    out
+}
+
+fn dsdt(pci: Option<&PciBridge>, pm: Option<&PowerManagement>) -> Vec<u8> {
     let mut devices = vec![vmbus_device(pci.is_none())];
     devices.extend(pci.map(pci_device));
-    let aml = scope_sb(&devices);
+    let mut aml = scope_sb(&devices);
+    if let Some(pm) = pm {
+        aml.extend(name_s5(pm.slp_typ_s5));
+    }
     let mut table = header(*b"DSDT", HEADER_LEN + aml.len(), 2);
     table[HEADER_LEN..].copy_from_slice(&aml);
     checksum_fix(&mut table, 9);
@@ -370,7 +456,7 @@ fn mcfg(bridge: &PciBridge) -> Vec<u8> {
     table
 }
 
-fn fadt(dsdt_address: u64) -> Vec<u8> {
+fn fadt(dsdt_address: u64, pm: Option<&PowerManagement>) -> Vec<u8> {
     let mut table = header(*b"FACP", FADT_LEN, 6);
     // DSDT (32-bit) at 40 and X_DSDT at 140: the 64-bit field wins when non-zero.
     let low = u32::try_from(dsdt_address).unwrap_or(0);
@@ -379,6 +465,22 @@ fn fadt(dsdt_address: u64) -> Vec<u8> {
     // Flags (offset 112): WBINVD (bit 0) and HW_REDUCED_ACPI (bit 20).
     table[112..116].copy_from_slice(&((1u32 << 0) | (1u32 << 20)).to_le_bytes());
     table[131] = 3; // FADT minor version
+    if let Some(pm) = pm.filter(|pm| pm.hw_reduced) {
+        table[244..256].copy_from_slice(&io_gas(pm.sleep_control, 8, 1));
+        table[256..268].copy_from_slice(&io_gas(pm.sleep_status, 8, 1));
+    } else if let Some(pm) = pm {
+        // Legacy hardware registers: HW_REDUCED_ACPI off, no fixed power or sleep button, no fixed RTC wake status.
+        table[112..116]
+            .copy_from_slice(&((1u32 << 0) | (1 << 4) | (1 << 5) | (1 << 6)).to_le_bytes());
+        table[46..48].copy_from_slice(&pm.sci_int.to_le_bytes());
+        // SMI_CMD, ACPI_ENABLE and ACPI_DISABLE stay zero: no System Management Mode, and SCI_EN always reads 1.
+        table[56..60].copy_from_slice(&u32::from(pm.pm1a_evt_blk).to_le_bytes());
+        table[64..68].copy_from_slice(&u32::from(pm.pm1a_cnt_blk).to_le_bytes());
+        table[88] = PowerManagement::EVT_LEN;
+        table[89] = PowerManagement::CNT_LEN;
+        table[148..160].copy_from_slice(&io_gas(pm.pm1a_evt_blk, 32, 2));
+        table[172..184].copy_from_slice(&io_gas(pm.pm1a_cnt_blk, 16, 2));
+    }
     table[268..276].copy_from_slice(b"hvworker"); // Hypervisor Vendor Identity
     checksum_fix(&mut table, 9);
     table
@@ -434,7 +536,7 @@ fn align8(len: usize) -> usize {
 /// `base` must be 8-byte aligned. Returns the bytes to place at `base` and the RSDP address (which is `base`).
 #[must_use]
 pub fn build(base: u64, cpus: u8) -> Tables {
-    assemble(base, cpus, None)
+    assemble(base, cpus, None, None)
 }
 
 /// Like [`build`], and when `pci` is given also declares `Device(PCI0)` in the DSDT and, if the bridge asks for it, adds an
@@ -447,12 +549,30 @@ pub fn build_with_pci(base: u64, cpus: u8, pci: Option<PciBridge>) -> Result<Tab
     if let Some(bridge) = &pci {
         bridge.validate()?;
     }
-    Ok(assemble(base, cpus, pci))
+    Ok(assemble(base, cpus, pci, None))
+}
+
+/// Like [`build_with_pci`], and when `pm` is given the FADT drops `HW_REDUCED_ACPI` and describes a PM1a register block, and
+/// the DSDT defines `\_S5_` (see [`PowerManagement`]). With `None` the bytes equal [`build_with_pci`]'s.
+///
+/// # Errors
+///
+/// [`PciError`] as for [`build_with_pci`].
+pub fn build_with_pm(
+    base: u64,
+    cpus: u8,
+    pci: Option<PciBridge>,
+    pm: Option<PowerManagement>,
+) -> Result<Tables, PciError> {
+    if let Some(bridge) = &pci {
+        bridge.validate()?;
+    }
+    Ok(assemble(base, cpus, pci, pm))
 }
 
 /// Builds the tables. `pci` must already be validated.
-fn assemble(base: u64, cpus: u8, pci: Option<PciBridge>) -> Tables {
-    let dsdt = dsdt(pci.as_ref());
+fn assemble(base: u64, cpus: u8, pci: Option<PciBridge>, pm: Option<PowerManagement>) -> Tables {
+    let dsdt = dsdt(pci.as_ref(), pm.as_ref());
     let madt = madt(cpus);
     let mcfg = pci.filter(|b| b.with_mcfg).map(|b| mcfg(&b));
     let fadt_len = align8(FADT_LEN);
@@ -472,7 +592,7 @@ fn assemble(base: u64, cpus: u8, pci: Option<PciBridge>) -> Tables {
     let mut parts = vec![
         (rsdp(xsdt_at), rsdp_len),
         (xsdt(&pointers), xsdt_len),
-        (fadt(dsdt_at), fadt_len),
+        (fadt(dsdt_at, pm.as_ref()), fadt_len),
         (madt.clone(), align8(madt.len())),
         (dsdt.clone(), align8(dsdt.len())),
     ];
@@ -863,6 +983,91 @@ mod tests {
             Some(Value::Int(v)) => *v,
             other => panic!("{name}: {other:?}"),
         }
+    }
+
+    fn pm() -> PowerManagement {
+        PowerManagement {
+            pm1a_evt_blk: 0x600,
+            pm1a_cnt_blk: 0x604,
+            sci_int: 9,
+            slp_typ_s5: 5,
+            hw_reduced: false,
+            sleep_control: 0x608,
+            sleep_status: 0x609,
+        }
+    }
+
+    #[test]
+    fn without_power_management_nothing_changes() {
+        for pci in [None, Some(bridge())] {
+            assert_eq!(
+                build_with_pm(BASE, 2, pci, None).unwrap(),
+                build_with_pci(BASE, 2, pci).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn power_management_describes_pm1a_and_drops_hw_reduced() {
+        let tables = build_with_pm(BASE, 1, None, Some(pm())).unwrap();
+        let xsdt = table_at(&tables, u64_at(&tables.bytes, 24));
+        let fadt = table_at(&tables, u64_at(xsdt, HEADER_LEN));
+        assert!(sums_to_zero(fadt));
+        let flags = u32_at(fadt, 112);
+        assert_eq!(flags & (1 << 20), 0, "HW_REDUCED_ACPI must be clear");
+        assert_eq!(
+            flags & 0b111_0001,
+            0b111_0001,
+            "WBINVD, no fixed buttons, no fixed RTC"
+        );
+        assert_eq!(u16::from_le_bytes([fadt[46], fadt[47]]), 9);
+        assert_eq!(u32_at(fadt, 48), 0, "no SMI command port");
+        assert_eq!(u32_at(fadt, 56), 0x600);
+        assert_eq!(u32_at(fadt, 64), 0x604);
+        assert_eq!((fadt[88], fadt[89]), (4, 2));
+        // The extended fields agree: I/O space (1), 16 bits, word access, the same port.
+        for (at, port) in [(148, 0x600u64), (172, 0x604)] {
+            assert_eq!(
+                &fadt[at..at + 4],
+                &[1, if at == 148 { 32 } else { 16 }, 0, 2]
+            );
+            assert_eq!(u64_at(fadt, at + 4), port);
+        }
+        // The legacy path leaves the hardware-reduced sleep registers empty.
+        assert!(fadt[244..268].iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn hardware_reduced_power_management_keeps_the_flag_and_names_the_sleep_registers() {
+        let pm = PowerManagement {
+            hw_reduced: true,
+            ..pm()
+        };
+        let tables = build_with_pm(BASE, 1, None, Some(pm)).unwrap();
+        let xsdt = table_at(&tables, u64_at(&tables.bytes, 24));
+        let fadt = table_at(&tables, u64_at(xsdt, HEADER_LEN));
+        assert!(sums_to_zero(fadt));
+        assert_ne!(u32_at(fadt, 112) & (1 << 20), 0);
+        assert_eq!(&fadt[244..248], &[1, 8, 0, 1]);
+        assert_eq!(u64_at(fadt, 248), 0x608);
+        assert_eq!(&fadt[256..260], &[1, 8, 0, 1]);
+        assert_eq!(u64_at(fadt, 260), 0x609);
+        assert!(fadt[56..68].iter().all(|b| *b == 0), "no PM1 blocks");
+    }
+
+    #[test]
+    fn the_dsdt_defines_s5_as_a_four_element_package_after_the_scope() {
+        let tables = build_with_pm(BASE, 1, None, Some(pm())).unwrap();
+        let aml = dsdt_aml(&tables);
+        let scope = vmbus_aml();
+        assert_eq!(&aml[..scope.len()], &scope[..]);
+        // NameOp, "_S5_", PackageOp, PkgLength 7 (itself, NumElements, ByteConst 5 and three ZeroOps), 4 elements.
+        assert_eq!(
+            &aml[scope.len()..],
+            [
+                0x08, b'_', b'S', b'5', b'_', 0x12, 0x07, 0x04, 0x0A, 0x05, 0x00, 0x00, 0x00
+            ]
+        );
     }
 
     #[test]

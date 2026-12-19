@@ -146,7 +146,7 @@ pub fn plan(
     ram: u64,
     cpus: u8,
 ) -> Result<BootPlan, BootError> {
-    plan_inner(kernel, initrd, command_line, ram, cpus, None)
+    plan_inner(kernel, initrd, command_line, ram, cpus, None, None)
 }
 
 /// Like [`plan`], and when `pci` is given the ACPI tables declare a PCI host bridge (and an MCFG table if asked); see
@@ -165,7 +165,25 @@ pub fn plan_with_pci(
     cpus: u8,
     pci: Option<acpi::PciBridge>,
 ) -> Result<BootPlan, BootError> {
-    plan_inner(kernel, initrd, command_line, ram, cpus, pci)
+    plan_inner(kernel, initrd, command_line, ram, cpus, pci, None)
+}
+
+/// Like [`plan_with_pci`], and when `pm` is given the ACPI tables describe PM1a power-management registers and an `_S5_`
+/// object so that the guest can power off with a port write; see [`acpi::build_with_pm`].
+///
+/// # Errors
+///
+/// [`BootError`] as for [`plan_with_pci`].
+pub fn plan_with_pm(
+    kernel: &[u8],
+    initrd: &[u8],
+    command_line: &str,
+    ram: u64,
+    cpus: u8,
+    pci: Option<acpi::PciBridge>,
+    pm: Option<acpi::PowerManagement>,
+) -> Result<BootPlan, BootError> {
+    plan_inner(kernel, initrd, command_line, ram, cpus, pci, pm)
 }
 
 fn plan_inner(
@@ -175,6 +193,7 @@ fn plan_inner(
     ram: u64,
     cpus: u8,
     pci: Option<acpi::PciBridge>,
+    pm: Option<acpi::PowerManagement>,
 ) -> Result<BootPlan, BootError> {
     let header = SetupHeader::parse(kernel).map_err(BootError::Setup)?;
     if header.xloadflags & 1 == 0 {
@@ -204,7 +223,7 @@ fn plan_inner(
         return Err(BootError::OutOfMemory);
     }
 
-    let tables = acpi::build_with_pci(ACPI_BASE, cpus, pci).map_err(BootError::Pci)?;
+    let tables = acpi::build_with_pm(ACPI_BASE, cpus, pci, pm).map_err(BootError::Pci)?;
     let acpi_len = (tables.bytes.len() as u64).div_ceil(PAGE) * PAGE;
     if acpi_len > 0x10_0000 - ACPI_BASE {
         return Err(BootError::OutOfMemory);

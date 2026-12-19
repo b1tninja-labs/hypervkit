@@ -146,3 +146,46 @@ not confirmed: the guest-side `hv_kvp` driver is built into this kernel and regi
 userspace daemon; the observation is consistent with its channel callback returning before it reads anything while no
 daemon is registered, but the kernel source was not read for this and no daemon was run (none was invented). A daemon
 inside the guest, which this prototype does not have, is the first thing to try next.
+
+## ACPI soft-off on a real Linux guest (2026-12-19, WSL2 kernel 6.6.87.2, 1 vCPU, 256 MiB)
+
+Observed with `shutdown_request_powers_the_guest_off` after `hvworker-boot` gained `acpi::build_with_pm`. Specification
+reads (ACPI 6.6 via `primarysource` `uefi_read`): §5.2.9 Tables 5.9 and 5.10 (FADT fields and flags), §4.8.3.2.1 Table 4.13
+(PM1 control: SCI_EN bit 0, SLP_TYP bits 12:10, SLP_EN bit 13), §4.8.3.1.1 Table 4.11, §4.8.3.7 Tables 4.19 and 4.20 (sleep
+control register: SLP_TYP bits 4:2, SLP_EN bit 5; status WAK_STS bit 7), §7.4.2 Table 7.11 (`_Sx` package), §20.2.5.4
+(`DefPackage`). Unconfirmed: the Generic Address Structure layout (§5.2.3.2 was not read; the field order is from memory).
+
+**Attempt 1, legacy PM1a (not hardware-reduced).** FADT with `HW_REDUCED_ACPI` clear, `PM1a_EVT_BLK` 0x600, `PM1a_CNT_BLK`
+0x604, `PM1_EVT_LEN` 4, `PM1_CNT_LEN` 2, `SCI_INT` 9, `SMI_CMD` 0, and `\_S5_` in the DSDT. The guest did not get as far as
+sleeping:
+
+    ACPI BIOS Warning (bug): 32/64X length mismatch in FADT/Pm1aEventBlock: 32/16
+    ACPI: OSL: SCI (IRQ9) allocation failed
+    ACPI Error: AE_NOT_ACQUIRED, Unable to install System Control Interrupt handler
+    ACPI: Unable to start the ACPI Interpreter
+
+(the first line: the kernel's table code expects the GAS bit width of the event block to be `PM1_EVT_LEN * 8`, 32, not 16;
+fixed). With no I/O APIC and no 8259 model the kernel cannot allocate any SCI interrupt, so the interpreter is not started,
+`_S5_` is never read and the run went to the deadline with `System halted` absent. **A legacy-PM1 FADT needs a usable SCI
+(an interrupt controller); this machine has none.** The tables are still produced (`PowerManagement { hw_reduced: false }`,
+tested in `acpi.rs`) and the `Pm1a` device model exists, but neither is used.
+
+**Attempt 2, hardware-reduced sleep registers (what runs).** `HW_REDUCED_ACPI` stays set (the guest installs no SCI handler),
+`SLEEP_CONTROL_REG` is I/O port 0x608 (8 bits), `SLEEP_STATUS_REG` 0x609, and `\_S5_` = `Package(){5, 0, 0, 0}`
+(`08 5F 53 35 5F 12 07 04 0A 05 00 00 00`). The guest:
+
+    ACPI: Interpreter enabled
+    ACPI: PM: (supports S0 S5)
+    hv_utils: Shutdown request received - graceful shutdown initiated
+    ACPI: PM: Preparing to enter system sleep state S5
+    reboot: Power down
+
+and the monitor saw the guest write SLP_EN with SLP_TYP 5 to port 0x608: `ended: guest powered off after 43567 exits,
+4.84 s`, `pm1a power-off write seen: true` (the report field `pm1a_powered_off`, true for either register set). No
+`System halted`. The task asked for PM1a_CNT; the sleep control register is the hardware-reduced equivalent (§4.8.3.7:
+"a replacement for the SLP_TYP, SLP_EN and WAK_STS registers in the PM1_BLK").
+
+**Ordering.** The kernel prints `reboot: Power down` *before* the register write (a few ms). The text fallback, checked on
+every exit, therefore always won the first version of this change and the report said no port write was seen. The fallback
+now waits 300 ms of wall time after it first sees the line (`POWER_OFF_GRACE`); the port write ends the run first. A kernel
+that prints `System halted` (no ACPI power-off) is still recognised, 300 ms late.

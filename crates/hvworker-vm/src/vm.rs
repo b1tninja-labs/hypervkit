@@ -12,6 +12,7 @@
 
 use crate::bus::{IoAccess, PortBus};
 use crate::clock::{Clock, SystemClock};
+use crate::devices::SleepRegs;
 use crate::hypercall::{Effect, HypercallHandler};
 use crate::pci_host::{PciDeviceReport, PciDevices, PciHost};
 use crate::services::{
@@ -58,6 +59,23 @@ const OUTBOX_RETRY: Duration = Duration::from_millis(10);
 /// A kernel with no power-off handler turns a power-off into a halt, so the first line is what the prototype's guest
 /// printed.
 const POWER_OFF_LINES: [&str; 2] = ["reboot: System halted", "reboot: Power down"];
+/// The ACPI PM1a event block (status, enable) port, chosen outside every port the bus and the PCI host use (0x40 to 0x43, 0x61,
+/// 0x70 and 0x71, 0x3F8 to 0x3FF, 0xCF8 to 0xCFF).
+pub const PM1A_EVT_PORT: u16 = 0x600;
+/// The ACPI PM1a control block port.
+pub const PM1A_CNT_PORT: u16 = 0x604;
+/// The hardware-reduced sleep control register port.
+pub const SLEEP_CONTROL_PORT: u16 = 0x608;
+/// The hardware-reduced sleep status register port.
+pub const SLEEP_STATUS_PORT: u16 = 0x609;
+/// The `SLP_TYPa` of the guest's `\_S5_` object.
+pub const S5_SLP_TYP: u8 = 5;
+/// The interrupt the FADT names as the SCI (never raised).
+const SCI_INT: u16 = 9;
+/// How long (wall clock) the console-text fallback waits after the kernel's power-off line before ending the run itself. The
+/// kernel prints `reboot: Power down` and then writes the ACPI sleep register within a few milliseconds; the port write is the
+/// primary signal and the text only decides when no write comes.
+const POWER_OFF_GRACE: Duration = Duration::from_millis(300);
 /// How long after the last servicing pass the monitor looks again while an IC channel waits for the guest's reply. The one
 /// case that needs it: a guest that writes its reply to the ring without raising the host's signal (a guest that skips the
 /// signal when it believes the ring was not empty, or one that signals through the monitor page, which has not been
@@ -200,6 +218,9 @@ pub struct RunReport {
     pub hypercall_log: Vec<String>,
     /// The VMBus and IC exchange, one line per event.
     pub vmbus_log: Vec<String>,
+    /// Whether the guest wrote `SLP_EN` with the S5 sleep type to the ACPI PM1a control register: the primary power-off signal.
+    /// False when the run ended by the console-text fallback or not at all.
+    pub pm1a_powered_off: bool,
     /// Everything the guest wrote to the serial port.
     pub serial: Vec<u8>,
     /// The opened channels.
@@ -292,6 +313,7 @@ impl RunReport {
                 device.counters
             );
         }
+        eprintln!("pm1a power-off write seen: {}", self.pm1a_powered_off);
         eprintln!("----- serial output ({} bytes) -----", self.serial.len());
         eprintln!("{}", self.serial_text());
         eprintln!("----- end -----");
@@ -312,6 +334,19 @@ impl PageMemory for Mem<'_> {
 }
 
 /// The 16-byte `WHV_SYNTHETIC_PROCESSOR_FEATURES_BANKS` buffer: bank count 1, then bank 0.
+/// The power-management registers every guest of a [`Vm`] is told about.
+fn power_management() -> hvworker_boot::acpi::PowerManagement {
+    hvworker_boot::acpi::PowerManagement {
+        pm1a_evt_blk: PM1A_EVT_PORT,
+        pm1a_cnt_blk: PM1A_CNT_PORT,
+        sci_int: SCI_INT,
+        slp_typ_s5: S5_SLP_TYP,
+        hw_reduced: true,
+        sleep_control: SLEEP_CONTROL_PORT,
+        sleep_status: SLEEP_STATUS_PORT,
+    }
+}
+
 fn features_buffer(bits: u64) -> [u8; 16] {
     let mut buffer = [0u8; 16];
     buffer[..4].copy_from_slice(&1u32.to_le_bytes());
@@ -444,6 +479,8 @@ struct Monitor {
     shutdown_after: Option<Duration>,
     /// Probe the KVP channel with an enumerate request once negotiated ([`VmConfig::kvp_probe`]).
     kvp_probe: bool,
+    /// When the console-text fallback first saw the kernel's power-off line.
+    power_line_seen: Option<Instant>,
 }
 
 /// A handle for asking the guest to shut down from another thread while [`Vm::run`] is running. Cloneable; the monitor is
@@ -540,6 +577,7 @@ impl Monitor {
             shutdown_flag: Arc::new(AtomicBool::new(false)),
             shutdown_after: None,
             kvp_probe: false,
+            power_line_seen: None,
         }
     }
 
@@ -616,6 +654,7 @@ impl Monitor {
             hypercall_counts: self.hypercalls.counts().clone(),
             hypercall_log: self.hypercalls.log().to_vec(),
             vmbus_log: self.vmbus_log.clone(),
+            pm1a_powered_off: self.bus.pm1a_powered_off(),
             serial: self.bus.uart().output().to_vec(),
             channels: self
                 .channels
@@ -725,6 +764,18 @@ impl Monitor {
         }
     }
 
+    /// The console-text fallback: [`Monitor::guest_powered_off`] has held for [`POWER_OFF_GRACE`] of wall time without the
+    /// guest's sleep-register write having ended the run.
+    fn power_off_by_text(&mut self) -> bool {
+        if !self.guest_powered_off() {
+            return false;
+        }
+        self.power_line_seen
+            .get_or_insert_with(Instant::now)
+            .elapsed()
+            >= POWER_OFF_GRACE
+    }
+
     /// Services the monitor if something is due at the clock's time now. Returns whether it did.
     fn wake_if_due(&mut self, hv: &impl Hypervisor) -> bool {
         match self.next_due() {
@@ -784,6 +835,9 @@ impl Monitor {
         if exit.reason == EXIT_MEMORY_ACCESS {
             // A device register was touched, perhaps a queue kick: serve the host input the console was holding for it.
             self.pump_console();
+        }
+        if exit.reason == EXIT_IO_PORT && self.bus.pm1a_powered_off() {
+            return Step::End(Ending::GuestPoweredOff);
         }
         self.deliver_msi(hv);
         self.housekeep(hv, false);
@@ -1202,7 +1256,7 @@ fn run_vps(
         };
         let mut live = cpus;
         while live > 0 {
-            if !stop.load(Ordering::Acquire) && monitor.guest_powered_off() {
+            if !stop.load(Ordering::Acquire) && monitor.power_off_by_text() {
                 finish(Ending::GuestPoweredOff, &mut ending);
             }
             let request = if stop.load(Ordering::Acquire) {
@@ -1431,13 +1485,14 @@ impl Vm {
         } else {
             None
         };
-        let plan = boot::plan_with_pci(
+        let plan = boot::plan_with_pm(
             kernel,
             initrd,
             cmdline,
             ram,
             cpus,
             pci.as_ref().map(|_| PciHost::bridge()),
+            Some(power_management()),
         )
         .map_err(VmError::Boot)?;
         let size = usize::try_from(ram).map_err(|_| VmError::Memory(ram))?;
@@ -1506,6 +1561,11 @@ impl Vm {
             .map_err(platform("WHvSetVirtualProcessorRegisters"))?;
 
         let mut monitor = Monitor::new(memory, clock, u32::from(cpus));
+        monitor.bus.set_sleep_regs(SleepRegs::new(
+            SLEEP_CONTROL_PORT,
+            SLEEP_STATUS_PORT,
+            S5_SLP_TYP,
+        ));
         monitor.pci = pci;
         monitor.configure_services(config);
         Ok(Self { partition, monitor })
@@ -1646,6 +1706,7 @@ mod tests {
             hypercall_counts: counts,
             hypercall_log: Vec::new(),
             vmbus_log: Vec::new(),
+            pm1a_powered_off: false,
             serial: b"login:".to_vec(),
             channels: Vec::new(),
             ic: IcResults::default(),

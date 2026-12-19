@@ -21,7 +21,7 @@ pub mod vm;
 
 pub use bus::{IoAccess, PortBus};
 pub use clock::{Clock, ManualClock, SystemClock};
-pub use devices::{CmosStub, Pit, Uart16550};
+pub use devices::{CmosStub, Pit, Pm1a, SleepRegs, Uart16550};
 pub use hypercall::{Effect, HypercallHandler, HypercallOutcome};
 pub use pci_host::{PciDeviceReport, PciDevices, PciHost};
 pub use services::{IcChannel, IcKind, IcResults};

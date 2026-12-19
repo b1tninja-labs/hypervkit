@@ -184,6 +184,172 @@ impl CmosStub {
     }
 }
 
+/// The ACPI fixed-hardware PM1a registers the guest's FADT describes: a 4-byte event block (2-byte status register, write 1
+/// to clear; 2-byte enable register) and a 2-byte control block, in I/O space. Layouts: ACPI 6.6 §4.8.3.1.1 (status), §4.8.3.2.1
+/// Table 4.13 (control: `SCI_EN` bit 0, `SLP_TYPx` bits 12:10, `SLP_EN` bit 13, write-only), read through `primarysource`
+/// `uefi_read` on 2026-12-19. No event ever sets a status bit and no interrupt is raised; `SCI_EN` always reads 1 (the platform
+/// is "ACPI only", §4.8.3.1.1). A write of `SLP_EN` together with the `SLP_TYP` of `\_S5_` records a power-off request,
+/// which [`Pm1a::powered_off`] reports; any other sleep type is ignored (the guest is told no other state exists).
+#[derive(Clone, Debug)]
+pub struct Pm1a {
+    evt: u16,
+    cnt: u16,
+    slp_typ_s5: u8,
+    status: u16,
+    enable: u16,
+    control: u16,
+    off: bool,
+}
+
+impl Pm1a {
+    /// The control register's `SCI_EN` bit.
+    const SCI_EN: u16 = 1;
+    /// The control register's `SLP_EN` bit.
+    const SLP_EN: u16 = 1 << 13;
+
+    /// Registers at `evt` (status at `evt`, enable at `evt + 2`) and `cnt`, powering off on `SLP_TYP == slp_typ_s5`.
+    #[must_use]
+    pub fn new(evt: u16, cnt: u16, slp_typ_s5: u8) -> Self {
+        Self {
+            evt,
+            cnt,
+            slp_typ_s5: slp_typ_s5 & 7,
+            status: 0,
+            enable: 0,
+            control: Self::SCI_EN,
+            off: false,
+        }
+    }
+
+    /// Whether `port` is in either block.
+    #[must_use]
+    pub fn claims(&self, port: u16) -> bool {
+        (self.evt..self.evt + 4).contains(&port) || (self.cnt..self.cnt + 2).contains(&port)
+    }
+
+    /// Whether the guest has asked to power off: `SLP_EN` was written with the S5 sleep type.
+    #[must_use]
+    pub fn powered_off(&self) -> bool {
+        self.off
+    }
+
+    /// The register byte at `port`, for an `in` of any width (a wide access reads consecutive bytes).
+    fn byte(&self, port: u16) -> u8 {
+        let (word, shift) = if port >= self.evt && port < self.evt + 2 {
+            (self.status, port - self.evt)
+        } else if port >= self.evt + 2 && port < self.evt + 4 {
+            (self.enable, port - self.evt - 2)
+        } else {
+            // SLP_EN reads as zero.
+            (self.control & !Self::SLP_EN, port - self.cnt)
+        };
+        word.to_le_bytes()[usize::from(shift & 1)]
+    }
+
+    /// An `in` of `size` bytes (1, 2 or 4) at `port`. Bytes past the end of the block read as zero.
+    #[must_use]
+    pub fn read(&self, port: u16, size: u8) -> u32 {
+        (0..u16::from(size))
+            .map(|i| {
+                let at = port + i;
+                if self.claims(at) { self.byte(at) } else { 0 }
+            })
+            .enumerate()
+            .fold(0u32, |acc, (i, b)| acc | (u32::from(b) << (8 * i)))
+    }
+
+    /// An `out` of `size` bytes at `port`. Status bits clear when written as 1, enable and control bits are stored (`SCI_EN`
+    /// stays set), and `SLP_EN` is never stored.
+    pub fn write(&mut self, port: u16, size: u8, value: u32) {
+        let mut slp_en = false;
+        for i in 0..u16::from(size) {
+            let at = port + i;
+            let byte = value.to_le_bytes()[usize::from(i)];
+            let shift = |word: u16, offset: u16| {
+                let lane = 8 * (offset & 1);
+                (word & !(0xff << lane), u16::from(byte) << lane)
+            };
+            if at >= self.evt && at < self.evt + 2 {
+                let (_, bits) = shift(self.status, at - self.evt);
+                self.status &= !bits;
+            } else if at >= self.evt + 2 && at < self.evt + 4 {
+                let (keep, bits) = shift(self.enable, at - self.evt - 2);
+                self.enable = keep | bits;
+            } else if self.claims(at) {
+                let (keep, bits) = shift(self.control, at - self.cnt);
+                self.control = (keep | bits) & !Self::SLP_EN | Self::SCI_EN;
+                if bits & Self::SLP_EN != 0 {
+                    slp_en = true;
+                }
+            }
+        }
+        if slp_en && (self.control >> 10) & 7 == u16::from(self.slp_typ_s5) {
+            self.off = true;
+        }
+    }
+}
+
+/// The hardware-reduced ACPI sleep registers (ACPI 6.6 §4.8.3.7 Tables 4.19 and 4.20): an 8-bit control register (`SLP_TYP`
+/// bits 4:2, `SLP_EN` bit 5, write-only) and an 8-bit status register (`WAK_STS` bit 7, never set). A write of `SLP_EN` with the
+/// `\_S5_` sleep type records a power-off request ([`SleepRegs::powered_off`]); any other sleep type is ignored.
+#[derive(Clone, Debug)]
+pub struct SleepRegs {
+    control_port: u16,
+    status_port: u16,
+    slp_typ_s5: u8,
+    control: u8,
+    off: bool,
+}
+
+impl SleepRegs {
+    const SLP_EN: u8 = 1 << 5;
+
+    /// Registers at the two ports, powering off on `SLP_TYP == slp_typ_s5`.
+    #[must_use]
+    pub fn new(control_port: u16, status_port: u16, slp_typ_s5: u8) -> Self {
+        Self {
+            control_port,
+            status_port,
+            slp_typ_s5: slp_typ_s5 & 7,
+            control: 0,
+            off: false,
+        }
+    }
+
+    /// Whether `port` is one of the two registers.
+    #[must_use]
+    pub fn claims(&self, port: u16) -> bool {
+        port == self.control_port || port == self.status_port
+    }
+
+    /// Whether `SLP_EN` was written with the S5 sleep type.
+    #[must_use]
+    pub fn powered_off(&self) -> bool {
+        self.off
+    }
+
+    /// An `in`: the control register reads back its `SLP_TYP` (not `SLP_EN`), the status register reads zero.
+    #[must_use]
+    pub fn read(&self, port: u16) -> u8 {
+        if port == self.control_port {
+            self.control
+        } else {
+            0
+        }
+    }
+
+    /// An `out` of the low byte.
+    pub fn write(&mut self, port: u16, value: u8) {
+        if port != self.control_port {
+            return;
+        }
+        self.control = value & !Self::SLP_EN & 0x1c;
+        if value & Self::SLP_EN != 0 && (value >> 2) & 7 == self.slp_typ_s5 {
+            self.off = true;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,5 +492,57 @@ mod tests {
         assert_eq!(cmos.read(0x71), Some(0));
         assert_eq!(cmos.read(0x70), None);
         assert!(CmosStub::claims(0x70) && CmosStub::claims(0x71) && !CmosStub::claims(0x72));
+    }
+
+    #[test]
+    fn pm1a_control_reads_sci_en_and_never_slp_en() {
+        let mut pm = Pm1a::new(0x600, 0x604, 5);
+        assert_eq!(pm.read(0x604, 2), 1, "SCI_EN is always set");
+        // SLP_EN with a sleep type that is not S5 is ignored and not stored.
+        pm.write(0x604, 2, (1 << 13) | (3 << 10));
+        assert!(!pm.powered_off());
+        assert_eq!(pm.read(0x604, 2), (3 << 10) | 1);
+        // Writing SCI_EN clear does not clear it.
+        pm.write(0x604, 2, 0);
+        assert_eq!(pm.read(0x604, 2), 1);
+    }
+
+    #[test]
+    fn pm1a_s5_with_slp_en_powers_off_by_word_dword_or_byte_write() {
+        for (size, port, value) in [
+            (2u8, 0x604u16, (1u32 << 13) | (5 << 10) | 1),
+            (4, 0x604, (1 << 13) | (5 << 10)),
+            (1, 0x605, (1 << 5) | (5 << 2)),
+        ] {
+            let mut pm = Pm1a::new(0x600, 0x604, 5);
+            // The sleep type alone, without SLP_EN, is only stored.
+            pm.write(0x604, 2, 5 << 10);
+            assert!(!pm.powered_off());
+            pm.write(port, size, value);
+            assert!(pm.powered_off(), "size {size} at {port:#x}");
+        }
+    }
+
+    #[test]
+    fn pm1a_status_clears_on_one_and_enable_stores() {
+        let mut pm = Pm1a::new(0x600, 0x604, 5);
+        pm.write(0x602, 2, 0x0501);
+        assert_eq!(pm.read(0x602, 2), 0x0501);
+        assert_eq!(pm.read(0x600, 2), 0, "no status bit is ever set");
+        assert!(pm.claims(0x603) && pm.claims(0x605) && !pm.claims(0x606) && !pm.claims(0x3f8));
+    }
+
+    #[test]
+    fn sleep_regs_power_off_only_for_s5_with_slp_en() {
+        let mut regs = SleepRegs::new(0x608, 0x609, 5);
+        regs.write(0x608, 5 << 2);
+        regs.write(0x608, (1 << 5) | (3 << 2));
+        assert!(!regs.powered_off());
+        assert_eq!(regs.read(0x608), 3 << 2);
+        regs.write(0x609, 0xff);
+        assert!(!regs.powered_off());
+        regs.write(0x608, (1 << 5) | (5 << 2));
+        assert!(regs.powered_off());
+        assert!(regs.claims(0x609) && !regs.claims(0x60a));
     }
 }

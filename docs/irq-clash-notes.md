@@ -171,3 +171,30 @@ Pass criteria for A: all three DRIVER_OK lines present, console text present, no
 - U-f: `8250.nr_uarts=0` does not remove `earlycon`'s polled output, and `keep_bootcon` behaves as described.
 - U-g: whether `CONFIG_PCI_HYPERV`, `HYPERV_IOMMU` or `IRQ_REMAP` alters the MSI domain used here.
 - U-h: that adding an I/O APIC moves the MSI numbers above its GSIs and needs `no_timer_check` (U3 of the transport plan).
+
+## 7. Run A, observed (2026-12-19)
+
+Test `console_of_record_is_hvc0_without_irq_clash` (`crates/hvworker-vm/tests/linux.rs`), 1 vCPU, 256 MiB, console + net +
+balloon, no disk, run once alone (log in the scratchpad, `c2.log`; an earlier run `c1.log` failed only on a test assertion
+that was wrong, see below). Command line, exactly as section 5's run A:
+`earlycon=uart8250,io,0x3f8,115200 keep_bootcon console=ttyS0 console=hvc0 8250.nr_uarts=0 panic=-1 nokaslr
+tsc_early_khz=3000000 lpj=12000000 loglevel=8 rdinit=/init`.
+
+Observed `[log]`:
+
+- **No `genirq: Flags mismatch` line.** No `serial8250: ttyS0 at I/O ...` and no `Serial: 8250/16550 driver` line either (the
+  only `ttyS0` text in the log is the command line). So the 8250 driver registered no port and nothing claimed irq 4.
+- All three devices reached DRIVER_OK (`pci: virtio balloon reached DRIVER_OK`, `console`, `net`), `msi_dropped` 0.
+- `earlycon: uart8250 at I/O port 0x3f8`, `printk: bootconsole [uart8250] enabled`, then
+  `printk: debug: skip boot console de-registration.` (that is `keep_bootcon`), and the polled early console kept writing: the
+  UART log contains `printk: console [hvc0] enabled` (1.555 s) and everything after it up to `Run /init as init process`. So
+  **earlycon output survives** `8250.nr_uarts=0` (U-f: confirmed for this kernel, 6.6.87.2).
+- `printk: console [hvc0] enabled` appears as the virtio console binds; the kernel then replays its log into `hvc0`, starting
+  at the line after the one that enabled it (`Linux agpgart interface v0.103`, 1.56 s). The host's console text therefore
+  starts with that replay and the init's `hello from the guest over virtio-console` comes after `TERM=linux`, not first. A test
+  that expects the message first (`pci_console_binds_and_carries_data`'s `starts_with`) holds only with `console=ttyS0` alone.
+  Kernel messages before 1.56 s exist only on the UART, as the note predicted.
+- The run ended at the 60 s deadline: the sleeper-style init does not exit and no shutdown is requested.
+
+Not examined: `/proc/interrupts` (run B), a user-space write to `ttyS0` (run C: there is no `ttyS0` now), the numbers the
+virtio vectors received (U-a to U-c).

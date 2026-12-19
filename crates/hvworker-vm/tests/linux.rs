@@ -313,6 +313,62 @@ fn pci_balloon_target_reaches_the_driver() {
     assert_eq!(report.msi_dropped, 0);
 }
 
+/// Run A of `docs/irq-clash-notes.md`: the console of record is `hvc0`, the 8250 ports are disabled and the polled early
+/// console is kept.
+const HVC0_COMMAND_LINE: &str = "earlycon=uart8250,io,0x3f8,115200 keep_bootcon console=ttyS0 console=hvc0 8250.nr_uarts=0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000 loglevel=8 rdinit=/init";
+
+#[test]
+#[ignore = "boots the host's WSL2 kernel with PCI virtio console, net and balloon in a hypervisor partition for up to a minute; run on purpose"]
+fn console_of_record_is_hvc0_without_irq_clash() {
+    let kernel = std::fs::read(KERNEL).expect("kernel");
+    let config = VmConfig {
+        console: true,
+        net: true,
+        balloon: true,
+        ..VmConfig::default()
+    };
+    let initrd = hvc_writer_initrd(HVC_MESSAGE);
+    let mut vm = Vm::boot_linux_with_config(&kernel, &initrd, HVC0_COMMAND_LINE, RAM, 1, &config)
+        .expect("boot");
+    drop(kernel);
+    let report = vm.run(Duration::from_secs(60));
+    drop(vm);
+    report.print();
+    assert_not_failed(&report);
+    let serial = report.serial_text();
+    assert!(
+        !serial.contains("genirq: Flags mismatch"),
+        "the irq clash is still there (see the serial output above)"
+    );
+    for device in &report.pci_devices {
+        assert!(
+            device.driver_ok_seen,
+            "{} never reached DRIVER_OK: {device:?}",
+            device.name
+        );
+    }
+    assert_eq!(report.pci_devices.len(), 3);
+    let expected = String::from_utf8_lossy(HVC_MESSAGE).replace('\n', "\r\n");
+    assert!(
+        report.console_text().contains(&expected),
+        "the init's bytes did not arrive through the console: {:?}",
+        report.console_text()
+    );
+    // With hvc0 the console of record the kernel's own log is replayed into it, so the message is no longer first.
+    assert!(
+        report
+            .console_text()
+            .contains("printk: console [hvc0] enabled")
+            || serial.contains("printk: console [hvc0] enabled"),
+        "hvc0 never became a console"
+    );
+    // keep_bootcon: the polled early console went on writing after hvc0 took over.
+    assert!(
+        serial.contains("Run /init as init process"),
+        "the early console stopped before init"
+    );
+}
+
 #[test]
 #[ignore = "boots the host's WSL2 kernel with the shutdown integration component in a hypervisor partition for up to a minute; run on purpose"]
 fn shutdown_request_powers_the_guest_off() {
@@ -324,7 +380,20 @@ fn shutdown_request_powers_the_guest_off() {
     assert_eq!(
         report.ending,
         Ending::GuestPoweredOff,
-        "the run should end when the guest announces its halt (see the serial output above)"
+        "the run should end when the guest powers off (see the serial output above)"
+    );
+    assert!(
+        report.pm1a_powered_off,
+        "the run ended without the guest's SLP_EN write to the PM1a control register (see the serial output above)"
+    );
+    let serial = report.serial_text();
+    assert!(
+        serial.contains("reboot: Power down"),
+        "the kernel did not power down through ACPI (see the serial output above)"
+    );
+    assert!(
+        !serial.contains("System halted"),
+        "the kernel halted instead of powering off"
     );
     assert!(
         report.ic.shutdown_negotiated,
