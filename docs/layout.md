@@ -12,8 +12,8 @@ directory under `crates/`.
 ## Crate map (2026-12-19)
 
 Dependencies point downwards. Test counts are from `cargo test` (ignored tests excluded) on 2026-12-19 at HEAD d75a47d, run into a
-scratch target directory in three batches, because **`cargo test --workspace` does not build at that commit**: `crates/hvworker/src/main.rs`
-matches `Ending` without the `GuestPoweredOff` arm that ced62f6 added (`error[E0004]`), so the `hvworker` row keeps its earlier count and
+scratch target directory in three batches, because `cargo test --workspace` did not build at that commit (fixed in 4282bf0): `crates/hvworker/src/main.rs`
+matched `Ending` without the `GuestPoweredOff` arm that ced62f6 added (`error[E0004]`), so the `hvworker` row keeps its earlier count and
 date. Every counted test passed. `unsafe` is allowed only in `hvworker-sys` (`PLAN.md` D2); every other crate inherits the workspace `forbid`.
 
 | Crate | What it is | Depends on (in this workspace) | Tests (2026-12-19) |

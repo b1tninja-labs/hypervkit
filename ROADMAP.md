@@ -2,8 +2,8 @@
 
 Rows are `Status | Obligation | Anchor | Test`. An `[ok]` row names a test that exists and passed; `[open]` has none yet. Written
 2026-12-17; revised 2026-12-19 against `git log` (through d75a47d) and the crates. Test counts are from `cargo test` (non-ignored tests only) on 2026-12-19 at HEAD d75a47d, run in
-three batches into a scratch target directory because `cargo test --workspace` does not build at that commit: `crates/hvworker/src/main.rs` lacks an `Ending::GuestPoweredOff`
-arm (`error[E0004]`, introduced by ced62f6). The `hvworker` crate's counts are therefore the earlier ones of 2026-12-19 and are marked so. A run of an `#[ignore]` test is stated only
+three batches into a scratch target directory because `cargo test --workspace` did not build at that commit: `crates/hvworker/src/main.rs` lacked an `Ending::GuestPoweredOff`
+arm (`error[E0004]`, introduced by ced62f6; fixed in 4282bf0). The `hvworker` crate's counts are therefore the earlier ones of 2026-12-19 and are marked so. A run of an `#[ignore]` test is stated only
 where it is named, with the log it came from. Owner decisions are in `PLAN.md`.
 
 | Status | Obligation | Anchor | Test |
