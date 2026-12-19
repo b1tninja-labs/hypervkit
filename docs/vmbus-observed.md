@@ -68,6 +68,9 @@ IOCTL struct of `vmbuspiper.dll`, not the wire message.
 - Open: IOCTL 0x3ec024 (channel info), 0x3ec02e (ring GPADL: total pages, downstream offset = send pages + 1),
   0x3ec034 (open: 120 bytes user data, target processor at +0x78, u32 at +0x7c).
 
+- IC messages (heartbeat, negotiation and the rest) on a ring are preceded by an 8-byte pipe header: u32 flags (1) and u32
+  size of the IC message that follows. Observed from a real Linux `hv_utils` reply on 2026-12-18; the host DLLs were not read for it.
+
 ## Unknown
 
 - Whether the guest signals through the monitor page, HvSignalEvent or a doorbell, and the event connection id.

@@ -19,6 +19,8 @@ name = "hvworker-sys"
 version = "0.1.0"
 dependencies = [
  "hvworker-boot",
+ "hvworker-hv",
+ "hvworker-vmbus",
 ]
 
 [[package]]

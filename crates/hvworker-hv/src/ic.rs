@@ -6,22 +6,19 @@
 //! `vmicvdev.dll` (`hyperward/docs/guest-service-re.md`). **Observed in binaries, not catalogue-backed**; the one
 //! guest-side check is the recorded heartbeat reply header in the tests below.
 //!
-//! # Disagreements between the C# codec and the recorded guest bytes
+//! # Check against a real guest, and a correction
 //!
-//! The recorded bytes are the first 0x14 bytes of a heartbeat reply the Linux `hv_utils` driver sent (after the 16-byte
-//! ring descriptor): `01 00 03 00 01 00 03 00 00 00 28 00 00 00 00 00 01 03 10 00`. Decoded with the C# layout:
-//! frame 1.3, type 1, message 3.0, payload size 0x28, status 0, transaction id 1, flags 3, bytes 0x12..0x14 = `10 00`.
+//! The recorded bytes are the first 0x14 bytes of a heartbeat reply the Linux `hv_utils` driver sent (2026-12-18, after the
+//! 16-byte ring descriptor and an 8-byte pipe header): `03 00 00 00 01 00 03 00 00 00 28 00 00 00 00 00 01 05 00 00`.
+//! They decode with the C# layout as frame 3.0, type 1, message 3.0, payload size 0x28, status 0, transaction id 1, flags 5.
 //!
-//! - **Heartbeat payload size**: the C# `IcHeartbeat` says 16 bytes; the recorded header says 0x28 (40). This module
-//!   uses 40: a u64 sequence number followed by 32 bytes that are not interpreted here (the C# reads the dword at +8
-//!   as a status selector; that is not checked). The C# value is probably wrong or describes another framework version.
-//! - **Reply flags**: the C# `IcHeader.IsReply` requires bits 0 and 2 (`flags & 5 == 5`); the recorded reply has
-//!   flags 3 (bits 0 and 1). [`IcHeader::is_reply`] here accepts bit 0 with bit 1 or bit 2, from this one sample only;
-//!   the C# request flags are also 3, so flags alone do not tell a request from a reply in the recorded data.
-//! - **Header bytes 0x12..0x14**: the C# writes zero there and ignores them; the recorded reply has `10 00`. They are
-//!   kept in [`IcHeader::reserved`] so a parse and re-build round-trips.
-//! - **Frame version**: the recorded reply carries frame 1.3 while the C# notes only frame versions 1.0 and 3.0 on the
-//!   host side. That is a negotiation outcome and not a layout conflict; noted only.
+//! - **Pipe header**: on the ring, Linux expects an 8-byte `vmbuspipe_hdr` (u32 flags = 1, u32 message size) before the
+//!   IC header; this module does not write or read it, the transport does. Packets sent without it were still answered but
+//!   the guest read them 8 bytes out of place, so an earlier version of these notes recorded a shifted header (frame 1.3,
+//!   flags 3, bytes `10 00`) and drew three false disagreements from it. They are withdrawn.
+//! - **Heartbeat payload size**: the C# `IcHeartbeat` says 16 bytes; the real reply says 0x28 (40): a u64 sequence number
+//!   (the guest adds one) followed by 32 bytes not interpreted here. This module uses 40.
+//! - **Reply flags**: 5 (bits 0 and 2), as the C# `IsReply` says; requests carry 3.
 
 // Every narrowing cast below follows a bounds check on the same value (key, value, chunk, version-list lengths).
 #![allow(clippy::cast_possible_truncation)]
@@ -126,7 +123,7 @@ pub struct IcHeader {
     pub transaction_id: u8,
     /// Flags; 3 on requests (see the module note on replies).
     pub flags: u8,
-    /// Bytes 0x12..0x14; the C# codec writes zero and ignores them, the recorded guest reply had `10 00`.
+    /// Bytes 0x12..0x14; the C# codec writes zero and ignores them, a real guest reply carried zero.
     pub reserved: u16,
 }
 
@@ -146,11 +143,10 @@ impl IcHeader {
         }
     }
 
-    /// True when the flags mark a reply. The C# says bits 0 and 2; the one recorded reply has flags 3, so this accepts
-    /// bit 0 together with bit 1 or bit 2. It is **not** a way to tell a request (also flags 3) from a reply.
+    /// True when the flags mark a reply: bits 0 and 2 (a request carries 3; a real Linux reply carried 5).
     #[must_use]
     pub const fn is_reply(&self) -> bool {
-        self.flags & 1 != 0 && self.flags & 6 != 0
+        self.flags & 5 == 5
     }
 
     /// Serialises the header.
@@ -680,25 +676,23 @@ mod tests {
     const V4: IcVersion = IcVersion::new(4, 0);
     const V5: IcVersion = IcVersion::new(5, 0);
 
-    /// Recorded: first 0x14 bytes of the Linux `hv_utils` heartbeat reply, after the 16-byte ring descriptor.
+    /// Recorded: first 0x14 bytes of the Linux `hv_utils` heartbeat reply, after the ring descriptor and pipe header.
     const RECORDED: [u8; 20] = [
-        1, 0, 3, 0, 1, 0, 3, 0, 0, 0, 0x28, 0, 0, 0, 0, 0, 1, 3, 0x10, 0,
+        3, 0, 0, 0, 1, 0, 3, 0, 0, 0, 0x28, 0, 0, 0, 0, 0, 1, 5, 0, 0,
     ];
 
     #[test]
     fn recorded_heartbeat_reply_header_decodes() {
         let h = IcHeader::parse_prefix(&RECORDED).unwrap();
-        assert_eq!(h.frame, IcVersion::new(1, 3));
+        assert_eq!(h.frame, IcVersion::new(3, 0));
         assert_eq!(h.msg_type, heartbeat::MESSAGE_TYPE);
         assert_eq!(h.message, IcVersion::new(3, 0));
         assert_eq!(usize::from(h.payload_size), heartbeat::PAYLOAD_SIZE);
         assert_eq!(h.status, 0);
         assert_eq!(h.transaction_id, 1);
-        assert_eq!(h.flags, 3);
-        assert_eq!(h.reserved, 0x0010);
+        assert_eq!(h.flags, 5);
+        assert_eq!(h.reserved, 0);
         assert_eq!(h.to_bytes(), RECORDED);
-        // The C# rule (bits 0 and 2) would call this a non-reply; the sample has bits 0 and 1.
-        assert_eq!(h.flags & 5, 1);
         assert!(h.is_reply());
     }
 

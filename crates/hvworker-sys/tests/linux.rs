@@ -13,10 +13,13 @@
 //! Every exit is counted; the serial output is printed at the end. Unknown exits end the run and are printed.
 
 use hvworker_boot::boot::{self, BOOT_CS, BOOT_DS};
+use hvworker_hv::ic::{self, IcHeader, IcVersion};
 use hvworker_sys::{
     EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, GuestMemory, Partition, RegisterValue, Run,
     hypervisor_present, reg,
 };
+use hvworker_vmbus::message::{Offer, message_kind};
+use hvworker_vmbus::{Host, PageMemory, Ring};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -216,7 +219,8 @@ fn the_host_kernel_boots_far_enough_to_print() {
     let mut hypercall_log: Vec<String> = Vec::new();
     let mut channel_log: Vec<String> = Vec::new();
     let mut channel: Option<Channel> = None;
-    let mut gpadl_pfns: Vec<u64> = Vec::new();
+    let mut host = Host::new(vec![Offer::new(HEARTBEAT_CLASS, [0x11; 16], 1)]);
+    let mut heartbeat_reply: Option<u64> = None;
     let mut outbox: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
     let mut ending = String::from("deadline");
     let canceller = partition.canceller();
@@ -233,7 +237,13 @@ fn the_host_kernel_boots_far_enough_to_print() {
         });
         loop {
             if let Some(ch) = channel.as_mut() {
-                service(&partition, &mut memory, ch, &mut channel_log);
+                service(
+                    &partition,
+                    &mut memory,
+                    ch,
+                    &mut channel_log,
+                    &mut heartbeat_reply,
+                );
             }
             if channel.is_some() {
                 if let Some(message) = outbox.front() {
@@ -358,73 +368,24 @@ fn the_host_kernel_boots_far_enough_to_print() {
                         let size = u32::from_le_bytes([input[12], input[13], input[14], input[15]])
                             as usize;
                         let payload = &input[16..(16 + size.min(240)).min(input.len())];
-                        let kind =
-                            u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
-                        channel_log.push(format!("guest channel message {kind} ({size} bytes)"));
-                        match kind {
-                            14 => outbox.push_back(version_response(true)),
-                            3 => {
-                                outbox.push_back(offer(HEARTBEAT_CLASS, [0x11; 16], 1));
-                                outbox.push_back(channel_message(4, &[]));
+                        channel_log.push(format!(
+                            "guest channel message {:?} ({size} bytes)",
+                            message_kind(payload)
+                        ));
+                        for message in host.handle(payload) {
+                            outbox.push_back(message.to_bytes().to_vec());
+                        }
+                        if channel.is_none() {
+                            let relid = host.channels().first().map(|c| c.open.relid);
+                            if let Some((send, recv)) = relid.and_then(|r| host.rings(r)) {
+                                channel = Some(Channel {
+                                    relid: relid.unwrap_or(0),
+                                    send,
+                                    recv,
+                                    opened: Instant::now(),
+                                    stage: 0,
+                                });
                             }
-                            8 if payload.len() >= 0x18 => {
-                                // GPADL header: relid +8, gpadl +0xC; acknowledge with GPADL created (relid, gpadl, status 0).
-                                let count = u16::from_le_bytes([payload[0x12], payload[0x13]]);
-                                channel_log.push(format!(
-                                    "gpadl header: ranges {count}, pfns {}",
-                                    (payload.len().saturating_sub(0x1c)) / 8
-                                ));
-                                gpadl_pfns = payload[0x1c..]
-                                    .chunks_exact(8)
-                                    .map(|c| u64::from_le_bytes(c.try_into().expect("8 bytes")))
-                                    .collect();
-                                let mut body = [0u8; 12];
-                                body[0..8].copy_from_slice(&payload[8..16]);
-                                outbox.push_back(channel_message(10, &body));
-                            }
-                            5 if payload.len() >= 0x10 => {
-                                // OPEN: relid +8, open id +0xC; answer OPEN_RESULT with status 0.
-                                channel_log.push(format!(
-                                    "open: ring gpadl {:#x}, target vcpu {}",
-                                    u32::from_le_bytes([
-                                        payload[0x10],
-                                        payload[0x11],
-                                        payload[0x12],
-                                        payload[0x13]
-                                    ]),
-                                    u32::from_le_bytes([
-                                        payload[0x14],
-                                        payload[0x15],
-                                        payload[0x16],
-                                        payload[0x17]
-                                    ])
-                                ));
-                                let mut body = [0u8; 12];
-                                body[0..8].copy_from_slice(&payload[8..16]);
-                                outbox.push_back(channel_message(6, &body));
-                                channel_log.push(format!(
-                                    "open payload {:02x?} pfns {gpadl_pfns:x?}",
-                                    &payload[..0x20]
-                                ));
-                                let offset = u32::from_le_bytes([
-                                    payload[0x18],
-                                    payload[0x19],
-                                    payload[0x1a],
-                                    payload[0x1b],
-                                ]) as usize;
-                                if offset > 0 && offset < gpadl_pfns.len() {
-                                    channel = Some(Channel {
-                                        relid: 1,
-                                        send: gpadl_pfns[..offset].to_vec(),
-                                        recv: gpadl_pfns[offset..].to_vec(),
-                                        opened: Instant::now(),
-                                        stage: 0,
-                                        stage_at: Instant::now(),
-                                        dumped: false,
-                                    });
-                                }
-                            }
-                            _ => {}
                         }
                     }
                 }
@@ -493,6 +454,11 @@ fn the_host_kernel_boots_far_enough_to_print() {
     eprintln!("----- serial output ({} bytes) -----", uart.output.len());
     eprintln!("{}", String::from_utf8_lossy(&uart.output));
     eprintln!("----- end -----");
+    assert_eq!(
+        heartbeat_reply,
+        Some(2),
+        "the guest should answer the heartbeat with the sequence number plus one (see the vmbus lines above)"
+    );
 }
 
 /// The heartbeat device class, as the mixed-endian bytes of 57164f39-9115-4e78-ab55-382f3bd5422d.
@@ -500,123 +466,29 @@ const HEARTBEAT_CLASS: [u8; 16] = [
     0x39, 0x4f, 0x16, 0x57, 0x15, 0x91, 0x78, 0x4e, 0xab, 0x55, 0x38, 0x2f, 0x3b, 0xd5, 0x42, 0x2d,
 ];
 
-/// A SynIC message of type 1 (channel) carrying one channel message.
-fn channel_message(kind: u32, body: &[u8]) -> Vec<u8> {
-    let mut message = vec![0u8; 256];
-    message[0..4].copy_from_slice(&1u32.to_le_bytes());
-    message[4] = u8::try_from(8 + body.len()).expect("channel message fits a SynIC message");
-    message[16..20].copy_from_slice(&kind.to_le_bytes());
-    message[24..24 + body.len()].copy_from_slice(body);
-    message
-}
-
-/// VERSION_RESPONSE: accepted byte at +8, message connection id 1 at +12, feature flags 0 at +0x14.
-fn version_response(accepted: bool) -> Vec<u8> {
-    let mut body = [0u8; 16];
-    body[0] = u8::from(accepted);
-    body[4..8].copy_from_slice(&1u32.to_le_bytes());
-    channel_message(15, &body)
-}
-
-/// OFFER (0xc4 bytes): class +8, instance +0x18, dedicated interrupt +0xbe, relid +0xb8, connection id +0xc0.
-fn offer(class: [u8; 16], instance: [u8; 16], relid: u32) -> Vec<u8> {
-    let mut body = [0u8; 0xc4 - 8];
-    body[0..16].copy_from_slice(&class);
-    body[16..32].copy_from_slice(&instance);
-    body[0xb8 - 8..0xbc - 8].copy_from_slice(&relid.to_le_bytes());
-    body[0xbc - 8] = 0xff;
-    body[0xbe - 8] = 1;
-    body[0xc0 - 8..0xc4 - 8].copy_from_slice(&(0x10 + relid).to_le_bytes());
-    channel_message(1, &body)
-}
-
 /// One opened VMBus channel, from the host's side: the guest's send ring is read, its receive ring is written.
 struct Channel {
     relid: u32,
-    send: Vec<u64>,
-    recv: Vec<u64>,
+    send: Ring,
+    recv: Ring,
     opened: Instant,
     stage: u8,
-    stage_at: Instant,
-    dumped: bool,
 }
 
-fn ring_byte_gpa(pages: &[u64], offset: usize) -> usize {
-    let page = 1 + offset / 4096;
-    (usize::try_from(pages[page]).expect("pfn") << 12) + offset % 4096
-}
+/// Guest memory as the ring code sees it.
+struct Mem<'a>(&'a mut GuestMemory);
 
-fn ring_write(memory: &mut GuestMemory, pages: &[u64], payload: &[u8]) -> bool {
-    let head = usize::try_from(pages[0]).expect("pfn") << 12;
-    let Some(h) = memory.read(head, 8) else {
-        return false;
-    };
-    let write = u32::from_le_bytes([h[0], h[1], h[2], h[3]]) as usize;
-    let read = u32::from_le_bytes([h[4], h[5], h[6], h[7]]) as usize;
-    let size = (pages.len() - 1) * 4096;
-    let padded = payload.len().div_ceil(8) * 8;
-    let total = 16 + padded + 8;
-    let used = (write + size - read) % size;
-    if size - used <= total {
-        return false;
+impl PageMemory for Mem<'_> {
+    fn read(&self, gpa: u64, len: usize) -> Option<Vec<u8>> {
+        self.0.read(usize::try_from(gpa).ok()?, len)
     }
-    let mut packet = Vec::with_capacity(total);
-    packet.extend_from_slice(&6u16.to_le_bytes()); // inband
-    packet.extend_from_slice(&2u16.to_le_bytes()); // data offset, 8-byte units
-    packet.extend_from_slice(&u16::try_from((16 + padded) / 8).expect("len").to_le_bytes());
-    packet.extend_from_slice(&0u16.to_le_bytes());
-    packet.extend_from_slice(&1u64.to_le_bytes()); // transaction id
-    packet.extend_from_slice(payload);
-    packet.resize(16 + padded, 0);
-    packet.extend_from_slice(&((write as u64) << 32).to_le_bytes());
-    for (i, byte) in packet.iter().enumerate() {
-        memory.write(ring_byte_gpa(pages, (write + i) % size), &[*byte]);
-    }
-    memory.write(
-        head,
-        &u32::try_from((write + total) % size)
-            .expect("idx")
-            .to_le_bytes(),
-    );
-    true
-}
 
-fn ring_read(memory: &mut GuestMemory, pages: &[u64]) -> Vec<Vec<u8>> {
-    let head = usize::try_from(pages[0]).expect("pfn") << 12;
-    let size = (pages.len() - 1) * 4096;
-    let mut out = Vec::new();
-    while let Some(h) = memory.read(head, 8) {
-        let write = u32::from_le_bytes([h[0], h[1], h[2], h[3]]) as usize;
-        let read = u32::from_le_bytes([h[4], h[5], h[6], h[7]]) as usize;
-        if write == read || write >= size || read >= size {
-            break;
+    fn write(&mut self, gpa: u64, bytes: &[u8]) -> bool {
+        match usize::try_from(gpa) {
+            Ok(at) => self.0.write(at, bytes),
+            Err(_) => false,
         }
-        let at = |n: usize| -> u8 {
-            memory
-                .read(ring_byte_gpa(pages, (read + n) % size), 1)
-                .map_or(0, |b| b[0])
-        };
-        let len = (usize::from(at(4)) | usize::from(at(5)) << 8) * 8;
-        let off = (usize::from(at(2)) | usize::from(at(3)) << 8) * 8;
-        if len < 16 || len > size || off > len {
-            break;
-        }
-        let packet: Vec<u8> = (0..len).map(at).collect();
-        out.push(packet);
-        let next = u32::try_from((read + len + 8) % size).expect("idx");
-        memory.write(head + 4, &next.to_le_bytes());
     }
-    out
-}
-
-fn ic_header(kind: u16, frame: (u16, u16), message: (u16, u16), size: u16, id: u8) -> Vec<u8> {
-    let mut h = Vec::new();
-    for v in [frame.0, frame.1, kind, message.0, message.1, size] {
-        h.extend_from_slice(&v.to_le_bytes());
-    }
-    h.extend_from_slice(&0u32.to_le_bytes());
-    h.extend_from_slice(&[id, 3, 0, 0]);
-    h
 }
 
 /// Raises the channel's event flag in SINT 2 (the hypervisor owns the SIEFP page) and logs the result.
@@ -625,50 +497,63 @@ fn signal(partition: &Partition, relid: u32, log: &mut Vec<String>) {
     log.push(format!("signal event flag {relid}: {result:?}"));
 }
 
+fn request(kind: u16, frame: (u16, u16), message: (u16, u16), payload: &[u8]) -> Vec<u8> {
+    let mut header = IcHeader::request(kind, u16::try_from(payload.len()).expect("size"), 1);
+    header.frame = IcVersion::new(frame.0, frame.1);
+    header.message = IcVersion::new(message.0, message.1);
+    let message = ic::write_packet(&header, payload).expect("ic packet");
+    // Linux hv_utils reads the IC header after an 8-byte pipe header: flags (1) and the message size.
+    let mut packet = Vec::with_capacity(8 + message.len());
+    packet.extend_from_slice(&1u32.to_le_bytes());
+    packet.extend_from_slice(&u32::try_from(message.len()).expect("size").to_le_bytes());
+    packet.extend_from_slice(&message);
+    packet
+}
+
 fn service(
     partition: &Partition,
     memory: &mut GuestMemory,
     ch: &mut Channel,
     log: &mut Vec<String>,
+    heartbeat_reply: &mut Option<u64>,
 ) {
     if ch.stage == 0 && ch.opened.elapsed() > Duration::from_millis(300) {
-        let mut body = ic_header(0, (1, 0), (0, 0), 20, 0);
-        body.extend_from_slice(&[2, 0, 1, 0, 0, 0, 0, 0]);
-        for v in [1u32, 3, 3] {
-            body.extend_from_slice(&v.to_le_bytes());
-        }
-        let wrote = ring_write(memory, &ch.recv, &body);
+        let payload = ic::negotiate::build(
+            &[IcVersion::new(1, 0), IcVersion::new(3, 0)],
+            &[IcVersion::new(3, 0)],
+        )
+        .expect("negotiate payload");
+        let packet = request(ic::NEGOTIATE_TYPE, (1, 0), (0, 0), &payload);
+        let wrote = ch.recv.write(&mut Mem(memory), &packet);
         log.push(format!("ic negotiate written: {wrote}"));
         signal(partition, ch.relid, log);
         ch.stage = 1;
-        ch.stage_at = Instant::now();
-        let sief = partition.get_registers(0, &[0x4012, 0x4013, 0x4002, 0x4010]);
-        log.push(format!("siefp/simp/sint2/scontrol {sief:x?}"));
-    }
-    if ch.stage == 1 && ch.stage_at.elapsed() > Duration::from_secs(2) && !ch.dumped {
-        ch.dumped = true;
-        let head = usize::try_from(ch.recv[0]).expect("pfn") << 12;
-        let h = memory.read(head, 0x48).unwrap_or_default();
-        log.push(format!("recv ring header after 2 s {h:02x?}"));
-        let g = memory
-            .read(usize::try_from(ch.send[0]).expect("pfn") << 12, 0x48)
-            .unwrap_or_default();
-        log.push(format!("send ring header after 2 s {g:02x?}"));
     }
     if ch.stage >= 1 {
-        for packet in ring_read(memory, &ch.send) {
+        for packet in ch.send.read(&mut Mem(memory)) {
             log.push(format!(
                 "guest ring packet {:02x?}",
                 &packet[..packet.len().min(64)]
             ));
-            if ch.stage == 1 {
-                let mut body = ic_header(1, (3, 0), (3, 0), 40, 1);
-                body.extend_from_slice(&1u64.to_le_bytes());
-                body.extend_from_slice(&[0u8; 32]);
-                let wrote = ring_write(memory, &ch.recv, &body);
+            let Ok(header) = IcHeader::parse_prefix(&packet[16 + 8..]) else {
+                continue;
+            };
+            log.push(format!("ic reply header {header:?}"));
+            if ch.stage == 1 && header.msg_type == ic::NEGOTIATE_TYPE {
+                let payload = ic::heartbeat::build_request(1);
+                let packet = request(ic::heartbeat::MESSAGE_TYPE, (3, 0), (3, 0), &payload);
+                let wrote = ch.recv.write(&mut Mem(memory), &packet);
                 log.push(format!("ic heartbeat written: {wrote}"));
                 signal(partition, ch.relid, log);
                 ch.stage = 2;
+            } else if ch.stage == 2 && header.msg_type == ic::heartbeat::MESSAGE_TYPE {
+                *heartbeat_reply = ic::heartbeat::seq(
+                    &packet[16 + 8 + ic::HEADER_SIZE
+                        ..16 + 8 + ic::HEADER_SIZE + ic::heartbeat::PAYLOAD_SIZE],
+                )
+                .ok();
+                log.push(format!("heartbeat reply seq {heartbeat_reply:?}"));
+                ch.stage = 3;
             }
         }
     }

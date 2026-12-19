@@ -92,6 +92,13 @@ posting a SynIC message raised the interrupt but the guest saw no data, because 
 carried frame versions 1.0 and 3.0 and message version 3.0; the guest answered and then answered a heartbeat. The guest's own
 signals to the host were not needed because the host polls.
 
+## Correction: the pipe header (2026-12-18)
+
+IC messages on a ring carry an 8-byte pipe header before the 0x14-byte IC header: u32 flags (1) and u32 message size. The first
+exchange left it out and the guest answered anyway, but from shifted offsets, which made the recorded reply look odd (frame 1.3,
+flags 3). With the header the heartbeat reply is flags 5 and sequence number plus one, which the ignored test asserts. The test now
+uses the `hvworker-vmbus` and `hvworker-hv::ic` crates instead of its own copies.
+
 ## Steps, each with what proves it
 
 1. **Read the kernel's configuration.** The version string and `CONFIG_HYPERV*` come from the compressed payload

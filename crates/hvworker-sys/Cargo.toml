@@ -18,3 +18,5 @@ pedantic = { level = "warn", priority = -1 }
 
 [dev-dependencies]
 hvworker-boot = { path = "../hvworker-boot" }
+hvworker-hv = { path = "../hvworker-hv" }
+hvworker-vmbus = { path = "../hvworker-vmbus" }
