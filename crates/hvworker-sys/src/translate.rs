@@ -1,6 +1,6 @@
-//! `WHvTranslateGva` (`WinHvPlatform.h:140-149`): guest-virtual to guest-physical translation through the virtual
-//! processor's current page tables. Flags `WinHvPlatformDefs.h:2370-2387`, result codes
-//! `WinHvPlatformDefs.h:2425-2442`, result structure `WinHvPlatformDefs.h:2444-2452` (8 bytes).
+//! `WHvTranslateGva` (`WinHvPlatform.h:139-149`): guest-virtual to guest-physical translation through the virtual
+//! processor's current page tables. Flags `WinHvPlatformDefs.h:2372-2386`, result codes
+//! `WinHvPlatformDefs.h:2427-2442`, result structure `WinHvPlatformDefs.h:2447-2453` (8 bytes).
 
 #![allow(unsafe_code)]
 
@@ -43,7 +43,7 @@ impl TranslateFlags {
     }
 }
 
-/// `WHV_TRANSLATE_GVA_RESULT_CODE` (`WinHvPlatformDefs.h:2425-2442`).
+/// `WHV_TRANSLATE_GVA_RESULT_CODE` (`WinHvPlatformDefs.h:2427-2442`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TranslateResult {
     /// `WHvTranslateGvaResultSuccess` (0).

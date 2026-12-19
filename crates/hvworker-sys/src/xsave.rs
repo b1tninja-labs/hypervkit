@@ -1,4 +1,4 @@
-//! `WHvGetVirtualProcessorXsaveState` / `WHvSetVirtualProcessorXsaveState` (`WinHvPlatform.h:254-281`, x64 only).
+//! `WHvGetVirtualProcessorXsaveState` / `WHvSetVirtualProcessorXsaveState` (`WinHvPlatform.h:258-281`, x64 only).
 //! The header marks both deprecated in favour of `WHvGetVirtualProcessorState` /
 //! `WHvSetVirtualProcessorState` with `WHvVirtualProcessorStateTypeXsaveState` (`WinHvPlatformDefs.h:3674`); they are
 //! wrapped because they were asked for and still exist.
@@ -14,6 +14,17 @@ pub const XSAVE_MIN_SIZE: usize = 576;
 /// `WHV_E_INSUFFICIENT_BUFFER` (`winerror.h:54391`, `0x80370301`).
 const WHV_E_INSUFFICIENT_BUFFER: i32 = i32::from_ne_bytes(0x8037_0301_u32.to_ne_bytes());
 
+/// One 64-byte unit. The XSAVE instructions need a 64-byte-aligned area and the header says nothing about the
+/// alignment the platform copes with, so the buffers handed to it are built from these and not from a `Vec<u8>`.
+#[derive(Clone, Copy)]
+#[repr(C, align(64))]
+struct Chunk([u8; 64]);
+
+/// A zeroed 64-byte-aligned buffer of at least `bytes` bytes.
+fn aligned_zeroed(bytes: usize) -> Vec<Chunk> {
+    vec![Chunk([0; 64]); bytes.div_ceil(64)]
+}
+
 /// Largest buffer the get wrapper will try (the AMX-enabled XSAVE area is about 11 KiB).
 const MAX_TRY: usize = 1 << 20;
 
@@ -28,10 +39,11 @@ impl Partition {
     pub fn xsave_state(&self, vp: u32) -> Result<Vec<u8>, HResult> {
         let mut size = 4096usize;
         loop {
-            let mut buf = vec![0u8; size];
+            let mut buf = aligned_zeroed(size);
             let mut written: u32 = 0;
             let cap = u32::try_from(size).map_err(|_| E_INVALIDARG)?;
-            // SAFETY: `buf` is a live buffer of `cap` bytes and `written` a live `u32`; the handle is live.
+            // SAFETY: `buf` is a live, 64-byte-aligned buffer of at least `cap` bytes (`size` is a multiple of 64) and
+            // `written` a live `u32`; the handle is live.
             let hr = unsafe {
                 ffi::WHvGetVirtualProcessorXsaveState(
                     self.handle,
@@ -42,14 +54,17 @@ impl Partition {
                 )
             };
             if hr == WHV_E_INSUFFICIENT_BUFFER && size < MAX_TRY {
-                size = (written as usize).max(size * 2).min(MAX_TRY);
+                size = (written as usize)
+                    .max(size * 2)
+                    .min(MAX_TRY)
+                    .next_multiple_of(64);
                 continue;
             }
             if hr < 0 {
                 return Err(HResult(hr));
             }
-            buf.truncate((written as usize).min(size));
-            return Ok(buf);
+            let n = (written as usize).min(size);
+            return Ok(buf.iter().flat_map(|c| c.0).take(n).collect());
         }
     }
 
@@ -65,9 +80,14 @@ impl Partition {
             return Err(E_INVALIDARG);
         }
         let size = u32::try_from(state.len()).map_err(|_| E_INVALIDARG)?;
-        // SAFETY: `state` is a live buffer of `size` bytes; the handle is live.
+        let mut aligned = aligned_zeroed(state.len());
+        for (chunk, src) in aligned.iter_mut().zip(state.chunks(64)) {
+            chunk.0[..src.len()].copy_from_slice(src);
+        }
+        // SAFETY: `aligned` is a live, 64-byte-aligned buffer holding `size` bytes of state (and zero padding to
+        // a multiple of 64 that the call does not read); the handle is live.
         let hr = unsafe {
-            ffi::WHvSetVirtualProcessorXsaveState(self.handle, vp, state.as_ptr().cast(), size)
+            ffi::WHvSetVirtualProcessorXsaveState(self.handle, vp, aligned.as_ptr().cast(), size)
         };
         if hr < 0 { Err(HResult(hr)) } else { Ok(()) }
     }
@@ -80,6 +100,16 @@ mod tests {
     #[test]
     fn insufficient_buffer_is_the_winerror_value() {
         assert_eq!(WHV_E_INSUFFICIENT_BUFFER.cast_unsigned(), 0x8037_0301);
+    }
+
+    #[test]
+    fn platform_buffers_are_sixty_four_byte_aligned_and_zeroed() {
+        for bytes in [1, 63, 64, 576, 4096, 4097] {
+            let b = aligned_zeroed(bytes);
+            assert!(b.len() * 64 >= bytes);
+            assert_eq!(b.as_ptr() as usize % 64, 0);
+            assert!(b.iter().all(|c| c.0 == [0; 64]));
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! What the partition answers for a CPUID leaf (`WHvGetVirtualProcessorCpuidOutput`, `WinHvPlatform.h:644-650`) and the
+//! What the partition answers for a CPUID leaf (`WHvGetVirtualProcessorCpuidOutput`, `WinHvPlatform.h:642-650`) and the
 //! per-VP CPUID override property (`WHvPartitionPropertyCodeCpuidResultList2`, `WinHvPlatformDefs.h:2240`).
 
 #![allow(unsafe_code)]

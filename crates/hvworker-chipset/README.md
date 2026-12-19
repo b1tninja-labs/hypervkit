@@ -31,5 +31,7 @@ and behavioural rule in the four models is from the author's memory.** What woul
 ## Model choices that are not hardware claims
 
 HPET comparators fire on reach-or-pass rather than exact equality; a late periodic timer fires once per `advance_to`;
+an HPET comparator arms only when a write completes it (high dword in 64-bit mode, low dword in 32-bit mode), a comparator far ahead of the counter waits instead of firing, and a block has at most 24 timers (the 1 KiB window);
+the I/O APIC latches an edge only for edge-triggered entries;
 the RTC derives the weekday and drops invalid writes; the RTC alarm scan covers at most one day of seconds per
 synchronisation; the PIC omits poll mode and special mask mode. Each is stated in the module documentation.

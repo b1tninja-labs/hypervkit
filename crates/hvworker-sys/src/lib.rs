@@ -87,14 +87,14 @@ pub(crate) mod ffi {
             index: u32,
             flags: u32,
         ) -> i32;
-        /// `HRESULT WHvRequestInterrupt(HANDLE, const WHV_INTERRUPT_CONTROL*, UINT32 size)` (`WinHvPlatform.h:247-252`).
+        /// `HRESULT WHvRequestInterrupt(HANDLE, const WHV_INTERRUPT_CONTROL*, UINT32 size)` (`WinHvPlatform.h:246-252`).
         pub fn WHvRequestInterrupt(
             partition: *mut core::ffi::c_void,
             interrupt: *const core::ffi::c_void,
             size: u32,
         ) -> i32;
         /// `HRESULT WHvGetVirtualProcessorCpuidOutput(HANDLE, UINT32 vp, UINT32 eax, UINT32 ecx, WHV_CPUID_OUTPUT*)`
-        /// (`WinHvPlatform.h:644-650`, x64 only).
+        /// (`WinHvPlatform.h:642-650`, x64 only).
         pub fn WHvGetVirtualProcessorCpuidOutput(
             partition: *mut core::ffi::c_void,
             vp: u32,
@@ -103,7 +103,7 @@ pub(crate) mod ffi {
             output: *mut u32,
         ) -> i32;
         /// `HRESULT WHvTranslateGva(HANDLE, UINT32 vp, UINT64 gva, WHV_TRANSLATE_GVA_FLAGS, WHV_TRANSLATE_GVA_RESULT*,
-        /// UINT64* gpa)` (`WinHvPlatform.h:140-149`).
+        /// UINT64* gpa)` (`WinHvPlatform.h:139-149`).
         pub fn WHvTranslateGva(
             partition: *mut core::ffi::c_void,
             vp: u32,
@@ -113,7 +113,7 @@ pub(crate) mod ffi {
             gpa: *mut u64,
         ) -> i32;
         /// `HRESULT WHvGetVirtualProcessorXsaveState(HANDLE, UINT32 vp, VOID*, UINT32 size, UINT32* written)`
-        /// (`WinHvPlatform.h:259-266`, x64 only, deprecated in favour of `WHvGetVirtualProcessorState`).
+        /// (`WinHvPlatform.h:258-266`, x64 only, deprecated in favour of `WHvGetVirtualProcessorState`).
         pub fn WHvGetVirtualProcessorXsaveState(
             partition: *mut core::ffi::c_void,
             vp: u32,
@@ -122,7 +122,7 @@ pub(crate) mod ffi {
             written: *mut u32,
         ) -> i32;
         /// `HRESULT WHvSetVirtualProcessorXsaveState(HANDLE, UINT32 vp, const VOID*, UINT32 size)`
-        /// (`WinHvPlatform.h:275-280`, x64 only, deprecated in favour of `WHvSetVirtualProcessorState`).
+        /// (`WinHvPlatform.h:274-281`, x64 only, deprecated in favour of `WHvSetVirtualProcessorState`).
         pub fn WHvSetVirtualProcessorXsaveState(
             partition: *mut core::ffi::c_void,
             vp: u32,
@@ -130,7 +130,7 @@ pub(crate) mod ffi {
             size: u32,
         ) -> i32;
         /// `HRESULT WHvQueryGpaRangeDirtyBitmap(HANDLE, UINT64 gpa, UINT64 size, UINT64* bitmap, UINT32 bitmap_size)`
-        /// (`WinHvPlatform.h:286-293`).
+        /// (`WinHvPlatform.h:285-293`).
         pub fn WHvQueryGpaRangeDirtyBitmap(
             partition: *mut core::ffi::c_void,
             gpa: u64,

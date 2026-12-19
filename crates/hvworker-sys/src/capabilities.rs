@@ -1,5 +1,5 @@
-//! Typed accessors over `WHvGetCapability` (`WinHvPlatform.h:94-100`; codes `WinHvPlatformDefs.h:1385-1437`, the
-//! output union `WinHvPlatformDefs.h:2576-2610`). Every query is read-only and creates no partition.
+//! Typed accessors over `WHvGetCapability` (`WinHvPlatform.h:42-49`; codes `WinHvPlatformDefs.h:1384-1438`, the
+//! output union `WinHvPlatformDefs.h:2579-2605`). Every query is read-only and creates no partition.
 //!
 //! Only the capabilities a monitor reads are wrapped; the nested-virtualization `Vmx*` codes
 //! (`WinHvPlatformDefs.h:1417-1433`), the exception-exit bitmap and the MSR-exit bitmap are not.
@@ -71,7 +71,7 @@ macro_rules! bit_set {
 }
 
 bit_set! {
-    /// `WHV_CAPABILITY_FEATURES` as returned for x64 (`WinHvPlatformDefs.h:1440-1478`). Bit numbers are the x64
+    /// `WHV_CAPABILITY_FEATURES` as returned for x64 (`WinHvPlatformDefs.h:1443-1475`). Bit numbers are the x64
     /// layout; the accessors name the fields.
     CapabilityFeatures {
         /// `PartialUnmap` (bit 0).
@@ -100,7 +100,7 @@ bit_set! {
 }
 
 bit_set! {
-    /// `WHV_EXTENDED_VM_EXITS` as returned for x64 (`WinHvPlatformDefs.h:1480-1520`): which optional exit kinds the
+    /// `WHV_EXTENDED_VM_EXITS` as returned for x64 (`WinHvPlatformDefs.h:1483-1518`): which optional exit kinds the
     /// platform can deliver.
     ExtendedVmExits {
         /// `X64CpuidExit` (bit 0).
@@ -137,7 +137,7 @@ bit_set! {
 }
 
 bit_set! {
-    /// `WHV_PROCESSOR_XSAVE_FEATURES` (`WinHvPlatformDefs.h:2255-2306`, x64 only). Named accessors cover the
+    /// `WHV_PROCESSOR_XSAVE_FEATURES` (`WinHvPlatformDefs.h:2258-2304`, x64 only). Named accessors cover the
     /// commonly read bits; [`XsaveFeatures::has`] reaches the rest by bit number (header order, 0 to 37).
     XsaveFeatures {
         /// `XsaveSupport` (bit 0).
@@ -198,8 +198,8 @@ impl ProcessorVendor {
     }
 }
 
-/// `WHV_PROCESSOR_FEATURES_BANKS` (`WinHvPlatformDefs.h:1869-1887`): a bank count and two 64-bit feature banks.
-/// Bank 0 is `WHV_X64_PROCESSOR_FEATURES` (`WinHvPlatformDefs.h:1538-1613`); bank 1 is `WHV_PROCESSOR_FEATURES1`,
+/// `WHV_PROCESSOR_FEATURES_BANKS` (`WinHvPlatformDefs.h:1871-1885`): a bank count and two 64-bit feature banks.
+/// Bank 0 is `WHV_X64_PROCESSOR_FEATURES` (`WinHvPlatformDefs.h:1543-1613`); bank 1 is `WHV_PROCESSOR_FEATURES1`,
 /// which the 10.0.26100.0 header defines only for ARM64, so on x64 it is kept raw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ProcessorFeaturesBanks {
@@ -323,7 +323,7 @@ impl Capabilities {
     }
 
     /// `WHvCapabilityCodeProcessorFeatures`: the raw `WHV_X64_PROCESSOR_FEATURES` bits
-    /// (`WinHvPlatformDefs.h:1538-1613`).
+    /// (`WinHvPlatformDefs.h:1543-1613`).
     ///
     /// # Errors
     ///

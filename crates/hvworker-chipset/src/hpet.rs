@@ -19,6 +19,17 @@
 //! distance under half the width), not only on exact equality, so that a comparator written slightly in the past still
 //! fires; a one-shot fires once and disarms; a periodic timer that fell behind fires **once** per [`Hpet::advance_to`]
 //! call and moves its comparator past the counter; a comparator is armed by writing it.
+//!
+//! Arming. A comparator is armed only by a write that *completes* it: the high dword in 64-bit mode, the low dword in
+//! 32-bit mode, or a qword write. A low-dword-only write to a 64-bit comparator updates the stored bits but leaves the
+//! timer disarmed, so a half-written value never fires. The same completion rule decides where a periodic timer's
+//! second dword goes: the value-set bit is cleared only by the completing write. At arming the model records the
+//! counter and the number of ticks to wait: a comparator ahead of the counter in plain unsigned order, or behind it by
+//! more than half the width, waits that many ticks (so `0xC000_0000` in 32-bit mode at counter 0 fires after
+//! 3 * 2^30 ticks, not at once); only a comparator behind the counter by at most half the width is due at once.
+//! Rewriting the main counter (allowed only while halted) or the force-32-bit bit re-evaluates every armed timer.
+//!
+//! A block advertises at most 24 timers: the 1 KiB window ends at 0x400 and timer *n* needs 0x20 bytes from 0x100.
 
 use crate::clock::Clock;
 use std::sync::Arc;
@@ -27,8 +38,8 @@ use std::sync::Arc;
 pub const MMIO_BASE: u64 = 0xFED0_0000;
 /// Size of the register block, in bytes.
 pub const MMIO_SIZE: u64 = 0x400;
-/// Most timers one block can have.
-pub const MAX_TIMERS: u8 = 32;
+/// Most timers one block can have: the register window holds timers 0 to 23 (0x100 + 0x20 * 24 = [`MMIO_SIZE`]).
+pub const MAX_TIMERS: u8 = 24;
 /// Longest counter period the model accepts (100 ns, unconfirmed), in femtoseconds.
 pub const MAX_PERIOD_FS: u32 = 100_000_000;
 
@@ -39,6 +50,7 @@ const REG_CNT: u64 = 0xF0;
 const TIMER_BASE: u64 = 0x100;
 const TIMER_STRIDE: u64 = 0x20;
 const TIMER_END: u64 = TIMER_BASE + TIMER_STRIDE * MAX_TIMERS as u64;
+const _: () = assert!(TIMER_END <= MMIO_SIZE);
 const FS_PER_NS: u128 = 1_000_000;
 
 /// Where a fired timer's interrupt goes.
@@ -71,7 +83,7 @@ pub struct Fire {
 /// Build-time capabilities of an [`Hpet`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HpetConfig {
-    /// Number of timers, 1 to 32 (clamped).
+    /// Number of timers, 1 to [`MAX_TIMERS`] (clamped).
     pub num_timers: u8,
     /// Counter period in femtoseconds, clamped to `1..=MAX_PERIOD_FS`; 100 000 000 is 10 MHz.
     pub period_fs: u32,
@@ -111,6 +123,10 @@ struct Timer {
     cmp: u64,
     period: u64,
     fsb: u64,
+    /// Counter value when the comparator was armed.
+    arm_cnt: u64,
+    /// Ticks after `arm_cnt` at which the timer is due (0: due at once).
+    arm_wait: u64,
 }
 
 impl Timer {
@@ -126,16 +142,38 @@ impl Timer {
         cmp: u64::MAX,
         period: 0,
         fsb: 0,
+        arm_cnt: 0,
+        arm_wait: 0,
     };
 
     fn mask(&self) -> u64 {
         if self.mode32 { 0xFFFF_FFFF } else { u64::MAX }
     }
 
-    /// Whether `counter` has reached or passed the comparator (modular distance under half the width).
-    fn passed(&self, counter: u64) -> bool {
+    /// Arms the comparator against `counter`: records how many ticks away it is.
+    fn arm(&mut self, counter: u64) {
         let mask = self.mask();
-        (counter.wrapping_sub(self.cmp) & mask) <= mask >> 1
+        let (lo, cmp) = (counter & mask, self.cmp & mask);
+        self.arm_wait = if cmp >= lo {
+            cmp - lo
+        } else if lo - cmp > mask >> 1 {
+            cmp.wrapping_sub(lo) & mask
+        } else {
+            0
+        };
+        self.arm_cnt = counter;
+        self.armed = true;
+    }
+
+    /// Ticks until the timer is due, 0 when it has reached its comparator.
+    fn remaining(&self, counter: u64) -> u64 {
+        self.arm_wait
+            .saturating_sub(counter.wrapping_sub(self.arm_cnt))
+    }
+
+    /// Whether `counter` has reached or passed the comparator.
+    fn passed(&self, counter: u64) -> bool {
+        self.remaining(counter) == 0
     }
 }
 
@@ -250,7 +288,7 @@ impl Hpet {
                 if t.passed(counter) {
                     return now;
                 }
-                let dist = u128::from(t.cmp.wrapping_sub(counter) & t.mask());
+                let dist = u128::from(t.remaining(counter));
                 let target = self.ticks(now.saturating_sub(self.anchor_ns)) + dist;
                 let rel = (target * u128::from(self.cfg.period_fs)).div_ceil(FS_PER_NS);
                 u64::try_from(rel)
@@ -288,6 +326,7 @@ impl Hpet {
                     let steps = whole + 1;
                     t.cmp = t.cmp.wrapping_add(steps.wrapping_mul(per))
                         & if t.mode32 { mask } else { u64::MAX };
+                    t.arm(counter);
                 } else {
                     t.armed = false;
                 }
@@ -376,8 +415,47 @@ impl Hpet {
             self.status &= !(part as u32);
             return;
         }
+        if let Some(n) = self.cmp_timer(base) {
+            self.write_cmp(n, shift, mask, part);
+            return;
+        }
         let merged = (self.read_reg(base) & !(mask << shift)) | part;
         self.write_reg(base, merged);
+    }
+
+    /// The timer whose comparator register is at `base`, if it exists.
+    fn cmp_timer(&self, base: u64) -> Option<usize> {
+        if !(TIMER_BASE..TIMER_END).contains(&base) || (base - TIMER_BASE) % TIMER_STRIDE != 8 {
+            return None;
+        }
+        let n = ((base - TIMER_BASE) / TIMER_STRIDE) as usize;
+        (n < self.timers.len()).then_some(n)
+    }
+
+    /// A write of `part` (already shifted; `mask` is the access mask before shifting) to timer `n`'s comparator
+    /// register. Merges with the period in period mode and with the comparator otherwise, and arms only when the write
+    /// reaches the top bit of the active width.
+    fn write_cmp(&mut self, n: usize, shift: u32, mask: u64, part: u64) {
+        let counter = self.counter_at(self.clock.now_ns());
+        let t = &mut self.timers[n];
+        let hole = !(mask << shift);
+        if t.periodic && !t.val_set {
+            t.period = (t.period & hole) | part;
+            return;
+        }
+        let top = if t.mode32 { 31 } else { 63 };
+        if t.mode32 && shift >= 32 {
+            // The high dword is not part of a 32-bit comparator: keep it readable, change nothing else.
+            t.cmp = (t.cmp & hole) | part;
+            return;
+        }
+        t.cmp = (t.cmp & hole) | part;
+        if (mask << shift) >> top & 1 != 0 {
+            t.val_set = false;
+            t.arm(counter);
+        } else {
+            t.armed = false;
+        }
     }
 
     fn write_reg(&mut self, base: u64, v: u64) {
@@ -396,6 +474,9 @@ impl Hpet {
             REG_CNT => {
                 if !self.enabled {
                     self.anchor_cnt = v;
+                    for t in self.timers.iter_mut().filter(|t| t.armed) {
+                        t.arm(v);
+                    }
                 }
             }
             b if (TIMER_BASE..TIMER_END).contains(&b) => {
@@ -406,6 +487,7 @@ impl Hpet {
                 let periodic_cap = (self.cfg.periodic_mask >> n) & 1 != 0;
                 let fsb_cap = (self.cfg.fsb_mask >> n) & 1 != 0;
                 let route_cap = self.cfg.route_cap;
+                let counter = self.counter_at(now);
                 let t = &mut self.timers[n];
                 match (b - TIMER_BASE) % TIMER_STRIDE {
                     0 => {
@@ -414,7 +496,11 @@ impl Hpet {
                         t.int_enb = v & (1 << 2) != 0;
                         t.periodic = periodic_cap && v & (1 << 3) != 0;
                         t.val_set = v & (1 << 6) != 0;
+                        let was32 = t.mode32;
                         t.mode32 = v & (1 << 8) != 0;
+                        if t.armed && was32 != t.mode32 {
+                            t.arm(counter);
+                        }
                         let route = ((v >> 9) & 0x1f) as u8;
                         if (route_cap >> route) & 1 != 0 {
                             t.route = route;
@@ -424,15 +510,7 @@ impl Hpet {
                             self.status &= !(1u32 << n);
                         }
                     }
-                    8 => {
-                        if t.periodic && !t.val_set {
-                            t.period = v;
-                        } else {
-                            t.cmp = v;
-                            t.val_set = false;
-                            t.armed = true;
-                        }
-                    }
+                    8 => {} // handled by write_cmp
                     0x10 if fsb_cap => t.fsb = v,
                     _ => {}
                 }
@@ -521,7 +599,10 @@ mod tests {
                 ..HpetConfig::default()
             },
         );
-        assert_eq!((h.mmio_read(REG_CAP, 8) >> 8) & 0x1f, 31);
+        assert_eq!(
+            (h.mmio_read(REG_CAP, 8) >> 8) & 0x1f,
+            u64::from(MAX_TIMERS) - 1
+        );
         assert_eq!(h.mmio_read(REG_CAP, 8) >> 32, u64::from(MAX_PERIOD_FS));
         let h = Hpet::new(
             clock,
@@ -944,6 +1025,135 @@ mod tests {
         let (mut h, _) = hpet();
         h.mmio_write(CONF, 8, u64::MAX);
         assert_eq!(h.mmio_read(CONF, 8), 3);
+    }
+
+    #[test]
+    fn a_low_dword_write_to_a_64_bit_comparator_does_not_arm_it() {
+        let (mut h, clock) = hpet();
+        config_one_shot(&mut h, 1, 10);
+        enable(&mut h);
+        h.mmio_write(tcmp(1), 4, 100); // reset high dword is all ones: half-written value is huge
+        clock.advance_ns(1_000);
+        assert!(h.advance().is_empty(), "half a comparator never fires");
+        assert_eq!(h.next_deadline(), None);
+        h.mmio_write(tcmp(1) + 4, 4, 0); // completes it: 100
+        assert_eq!(h.next_deadline(), Some(10_000));
+        clock.advance_ns(9_000);
+        assert_eq!(h.advance().len(), 1);
+    }
+
+    #[test]
+    fn a_partial_write_disarms_a_running_comparator_until_completed() {
+        let (mut h, clock) = hpet();
+        config_one_shot(&mut h, 1, 10);
+        enable(&mut h);
+        h.mmio_write(tcmp(1), 8, 1_000_000);
+        h.mmio_write(tcmp(1), 4, 5);
+        assert_eq!(h.next_deadline(), None);
+        h.mmio_write(tcmp(1) + 4, 4, 0);
+        assert_eq!(h.next_deadline(), Some(500));
+        clock.advance_ns(500);
+        assert_eq!(h.advance().len(), 1);
+    }
+
+    #[test]
+    fn a_thirty_two_bit_comparator_arms_on_its_low_dword() {
+        let (mut h, _) = hpet();
+        h.mmio_write(tcfg(1), 8, (1 << 2) | (1 << 8) | (8 << 9));
+        enable(&mut h);
+        h.mmio_write(tcmp(1), 4, 7);
+        assert_eq!(h.next_deadline(), Some(700));
+        h.mmio_write(tcmp(1) + 4, 4, 0xffff); // ignored high half changes nothing
+        assert_eq!(h.next_deadline(), Some(700));
+    }
+
+    #[test]
+    fn periodic_two_dword_comparator_write_keeps_period_and_comparator_apart() {
+        let (mut h, clock) = hpet();
+        h.mmio_write(tcfg(0), 8, (1 << 2) | (1 << 3) | (1 << 6) | (8 << 9));
+        enable(&mut h);
+        h.mmio_write(tcmp(0), 4, 1000); // value-set: first dword of the comparator
+        assert_eq!(
+            (h.mmio_read(tcfg(0), 8) >> 6) & 1,
+            1,
+            "still waiting for the high dword"
+        );
+        assert_eq!(h.next_deadline(), None);
+        h.mmio_write(tcmp(0) + 4, 4, 0); // completes the comparator, not the period
+        assert_eq!((h.mmio_read(tcfg(0), 8) >> 6) & 1, 0);
+        assert_eq!(h.mmio_read(tcmp(0), 8), 1000);
+        // Period written as two dwords: merges with the period (0x0000_0001_0000_0000 | 500), not the comparator.
+        h.mmio_write(tcmp(0), 4, 500);
+        h.mmio_write(tcmp(0) + 4, 4, 0);
+        assert_eq!(h.mmio_read(tcmp(0), 8), 1000, "the comparator is untouched");
+        let mut times = Vec::new();
+        for _ in 0..3 {
+            let at = h.next_deadline().unwrap();
+            clock.set_ns(at);
+            assert_eq!(h.advance().len(), 1);
+            times.push(at);
+        }
+        assert_eq!(times, vec![100_000, 150_000, 200_000]);
+    }
+
+    #[test]
+    fn a_comparator_far_ahead_waits_instead_of_firing_at_once() {
+        let (mut h, clock) = hpet();
+        h.mmio_write(tcfg(1), 8, (1 << 2) | (1 << 8) | (8 << 9));
+        enable(&mut h);
+        h.mmio_write(tcmp(1), 4, 0xC000_0000);
+        assert!(h.advance().is_empty(), "not at t = 0");
+        let at = h.next_deadline().expect("armed");
+        assert_eq!(at, 0xC000_0000u64 * 100, "3 * 2^30 ticks of 100 ns");
+        clock.set_ns(at - 100);
+        assert!(h.advance().is_empty());
+        clock.set_ns(at);
+        assert_eq!(h.advance().len(), 1);
+        // 64-bit: the reset-style all-ones comparator is far ahead of counter 0.
+        h.mmio_write(tcfg(2), 8, (1 << 2) | (8 << 9));
+        h.mmio_write(tcmp(2), 8, u64::MAX - 5);
+        clock.advance_ns(1_000_000);
+        assert!(h.advance().is_empty());
+    }
+
+    #[test]
+    fn rewriting_the_halted_counter_re_evaluates_armed_comparators() {
+        let (mut h, clock) = hpet();
+        config_one_shot(&mut h, 1, 10);
+        h.mmio_write(tcmp(1), 8, 100);
+        h.mmio_write(REG_CNT, 8, 150); // comparator now in the past
+        enable(&mut h);
+        assert_eq!(h.advance().len(), 1);
+        h.mmio_write(CONF, 8, 0);
+        h.mmio_write(tcmp(1), 8, 1_000);
+        h.mmio_write(REG_CNT, 8, 900);
+        enable(&mut h);
+        clock.advance_ns(9_999);
+        assert!(h.advance().is_empty());
+        clock.advance_ns(1);
+        assert_eq!(h.advance().len(), 1);
+    }
+
+    #[test]
+    fn advertised_timers_are_all_reachable() {
+        let clock = Arc::new(ManualClock::new());
+        let mut h = Hpet::new(
+            clock,
+            HpetConfig {
+                num_timers: 31,
+                fsb_mask: u32::MAX,
+                ..HpetConfig::default()
+            },
+        );
+        let last = (h.mmio_read(REG_CAP, 8) >> 8) & 0x1f;
+        assert_eq!(last, u64::from(MAX_TIMERS) - 1);
+        assert!(tcfg(last) + 0x18 <= MMIO_SIZE, "last timer fits the window");
+        h.mmio_write(tfsb(last), 8, 0x55);
+        assert_eq!(h.mmio_read(tfsb(last), 8), 0x55);
+        h.mmio_write(tcmp(last), 8, 9);
+        assert_eq!(h.mmio_read(tcmp(last), 8), 9);
+        assert!(h.route(MAX_TIMERS - 1).is_some());
+        assert!(h.route(MAX_TIMERS).is_none());
     }
 
     #[test]

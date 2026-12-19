@@ -214,7 +214,7 @@ impl IoApic {
             return None;
         }
         let bit = 1u32 << p;
-        if self.line & bit == 0 {
+        if self.line & bit == 0 && self.redir[p] & BIT_LEVEL == 0 {
             self.edge_pending |= bit;
         }
         self.line |= bit;
@@ -322,8 +322,9 @@ impl IoApic {
                         // Switching to edge clears the remote IRR (unconfirmed).
                         new &= !BIT_REMOTE_IRR;
                     }
-                    if new & BIT_LEVEL != 0 {
-                        // A latched edge means nothing to a level entry.
+                    if new & BIT_LEVEL != 0 || old & BIT_LEVEL != 0 {
+                        // A latched edge means nothing to a level entry, and a line that was high while the entry
+                        // was level never produced an edge: neither may be delivered as one after a reprogram.
                         self.edge_pending &= !(1u32 << n);
                     }
                     self.redir[n] = new;
@@ -503,6 +504,24 @@ mod tests {
         io.assert_irq(8);
         let d = program(&mut io, 8, 0x8070, 0).expect("level + unmasked + high");
         assert_eq!(d.trigger, Trigger::Level);
+    }
+
+    #[test]
+    fn a_level_line_high_before_a_switch_to_edge_is_not_a_phantom_edge() {
+        let mut io = IoApic::new();
+        program(&mut io, 5, 0x1_8070, 0); // level, masked
+        assert_eq!(io.assert_irq(5), None);
+        assert_eq!(
+            program(&mut io, 5, 0x70, 0),
+            None,
+            "edge, unmasked, no edge seen"
+        );
+        assert_eq!(io.poll(), None);
+        io.deassert_irq(5);
+        assert!(
+            io.assert_irq(5).is_some(),
+            "a real rising edge still delivers"
+        );
     }
 
     #[test]

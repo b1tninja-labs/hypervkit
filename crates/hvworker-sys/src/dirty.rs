@@ -1,4 +1,4 @@
-//! Dirty-page tracking: the map flags (`WinHvPlatformDefs.h:2358-2365`) and `WHvQueryGpaRangeDirtyBitmap`
+//! Dirty-page tracking: the map flags (`WinHvPlatformDefs.h:2357-2365`) and `WHvQueryGpaRangeDirtyBitmap`
 //! (`WinHvPlatform.h:285-293`). Read-only: the bitmap is a query, no migration is attempted.
 
 #![allow(unsafe_code)]

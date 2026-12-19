@@ -229,12 +229,12 @@ pub struct SegmentInfo {
 }
 
 /// A decoded memory-access exit (`WHV_MEMORY_ACCESS_CONTEXT`, `WinHvPlatformDefs.h:2927-2939`, 40 bytes,
-/// `C_ASSERT` at `:2942`; `WHV_MEMORY_ACCESS_INFO` at `:2912-2925`).
+/// `C_ASSERT` at `:2942`; `WHV_MEMORY_ACCESS_INFO` at `:2913-2925`).
 ///
 /// Layout inside the exit union (union at byte 48 of the exit context): `InstructionByteCount` u8 at +0, three
 /// reserved bytes, `InstructionBytes[16]` at +4, `AccessInfo` u32 at +20 (`AccessType` bits 0-1, `GpaUnmapped` bit 2,
 /// `GvaValid` bit 3), `Gpa` u64 at +24, `Gva` u64 at +32. The code segment and the execution state come from the
-/// `WHV_VP_EXIT_CONTEXT` ahead of the union (`WinHvPlatformDefs.h:2884-2897`), not from the memory-access context.
+/// `WHV_VP_EXIT_CONTEXT` ahead of the union (`WinHvPlatformDefs.h:2886-2896`), not from the memory-access context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryAccess {
     /// `Gpa`: the guest-physical address accessed.
@@ -385,7 +385,7 @@ impl Partition {
         self.map_gpa_with_flags(memory, gpa, 0x7)
     }
 
-    /// Maps `memory` at guest-physical `gpa` with explicit `WHV_MAP_GPA_RANGE_FLAGS` (`WinHvPlatformDefs.h:2358-2365`;
+    /// Maps `memory` at guest-physical `gpa` with explicit `WHV_MAP_GPA_RANGE_FLAGS` (`WinHvPlatformDefs.h:2357-2365`;
     /// see [`MAP_READ`](crate::MAP_READ) and friends), for example with
     /// [`MAP_TRACK_DIRTY_PAGES`](crate::MAP_TRACK_DIRTY_PAGES) so that [`Partition::query_dirty_bitmap`] works.
     ///

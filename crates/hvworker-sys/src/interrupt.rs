@@ -2,12 +2,12 @@
 //!
 //! Layout and prototype are from the Windows SDK 10.0.26100.0 headers (`docs/sources.md`, S9), x64 branch:
 //!
-//! - `WHV_INTERRUPT_TYPE`, `WHV_INTERRUPT_DESTINATION_MODE`, `WHV_INTERRUPT_TRIGGER_MODE`: `WinHvPlatformDefs.h:3444-3462`.
+//! - `WHV_INTERRUPT_TYPE`, `WHV_INTERRUPT_DESTINATION_MODE`, `WHV_INTERRUPT_TRIGGER_MODE`: `WinHvPlatformDefs.h:3442-3462`.
 //! - `WHV_INTERRUPT_CONTROL`: `WinHvPlatformDefs.h:3464-3473`, `C_ASSERT(sizeof == 16)` at `:3475`. A `UINT64` bit
 //!   field (`Type` bits 0-7, `DestinationMode` 8-11, `TriggerMode` 12-15, `TargetVtl` 16-23, reserved 24-63), then
 //!   `UINT32 Destination` at byte 8 and `UINT32 Vector` at byte 12. Bit-field order is the MSVC one (low bits first);
 //!   that is an assumption about the compiler, not something the header states.
-//! - Prototype: `WinHvPlatform.h:247-252`: `HRESULT WHvRequestInterrupt(WHV_PARTITION_HANDLE, const
+//! - Prototype: `WinHvPlatform.h:246-252`: `HRESULT WHvRequestInterrupt(WHV_PARTITION_HANDLE, const
 //!   WHV_INTERRUPT_CONTROL*, UINT32 InterruptControlSize)`.
 //!
 //! What the call means beyond the header (the meaning of `Destination`, partition setup it needs, error values) is not
@@ -17,7 +17,7 @@
 
 use crate::{HResult, Partition, ffi};
 
-/// `WHV_INTERRUPT_TYPE` (`WinHvPlatformDefs.h:3444-3452`).
+/// `WHV_INTERRUPT_TYPE` (`WinHvPlatformDefs.h:3442-3450`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum InterruptType {
@@ -35,7 +35,7 @@ pub enum InterruptType {
     LocalInt1 = 9,
 }
 
-/// `WHV_INTERRUPT_DESTINATION_MODE` (`WinHvPlatformDefs.h:3454-3458`).
+/// `WHV_INTERRUPT_DESTINATION_MODE` (`WinHvPlatformDefs.h:3452-3456`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum DestinationMode {
@@ -45,7 +45,7 @@ pub enum DestinationMode {
     Logical = 1,
 }
 
-/// `WHV_INTERRUPT_TRIGGER_MODE` (`WinHvPlatformDefs.h:3460-3463`).
+/// `WHV_INTERRUPT_TRIGGER_MODE` (`WinHvPlatformDefs.h:3458-3462`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum TriggerMode {
