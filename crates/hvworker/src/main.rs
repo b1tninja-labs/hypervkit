@@ -6,8 +6,10 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use hvworker::cli::{self, Command, InitrdSource, RunOptions};
-use hvworker_vm::initrd::{hvc_writer_initrd, sleeper_initrd};
-use hvworker_vm::{Ending, Vm, VmConfig};
+use hvworker_vm::initrd::{
+    KVP_DAEMON_SECONDS, hvc_writer_initrd, kvp_daemon_initrd_for, sleeper_initrd,
+};
+use hvworker_vm::{Ending, ProbeSpec, Vm, VmConfig, probe_report_text};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -67,6 +69,9 @@ fn run(options: &RunOptions) -> ExitCode {
         InitrdSource::None => Vec::new(),
         InitrdSource::BuiltinSleeper => sleeper_initrd(),
         InitrdSource::BuiltinHvcWriter => hvc_writer_initrd(cli::HVC_WRITER_MESSAGE),
+        InitrdSource::BuiltinKvpDaemon => {
+            kvp_daemon_initrd_for(options.kvp_daemon_seconds.unwrap_or(KVP_DAEMON_SECONDS))
+        }
         InitrdSource::Path(path) => match std::fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -85,6 +90,11 @@ fn run(options: &RunOptions) -> ExitCode {
         shutdown: options.shutdown,
         shutdown_after: options.shutdown_after_secs.map(Duration::from_secs),
         kvp: options.kvp,
+        probe: options
+            .probes
+            .iter()
+            .map(|p| ProbeSpec::new(p.class, p.instance, &p.name))
+            .collect(),
         ..VmConfig::default()
     };
     let mut vm = match Vm::boot_linux_with_config(
@@ -120,6 +130,11 @@ fn run(options: &RunOptions) -> ExitCode {
     println!("--- serial ---");
     println!("{}", report.serial_text());
     report.print();
+    let probe_text = probe_report_text(&report);
+    if !probe_text.is_empty() {
+        println!("--- probe ---");
+        print!("{probe_text}");
+    }
     if report.ending == Ending::GuestPoweredOff {
         println!("guest powered off");
     }

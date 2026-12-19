@@ -45,6 +45,12 @@ pub const WSL_KERNEL_CANDIDATES: &[&str] = &[r"C:\Program Files\WSL\tools\kernel
 /// The `--console-of-record hvc0` command line: the recipe of `docs/irq-clash-notes.md` section 7 (the virtio console
 /// is `/dev/console`, the 8250 ports are off, and the bootconsole stays so that early messages are kept).
 pub const CMDLINE_HVC0_RECORD: &str = "earlycon=uart8250,io,0x3f8,115200 keep_bootcon console=ttyS0 console=hvc0 8250.nr_uarts=0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000 loglevel=8 rdinit=/init";
+/// Most `--probe` channels.
+pub const MAX_PROBES: usize = 4;
+/// Longest probe name, in bytes.
+pub const MAX_PROBE_NAME: usize = 32;
+/// Longest `--kvp-daemon-seconds` (the initrd's own limit is 127; this leaves room inside the default 60 s run).
+pub const MAX_KVP_DAEMON_SECONDS: u8 = 50;
 /// What the `builtin-hvc-writer` initrd writes to the console.
 pub const HVC_WRITER_MESSAGE: &[u8] = b"hello from hvworker\n";
 
@@ -66,8 +72,21 @@ pub enum InitrdSource {
     BuiltinSleeper,
     /// `hvworker_vm::initrd::hvc_writer_initrd(`[`HVC_WRITER_MESSAGE`]`)`.
     BuiltinHvcWriter,
+    /// `hvworker_vm::initrd::kvp_daemon_initrd_for(`[`RunOptions::kvp_daemon_seconds`]`)`; implies `--kvp`.
+    BuiltinKvpDaemon,
     /// A file.
     Path(PathBuf),
+}
+
+/// One `--probe`: a `VMBus` channel that offers any device class and says nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProbeOption {
+    /// Class GUID bytes, mixed-endian (as `hvworker_vmbus::message::Offer` holds them).
+    pub class: [u8; 16],
+    /// Instance GUID bytes, mixed-endian.
+    pub instance: [u8; 16],
+    /// The name for the log.
+    pub name: String,
 }
 
 /// A named kernel command-line preset for `--console-of-record`.
@@ -109,6 +128,11 @@ pub struct RunOptions {
     pub shutdown_after_secs: Option<u64>,
     /// Offer the KVP integration channel.
     pub kvp: bool,
+    /// Seconds the built-in KVP daemon waits before powering off, 1 to [`MAX_KVP_DAEMON_SECONDS`]; `None` is the
+    /// initrd's default. Only with `--initrd builtin-kvp-daemon`.
+    pub kvp_daemon_seconds: Option<u8>,
+    /// `VMBus` probe channels, in the order given; at most [`MAX_PROBES`].
+    pub probes: Vec<ProbeOption>,
     /// The named command-line preset in use, if any (already reflected in `cmdline`).
     pub console_of_record: Option<ConsoleOfRecord>,
 }
@@ -140,6 +164,80 @@ fn usage<T>(why: impl Into<String>) -> Result<T, UsageError> {
     Err(UsageError(why.into()))
 }
 
+/// Parses a GUID in the canonical `8-4-4-4-12` hex form into the 16 mixed-endian bytes of a Windows `GUID` (the first
+/// three groups little-endian, the last two as written), the layout the `VMBus` offer carries.
+///
+/// # Errors
+///
+/// [`UsageError`] for any other form (braces, missing dashes, wrong length, a non-hex digit).
+pub fn parse_guid(text: &str) -> Result<[u8; 16], UsageError> {
+    const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
+    let parts: Vec<&str> = text.split('-').collect();
+    if parts.len() != 5 || parts.iter().zip(GROUPS).any(|(p, n)| p.len() != n) {
+        return usage(format!(
+            "{text:?} is not a GUID of the form 8-4-4-4-12 hex digits"
+        ));
+    }
+    if !text.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit()) {
+        return usage(format!("{text:?} is not a GUID: non-hex digit"));
+    }
+    let hex: String = parts.concat();
+    let mut be = [0u8; 16];
+    for (i, byte) in be.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)
+            .or_else(|_| usage(format!("{text:?} is not a GUID")))?;
+    }
+    let mut out = be;
+    out[0..4].copy_from_slice(&[be[3], be[2], be[1], be[0]]);
+    out[4..6].copy_from_slice(&[be[5], be[4]]);
+    out[6..8].copy_from_slice(&[be[7], be[6]]);
+    Ok(out)
+}
+
+/// Parses one `--probe` value, `<class-guid>[,<instance-guid>][:<name>]`. Without an instance the bytes are
+/// `0x50 + index` repeated 16 times; without a name the name is `probe<index>`.
+///
+/// # Errors
+///
+/// [`UsageError`] for a bad GUID, an empty or overlong name or a name with a character outside `[A-Za-z0-9_.-]`.
+pub fn parse_probe(value: &str, index: usize) -> Result<ProbeOption, UsageError> {
+    let (guids, name) = match value.split_once(':') {
+        Some((g, n)) => (g, Some(n)),
+        None => (value, None),
+    };
+    let (class, instance) = match guids.split_once(',') {
+        Some((c, i)) => (c, Some(i)),
+        None => (guids, None),
+    };
+    let class = parse_guid(class).map_err(|e| UsageError(format!("--probe: class: {e}")))?;
+    let instance = match instance {
+        Some(i) => parse_guid(i).map_err(|e| UsageError(format!("--probe: instance: {e}")))?,
+        None => [0x50 + u8::try_from(index).unwrap_or(0); 16],
+    };
+    let name = match name {
+        None => format!("probe{index}"),
+        Some("") => return usage("--probe: the name after ':' is empty"),
+        Some(n) if n.len() > MAX_PROBE_NAME => {
+            return usage(format!(
+                "--probe: name is longer than {MAX_PROBE_NAME} bytes"
+            ));
+        }
+        Some(n)
+            if !n
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)) =>
+        {
+            return usage("--probe: name may hold only letters, digits, '_', '.' and '-'");
+        }
+        Some(n) => n.to_owned(),
+    };
+    Ok(ProbeOption {
+        class,
+        instance,
+        name,
+    })
+}
+
 /// The text of `hvworker --help`.
 #[must_use]
 pub fn help_text() -> String {
@@ -154,8 +252,10 @@ USAGE:
 RUN OPTIONS:
     --kernel <path|wsl>     bzImage to boot (required); 'wsl' uses the first existing of:
                             {wsl}
-    --initrd <path|builtin-sleeper|builtin-hvc-writer>
-                            initial ramdisk; default none
+    --initrd <path|builtin-sleeper|builtin-hvc-writer|builtin-kvp-daemon>
+                            initial ramdisk; default none; builtin-hvc-writer needs --console;
+                            builtin-kvp-daemon registers with the guest's hv_kvp driver, logs to /dev/kmsg,
+                            never answers a request, and implies --kvp
     --cmdline <str>         kernel command line; default is the one of hvworker-vm/tests/linux.rs
     --cpus <N>              virtual processors, {min_cpus} to {max_cpus}; default {cpus}
     --mem-mib <N>           guest memory in MiB, {min_mem} to {max_mem}; default {mem}
@@ -176,6 +276,15 @@ RUN OPTIONS:
     --shutdown-after <N>    send the shutdown request N seconds after the channel opened, 1 to the
                             --timeout-secs value minus 1; implies --shutdown
     --kvp                   offer the data-exchange (KVP) integration channel
+    --kvp-daemon-seconds <N>
+                            the built-in KVP daemon powers the guest off after N seconds, 1 to {max_kvp};
+                            default 12; needs --initrd builtin-kvp-daemon
+    --probe <class-guid>[,<instance-guid>][:<name>]
+                            offer a silent VMBus channel of any device class (GUIDs as 8-4-4-4-12 hex, e.g.
+                            0e0b6031-5213-4934-818b-38d90ced39db for shutdown); the instance defaults to a
+                            fixed pattern, the name to probeN (letters, digits, _ . -, at most {max_name} bytes).
+                            Repeatable, at most {max_probes}, no duplicate instance; what the guest sent is
+                            printed after the run
 
 EXIT CODES:
     0  ok (deadline reached, guest halted or guest powered off; info and --help)
@@ -193,6 +302,9 @@ EXIT CODES:
         mem = DEFAULT_MEM_MIB,
         max_timeout = MAX_TIMEOUT_SECS,
         timeout = DEFAULT_TIMEOUT_SECS,
+        max_kvp = MAX_KVP_DAEMON_SECONDS,
+        max_probes = MAX_PROBES,
+        max_name = MAX_PROBE_NAME,
     )
 }
 
@@ -248,6 +360,8 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let mut balloon = false;
     let mut shutdown = false;
     let mut kvp = false;
+    let mut kvp_daemon_seconds = None;
+    let mut probe_values: Vec<&str> = Vec::new();
     while let Some(flag) = it.next() {
         match flag {
             "--help" | "-h" => return usage("--help must be the only argument"),
@@ -274,7 +388,8 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             | "--cmdline-append"
             | "--console-of-record"
             | "--balloon-target-pages"
-            | "--shutdown-after" => {
+            | "--shutdown-after"
+            | "--kvp-daemon-seconds" => {
                 let Some(value) = it.next() else {
                     return usage(format!("{flag} needs a value"));
                 };
@@ -288,11 +403,21 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--console-of-record" => console_of_record.replace(value).is_some(),
                     "--balloon-target-pages" => balloon_target.replace(value).is_some(),
                     "--shutdown-after" => shutdown_after.replace(value).is_some(),
+                    "--kvp-daemon-seconds" => kvp_daemon_seconds.replace(value).is_some(),
                     _ => timeout_secs.replace(value).is_some(),
                 };
                 if taken {
                     return usage(format!("{flag} given twice"));
                 }
+            }
+            "--probe" => {
+                let Some(value) = it.next() else {
+                    return usage("--probe needs a value");
+                };
+                if probe_values.len() == MAX_PROBES {
+                    return usage(format!("--probe given more than {MAX_PROBES} times"));
+                }
+                probe_values.push(value);
             }
             other => return usage(format!("unknown option {other}")),
         }
@@ -314,12 +439,47 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         None => InitrdSource::None,
         Some("builtin-sleeper") => InitrdSource::BuiltinSleeper,
         Some("builtin-hvc-writer") => InitrdSource::BuiltinHvcWriter,
+        Some("builtin-kvp-daemon") => InitrdSource::BuiltinKvpDaemon,
         Some("") => return usage("--initrd is empty"),
         Some(path) => InitrdSource::Path(PathBuf::from(path)),
     };
     if initrd == InitrdSource::BuiltinHvcWriter && !console {
         return usage("--initrd builtin-hvc-writer writes to the console and needs --console");
     }
+    let kvp_daemon_seconds = match kvp_daemon_seconds {
+        None => None,
+        Some(v) => {
+            if initrd != InitrdSource::BuiltinKvpDaemon {
+                return usage("--kvp-daemon-seconds needs --initrd builtin-kvp-daemon");
+            }
+            Some(
+                u8::try_from(number(
+                    "--kvp-daemon-seconds",
+                    v,
+                    1,
+                    u64::from(MAX_KVP_DAEMON_SECONDS),
+                )?)
+                .unwrap_or(MAX_KVP_DAEMON_SECONDS),
+            )
+        }
+    };
+    let mut probes: Vec<ProbeOption> = Vec::new();
+    for (index, value) in probe_values.into_iter().enumerate() {
+        let probe = parse_probe(value, index)?;
+        if probes.iter().any(|p| p.instance == probe.instance) {
+            return usage(format!(
+                "--probe {value:?}: another --probe has the same instance GUID"
+            ));
+        }
+        if probes.iter().any(|p| p.name == probe.name) {
+            return usage(format!(
+                "--probe {value:?}: another --probe has the same name {:?}",
+                probe.name
+            ));
+        }
+        probes.push(probe);
+    }
+    let kvp = kvp || initrd == InitrdSource::BuiltinKvpDaemon;
     let cpus = match cpus {
         None => DEFAULT_CPUS,
         Some(v) => u8::try_from(number(
@@ -401,6 +561,8 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         shutdown: shutdown || shutdown_after_secs.is_some(),
         shutdown_after_secs,
         kvp,
+        kvp_daemon_seconds,
+        probes,
         console_of_record,
     })
 }
@@ -519,6 +681,179 @@ mod tests {
         assert_eq!(o.cmdline, "a b");
         assert_eq!((o.cpus, o.mem_mib, o.timeout_secs), (8, 512, 5));
         assert!(o.console && o.stdin_console);
+    }
+
+    const SHUTDOWN: &str = "0e0b6031-5213-4934-818b-38d90ced39db";
+    const SHUTDOWN_BYTES: [u8; 16] = [
+        0x31, 0x60, 0x0b, 0x0e, 0x13, 0x52, 0x34, 0x49, 0x81, 0x8b, 0x38, 0xd9, 0x0c, 0xed, 0x39,
+        0xdb,
+    ];
+
+    #[test]
+    fn guid_is_mixed_endian() {
+        assert_eq!(parse_guid(SHUTDOWN).unwrap(), SHUTDOWN_BYTES);
+        assert_eq!(
+            parse_guid(&SHUTDOWN.to_uppercase()).unwrap(),
+            SHUTDOWN_BYTES
+        );
+        // The same layout the monitor's own constant uses.
+        assert_eq!(
+            parse_guid("a9a0f4e7-5a45-4d96-b827-8a841e8c03e6").unwrap(),
+            [
+                0xe7, 0xf4, 0xa0, 0xa9, 0x45, 0x5a, 0x96, 0x4d, 0xb8, 0x27, 0x8a, 0x84, 0x1e, 0x8c,
+                0x03, 0xe6
+            ]
+        );
+    }
+
+    #[test]
+    fn guid_forms_are_strict() {
+        for bad in [
+            "",
+            "{0e0b6031-5213-4934-818b-38d90ced39db}",
+            "0e0b6031521349348-18b-38d90ced39db",
+            "0e0b6031-5213-4934-818b-38d90ced39d",
+            "0e0b6031-5213-4934-818b-38d90ced39dbb",
+            "0e0b6031-5213-4934-818b38d90ced39db-",
+            "0e0b6031-5213-4934-818b-38d90ced39dg",
+            "0e0b603-15213-4934-818b-38d90ced39db",
+            "0e0b6031-5213-4934-818b-38d90ced39d+",
+            " 0e0b6031-5213-4934-818b-38d90ced39db",
+        ] {
+            assert!(parse_guid(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn probe_forms() {
+        let o = run(&["--kernel", "k", "--probe", SHUTDOWN]).unwrap();
+        assert_eq!(o.probes.len(), 1);
+        assert_eq!(o.probes[0].class, SHUTDOWN_BYTES);
+        assert_eq!(o.probes[0].instance, [0x50; 16]);
+        assert_eq!(o.probes[0].name, "probe0");
+        let inst = "11111111-2222-3333-4444-555555555555";
+        let o = run(&[
+            "--kernel",
+            "k",
+            "--probe",
+            &format!("{SHUTDOWN},{inst}:sd"),
+            "--probe",
+            &format!("{SHUTDOWN}:other"),
+        ])
+        .unwrap();
+        assert_eq!(o.probes[0].name, "sd");
+        assert_eq!(o.probes[0].instance, parse_guid(inst).unwrap());
+        assert_eq!(o.probes[1].instance, [0x51; 16]);
+        assert_eq!(o.probes[1].name, "other");
+        assert_eq!(run(&["--kernel", "k"]).unwrap().probes.len(), 0);
+    }
+
+    #[test]
+    fn probe_refusals() {
+        let k = |p: &str| err(&["--kernel", "k", "--probe", p]);
+        assert!(k("nonsense").contains("class"));
+        assert!(k(&format!("{SHUTDOWN},bad")).contains("instance"));
+        assert!(k(&format!("{SHUTDOWN}:")).contains("empty"));
+        assert!(k(&format!("{SHUTDOWN}:a b")).contains("letters"));
+        assert!(k(&format!("{SHUTDOWN}:{}", "n".repeat(33))).contains("longer"));
+        assert!(err(&["--kernel", "k", "--probe"]).contains("needs a value"));
+        // The same instance twice (the default instance of a second probe is another one).
+        let dup = format!("{SHUTDOWN},11111111-2222-3333-4444-555555555555");
+        assert!(
+            err(&["--kernel", "k", "--probe", &dup, "--probe", &dup]).contains("same instance")
+        );
+        assert!(
+            err(&[
+                "--kernel",
+                "k",
+                "--probe",
+                &format!("{SHUTDOWN}:x"),
+                "--probe",
+                &format!("{SHUTDOWN},11111111-2222-3333-4444-555555555555:x"),
+            ])
+            .contains("same name")
+        );
+        let mut args = vec!["--kernel", "k"];
+        let values: Vec<String> = (0..5).map(|i| format!("{SHUTDOWN}:p{i}")).collect();
+        for v in values.iter().take(4) {
+            args.extend(["--probe", v]);
+        }
+        assert_eq!(run(&args).unwrap().probes.len(), 4);
+        args.extend(["--probe", &values[4]]);
+        assert!(err(&args).contains("more than 4"));
+    }
+
+    #[test]
+    fn kvp_daemon_initrd_rules() {
+        let o = run(&["--kernel", "k", "--initrd", "builtin-kvp-daemon"]).unwrap();
+        assert_eq!(o.initrd, InitrdSource::BuiltinKvpDaemon);
+        assert!(o.kvp, "the daemon implies --kvp");
+        assert_eq!(o.kvp_daemon_seconds, None);
+        let o = run(&[
+            "--kernel",
+            "k",
+            "--initrd",
+            "builtin-kvp-daemon",
+            "--kvp",
+            "--kvp-daemon-seconds",
+            "50",
+        ])
+        .unwrap();
+        assert_eq!(o.kvp_daemon_seconds, Some(50));
+        let with = |s: &str| {
+            err(&[
+                "--kernel",
+                "k",
+                "--initrd",
+                "builtin-kvp-daemon",
+                "--kvp-daemon-seconds",
+                s,
+            ])
+        };
+        assert!(with("0").contains("outside"));
+        assert!(with("51").contains("outside"));
+        assert!(with("x").contains("not a number"));
+        assert!(
+            err(&["--kernel", "k", "--kvp-daemon-seconds", "5"])
+                .contains("needs --initrd builtin-kvp-daemon")
+        );
+        assert!(
+            err(&[
+                "--kernel",
+                "k",
+                "--initrd",
+                "builtin-sleeper",
+                "--kvp-daemon-seconds",
+                "5"
+            ])
+            .contains("needs --initrd builtin-kvp-daemon")
+        );
+        assert!(
+            err(&[
+                "--kernel",
+                "k",
+                "--initrd",
+                "builtin-kvp-daemon",
+                "--kvp-daemon-seconds",
+                "5",
+                "--kvp-daemon-seconds",
+                "6"
+            ])
+            .contains("twice")
+        );
+        assert!(check_initrd(&InitrdSource::BuiltinKvpDaemon, |_| false).is_ok());
+    }
+
+    #[test]
+    fn help_lists_probe_and_daemon() {
+        let h = help_text();
+        for t in [
+            "--probe <class-guid>",
+            "--kvp-daemon-seconds",
+            "builtin-kvp-daemon",
+        ] {
+            assert!(h.contains(t), "{t}");
+        }
     }
 
     #[test]

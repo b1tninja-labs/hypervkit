@@ -111,7 +111,8 @@ pub struct IcResults {
     pub shutdown_reply: Option<u32>,
     /// The guest answered the KVP channel's negotiation with status zero and a version pair.
     pub kvp_negotiated: bool,
-    /// The status in the guest's reply to the KVP probe request; `None` until it replied.
+    /// The status in the guest's reply to the KVP probe request; `None` until it replied. With no daemon answering, the
+    /// guest driver itself fails the request with `0x80004005` after its timeout (`docs/kvp-investigation.md` section 8).
     pub kvp_reply: Option<u32>,
 }
 
