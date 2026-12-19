@@ -1,0 +1,196 @@
+# Plan: Ethernet devices for hvworker guests
+
+Written 2026-12-19. A research and planning note. Nothing was run: no partition, no VM, no ignored test, no download, no
+build, no commit. It adds this one file. It reads `crates/hvworker-virtio/src/net.rs`, `crates/hvworker-vm/src/netvsc.rs`,
+`crates/hvworker-vm/src/pci_host.rs`, `docs/netvsc-from-kernel-image.md`, `docs/windows-vmbus-needs.md`, `docs/layout.md` and
+`docs/windows-guest-plan.md`, and the `primarysource` `virtio_*`, `tianocore_*`, `uefi_*` and `msdocs_*` tools.
+
+Labels: `sourced (<where>)` means read on 2026-12-19 in the named file or through the named tool; `unconfirmed` means no source
+read for this note says it (a recollection is unconfirmed); `chosen` means a limit this project picks and does not observe.
+Section 7 lists every claim with its label.
+
+**Not available yet.** An `ethernet` research session is building `nicdocs` and `nicsrc` collections for `primarysource`.
+`primarysource_collections` on 2026-12-19 lists 37 served collections and neither of those two, so nothing here cites them.
+Section 6 says what they would add. `netvsc stage 3, in progress` is a frame path being written by another agent in
+`crates/hvworker-vm/src/netvsc.rs`; this note does not duplicate it and does not edit that file.
+
+## 1. What exists today
+
+| Piece | State | Where |
+|---|---|---|
+| virtio-net device model | Device ID 1, receive queue 0 and transmit queue 1, no control queue, no multiqueue, no `MRG_RXBUF`; offers `VIRTIO_NET_F_MAC` and `VIRTIO_NET_F_STATUS`; 12-byte header both ways; `MAX_FRAME` 65589 on both sides. Unit-tested and driven by the `net_driver` tests (15) | `crates/hvworker-virtio/src/net.rs`, `docs/layout.md` |
+| Host side of virtio-net | the `NetBackend` trait (`transmit(&[u8])`, `poll_receive() -> Option<Vec<u8>>`), polled only while the guest has a receive buffer; implementations are `LoopbackBackend` and `EchoBackend`, both in memory | `net.rs` |
+| virtio over PCI | `VirtioPciDevice` plus the `hvworker-pci` bus (ECAM, BARs, MSI-X). `PciHost` can place a console, a net device and a balloon; the net device uses `EchoBackend` and the fixed MAC `NET_MAC` (`02:00:00:00:00:01`); `--net` on the command line enables it | `crates/hvworker-vm/src/pci_host.rs`, `crates/hvworker/src/cli.rs` |
+| What a real guest has shown | The virtio console over PCI was attached to a real Linux guest (`dev.virtio.attach` is `[ok]`). The net device has two ignored guest tests (`pci_net_and_balloon_bind`, `pci_net_carries_a_raw_frame_and_echoes_it`) in `crates/hvworker-vm/tests/linux.rs`; this note did not run them, so it makes no claim about their last result | `ROADMAP.md`, `tests/linux.rs` |
+| netvsc stage 1 and 2 | A probe responder: NVSP handshake, receive and send buffer registration, and the RNDIS control exchange (INITIALIZE, nine queries, offload SET, packet-filter SET) through bounded `ProbeMemory`. It is library-only, answers the guest's probe, **has no frame path and no host network backend**, and was observed against one Linux kernel (6.6.87.2, WSL2 image) | `crates/hvworker-vm/src/netvsc.rs`, `docs/netvsc-from-kernel-image.md` sections 5 and 10 |
+| netvsc stage 3 | in progress (another agent): RNDIS PACKET in both directions. After interface up the Linux guest was observed sending `SEND_RNDIS_PKT` frames (inband, channel type 0) that the responder only completes | `netvsc.rs` docs, `docs/netvsc-from-kernel-image.md` section 10 |
+| Host network backend | **none.** No code opens a socket, a tap or a switch. The only backends are in memory | grep of `crates/` |
+| Windows guest | `docs/windows-vmbus-needs.md` found nothing in the catalogue about what a Windows guest does on any hvworker interface; a network is not needed to install or boot Windows (the plan's own engineering inference) | `windows-vmbus-needs.md` section 4.4 |
+
+The NIC model and the host backend are independent layers, and the design keeps them so: both the virtio-net device and the
+netvsc responder should talk to the same backend interface, a pair of bounded frame queues (section 3.4).
+
+## 2. Safety envelope (applies to every option below)
+
+1. No option touches a host network adapter: no promiscuous capture on a physical NIC, no bridge, no change to an existing
+   Hyper-V virtual switch, no WinNAT or HNS network created, changed or removed, no firewall rule, no service restart.
+2. No option needs elevation or a new driver. A design that turns out to need either is refused and reported, not worked
+   around. Do not install a TAP driver, Npcap, WinDivert or similar.
+3. Guest traffic never leaves the process unless the owner has said so in chat for that run. The default backends are
+   (a) loopback or echo, and (b) an in-process switch between two guest NICs. Outbound access (the user-mode NAT of 3.3) is a
+   separate opt-in with an allow-list of destinations.
+4. Running a partition still needs the owner's word in chat (AGENTS.md, `PLAN.md` D3). The approved envelope today is one
+   partition at a time, 2 vCPUs, 256 MiB, 60 s, **no disk or network**; every milestone below that boots a guest with a NIC, and
+   M5 which needs two partitions, needs the owner to widen it first.
+5. Other people's VMs run on the development host. A backend only ever references frames of partitions this process created.
+
+## 3. Host network backend options
+
+### 3.1 Option A, in-process userspace switch between two partitions (recommended first)
+
+A `Switch` object in a new pure crate (or a module of `hvworker-virtio`) holds N ports, each a pair of bounded queues. A port
+is handed to a NIC model as its `NetBackend`. Forwarding: learn source MAC per port (bounded table), unicast to the learned
+port, flood broadcast and unknown unicast to the other ports, never back to the ingress port. No dependency on Windows
+networking at all, so no admin question arises. It is the only option that needs nothing unconfirmed. Cost: two partitions in
+one process (whether `PLAN.md` allows that is unconfirmed; the approved envelope says one partition at a time) or one
+partition plus a host-side test peer (see 3.2).
+
+### 3.2 Option B, in-process loopback with a protocol peer
+
+One partition, one port, and a small host-side peer in Rust that answers ARP, ICMP echo and optionally DHCP and DNS-less UDP
+echo. It proves the whole frame path inside the approved one-partition envelope and is the natural done-criterion for the
+netvsc and virtio-net frame paths. It is not a general network.
+
+### 3.3 Option C, user-mode NAT (no TAP)
+
+The backend terminates the guest's TCP and UDP flows itself (a user-space TCP/IP stack on the guest side, ordinary host sockets
+on the other), as slirp-style emulators do. On Windows, ordinary outbound sockets need no administrator rights: **unconfirmed**
+(a recollection, no source read). It needs a TCP/IP implementation: writing one is large, and adding a crate for it is a
+dependency decision (AGENTS.md: say why in the commit message; owner's call). Safety additions: an allow-list of destination
+addresses and ports, a cap on concurrent flows (chosen, section 5), a refusal of the host's own loopback and link-local
+ranges by default, no listening sockets. Deferred past M5.
+
+### 3.4 Option D, Windows Host Networking Service (HNS) or WinNAT
+
+Whether a non-elevated process can create or attach to an HNS network or a WinNAT, and whether doing so would touch an
+existing switch or NAT, is **unconfirmed**. The catalogue's `msdocs` pages that matched (`hyperv-create-vm`,
+`hyperv-add-vmnetworkadapter`) describe attaching a Hyper-V VM's adapter to a virtual switch, which is the Hyper-V product and
+not hvworker's partition (a WHP partition has no `Msvm_*` object); they say nothing about HNS or WinNAT. Not planned. If the
+owner wants it, the first step is a read-only research note with a cited source, then a decision about admin rights.
+
+### 3.5 Shared backend interface
+
+Both NIC models adapt to one frame interface so that an option can be swapped without touching a device:
+
+- `transmit(&[u8])` from the guest (already `NetBackend::transmit`), and `poll_receive()` only when the guest has a buffer
+  (already the contract in `net.rs`). The netvsc responder needs the same two verbs but its receive side is slot-limited by the
+  16-section ring of `RECV_SECTION_RING`; a backend frame that has no section waits in the port queue, never dropped silently
+  (counter on overflow, section 5).
+
+## 4. Guest-visible NIC models
+
+| Model | Linux guest | Windows guest | Why offered | Cost |
+|---|---|---|---|---|
+| virtio-net (PCI, modern) | driver in the mainline kernel (`virtio_net`): **unconfirmed** in this note (the WSL2 image was not checked for it; the image's `.config` was not read) | needs a virtio-win-style driver, a **download** from outside this repository: not done here (`docs/windows-guest-plan.md` section 6 says external download). Whether Windows ships one inbox: unconfirmed | Already written, tested against a driver model, attached to the PCI host. Specification read through tools. Fewest unknown facts | the owner downloads a driver for a Windows guest |
+| netvsc (VMBus, NVSP and RNDIS) | `hv_netvsc` is in the WSL2 image the project reads and its probe was driven by the responder, sourced `docs/netvsc-from-kernel-image.md` | Windows integration drivers inbox: **unconfirmed**. What a Windows guest sends is unconfirmed (`windows-vmbus-needs.md` G3, G5) | The guest already has the driver; no download for Linux. Matches the Hyper-V Generation 2 network device `[msdocs:hyperv-generation§whats-the-difference-in-device-support]` | needs stage 3; protocol facts are from one kernel build; `MS-RNDIS` is not in the catalogue |
+| Legacy fallback (e1000/e1000e or RTL8139) | inbox in Linux: unconfirmed | inbox in Windows: **unconfirmed** | A guest with no virtio and no VMBus enlightenment (a firmware network stack or an installer) needs a NIC with a driver already present | a second register-level device model with **no source in the catalogue**; the register map would come from the vendor datasheet, not yet fetched. Last priority |
+
+Recommendation: virtio-net first (M1 to M3), netvsc second (rides on stage 3), legacy only if a use case (UEFI PXE of 6, a
+Windows installer with no driver) is shown to need it. The MAC is locally administered and unicast (`NET_MAC`); a per-guest
+MAC must stay locally administered, unicast and unique within a switch (M5 checks it).
+
+Facts from the specification, read through `virtio_*` on 2026-12-19: the virtio network device has Device ID 1 and PCI
+Device ID 0x1041 (transitional 0x1000) `[virtio:virtio-1.4§4.1.2.1]`; the feature bits are in `[virtio:virtio-1.4§5.1.3]`;
+with `VIRTIO_NET_F_MAC` the configuration `mac` is the device's address `[virtio:virtio-1.4§5.1.5]`.
+
+## 5. Staged milestones
+
+Every milestone names the machinery it reuses and a check that can fail. A check that cannot fail is not a test: break the code
+once, watch it fail, revert (AGENTS.md).
+
+| # | Milestone | Reuses | Done when |
+|---|---|---|---|
+| M0 | `Switch` and `Port` (Option A), pure, no partition | `NetBackend` trait, `LoopbackBackend` shape | unit tests: a frame from port 1 reaches port 2 only; a broadcast reaches every port but the ingress; an unknown unicast floods; a learned unicast does not; the MAC table never exceeds its cap and every eviction increments a counter; a frame shorter than `MIN_FRAME` (14) or longer than `MAX_FRAME` is counted and dropped. A deliberately broken learning rule makes one of them fail |
+| M1 | Protocol peer (Option B): ARP reply, ICMP echo reply | M0 port, `EchoBackend`'s test shape | test builds an ARP request and an ICMP echo as bytes and gets a well-formed reply; a malformed IPv4 header length is dropped and counted. No guest needed |
+| M2 | virtio-net on a `Switch` port, driver-model test | `hvworker-virtio` `net_driver` tests, `PciHost` | driver test sends a frame through the device model and reads it from the peer; a frame bigger than the receive buffer is refused and counted, not truncated silently |
+| M3 | Real Linux guest, one partition, virtio-net with the M1 peer | `--net`, `tests/linux.rs` net tests | **needs the owner's word and a network-enabled envelope.** the guest's `ip link` shows the MAC; a ping to the peer's address gets a reply; `RunReport` counters show frames in and out. Not run by this note |
+| M4 | netvsc data path with the M1 peer | netvsc stage 3, in progress; the RNDIS control layer of stages 1 and 2; `ProbeMemory` | needs stage 3 landed first. The guest's `SEND_RNDIS_PKT` data frame (channel type 0, send-buffer section) reaches the peer; a reply is delivered through the receive buffer and completed; same ping as M3 |
+| M5 | Two partitions, one switch (Option A) | M0, M2 or M4 per guest | **owner widens the envelope to two partitions.** guest A pings guest B through the switch with no host NIC involved. Not run by this note |
+| M6 | Windows NIC | virtio-net plus an external driver, or netvsc | needs an owner decision on downloading a driver; no done-criterion until a source says what Windows sends |
+| M7 | Legacy NIC | none yet | only if a use case is shown; needs a fetched datasheet |
+| M8 | User-mode NAT (Option C) | M0 port | needs an owner decision on a TCP/IP dependency; a flow-cap and allow-list test |
+
+Bounds and caps (chosen by the host, not observed; matching AGENTS.md; a new cap gets a `RunReport` counter and a test that
+fails first; nothing guest-controlled is dropped silently):
+
+- Frame length: at least `MIN_FRAME` (14) and at most `MAX_FRAME` (65589) in either direction, as `net.rs` already enforces;
+  the switch applies the same range before it queues. For netvsc, a RNDIS PACKET length, `data_offset`, `data_len`, `oob_len`
+  and per-packet-info length must each be checked against the bytes the ranges actually hold before use (fields are listed in
+  `docs/netvsc-from-kernel-image.md` section 6) and against `RECV_SECTION_SIZE` (1728) for frames the host delivers.
+- Queue depth per port: **chosen** 256 frames and 1 MiB of bytes, whichever is hit first; overflow drops the newest frame and
+  increments `port_overflow`, never the oldest silently.
+- MAC learning table: **chosen** 256 entries per switch; overflow stops learning (floods) and increments `mac_table_full`.
+- Descriptors per virtio chain and chain length: stay within the existing queue-size cap (`QUEUE_SIZE_MAX`) and the existing
+  `Queue` bounds; layouts that wrap the address space are already refused at enable time.
+- Frames the peer or the NAT may emit per poll: **chosen** 64 per poll, so a guest cannot make one poll unbounded.
+- NAT flows (M8): **chosen** 64 concurrent, idle timeout 30 s, no listeners.
+- netvsc stage 3 keeps the existing caps: 8 ranges of 3 pages, 8 KiB of request, 16 receive sections, per-poll memory budget
+  16 MiB and 1024 operations.
+
+## 6. UEFI and PXE boot, and what the catalogue would add
+
+- A firmware network boot needs a NIC the firmware has a driver for. The OVMF runtime configuration pages in the catalogue say
+  OVMF can switch IPv4 PXE (default enabled) and the edk2 virtio-net driver (default enabled) from the host
+  `[tianocore:edk2/ovmfpkg/runtime_config@556dcfb466e9§1.6]`, `[...§1.8]`. That is the only sourced statement that a UEFI image
+  of this family carries a virtio-net driver; it describes a QEMU-fronted configuration channel (`fw_cfg`) that hvworker does
+  not provide (`docs/windows-guest-plan.md` section 2). Whether a given image contains the driver: unconfirmed.
+- UEFI defines the network interface identifier protocol and a PXE base-code / network-boot section
+  `[uefi:uefi-2.11§24.2.1]`, `[uefi:uefi-2.11§24.3.18]` (titles read; the text was not read for this note, so the protocol
+  behaviour is unconfirmed).
+- Firmware on a VMBus-only machine would need its own netvsc driver; no catalogue source says that Hyper-V's firmware has one
+  (`windows-vmbus-needs.md`). Consequently a PXE boot needs the virtio-net path (M2) and a firmware that carries its driver,
+  which is outside M0 to M5. A UEFI guest is itself stage U of `docs/windows-guest-plan.md` and is not built.
+- The DHCP, TFTP and BOOTP behaviour for a boot server would be implemented in the M1 peer. The RFC facts for those come from
+  `rfc_*` (not read here); no RFC number is given in this note.
+- What `nicdocs` and `nicsrc` (not yet available) would add, if they carry what their names suggest, which is unconfirmed:
+  NIC datasheets and register maps for the legacy fallback (M7); Ethernet framing and the IEEE 802 facts (MAC address bits,
+  minimum and maximum frame length) that this note takes from the repository's own comments; and driver sources for the Linux
+  `virtio_net` and `hv_netvsc` drivers, which would let the netvsc per-packet-information layout (an open gap, section 9 item 6
+  of `docs/netvsc-from-kernel-image.md`) and the RNDIS OID names be sourced instead of "the author's". The `ieee802_*` tools are
+  served today and were not searched for this note.
+
+## 7. Claim table
+
+| # | Claim | Label |
+|---|---|---|
+| 1 | virtio-net model: queues 0/1, no control queue, no MRG_RXBUF, offers MAC and STATUS, 12-byte header | sourced (`crates/hvworker-virtio/src/net.rs` module comment; spec refs in it) |
+| 2 | Device ID 1, PCI Device ID 0x1041, transitional 0x1000 | sourced (`virtio_search`: virtio-1.4§4.1.2.1) |
+| 3 | With `VIRTIO_NET_F_MAC` the config `mac` is the device address | sourced (virtio-1.4§5.1.5) |
+| 4 | `MAX_FRAME` 65589 and `MIN_FRAME` 14 | sourced (`net.rs` constants citing virtio-1.4§5.1.9.3) |
+| 5 | Backends are in memory only; no host network backend exists | sourced (`net.rs`, `pci_host.rs`, grep of `crates/`) |
+| 6 | `PciHost` net device uses `EchoBackend` and `NET_MAC`; `--net` flag exists | sourced (`pci_host.rs`, `cli.rs`) |
+| 7 | Net device has two ignored guest tests | sourced (`tests/linux.rs`); their last result: unconfirmed |
+| 8 | netvsc stage 1 and 2 answer handshake and RNDIS control only, no frame path | sourced (`netvsc.rs` module comment, `layout.md`) |
+| 9 | netvsc facts hold for one kernel build (6.6.87.2) | sourced (`docs/netvsc-from-kernel-image.md` section 9 item 9) |
+| 10 | After interface up the Linux guest sends data frames as type-6 `SEND_RNDIS_PKT` | sourced (netvsc note section 10, observed) |
+| 11 | Contents of the guest-to-host send-buffer section | unconfirmed (netvsc note section 10) |
+| 12 | netvsc stage 3 is in progress by another agent | sourced (the task brief); not read from code |
+| 13 | `hv_netvsc` driver is in the WSL2 kernel image | sourced (netvsc note section 1) |
+| 14 | Linux `virtio_net` driver is inbox in a given guest kernel | unconfirmed |
+| 15 | Windows needs a downloaded virtio driver | sourced only as an external-download note in `docs/windows-guest-plan.md` section 6; that Windows lacks an inbox one: unconfirmed |
+| 16 | Windows inbox integration drivers bind a netvsc responder | unconfirmed |
+| 17 | Gen2 VMs use a synthetic network adapter | sourced (`msdocs:hyperv-generation§whats-the-difference-in-device-support`, via `windows-vmbus-needs.md` 4.4) |
+| 18 | Windows inbox support for e1000, e1000e or RTL8139; Linux inbox support for them | unconfirmed |
+| 19 | Non-elevated Winsock outbound sockets work without admin | unconfirmed |
+| 20 | A non-elevated process can use HNS or WinNAT; effect on existing switches or NATs | unconfirmed |
+| 21 | `hyperv-add-vmnetworkadapter` attaches a Hyper-V VM adapter to a virtual switch (not a WHP partition) | sourced (`msdocs_search` hit, hyperv-add-vmnetworkadapter§-switchname); that a WHP partition cannot use it: unconfirmed (my inference) |
+| 22 | OVMF can switch IPv4 PXE and the virtio-net driver on or off; both default on | sourced (tianocore runtime_config§1.6, §1.8) |
+| 23 | A given UEFI image contains the virtio-net driver | unconfirmed |
+| 24 | UEFI has a network interface identifier protocol and a netboot section | sourced for the titles only (`uefi_search`: uefi-2.11§24.2.1, §24.3.18); behaviour unconfirmed |
+| 25 | `nicdocs` and `nicsrc` collections are not served yet | sourced (`primarysource_collections`, 2026-12-19) |
+| 26 | Caps in section 5 (256 frames, 1 MiB, 256 MAC entries, 64 per poll, 64 flows, 30 s) | chosen (not observed) |
+| 27 | Existing caps (8 ranges, 3 pages, 8 KiB, 16 sections, 16 MiB and 1024 per poll) | sourced (`netvsc.rs`, `AGENTS.md`) |
+| 28 | The approved envelope has no network and one partition; M3 and M5 need it widened | sourced (`AGENTS.md`) |
+| 29 | `PLAN.md` approval of two partitions in one process | unconfirmed (not read) |
+| 30 | User-mode NAT needs a TCP/IP implementation or a new dependency | unconfirmed (design judgement) |
+| 31 | The `ieee802_*` tools hold the frame-length and MAC-bit facts | unconfirmed (not searched) |
