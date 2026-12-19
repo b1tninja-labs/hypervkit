@@ -15,6 +15,17 @@ name = "hvworker-boot"
 version = "0.1.0"
 
 [[package]]
+name = "hvworker-chipset"
+version = "0.1.0"
+
+[[package]]
+name = "hvworker-guestlink"
+version = "0.1.0"
+dependencies = [
+ "hvworker-virtio",
+]
+
+[[package]]
 name = "hvworker-hv"
 version = "0.1.0"
 

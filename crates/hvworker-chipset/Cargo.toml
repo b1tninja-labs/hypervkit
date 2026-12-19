@@ -1,0 +1,11 @@
+[package]
+name = "hvworker-chipset"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hvworker-chipset: pure models of the legacy chipset devices a UEFI or Windows guest probes (I/O APIC, HPET, MC146818 RTC, dual 8259 PIC); no I/O, no threads, no unsafe, no dependencies"
+publish = false
+
+[lints]
+workspace = true
