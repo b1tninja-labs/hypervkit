@@ -82,6 +82,16 @@ message-slot-free signal (end of message) rather than on hypercalls; the guest r
 bit and connection id from the layout in `docs/vmbus-observed.md`. The WSL initrd's `init` kills the kernel, so the next
 step needs an initrd of our own with a minimal init (a written file, not downloaded).
 
+## IC exchange result (2026-12-18)
+
+Guest ring layout seen: the GPADL held 8 pages, the OPEN's downstream offset was 4, so the first four pages are the guest's send
+ring (header plus three data pages) and the last four its receive ring, as `docs/vmbus-observed.md` says. The host wrote
+inband packets (type 6, data offset 2, 8-byte trailer holding the old write index) and the guest read them. Waking the guest:
+posting a SynIC message raised the interrupt but the guest saw no data, because the event-flag page is the hypervisor's;
+`WHvSignalVirtualProcessorSynicEvent(vp, sint 2, flag = relid)` sets the bit and interrupts in one call. The negotiation
+carried frame versions 1.0 and 3.0 and message version 3.0; the guest answered and then answered a heartbeat. The guest's own
+signals to the host were not needed because the host polls.
+
 ## Steps, each with what proves it
 
 1. **Read the kernel's configuration.** The version string and `CONFIG_HYPERV*` come from the compressed payload

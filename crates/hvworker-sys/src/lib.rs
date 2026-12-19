@@ -60,6 +60,20 @@ pub(crate) mod ffi {
             count: u32,
             values: *const core::ffi::c_void,
         ) -> i32;
+        /// `HRESULT WHvGetVirtualProcessorRegisters(HANDLE, UINT32, const NAME*, UINT32 count, VALUE*)`.
+        pub fn WHvGetVirtualProcessorRegisters(
+            partition: *mut core::ffi::c_void,
+            index: u32,
+            names: *const u32,
+            count: u32,
+            values: *mut core::ffi::c_void,
+        ) -> i32;
+        /// `HRESULT WHvSignalVirtualProcessorSynicEvent(HANDLE, WHV_SYNIC_EVENT_PARAMETERS (8 bytes, by value), BOOL* newly)`.
+        pub fn WHvSignalVirtualProcessorSynicEvent(
+            partition: *mut core::ffi::c_void,
+            event: u64,
+            newly_signaled: *mut i32,
+        ) -> i32;
         /// `HRESULT WHvRunVirtualProcessor(HANDLE, UINT32, VOID* exit, UINT32 size)`.
         pub fn WHvRunVirtualProcessor(
             partition: *mut core::ffi::c_void,

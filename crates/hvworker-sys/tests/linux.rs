@@ -139,7 +139,7 @@ impl Pit {
 fn the_host_kernel_boots_far_enough_to_print() {
     assert_eq!(hypervisor_present(), Ok(true));
     let kernel = std::fs::read(r"C:\Program Files\WSL\tools\kernel").expect("kernel");
-    let initrd = std::fs::read(r"C:\Program Files\WSL\tools\initrd.img").expect("initrd");
+    let initrd = tiny_initrd();
     let command_line = "earlycon=uart8250,io,0x3f8,115200 console=ttyS0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000 loglevel=8 rdinit=/init";
     let plan = boot::plan(&kernel, &initrd, command_line, RAM, 1).expect("plan");
     let mut memory =
@@ -212,8 +212,11 @@ fn the_host_kernel_boots_far_enough_to_print() {
     let mut ports: BTreeMap<u16, u32> = BTreeMap::new();
     let mut hypercalls: BTreeMap<u64, u32> = BTreeMap::new();
     let mut exits = 0u32;
+    let mut ticks = 0u32;
     let mut hypercall_log: Vec<String> = Vec::new();
     let mut channel_log: Vec<String> = Vec::new();
+    let mut channel: Option<Channel> = None;
+    let mut gpadl_pfns: Vec<u64> = Vec::new();
     let mut outbox: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
     let mut ending = String::from("deadline");
     let canceller = partition.canceller();
@@ -223,15 +226,41 @@ fn the_host_kernel_boots_far_enough_to_print() {
             while started.elapsed() < deadline
                 && !finished.load(std::sync::atomic::Ordering::Acquire)
             {
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(Duration::from_millis(50));
+                canceller.cancel(0);
             }
             canceller.cancel(0);
         });
         loop {
+            if let Some(ch) = channel.as_mut() {
+                service(&partition, &mut memory, ch, &mut channel_log);
+            }
+            if channel.is_some() {
+                if let Some(message) = outbox.front() {
+                    if partition.post_synic_message(0, 2, message).is_ok() {
+                        channel_log.push(format!(
+                            "host channel message {} (tick)",
+                            u32::from_le_bytes([
+                                message[16],
+                                message[17],
+                                message[18],
+                                message[19]
+                            ])
+                        ));
+                        outbox.pop_front();
+                    }
+                }
+            }
             let run = partition.run_once(0);
             let exit = match run {
                 Ok(Run::Exited(exit)) => exit,
-                Ok(Run::TimedOut(_)) => break,
+                Ok(Run::TimedOut(_)) => {
+                    if started.elapsed() >= deadline {
+                        break;
+                    }
+                    ticks += 1;
+                    continue;
+                }
                 Err(error) => {
                     ending = format!("run failed: {error:?}");
                     break;
@@ -345,6 +374,10 @@ fn the_host_kernel_boots_far_enough_to_print() {
                                     "gpadl header: ranges {count}, pfns {}",
                                     (payload.len().saturating_sub(0x1c)) / 8
                                 ));
+                                gpadl_pfns = payload[0x1c..]
+                                    .chunks_exact(8)
+                                    .map(|c| u64::from_le_bytes(c.try_into().expect("8 bytes")))
+                                    .collect();
                                 let mut body = [0u8; 12];
                                 body[0..8].copy_from_slice(&payload[8..16]);
                                 outbox.push_back(channel_message(10, &body));
@@ -369,6 +402,27 @@ fn the_host_kernel_boots_far_enough_to_print() {
                                 let mut body = [0u8; 12];
                                 body[0..8].copy_from_slice(&payload[8..16]);
                                 outbox.push_back(channel_message(6, &body));
+                                channel_log.push(format!(
+                                    "open payload {:02x?} pfns {gpadl_pfns:x?}",
+                                    &payload[..0x20]
+                                ));
+                                let offset = u32::from_le_bytes([
+                                    payload[0x18],
+                                    payload[0x19],
+                                    payload[0x1a],
+                                    payload[0x1b],
+                                ]) as usize;
+                                if offset > 0 && offset < gpadl_pfns.len() {
+                                    channel = Some(Channel {
+                                        relid: 1,
+                                        send: gpadl_pfns[..offset].to_vec(),
+                                        recv: gpadl_pfns[offset..].to_vec(),
+                                        opened: Instant::now(),
+                                        stage: 0,
+                                        stage_at: Instant::now(),
+                                        dumped: false,
+                                    });
+                                }
                             }
                             _ => {}
                         }
@@ -424,6 +478,10 @@ fn the_host_kernel_boots_far_enough_to_print() {
         "ended: {ending} after {exits} exits, {:?}",
         started.elapsed()
     );
+    eprintln!(
+        "channel: {:?} ticks {ticks}",
+        channel.as_ref().map(|c| (c.stage, c.opened.elapsed()))
+    );
     eprintln!("io ports (port: count): {ports:x?}");
     eprintln!("hypercall codes (code: count): {hypercalls:x?}");
     for line in &channel_log {
@@ -470,4 +528,210 @@ fn offer(class: [u8; 16], instance: [u8; 16], relid: u32) -> Vec<u8> {
     body[0xbe - 8] = 1;
     body[0xc0 - 8..0xc4 - 8].copy_from_slice(&(0x10 + relid).to_le_bytes());
     channel_message(1, &body)
+}
+
+/// One opened VMBus channel, from the host's side: the guest's send ring is read, its receive ring is written.
+struct Channel {
+    relid: u32,
+    send: Vec<u64>,
+    recv: Vec<u64>,
+    opened: Instant,
+    stage: u8,
+    stage_at: Instant,
+    dumped: bool,
+}
+
+fn ring_byte_gpa(pages: &[u64], offset: usize) -> usize {
+    let page = 1 + offset / 4096;
+    (usize::try_from(pages[page]).expect("pfn") << 12) + offset % 4096
+}
+
+fn ring_write(memory: &mut GuestMemory, pages: &[u64], payload: &[u8]) -> bool {
+    let head = usize::try_from(pages[0]).expect("pfn") << 12;
+    let Some(h) = memory.read(head, 8) else {
+        return false;
+    };
+    let write = u32::from_le_bytes([h[0], h[1], h[2], h[3]]) as usize;
+    let read = u32::from_le_bytes([h[4], h[5], h[6], h[7]]) as usize;
+    let size = (pages.len() - 1) * 4096;
+    let padded = payload.len().div_ceil(8) * 8;
+    let total = 16 + padded + 8;
+    let used = (write + size - read) % size;
+    if size - used <= total {
+        return false;
+    }
+    let mut packet = Vec::with_capacity(total);
+    packet.extend_from_slice(&6u16.to_le_bytes()); // inband
+    packet.extend_from_slice(&2u16.to_le_bytes()); // data offset, 8-byte units
+    packet.extend_from_slice(&u16::try_from((16 + padded) / 8).expect("len").to_le_bytes());
+    packet.extend_from_slice(&0u16.to_le_bytes());
+    packet.extend_from_slice(&1u64.to_le_bytes()); // transaction id
+    packet.extend_from_slice(payload);
+    packet.resize(16 + padded, 0);
+    packet.extend_from_slice(&((write as u64) << 32).to_le_bytes());
+    for (i, byte) in packet.iter().enumerate() {
+        memory.write(ring_byte_gpa(pages, (write + i) % size), &[*byte]);
+    }
+    memory.write(
+        head,
+        &u32::try_from((write + total) % size)
+            .expect("idx")
+            .to_le_bytes(),
+    );
+    true
+}
+
+fn ring_read(memory: &mut GuestMemory, pages: &[u64]) -> Vec<Vec<u8>> {
+    let head = usize::try_from(pages[0]).expect("pfn") << 12;
+    let size = (pages.len() - 1) * 4096;
+    let mut out = Vec::new();
+    while let Some(h) = memory.read(head, 8) {
+        let write = u32::from_le_bytes([h[0], h[1], h[2], h[3]]) as usize;
+        let read = u32::from_le_bytes([h[4], h[5], h[6], h[7]]) as usize;
+        if write == read || write >= size || read >= size {
+            break;
+        }
+        let at = |n: usize| -> u8 {
+            memory
+                .read(ring_byte_gpa(pages, (read + n) % size), 1)
+                .map_or(0, |b| b[0])
+        };
+        let len = (usize::from(at(4)) | usize::from(at(5)) << 8) * 8;
+        let off = (usize::from(at(2)) | usize::from(at(3)) << 8) * 8;
+        if len < 16 || len > size || off > len {
+            break;
+        }
+        let packet: Vec<u8> = (0..len).map(at).collect();
+        out.push(packet);
+        let next = u32::try_from((read + len + 8) % size).expect("idx");
+        memory.write(head + 4, &next.to_le_bytes());
+    }
+    out
+}
+
+fn ic_header(kind: u16, frame: (u16, u16), message: (u16, u16), size: u16, id: u8) -> Vec<u8> {
+    let mut h = Vec::new();
+    for v in [frame.0, frame.1, kind, message.0, message.1, size] {
+        h.extend_from_slice(&v.to_le_bytes());
+    }
+    h.extend_from_slice(&0u32.to_le_bytes());
+    h.extend_from_slice(&[id, 3, 0, 0]);
+    h
+}
+
+/// Raises the channel's event flag in SINT 2 (the hypervisor owns the SIEFP page) and logs the result.
+fn signal(partition: &Partition, relid: u32, log: &mut Vec<String>) {
+    let result = partition.signal_synic_event(0, 2, u16::try_from(relid).expect("relid"));
+    log.push(format!("signal event flag {relid}: {result:?}"));
+}
+
+fn service(
+    partition: &Partition,
+    memory: &mut GuestMemory,
+    ch: &mut Channel,
+    log: &mut Vec<String>,
+) {
+    if ch.stage == 0 && ch.opened.elapsed() > Duration::from_millis(300) {
+        let mut body = ic_header(0, (1, 0), (0, 0), 20, 0);
+        body.extend_from_slice(&[2, 0, 1, 0, 0, 0, 0, 0]);
+        for v in [1u32, 3, 3] {
+            body.extend_from_slice(&v.to_le_bytes());
+        }
+        let wrote = ring_write(memory, &ch.recv, &body);
+        log.push(format!("ic negotiate written: {wrote}"));
+        signal(partition, ch.relid, log);
+        ch.stage = 1;
+        ch.stage_at = Instant::now();
+        let sief = partition.get_registers(0, &[0x4012, 0x4013, 0x4002, 0x4010]);
+        log.push(format!("siefp/simp/sint2/scontrol {sief:x?}"));
+    }
+    if ch.stage == 1 && ch.stage_at.elapsed() > Duration::from_secs(2) && !ch.dumped {
+        ch.dumped = true;
+        let head = usize::try_from(ch.recv[0]).expect("pfn") << 12;
+        let h = memory.read(head, 0x48).unwrap_or_default();
+        log.push(format!("recv ring header after 2 s {h:02x?}"));
+        let g = memory
+            .read(usize::try_from(ch.send[0]).expect("pfn") << 12, 0x48)
+            .unwrap_or_default();
+        log.push(format!("send ring header after 2 s {g:02x?}"));
+    }
+    if ch.stage >= 1 {
+        for packet in ring_read(memory, &ch.send) {
+            log.push(format!(
+                "guest ring packet {:02x?}",
+                &packet[..packet.len().min(64)]
+            ));
+            if ch.stage == 1 {
+                let mut body = ic_header(1, (3, 0), (3, 0), 40, 1);
+                body.extend_from_slice(&1u64.to_le_bytes());
+                body.extend_from_slice(&[0u8; 32]);
+                let wrote = ring_write(memory, &ch.recv, &body);
+                log.push(format!("ic heartbeat written: {wrote}"));
+                signal(partition, ch.relid, log);
+                ch.stage = 2;
+            }
+        }
+    }
+}
+
+/// An initramfs of one file, `/init`: a static ELF that sleeps forever, so the kernel stays up.
+fn tiny_initrd() -> Vec<u8> {
+    let code: [u8; 9] = [0xb8, 0x22, 0, 0, 0, 0x0f, 0x05, 0xeb, 0xf5]; // mov eax,34 (pause); syscall; jmp
+    let mut elf = Vec::new();
+    elf.extend_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    elf.extend_from_slice(&2u16.to_le_bytes()); // executable
+    elf.extend_from_slice(&0x3eu16.to_le_bytes()); // x86-64
+    elf.extend_from_slice(&1u32.to_le_bytes());
+    elf.extend_from_slice(&(0x40_0000u64 + 0x78).to_le_bytes()); // entry
+    elf.extend_from_slice(&64u64.to_le_bytes()); // program headers
+    elf.extend_from_slice(&0u64.to_le_bytes()); // no sections
+    elf.extend_from_slice(&0u32.to_le_bytes());
+    for v in [64u16, 56, 1, 0, 0, 0] {
+        elf.extend_from_slice(&v.to_le_bytes());
+    }
+    elf.extend_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+    elf.extend_from_slice(&5u32.to_le_bytes()); // R+X
+    elf.extend_from_slice(&0u64.to_le_bytes());
+    elf.extend_from_slice(&0x40_0000u64.to_le_bytes());
+    elf.extend_from_slice(&0x40_0000u64.to_le_bytes());
+    let size = 0x78u64 + code.len() as u64;
+    elf.extend_from_slice(&size.to_le_bytes());
+    elf.extend_from_slice(&size.to_le_bytes());
+    elf.extend_from_slice(&0x1000u64.to_le_bytes());
+    elf.extend_from_slice(&code);
+    let mut cpio = Vec::new();
+    for (name, mode, data) in [
+        ("init", 0o100_755u32, elf.as_slice()),
+        ("TRAILER!!!", 0, &[][..]),
+    ] {
+        let name_bytes = [name.as_bytes(), &[0]].concat();
+        let fields = [
+            1,
+            mode,
+            0,
+            0,
+            1,
+            0,
+            data.len() as u32,
+            0,
+            0,
+            0,
+            0,
+            name_bytes.len() as u32,
+            0,
+        ];
+        cpio.extend_from_slice(b"070701");
+        for f in fields {
+            cpio.extend_from_slice(format!("{f:08X}").as_bytes());
+        }
+        cpio.extend_from_slice(&name_bytes);
+        while cpio.len() % 4 != 0 {
+            cpio.push(0);
+        }
+        cpio.extend_from_slice(data);
+        while cpio.len() % 4 != 0 {
+            cpio.push(0);
+        }
+    }
+    cpio
 }

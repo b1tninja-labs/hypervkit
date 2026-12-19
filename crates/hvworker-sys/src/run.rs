@@ -296,6 +296,47 @@ impl Partition {
         if hr < 0 { Err(HResult(hr)) } else { Ok(()) }
     }
 
+    /// Sets event flag `flag` in synthetic interrupt source `sint` of virtual processor `vp` and raises the interrupt
+    /// (`WHvSignalVirtualProcessorSynicEvent`). Returns whether the flag was newly set.
+    ///
+    /// # Errors
+    ///
+    /// The failed `HRESULT`.
+    pub fn signal_synic_event(&self, vp: u32, sint: u8, flag: u16) -> Result<bool, HResult> {
+        // WHV_SYNIC_EVENT_PARAMETERS: VpIndex u32, TargetSint u8, TargetVtl u8, FlagNumber u16.
+        let event = u64::from(vp) | (u64::from(sint) << 32) | (u64::from(flag) << 48);
+        let mut newly = 0i32;
+        // SAFETY: `newly` is a live out value; the handle is live.
+        let hr =
+            unsafe { ffi::WHvSignalVirtualProcessorSynicEvent(self.handle, event, &raw mut newly) };
+        if hr < 0 {
+            Err(HResult(hr))
+        } else {
+            Ok(newly != 0)
+        }
+    }
+
+    /// Reads registers of virtual processor `index` (`WHvGetVirtualProcessorRegisters`).
+    ///
+    /// # Errors
+    ///
+    /// The failed `HRESULT`, or `E_INVALIDARG` if there are more than `u32::MAX` names.
+    pub fn get_registers(&self, index: u32, names: &[u32]) -> Result<Vec<RegisterValue>, HResult> {
+        let count = u32::try_from(names.len()).map_err(|_| HResult(-2_147_024_809))?;
+        let mut values = vec![RegisterValue([0; 16]); names.len()];
+        // SAFETY: `names` and `values` are live arrays of `count` elements; the handle is live.
+        let hr = unsafe {
+            ffi::WHvGetVirtualProcessorRegisters(
+                self.handle,
+                index,
+                names.as_ptr(),
+                count,
+                values.as_mut_ptr().cast(),
+            )
+        };
+        if hr < 0 { Err(HResult(hr)) } else { Ok(values) }
+    }
+
     /// Runs virtual processor `index` until it exits (`WHvRunVirtualProcessor`), with no time limit of its own.
     ///
     /// Pair it with a [`Canceller`] on another thread when the guest may never exit. A cancelled run reports
