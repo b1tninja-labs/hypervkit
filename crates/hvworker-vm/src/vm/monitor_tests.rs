@@ -10,6 +10,9 @@ const RAM: usize = 1 << 20;
 /// A guest page the tests put HvPostMessage inputs in.
 const INPUT_GPA: u64 = 0x1000;
 
+/// One `set_registers` call: the processor and its (register, 16 bytes) pairs.
+type RegisterWrite = (u32, Vec<(u32, [u8; 16])>);
+
 /// A hypervisor whose processors run a script of results and then block in `run_once` until cancelled.
 struct Fake {
     script: Mutex<Vec<VecDeque<Result<Run, HResult>>>>,
@@ -23,6 +26,8 @@ struct Fake {
     signals: Mutex<Vec<(u32, u8, u16)>>,
     /// (processor, RAX, RIP, whether processor 0 was inside `run_once` at that moment).
     answers: Mutex<Vec<(u32, u64, u64, bool)>>,
+    /// Every `set_registers` call: the processor and its (register, 16 bytes) pairs, in order.
+    register_writes: Mutex<Vec<RegisterWrite>>,
     /// Calls of `cancel`, over all processors.
     cancel_calls: AtomicU32,
     /// Interrupts the monitor asked the platform to deliver, and the vectors it refuses.
@@ -40,6 +45,7 @@ impl Fake {
             refuse_posts_to: Mutex::new(None),
             signals: Mutex::new(Vec::new()),
             answers: Mutex::new(Vec::new()),
+            register_writes: Mutex::new(Vec::new()),
             cancel_calls: AtomicU32::new(0),
             interrupts: Mutex::new(Vec::new()),
         }
@@ -106,6 +112,10 @@ impl Hypervisor for Fake {
                 .find(|r| r.0 == name)
                 .map_or(0, |r| u64::from_le_bytes(r.1.0[..8].try_into().unwrap()))
         };
+        self.register_writes
+            .lock()
+            .unwrap()
+            .push((vp, registers.iter().map(|r| (r.0, r.1.0)).collect()));
         self.answers.lock().unwrap().push((
             vp,
             value(reg::RAX),
@@ -474,11 +484,16 @@ fn the_deadline_ends_the_run_within_one_wake_even_with_a_later_timer_pending() {
     let elapsed = started.elapsed();
     assert_eq!(ending, Ending::Deadline);
     assert!(elapsed >= deadline, "{elapsed:?}");
+    // Only a guard against a run that never ends: a tight wall-clock bound flaked on a loaded host. What this test is for
+    // is that the deadline, and not the pending timer, ended the run in one stop: no wake-up of any kind, and exactly one
+    // cancel of each processor.
     assert!(
-        elapsed < deadline + Duration::from_millis(100),
+        elapsed < Duration::from_millis(1500),
         "ended {elapsed:?} after a {deadline:?} deadline"
     );
     assert_eq!(m.wake_counts.total(), 0);
+    assert_eq!(m.cancels, 1);
+    assert_eq!(hv.cancel_calls.load(Ordering::Acquire), 2);
 }
 
 #[test]
@@ -517,7 +532,8 @@ fn a_timer_that_falls_due_wakes_the_monitor_once_and_sends_the_negotiation() {
 #[test]
 fn a_pushed_console_input_wakes_the_monitor_promptly() {
     // The clock never advances, so no timer and no retry can fire: only the waker can make the monitor deliver the
-    // message queued for processor 0, far sooner than the 5 s deadline.
+    // message queued for processor 0 before the 3 s deadline, which ends the run (and so fails the wait below) if the
+    // waker does nothing.
     let hv = Fake::new(1);
     let (mut m, _) = monitor(1);
     m.pci = Some(PciHost::new(&[], &[]).unwrap());
@@ -532,7 +548,10 @@ fn a_pushed_console_input_wakes_the_monitor_promptly() {
     let latency = std::thread::scope(|scope| {
         let hv = &hv;
         let helper = scope.spawn(move || {
-            std::thread::sleep(Duration::from_millis(30));
+            // The monitor is blocked on its inbox once the processor is inside `run_once`.
+            wait_until("processor 0 to be inside run_once", || {
+                hv.inside[0].load(Ordering::Acquire)
+            });
             let woken = Instant::now();
             waker.push(b"hi");
             wait_until("the queued message to be posted", || {
@@ -540,11 +559,13 @@ fn a_pushed_console_input_wakes_the_monitor_promptly() {
             });
             woken.elapsed()
         });
-        let ending = run_vps(hv, &mut m, started, Duration::from_millis(400));
+        let ending = run_vps(hv, &mut m, started, Duration::from_secs(3));
         assert_eq!(ending, Ending::Deadline);
         helper.join().unwrap()
     });
-    assert!(latency < Duration::from_millis(200), "{latency:?}");
+    // Generous: the proof of a prompt wake is the input wake count and the zero poll count below, and that the post
+    // happened before the 3 s deadline; this bound only catches a wake that took most of the run.
+    assert!(latency < Duration::from_secs(2), "{latency:?}");
     assert_eq!(hv.posted_to(0), [20]);
     assert_eq!(m.wake_counts.input, 1);
     assert_eq!(
@@ -1464,4 +1485,222 @@ fn the_monitor_follows_serial_bytes_as_the_guest_writes_them() {
     // The report still holds all of it, once.
     let report = m.report(Ending::Deadline, Duration::ZERO);
     assert_eq!(report.serial, b"Linux!");
+}
+
+/// `rdmsr` (`write` false) or `wrmsr` of `msr` as the platform reports it: `AccessInfo` and `MsrNumber` in union word 0,
+/// `Rax` and `Rdx` in words 1 and 2, the instruction `len` bytes long.
+fn msr_exit(msr: u32, write: bool, rax: u64, rdx: u64, rip: u64, len: u8) -> ExitContext {
+    let mut e = exit(EXIT_MSR_ACCESS, rip);
+    e.union_words[0] = u64::from(msr) << 32 | u64::from(write);
+    e.union_words[1] = rax;
+    e.union_words[2] = rdx;
+    e.instruction_length = len;
+    e
+}
+
+fn reg_value(value: u64) -> [u8; 16] {
+    RegisterValue::from_u64(value).0
+}
+
+/// The registers written for one exit, as (register, low 64 bits) pairs; the processor is checked too.
+fn written(hv: &Fake, vp: u32) -> Vec<(u32, u64)> {
+    let writes = hv.register_writes.lock().unwrap();
+    assert!(writes.iter().all(|w| w.0 == vp), "{writes:x?}");
+    writes
+        .iter()
+        .flat_map(|w| {
+            w.1.iter()
+                .map(|r| (r.0, u64::from_le_bytes(r.1[..8].try_into().unwrap())))
+        })
+        .collect()
+}
+
+#[test]
+fn a_table_msr_read_sets_eax_edx_and_steps_over_the_instruction_and_a_write_sets_only_rip() {
+    let hv = Fake::new(1);
+    let (mut m, _) = monitor(1);
+    // `wrmsr` of NB_CFG with edx:eax = 0x4000_0000_1234_5678 ...
+    let step = m.handle_exit(
+        &hv,
+        0,
+        &msr_exit(
+            crate::msr::NB_CFG,
+            true,
+            0x1234_5678,
+            0x4000_0000,
+            0x1000,
+            2,
+        ),
+    );
+    assert_eq!(step, Step::Continue);
+    assert_eq!(
+        hv.register_writes.lock().unwrap().clone(),
+        [(0, vec![(reg::RIP, reg_value(0x1002))])],
+        "a write that was taken writes only Rip"
+    );
+    hv.register_writes.lock().unwrap().clear();
+    // ... and `rdmsr` of it returns the halves in rax and rdx, the high bits of the old registers dropped.
+    let step = m.handle_exit(
+        &hv,
+        0,
+        &msr_exit(crate::msr::NB_CFG, false, u64::MAX, u64::MAX, 0x2000, 3),
+    );
+    assert_eq!(step, Step::Continue);
+    assert_eq!(
+        written(&hv, 0),
+        [
+            (reg::RAX, 0x1234_5678),
+            (reg::RDX, 0x4000_0000),
+            (reg::RIP, 0x2003)
+        ]
+    );
+    assert_eq!(m.msrs.report().faulted, 0);
+}
+
+#[test]
+fn an_msr_the_table_does_not_cover_writes_only_the_pending_event_and_leaves_rip() {
+    let hv = Fake::new(1);
+    let (mut m, _) = monitor(1);
+    for (write, rip) in [(false, 0x3000), (true, 0x3010)] {
+        hv.register_writes.lock().unwrap().clear();
+        let step = m.handle_exit(&hv, 0, &msr_exit(0x1234_5678, write, 1, 2, rip, 2));
+        assert_eq!(step, Step::Continue);
+        let writes = hv.register_writes.lock().unwrap().clone();
+        assert_eq!(
+            writes,
+            [(
+                0,
+                vec![(REG_PENDING_EVENT, hvworker_sys::pending_gp_fault().0)]
+            )],
+            "write {write}: no Rax, Rdx or Rip"
+        );
+    }
+    assert_eq!(m.msrs.report().faulted, 2);
+}
+
+#[test]
+fn a_processor_the_vm_does_not_have_gets_the_fault_not_a_register_and_not_a_panic() {
+    let hv = Fake::new(1);
+    let (mut m, _) = monitor(1);
+    // HWCR is a per-processor register; vp 5 has none. (OSVW_ID_LENGTH reads 0 for any processor, so use HWCR.)
+    let step = m.handle_exit(&hv, 5, &msr_exit(crate::msr::HWCR, false, 0, 0, 0x100, 2));
+    assert_eq!(step, Step::Continue);
+    assert_eq!(
+        hv.register_writes.lock().unwrap().clone(),
+        [(
+            5,
+            vec![(REG_PENDING_EVENT, hvworker_sys::pending_gp_fault().0)]
+        )]
+    );
+    assert_eq!(m.vp_exits, [0], "no counter belongs to vp 5");
+}
+
+#[test]
+fn hwcr_is_a_register_of_each_processor_through_the_monitor() {
+    let hv = Fake::new(2);
+    let (mut m, _) = monitor(2);
+    let hwcr = |m: &mut Monitor, vp, write, value| {
+        hv.register_writes.lock().unwrap().clear();
+        let e = msr_exit(crate::msr::HWCR, write, value, 0, 0x100, 2);
+        assert_eq!(m.handle_exit(&hv, vp, &e), Step::Continue);
+        written(&hv, vp)
+    };
+    assert_eq!(hwcr(&mut m, 1, true, 0)[..], [(reg::RIP, 0x102)]);
+    // Processor 0 still has the TSC P0 bit; processor 1 wrote it away.
+    assert_eq!(hwcr(&mut m, 0, false, 0)[0], (reg::RAX, 0x0100_0000));
+    assert_eq!(hwcr(&mut m, 1, false, 0)[0], (reg::RAX, 0));
+}
+
+#[test]
+fn an_msr_instruction_of_an_impossible_length_ends_the_run_and_answers_nothing() {
+    let hv = Fake::new(1);
+    let (mut m, _) = monitor(1);
+    // `rdmsr` and `wrmsr` are two bytes, up to fifteen with prefixes: 0 would be re-executed forever, 1 and 16 cannot be.
+    for len in [0u8, 1, 16, 200] {
+        let e = msr_exit(crate::msr::HWCR, false, 0, 0, 0x100, len);
+        assert!(
+            matches!(m.handle_exit(&hv, 0, &e), Step::End(Ending::Unhandled(_))),
+            "length {len}"
+        );
+    }
+    assert!(hv.register_writes.lock().unwrap().is_empty());
+    for len in [2u8, 15] {
+        let e = msr_exit(crate::msr::HWCR, false, 0, 0, 0x100, len);
+        assert_eq!(m.handle_exit(&hv, 0, &e), Step::Continue, "length {len}");
+    }
+}
+
+#[test]
+fn a_rip_that_would_pass_two_to_the_64_ends_the_run_instead_of_wrapping_or_panicking() {
+    let hv = Fake::new(1);
+    let (mut m, _) = monitor(1);
+    let rdmsr = |rip| msr_exit(crate::msr::HWCR, false, 0, 0, rip, 2);
+    for rip in [u64::MAX, u64::MAX - 1] {
+        assert!(
+            matches!(
+                m.handle_exit(&hv, 0, &rdmsr(rip)),
+                Step::End(Ending::Unhandled(_))
+            ),
+            "{rip:#x}"
+        );
+    }
+    // A port access and a hypercall step over the same way.
+    assert!(matches!(
+        m.handle_exit(&hv, 0, &out_byte(0x3f8, b'x', u64::MAX)),
+        Step::End(Ending::Unhandled(_))
+    ));
+    assert!(matches!(
+        m.handle_exit(&hv, 0, &exit(EXIT_HYPERCALL, u64::MAX)),
+        Step::End(Ending::Unhandled(_))
+    ));
+    assert!(hv.register_writes.lock().unwrap().is_empty());
+    // The last representable result is still fine.
+    assert_eq!(m.handle_exit(&hv, 0, &rdmsr(u64::MAX - 2)), Step::Continue);
+    assert_eq!(written(&hv, 0).last(), Some(&(reg::RIP, u64::MAX)));
+}
+
+#[test]
+fn an_msr_answer_for_an_exit_that_is_not_an_msr_access_is_none_and_writes_nothing() {
+    // `msr_access()` is `None` for any reason but `EXIT_MSR_ACCESS`; `handle_exit` only calls `msr_exit` for that reason, so
+    // this is the function's own contract, and the run does not step over or fault anything.
+    let hv = Fake::new(1);
+    let (mut m, _) = monitor(1);
+    assert!(exit(EXIT_HALT, 0x10).msr_access().is_none());
+    assert!(m.msr_exit(&hv, 0, &exit(EXIT_HALT, 0x10), 0x12).is_none());
+    assert!(hv.register_writes.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_empty_pci_bus_is_installed_only_when_there_is_no_pci_host() {
+    use crate::bus::IoAccess;
+    let none = IoAccess {
+        write: false,
+        size: 4,
+    };
+    let (mut without, _) = monitor(1);
+    without.set_pci(None);
+    assert!(without.bus.empty_pci().is_some());
+    assert!(without.pci.is_none());
+    // Its latch answers.
+    without.bus.handle(
+        0xcf8,
+        IoAccess {
+            write: true,
+            size: 4,
+        },
+        0x8000_0000,
+    );
+    assert_eq!(without.bus.handle(0xcf8, none, 0), 0x8000_0000);
+
+    let (mut with, _) = monitor(1);
+    with.set_pci(Some(PciHost::new(&[], &[]).unwrap()));
+    assert!(with.bus.empty_pci().is_none(), "the real host answers");
+    assert!(with.pci.is_some());
+    // The RAM limit comes from the configuration, never from whether an empty bus is installed.
+    assert_eq!(ram_limit(&VmConfig::default()), LOWEST_CHIPSET_MMIO);
+    let console = VmConfig {
+        console: true,
+        ..VmConfig::default()
+    };
+    assert_eq!(ram_limit(&console), crate::pci_host::MEM32_BASE);
 }

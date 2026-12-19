@@ -2,12 +2,13 @@
 //!
 //! The platform implements the MSRs a hypervisor must; for one it does not, the guest gets `#GP`. A Linux guest on an AMD
 //! host probes a few of them anyway (first real boot, 2026-12-19, kernel 6.6.87.2, `docs/boot-log-notes.md`). Each entry
-//! below is installed in the partition's MSR action list (`hvworker_sys::MsrAction::Exit`), so only these accesses come
-//! back to the monitor; every other MSR keeps faulting as before. There is no catch-all and no "ignore unknown MSRs".
+//! below is installed in the partition's MSR action list (`hvworker_sys::MsrAction::Exit`) where the platform accepts it.
 //!
 //! The platform refuses one of them in the action list (`0xC001001F`), so the partition also asks for every MSR it does not
-//! implement to come back as an exit (`X64MsrExitBitmap.UnhandledMsrs`). The monitor then answers the table and gives every
-//! other access the `#GP` the guest would have got, counted and named in the report (the first 16).
+//! implement to come back as an exit (`X64MsrExitBitmap.UnhandledMsrs`). That catch-all also intercepts reads the platform
+//! used to answer silently (`docs/boot-log-notes.md`: NB_CFG's read was one), so the table is the whole policy: the monitor
+//! answers the table and gives every other access the `#GP` the guest would have got, counted per MSR and direction in the
+//! report (a bounded set of distinct accesses, see [`MAX_FAULT_KEYS`]).
 //!
 //! The AMD register descriptions are **unconfirmed**: the `primarysource` catalogue has no AMD document loaded in the
 //! session that wrote this, so the meanings come from the Linux kernel's names for the registers (`MSR_AMD64_OSVW_ID_LENGTH`,
@@ -15,6 +16,7 @@
 //! the guest observed, not what the silicon does.
 
 use hvworker_sys::{MsrAccess, MsrAction, MsrActionEntry};
+use std::collections::BTreeMap;
 
 /// What the monitor does with one direction of an access.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,8 +135,11 @@ pub struct MsrReport {
     pub counts: Vec<MsrCount>,
     /// Accesses the monitor answered with `#GP` because the table does not cover them.
     pub faulted: u64,
-    /// The first [`MAX_FAULT_LOG`] of those: (MSR, was a write).
-    pub faulted_first: Vec<(u32, bool)>,
+    /// The distinct faulted accesses, at most [`MAX_FAULT_KEYS`], with how often each happened: (MSR, was a write, count).
+    /// Sorted by MSR, reads before writes.
+    pub faulted_by: Vec<(u32, bool, u64)>,
+    /// Faulted accesses of a (MSR, direction) that did not fit in [`MsrReport::faulted_by`] once it was full.
+    pub faulted_other: u64,
 }
 
 impl MsrReport {
@@ -148,8 +153,9 @@ impl MsrReport {
 /// The reset value of each [`Rule::Virtual`] register, in table order (others are unused).
 const RESET: [u64; RULES.len()] = [0, 0, HWCR_TSC_FREQ_SEL];
 
-/// How many faulted accesses the report names.
-pub const MAX_FAULT_LOG: usize = 16;
+/// How many distinct (MSR, direction) pairs the report names with a count; later new pairs go to
+/// [`MsrReport::faulted_other`]. One MSR hammered any number of times takes one slot.
+pub const MAX_FAULT_KEYS: usize = 64;
 
 /// The handler: the per-processor registers and the counters.
 #[derive(Debug)]
@@ -158,7 +164,8 @@ pub struct MsrHandler {
     regs: Vec<[u64; RULES.len()]>,
     counts: Vec<(u64, u64)>,
     faulted: u64,
-    faulted_first: Vec<(u32, bool)>,
+    faulted_by: BTreeMap<(u32, bool), u64>,
+    faulted_other: u64,
 }
 
 impl MsrHandler {
@@ -169,7 +176,8 @@ impl MsrHandler {
             regs: vec![RESET; cpus.max(1)],
             counts: vec![(0, 0); RULES.len()],
             faulted: 0,
-            faulted_first: Vec::new(),
+            faulted_by: BTreeMap::new(),
+            faulted_other: 0,
         }
     }
 
@@ -199,9 +207,14 @@ impl MsrHandler {
     }
 
     fn fault(&mut self, access: MsrAccess) -> MsrOutcome {
-        self.faulted += 1;
-        if self.faulted_first.len() < MAX_FAULT_LOG {
-            self.faulted_first.push((access.msr, access.write));
+        self.faulted = self.faulted.saturating_add(1);
+        let key = (access.msr, access.write);
+        if let Some(count) = self.faulted_by.get_mut(&key) {
+            *count = count.saturating_add(1);
+        } else if self.faulted_by.len() < MAX_FAULT_KEYS {
+            self.faulted_by.insert(key, 1);
+        } else {
+            self.faulted_other = self.faulted_other.saturating_add(1);
         }
         MsrOutcome::Fault
     }
@@ -221,7 +234,12 @@ impl MsrHandler {
                 })
                 .collect(),
             faulted: self.faulted,
-            faulted_first: self.faulted_first.clone(),
+            faulted_by: self
+                .faulted_by
+                .iter()
+                .map(|(&(msr, write), &count)| (msr, write, count))
+                .collect(),
+            faulted_other: self.faulted_other,
         }
     }
 }
@@ -278,8 +296,9 @@ mod tests {
         assert_eq!((count(NB_CFG).reads, count(NB_CFG).writes), (2, 1));
         assert_eq!((count(HWCR).reads, count(HWCR).writes), (2, 1));
         assert_eq!(r.faulted, 4);
-        assert_eq!(r.faulted_first[0], (OSVW_ID_LENGTH, true));
-        assert_eq!(r.faulted_first.len(), 4);
+        assert_eq!(r.faulted_by[0], (0x1234_5678, false, 1));
+        assert!(r.faulted_by.contains(&(OSVW_ID_LENGTH, true, 1)));
+        assert_eq!(r.faulted_by.len(), 4);
         assert_eq!(r.total(), 7);
     }
 
@@ -347,7 +366,35 @@ mod tests {
         }
         let r = h.report();
         assert_eq!(r.faulted, 100);
-        assert_eq!(r.faulted_first.len(), MAX_FAULT_LOG);
+        assert_eq!(r.faulted_by.len(), MAX_FAULT_KEYS);
+        assert_eq!(r.faulted_other, 100 - MAX_FAULT_KEYS as u64);
+        assert_eq!(
+            r.faulted_by.iter().map(|k| k.2).sum::<u64>() + r.faulted_other,
+            r.faulted,
+            "every fault is in a named pair or in the other counter"
+        );
         assert_eq!(r.total(), 0);
+    }
+
+    /// One MSR probed over and over must not hide a different MSR probed later (the old log kept the first 16 accesses).
+    #[test]
+    fn one_msr_hammered_does_not_hide_later_distinct_probes() {
+        let mut h = MsrHandler::new(1);
+        for _ in 0..40 {
+            assert_eq!(h.handle(0, read(0xc001_0000)), MsrOutcome::Fault);
+        }
+        assert_eq!(h.handle(0, read(0xc001_1029)), MsrOutcome::Fault);
+        assert_eq!(h.handle(0, write(0xc001_1029, 7)), MsrOutcome::Fault);
+        let r = h.report();
+        assert_eq!(r.faulted, 42);
+        assert_eq!(
+            r.faulted_by,
+            [
+                (0xc001_0000, false, 40),
+                (0xc001_1029, false, 1),
+                (0xc001_1029, true, 1)
+            ]
+        );
+        assert_eq!(r.faulted_other, 0);
     }
 }

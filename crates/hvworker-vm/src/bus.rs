@@ -176,13 +176,19 @@ impl PortBus {
 
     /// Counts one access to `port` that a device outside the bus served.
     pub fn count(&mut self, port: u16) {
-        *self.counts.entry(port).or_default() += 1;
+        self.bump(port);
+    }
+
+    /// One more access to `port`; a count stops at `u32::MAX` rather than wrapping or panicking.
+    fn bump(&mut self, port: u16) {
+        let count = self.counts.entry(port).or_default();
+        *count = count.saturating_add(1);
     }
 
     /// Counts the access and performs it against `rax`, returning the new `rax`: for an `in` the merged result, for an
     /// `out` the register unchanged.
     pub fn handle(&mut self, port: u16, access: IoAccess, rax: u64) -> u64 {
-        *self.counts.entry(port).or_default() += 1;
+        self.bump(port);
         if access.write {
             self.write_sized(
                 port,
@@ -347,5 +353,16 @@ mod tests {
         clock.advance(std::time::Duration::from_millis(4)); // 4772 ticks of a 4096-tick count
         assert_eq!(bus.handle(0x61, IN8, 0) & 0x20, 0x20);
         assert_eq!(bus.counts().get(&0x61), Some(&2));
+    }
+
+    #[test]
+    fn a_port_count_saturates_instead_of_overflowing() {
+        let mut b = bus();
+        b.counts.insert(0x80, u32::MAX - 1);
+        b.count(0x80);
+        assert_eq!(b.counts()[&0x80], u32::MAX);
+        b.count(0x80);
+        b.handle(0x80, OUT8, 0);
+        assert_eq!(b.counts()[&0x80], u32::MAX, "stays at the maximum");
     }
 }

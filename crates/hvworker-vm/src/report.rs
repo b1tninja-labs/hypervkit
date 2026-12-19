@@ -4,8 +4,39 @@
 //! text included. These renderers never repeat the serial text: the program has already printed it, or streamed it with
 //! `--follow`.
 
-use crate::vm::{RunReport, probe_report_text};
+use crate::vm::{Ending, RunReport, probe_report_text};
 use std::fmt::Write as _;
+use std::time::Duration;
+
+/// Runs a guest in slices of at most `every` (all of `total` when `None`) until it ends or `total` has passed on `now`,
+/// which reports the time since the run began. After each slice that ended only because its time was up, `between` is called
+/// with the context and the number of snapshots taken so far plus one; it returns whether it took one.
+///
+/// The returned report is the last slice's, with [`RunReport::elapsed`] set to the whole run (`now()` at the end): a slice's
+/// own elapsed time says nothing about how long the guest ran.
+pub fn run_sliced<T>(
+    context: &mut T,
+    total: Duration,
+    every: Option<Duration>,
+    mut now: impl FnMut() -> Duration,
+    mut run: impl FnMut(&mut T, Duration) -> RunReport,
+    mut between: impl FnMut(&mut T, u32) -> bool,
+) -> RunReport {
+    let mut index = 1u32;
+    let mut report = loop {
+        let left = total.saturating_sub(now());
+        let slice = every.map_or(left, |every| every.min(left));
+        let report = run(context, slice);
+        if report.ending != Ending::Deadline || now() >= total {
+            break report;
+        }
+        if every.is_some() && between(context, index) {
+            index += 1;
+        }
+    };
+    report.elapsed = now();
+    report
+}
 
 impl RunReport {
     /// The default report: the outcome, the exits and the elapsed time, a summary of the VMBus channels, the counters, and
@@ -80,23 +111,40 @@ impl RunReport {
             let _ = writeln!(out, "msr: {}", msrs.join(", "));
         }
         if self.msr.faulted > 0 {
-            let first: Vec<String> = self
+            let named: Vec<String> = self
                 .msr
-                .faulted_first
+                .faulted_by
                 .iter()
-                .map(|&(msr, write)| format!("{} {msr:#x}", if write { "wrmsr" } else { "rdmsr" }))
+                .map(|&(msr, write, count)| {
+                    format!(
+                        "{} {msr:#x} x{count}",
+                        if write { "wrmsr" } else { "rdmsr" }
+                    )
+                })
                 .collect();
+            let other = if self.msr.faulted_other > 0 {
+                format!(", and {} more of other MSRs", self.msr.faulted_other)
+            } else {
+                String::new()
+            };
             let _ = writeln!(
                 out,
-                "msr faults (the guest got #GP; not in the table): {}; first: {}",
+                "msr faults (the guest got #GP; not in the table): {}; by MSR: {}{other}",
                 self.msr.faulted,
-                first.join(", ")
+                named.join(", ")
             );
         }
-        if self.vmbus_log_dropped + self.post_refusals + self.outbox_dropped + self.serial_dropped
+        let chipset_dropped = u64::from(self.chipset.as_ref().map_or(0, |c| c.dropped));
+        let msi_dropped = u64::from(self.msi_dropped);
+        if self.vmbus_log_dropped
+            + self.post_refusals
+            + self.outbox_dropped
+            + self.serial_dropped
+            + msi_dropped
+            + chipset_dropped
             > 0
         {
-            let _ = writeln!(
+            let _ = write!(
                 out,
                 "limits: vmbus log lines dropped {}, refused posts {} (the occupied-slot retry is benign), outbox messages dropped {}, serial bytes dropped {}",
                 self.vmbus_log_dropped,
@@ -104,6 +152,13 @@ impl RunReport {
                 self.outbox_dropped,
                 self.serial_dropped
             );
+            if msi_dropped > 0 {
+                let _ = write!(out, ", msi messages dropped {msi_dropped}");
+            }
+            if chipset_dropped > 0 {
+                let _ = write!(out, ", chipset messages dropped {chipset_dropped}");
+            }
+            let _ = writeln!(out);
         }
         for device in &self.pci_devices {
             let _ = writeln!(
@@ -141,17 +196,19 @@ impl RunReport {
             let _ = write!(out, "{probe}");
         }
         if !verbose {
-            if !self.vmbus_log.is_empty() || !self.hypercall_log.is_empty() {
-                let _ = writeln!(
-                    out,
-                    "(--verbose adds the I/O port and hypercall counts, {} VMBus lines, {} hypercall lines and the PCI and chipset logs)",
-                    self.vmbus_log.len(),
-                    self.hypercall_log.len()
-                );
-            }
+            let _ = writeln!(
+                out,
+                "(--verbose adds the I/O port and hypercall counts, {} VMBus lines, {} hypercall lines and the PCI and chipset logs)",
+                self.vmbus_log.len(),
+                self.hypercall_log.len()
+            );
             return out;
         }
-        let _ = writeln!(out, "io ports (port: count): {:x?}", self.port_counts);
+        let _ = writeln!(
+            out,
+            "io ports (port: count): {}",
+            port_counts_text(&self.port_counts)
+        );
         let _ = writeln!(
             out,
             "hypercall codes (code: count): {:x?}",
@@ -193,6 +250,15 @@ impl RunReport {
         }
         out
     }
+}
+
+/// `{3f8: 40, 70: 2}`: the port in hex (as a guest's port number is written), the count in decimal.
+pub(crate) fn port_counts_text(counts: &std::collections::BTreeMap<u16, u32>) -> String {
+    let items: Vec<String> = counts
+        .iter()
+        .map(|(port, count)| format!("{port:x}: {count}"))
+        .collect();
+    format!("{{{}}}", items.join(", "))
 }
 
 #[cfg(test)]
@@ -286,7 +352,7 @@ mod tests {
         let text = sample().verbose_summary();
         assert!(text.contains("vmbus: host channel message 1"), "{text}");
         assert!(text.contains("hypercall: control 0x5c"), "{text}");
-        assert!(text.contains("io ports (port: count): {3f8: 28}"), "{text}");
+        assert!(text.contains("io ports (port: count): {3f8: 40}"), "{text}");
         assert!(
             text.contains("hypercall codes (code: count): {5c: 2}"),
             "{text}"
@@ -299,7 +365,7 @@ mod tests {
         let mut r = sample();
         r.post_refusals = 7;
         r.msr.faulted = 1;
-        r.msr.faulted_first = vec![(0x1234, true)];
+        r.msr.faulted_by = vec![(0x1234, true, 3)];
         let text = r.summary();
         assert!(
             text.contains("limits: ") && text.contains("refused posts 7"),
@@ -309,5 +375,119 @@ mod tests {
             text.contains("msr faults") && text.contains("wrmsr 0x1234"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn the_limits_line_counts_dropped_msi_and_chipset_messages_too() {
+        let mut r = sample();
+        r.msi_dropped = 3;
+        let text = r.summary();
+        assert!(text.contains("limits: "), "{text}");
+        assert!(text.contains("msi messages dropped 3"), "{text}");
+        let mut r = sample();
+        r.chipset = Some(crate::ChipsetReport {
+            dropped: 4,
+            ..crate::ChipsetReport::default()
+        });
+        let text = r.summary();
+        assert!(text.contains("chipset messages dropped 4"), "{text}");
+        assert!(!text.contains("msi messages dropped"), "{text}");
+    }
+
+    #[test]
+    fn the_verbose_hint_is_printed_even_when_both_logs_are_empty() {
+        let mut r = sample();
+        r.vmbus_log.clear();
+        r.hypercall_log.clear();
+        let text = r.summary();
+        assert!(text.contains("--verbose adds"), "{text}");
+        assert!(text.contains("0 VMBus lines"), "{text}");
+    }
+
+    #[test]
+    fn port_counts_are_decimal_and_ports_are_hex() {
+        let mut r = sample();
+        r.port_counts.insert(0xcf8, 255);
+        let text = r.verbose_summary();
+        assert!(
+            text.contains("io ports (port: count): {3f8: 40, cf8: 255}"),
+            "{text}"
+        );
+        assert!(r.diagnostics().contains("{3f8: 40, cf8: 255}"));
+    }
+
+    #[test]
+    fn the_msr_fault_line_names_each_distinct_msr_with_its_count_and_the_overflow() {
+        let mut r = sample();
+        r.msr.faulted = 50;
+        r.msr.faulted_by = vec![(0x10, false, 40), (0xc001_1029, true, 4)];
+        r.msr.faulted_other = 6;
+        let text = r.summary();
+        assert!(text.contains("rdmsr 0x10 x40"), "{text}");
+        assert!(text.contains("wrmsr 0xc0011029 x4"), "{text}");
+        assert!(text.contains("6 more of other MSRs"), "{text}");
+    }
+
+    /// A report as `Vm::run` returns it: the slice's own elapsed time.
+    fn slice_report(ending: Ending, slice: Duration) -> RunReport {
+        let mut r = sample();
+        r.ending = ending;
+        r.elapsed = slice;
+        r
+    }
+
+    #[test]
+    fn a_sliced_run_reports_the_whole_elapsed_time_not_the_last_slice() {
+        // A fake clock that advances by what each slice ran. Three full slices of 2 s, then the guest powers off after 1 s
+        // of a fourth: the run took 7 s, the last slice's own elapsed time is 1 s.
+        let clock = std::cell::Cell::new(Duration::ZERO);
+        let mut snapshots: Vec<u32> = Vec::new();
+        let mut runs = 0;
+        let report = run_sliced(
+            &mut snapshots,
+            Duration::from_secs(60),
+            Some(Duration::from_secs(2)),
+            || clock.get(),
+            |_, slice| {
+                runs += 1;
+                if runs < 4 {
+                    clock.set(clock.get() + slice);
+                    slice_report(Ending::Deadline, slice)
+                } else {
+                    clock.set(clock.get() + Duration::from_secs(1));
+                    slice_report(Ending::GuestPoweredOff, Duration::from_secs(1))
+                }
+            },
+            |snapshots, index| {
+                snapshots.push(index);
+                true
+            },
+        );
+        assert_eq!(report.ending, Ending::GuestPoweredOff);
+        assert_eq!(report.elapsed, Duration::from_secs(7));
+        assert!(report.summary().contains("7.00s"), "{}", report.summary());
+        assert_eq!(
+            snapshots,
+            [1, 2, 3],
+            "one between every slice that timed out"
+        );
+    }
+
+    #[test]
+    fn a_sliced_run_that_uses_its_whole_budget_stops_there() {
+        let clock = std::cell::Cell::new(Duration::ZERO);
+        let report = run_sliced(
+            &mut (),
+            Duration::from_secs(5),
+            Some(Duration::from_secs(2)),
+            || clock.get(),
+            |(), slice| {
+                clock.set(clock.get() + slice);
+                slice_report(Ending::Deadline, slice)
+            },
+            |(), _| false,
+        );
+        assert_eq!(report.ending, Ending::Deadline);
+        assert_eq!(report.elapsed, Duration::from_secs(5));
     }
 }

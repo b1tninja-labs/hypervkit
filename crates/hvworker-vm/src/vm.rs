@@ -411,7 +411,11 @@ impl RunReport {
             "channels: {:?} wakeups {} {:?} cancels {}",
             self.channels, self.wakeups, self.wake_counts, self.cancels
         );
-        let _ = writeln!(out, "io ports (port: count): {:x?}", self.port_counts);
+        let _ = writeln!(
+            out,
+            "io ports (port: count): {}",
+            crate::report::port_counts_text(&self.port_counts)
+        );
         let _ = writeln!(
             out,
             "hypercall codes (code: count): {:x?}",
@@ -870,6 +874,15 @@ impl BalloonControl {
 }
 
 impl Monitor {
+    /// Installs the PCI host. With none, the configuration ports are still answered as an empty bus with a host bridge
+    /// (`crate::empty_pci`); with one, the host answers them and the empty bus is not installed.
+    fn set_pci(&mut self, pci: Option<PciHost>) {
+        if pci.is_none() {
+            self.bus.set_empty_pci();
+        }
+        self.pci = pci;
+    }
+
     fn new(memory: GuestMemory, clock: Arc<dyn Clock>, cpus: u32) -> Self {
         let services = default_services();
         let host = Host::new(services.iter().map(|(_, offer)| offer.clone()).collect());
@@ -1224,15 +1237,35 @@ impl Monitor {
             *count += 1;
         }
         self.post_next(hv, vp, "");
+        // The instruction pointer the guest resumes at. A value the processor could not have (past 2^64, or an MSR
+        // instruction whose length is not that of `rdmsr`/`wrmsr` with prefixes) ends the run instead of wrapping, panicking
+        // or being re-executed forever.
+        let next = match exit.reason {
+            EXIT_IO_PORT | EXIT_HYPERCALL | EXIT_MSR_ACCESS => match next_rip(exit) {
+                Some(next) => next,
+                None => {
+                    return Step::End(Ending::Unhandled(format!(
+                        "instruction pointer overflows after the exit: {exit:x?}"
+                    )));
+                }
+            },
+            _ => 0,
+        };
+        if exit.reason == EXIT_MSR_ACCESS && !(2..=15).contains(&exit.instruction_length) {
+            return Step::End(Ending::Unhandled(format!(
+                "msr access with an impossible instruction length {}: {exit:x?}",
+                exit.instruction_length
+            )));
+        }
         let answered = match exit.reason {
-            EXIT_IO_PORT => self.io_exit(hv, vp, exit),
+            EXIT_IO_PORT => self.io_exit(hv, vp, exit, next),
             EXIT_MEMORY_ACCESS => match self.memory_exit(hv, vp, exit) {
                 Ok(done) => done,
                 Err(why) => {
                     return Step::End(Ending::Unhandled(format!("{why}: {exit:x?}")));
                 }
             },
-            EXIT_HYPERCALL => self.hypercall_exit(hv, vp, exit),
+            EXIT_HYPERCALL => self.hypercall_exit(hv, vp, exit, next),
             EXIT_APIC_EOI if self.chipset.is_some() => {
                 // The exit context is the vector in its low 32 bits; `Rip` is left alone (nothing says the instruction
                 // must be skipped, and nothing has been observed).
@@ -1241,7 +1274,7 @@ impl Monitor {
                 }
                 Ok(())
             }
-            EXIT_MSR_ACCESS => match self.msr_exit(hv, vp, exit) {
+            EXIT_MSR_ACCESS => match self.msr_exit(hv, vp, exit, next) {
                 Some(done) => done,
                 None => {
                     return Step::End(Ending::Unhandled(format!(
@@ -1505,6 +1538,7 @@ impl Monitor {
         hv: &impl Hypervisor,
         vp: u32,
         exit: &ExitContext,
+        next: u64,
     ) -> Result<(), HResult> {
         let access = IoAccess::decode(exit.union_words[2]);
         let rax = match (self.pci.as_mut(), self.chipset.as_mut()) {
@@ -1522,7 +1556,7 @@ impl Monitor {
             vp,
             &[
                 (reg::RAX, RegisterValue::from_u64(rax)),
-                (reg::RIP, RegisterValue::from_u64(next_rip(exit))),
+                (reg::RIP, RegisterValue::from_u64(next)),
             ],
         )
     }
@@ -1533,10 +1567,11 @@ impl Monitor {
         hv: &impl Hypervisor,
         vp: u32,
         exit: &ExitContext,
+        next: u64,
     ) -> Option<Result<(), HResult>> {
         let access = exit.msr_access()?;
         let at = usize::try_from(vp).unwrap_or(usize::MAX);
-        let next = RegisterValue::from_u64(next_rip(exit));
+        let next = RegisterValue::from_u64(next);
         match self.msrs.handle(at, access) {
             MsrOutcome::Read(value) => Some(hv.set_registers(
                 vp,
@@ -1559,6 +1594,7 @@ impl Monitor {
         hv: &impl Hypervisor,
         vp: u32,
         exit: &ExitContext,
+        next: u64,
     ) -> Result<(), HResult> {
         let (control, input) = (exit.union_words[2], exit.union_words[3]);
         let outcome =
@@ -1588,7 +1624,7 @@ impl Monitor {
             vp,
             &[
                 (reg::RAX, RegisterValue::from_u64(outcome.status)),
-                (reg::RIP, RegisterValue::from_u64(next_rip(exit))),
+                (reg::RIP, RegisterValue::from_u64(next)),
             ],
         )?;
         for target in 0..self.cpus {
@@ -1699,8 +1735,10 @@ impl Monitor {
     }
 }
 
-fn next_rip(exit: &ExitContext) -> u64 {
-    exit.rip + u64::from(exit.instruction_length)
+/// The `Rip` after the instruction that caused the exit, `None` if that is past 2^64. The exit context does not carry the
+/// processor mode outside a memory-access exit, so a 32-bit guest's wrap at 2^32 is not modelled here.
+fn next_rip(exit: &ExitContext) -> Option<u64> {
+    exit.rip.checked_add(u64::from(exit.instruction_length))
 }
 
 /// A message to the monitor: from a processor thread, or from a [`ConsoleInput`].
@@ -2219,11 +2257,7 @@ impl Vm {
             SLEEP_STATUS_PORT,
             S5_SLP_TYP,
         ));
-        if pci.is_none() {
-            // No PCI device: still answer the configuration ports as an empty bus with a host bridge (`crate::empty_pci`).
-            monitor.bus.set_empty_pci();
-        }
-        monitor.pci = pci;
+        monitor.set_pci(pci);
         monitor.configure_services(config);
         let fb = config
             .framebuffer

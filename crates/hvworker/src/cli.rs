@@ -792,9 +792,54 @@ pub const fn mem_bytes(options: &RunOptions) -> u64 {
     options.mem_mib * 1024 * 1024
 }
 
+/// What the program prints after a run without `--follow`: the console output (when there is one), then the `--- serial ---`
+/// line and the serial text. Both streams are guest output and untrusted, so each goes through the same filter as the
+/// `--follow` stream ([`hvworker_vm::follow::sanitise`]): no escape, OSC or other control byte reaches the person's terminal.
+#[must_use]
+pub fn stream_output(console: Option<&[u8]>, serial: &[u8]) -> Vec<u8> {
+    use hvworker_vm::follow::sanitise;
+    let mut out = Vec::new();
+    if let Some(console) = console {
+        out.extend_from_slice(&sanitise(console));
+    }
+    out.extend_from_slice(b"--- serial ---\n");
+    out.extend_from_slice(&sanitise(serial));
+    out.push(b'\n');
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_printed_streams_carry_no_escape_osc_or_other_terminal_control() {
+        // An OSC 52 clipboard write, a CSI colour, a title set, a C1 CSI, a bell and DEL, in both streams.
+        let osc52 = b"\x1b]52;c;aGVsbG8=\x07 ok\n";
+        let csi = b"\x1b[31mred\x1b[0m \x9b2J \x7f\x00 end";
+        let out = stream_output(Some(osc52), csi);
+        for b in &out {
+            assert!(
+                matches!(b, b'\n' | b'\r' | b'\t' | 0x20..=0x7e),
+                "byte {b:#x} reached the terminal: {out:?}"
+            );
+        }
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.starts_with(".]52;c;aGVsbG8=. ok\n--- serial ---\n"),
+            "{text}"
+        );
+        assert!(text.contains(".[31mred.[0m"), "{text}");
+        assert!(text.ends_with(" end\n"), "{text}");
+    }
+
+    #[test]
+    fn without_a_console_only_the_serial_stream_is_printed() {
+        assert_eq!(
+            stream_output(None, b"login: "),
+            b"--- serial ---\nlogin: \n"
+        );
+    }
 
     fn run(args: &[&str]) -> Result<RunOptions, UsageError> {
         let mut all = vec!["run"];

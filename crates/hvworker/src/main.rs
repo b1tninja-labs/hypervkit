@@ -153,26 +153,26 @@ fn run(options: &RunOptions) -> ExitCode {
 
 /// Runs the guest for `--timeout-secs`, writing the framebuffer snapshots: one numbered file every `--fb-every-secs` (the run is
 /// made in slices of that length; at most seven files) and the final one at the path itself when the run has ended, however
-/// it ended. The report is the last slice's, with the monitor's counters over the whole run.
+/// it ended. The report is the last slice's, with the monitor's counters over the whole run and `elapsed` the whole run's.
 fn run_with_snapshots(vm: &mut Vm, options: &RunOptions) -> hvworker_vm::RunReport {
-    let total = Duration::from_secs(options.timeout_secs);
     let started = Instant::now();
-    let every = options.fb_every_secs.map(Duration::from_secs);
-    let mut index = 1;
-    let report = loop {
-        let left = total.saturating_sub(started.elapsed());
-        let slice = every.map_or(left, |every| every.min(left));
-        let report = vm.run(slice);
-        if report.ending != Ending::Deadline || started.elapsed() >= total {
-            break report;
-        }
-        if let (Some(base), Some(_)) = (&options.fb_snapshot, every)
-            && let Some(path) = hvworker_vm::fb::snapshot_path(base, index)
-        {
+    let report = hvworker_vm::report::run_sliced(
+        vm,
+        Duration::from_secs(options.timeout_secs),
+        options.fb_every_secs.map(Duration::from_secs),
+        || started.elapsed(),
+        Vm::run,
+        |vm, index| {
+            let Some(base) = &options.fb_snapshot else {
+                return false;
+            };
+            let Some(path) = hvworker_vm::fb::snapshot_path(base, index) else {
+                return false;
+            };
             write_snapshot(vm, &path);
-            index += 1;
-        }
-    };
+            true
+        },
+    );
     if let Some(base) = &options.fb_snapshot {
         write_snapshot(vm, base);
     }
@@ -214,12 +214,9 @@ fn print_streams(options: &RunOptions, report: &hvworker_vm::RunReport) {
             }
         );
     } else {
-        if options.console {
-            let mut out = std::io::stdout().lock();
-            let _ = out.write_all(&report.console_output);
-            let _ = out.flush();
-        }
-        println!("--- serial ---");
-        println!("{}", report.serial_text());
+        let console = options.console.then_some(report.console_output.as_slice());
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(&cli::stream_output(console, &report.serial));
+        let _ = out.flush();
     }
 }
