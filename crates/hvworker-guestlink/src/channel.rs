@@ -53,8 +53,10 @@ pub trait GuestChannel: Send {
     /// `BrokenPipe` once the connection is closed, shut down or the guest said it receives no more.
     fn write(&mut self, data: &[u8]) -> io::Result<usize>;
 
-    /// Clean disconnect (the backend's SHUTDOWN): queued bytes drain first, the guest's RST completes it. Guest
-    /// bytes that arrive after it are discarded by the backend (it has no send-only shutdown).
+    /// Half close of the sending side (SHUTDOWN with only the send flag, `virtio:virtio-1.4§5.10.6.5`): queued
+    /// bytes drain first, then the guest is told no more will come. The receive side stays open: [`Self::read`]
+    /// keeps returning the guest's bytes until it ends its side, after which the relay completes the clean
+    /// disconnect (SHUTDOWN with both flags, the guest's RST). `write` after this fails.
     ///
     /// # Errors
     /// Never today; the signature allows a future carrier to fail.

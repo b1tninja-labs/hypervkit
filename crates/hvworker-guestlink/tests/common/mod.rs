@@ -37,9 +37,14 @@ pub struct GConn {
     pub force_update: bool,
     pub half_close_when_drained: bool,
     pub half_closed: bool,
+    /// The host's SHUTDOWN carried the send flag: it will send no more.
+    pub host_fin: bool,
+    /// The guest has sent its own SHUTDOWN with both flags.
+    pub closed_by_guest: bool,
 }
 
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // scripted-guest flags, independent
 pub struct Guest {
     pub listen: HashSet<u32>,
     pub conns: BTreeMap<(u32, u32), GConn>,
@@ -48,6 +53,11 @@ pub struct Guest {
     pub hold_rx: bool,
     pub greeting: Vec<u8>,
     pub half_close_after_greeting: bool,
+    /// On the host's send-only SHUTDOWN, queue everything received so far as the reply.
+    pub echo_on_fin: bool,
+    /// Once the host has sent FIN and the reply has drained, close with SHUTDOWN (both flags), as a guest
+    /// application that saw end of stream and finished would.
+    pub close_after_host_fin: bool,
     pub requests_seen: usize,
     tx: Vec<(VsockHdr, Vec<u8>)>,
 }
@@ -56,6 +66,7 @@ impl Guest {
     pub fn listening(port: u32) -> Self {
         let mut g = Self::default();
         g.listen.insert(port);
+        g.close_after_host_fin = true;
         g
     }
 
@@ -108,6 +119,13 @@ impl Guest {
             }
             OP_SHUTDOWN => {
                 c.shutdown_flags = Some(h.flags);
+                if h.flags & SHUTDOWN_SEND != 0 {
+                    c.host_fin = true;
+                    if self.echo_on_fin {
+                        let all = c.received.clone();
+                        c.out.extend(all);
+                    }
+                }
                 if h.flags & (SHUTDOWN_RECEIVE | SHUTDOWN_SEND)
                     == (SHUTDOWN_RECEIVE | SHUTDOWN_SEND)
                 {
@@ -181,6 +199,17 @@ impl Guest {
             if c.half_close_when_drained && !c.half_closed && c.out.is_empty() {
                 c.half_closed = true;
                 let h = self.hdr(k, OP_SHUTDOWN, 0, SHUTDOWN_SEND);
+                self.tx.push((h, Vec::new()));
+            }
+            let c = self.conns.get_mut(&k).unwrap();
+            if self.close_after_host_fin
+                && c.host_fin
+                && !c.closed_by_guest
+                && !c.closed
+                && c.out.is_empty()
+            {
+                c.closed_by_guest = true;
+                let h = self.hdr(k, OP_SHUTDOWN, 0, SHUTDOWN_RECEIVE | SHUTDOWN_SEND);
                 self.tx.push((h, Vec::new()));
             }
             let c = self.conns.get_mut(&k).unwrap();

@@ -101,6 +101,18 @@ impl QueueLayout {
                 return Err(QueueError::Misaligned(addr));
             }
         }
+        let n = u64::from(self.size);
+        // Descriptor table: 16 bytes each. Available ring: flags, idx, `size` entries, used_event. Used ring:
+        // flags, idx, `size` 8-byte elements, avail_event (`virtio:virtio-1.4§2.7.6`, `§2.7.8`, `§2.7.9`).
+        for (addr, bytes) in [
+            (self.desc, 16 * n),
+            (self.driver, 6 + 2 * n),
+            (self.device, 6 + 8 * n),
+        ] {
+            if addr.checked_add(bytes).is_none() {
+                return Err(QueueError::AddressOverflow(addr));
+            }
+        }
         Ok(())
     }
 }
@@ -515,6 +527,31 @@ mod tests {
     }
 
     #[test]
+    fn layout_rejects_parts_that_wrap_the_address_space() {
+        // Each part, aligned, whose end passes u64::MAX; the part that wraps is named in the error.
+        let mut l = layout(8);
+        l.desc = u64::MAX - 15; // 16-aligned? 0x...fff0 yes; 8 * 16 bytes overflow
+        assert_eq!(l.validate(), Err(QueueError::AddressOverflow(l.desc)));
+        l = layout(8);
+        l.driver = u64::MAX - 1; // 2-aligned; 6 + 16 bytes overflow
+        assert_eq!(l.validate(), Err(QueueError::AddressOverflow(l.driver)));
+        l = layout(8);
+        l.device = u64::MAX - 3; // 4-aligned; 6 + 64 bytes overflow
+        assert_eq!(l.validate(), Err(QueueError::AddressOverflow(l.device)));
+        // Just below the top is fine.
+        l = layout(8);
+        l.desc = (u64::MAX - 8 * 16) & !15; // aligned down, ends below 2^64
+        assert_eq!(l.validate(), Ok(()));
+        // And the enable path refuses it too.
+        let mut bad = layout(8);
+        bad.device = u64::MAX - 3;
+        assert_eq!(
+            Queue::new(bad, false, false).map(|_| ()),
+            Err(QueueError::AddressOverflow(bad.device))
+        );
+    }
+
+    #[test]
     fn a_chain_of_three_descriptors_in_table_order_not_slot_order() {
         let mut m = VecMemory::new(0x4000);
         // head 5 -> 2 -> 7; two readable, one writable
@@ -823,6 +860,17 @@ mod tests {
         }
     }
 
+    /// A queue that skipped the enable-time layout check, to exercise the use-time defence on its own.
+    fn unchecked(layout: QueueLayout, indirect: bool, event_idx: bool) -> Queue {
+        Queue {
+            layout,
+            indirect,
+            event_idx,
+            next_avail: 0,
+            next_used: 0,
+        }
+    }
+
     fn at_layout(size: u16, desc: u64, driver: u64, device: u64) -> QueueLayout {
         QueueLayout {
             size,
@@ -835,7 +883,7 @@ mod tests {
     #[test]
     fn an_available_ring_at_the_top_of_the_address_space_is_an_error_not_a_panic() {
         let m = Anywhere::default();
-        let mut q = Queue::new(at_layout(4, DESC, u64::MAX - 1, USED), false, false).unwrap();
+        let mut q = unchecked(at_layout(4, DESC, u64::MAX - 1, USED), false, false);
         assert_eq!(q.pop(&m), Err(QueueError::AddressOverflow(u64::MAX - 1)));
     }
 
@@ -844,7 +892,7 @@ mod tests {
         let mut m = VecMemory::new(0x4000);
         avail(&mut m, 0, 1, 1); // head 1: table + 16 wraps
         let desc = u64::MAX - 15;
-        let mut q = Queue::new(at_layout(4, desc, AVAIL, USED), false, false).unwrap();
+        let mut q = unchecked(at_layout(4, desc, AVAIL, USED), false, false);
         assert_eq!(q.pop(&m), Err(QueueError::AddressOverflow(desc)));
         assert_eq!(q.next_avail(), 1, "the bad chain is still consumed");
     }
@@ -865,21 +913,21 @@ mod tests {
     fn a_used_ring_at_the_top_of_the_address_space_is_an_error_not_a_panic() {
         let mut m = Anywhere::default();
         // The element would be at device + 4: it wraps.
-        let mut q = Queue::new(at_layout(4, DESC, AVAIL, u64::MAX - 3), false, false).unwrap();
+        let mut q = unchecked(at_layout(4, DESC, AVAIL, u64::MAX - 3), false, false);
         assert_eq!(
             q.push_used(&mut m, 0, 0),
             Err(QueueError::AddressOverflow(u64::MAX - 3))
         );
         // The element and the index fit, `avail_event` (device + 4 + 8 * size) does not.
         let device = u64::MAX - 31;
-        let mut q = Queue::new(at_layout(4, DESC, AVAIL, device), false, true).unwrap();
+        let mut q = unchecked(at_layout(4, DESC, AVAIL, device), false, true);
         assert_eq!(
             q.push_used(&mut m, 0, 0),
             Err(QueueError::AddressOverflow(device))
         );
         // `used_event` (driver + 4 + 2 * size) does not.
         let driver = u64::MAX - 7;
-        let mut q = Queue::new(at_layout(4, DESC, driver, USED), false, true).unwrap();
+        let mut q = unchecked(at_layout(4, DESC, driver, USED), false, true);
         assert_eq!(
             q.push_used(&mut m, 0, 0),
             Err(QueueError::AddressOverflow(driver))

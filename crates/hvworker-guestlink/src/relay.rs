@@ -34,7 +34,9 @@ pub struct RelayConfig {
     /// window) and outbox, and the kernel holds the socket buffers.
     pub conn_buffer: usize,
     /// How long a connection may sit in the backend's closing state, after the relay asked for a clean
-    /// disconnect, before the relay sends RST.
+    /// disconnect, before the relay sends RST. The clock starts when the relay sends SHUTDOWN with both flags,
+    /// which it does only after its own half close and the guest's end of stream; a guest that keeps its side
+    /// open after a local FIN is not timed out here (the local client's close resets it).
     pub shutdown_timeout: Duration,
 }
 
@@ -81,6 +83,9 @@ pub struct RelayStats {
 struct Binding {
     id: ConnId,
     pipe: Arc<Pipe>,
+    /// The send-only SHUTDOWN was issued after the local side's FIN; the guest's side is still open.
+    half_closed: bool,
+    /// The full clean disconnect was issued (the guest has ended its side too); the timeout runs from here.
     shutdown_at: Option<Instant>,
 }
 
@@ -173,6 +178,7 @@ impl Relay {
                     self.bindings.push(Binding {
                         id,
                         pipe,
+                        half_closed: false,
                         shutdown_at: None,
                     });
                 }
@@ -273,7 +279,16 @@ fn service(
                 if st.must_abort() {
                     return false;
                 }
-                if st.local_eof && st.to_guest.is_empty() && b.shutdown_at.is_none() {
+                // A local FIN is a half close: the request drains, the guest is told we will send no more, and
+                // its reply keeps flowing to the client until the guest ends its side.
+                if st.local_eof && st.to_guest.is_empty() && !b.half_closed {
+                    let _ = backend.shutdown_send(b.id);
+                    b.half_closed = true;
+                    rep.backend_changed = true;
+                }
+                // The guest has sent everything and said so: complete the clean disconnect (SHUTDOWN with both
+                // flags, then the guest's RST). The timeout bounds this last step only.
+                if b.half_closed && backend.eof(b.id) && b.shutdown_at.is_none() {
                     let _ = backend.shutdown(b.id);
                     b.shutdown_at = Some(Instant::now());
                     rep.backend_changed = true;

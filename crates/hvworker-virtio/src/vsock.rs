@@ -280,6 +280,10 @@ struct Conn {
     credit_requested: bool,
     credit_update_queued: bool,
     shutdown_pending: bool,
+    /// The host said it will send no more (SHUTDOWN with the send flag, `shutdown_send`).
+    host_send_shut: bool,
+    /// A send-only SHUTDOWN is waiting to go out once the outbox has drained.
+    send_shut_pending: bool,
 }
 
 impl Conn {
@@ -302,6 +306,8 @@ impl Conn {
             credit_requested: false,
             credit_update_queued: false,
             shutdown_pending: false,
+            host_send_shut: false,
+            send_shut_pending: false,
         }
     }
 
@@ -320,7 +326,7 @@ impl Conn {
         match self.state {
             ConnState::Established | ConnState::Closing => {
                 if self.outbox.is_empty() {
-                    self.shutdown_pending
+                    self.shutdown_pending || self.send_shut_pending
                 } else {
                     self.peer_free() > 0 || !self.credit_requested
                 }
@@ -334,6 +340,7 @@ impl Conn {
         self.reason = Some(reason);
         self.outbox.clear();
         self.shutdown_pending = false;
+        self.send_shut_pending = false;
     }
 }
 
@@ -476,7 +483,7 @@ impl VsockBackend {
             ConnState::Connecting => return Err(VsockError::NotConnected),
             ConnState::Closing | ConnState::Closed => return Err(VsockError::Shutdown),
         }
-        if c.peer_recv_shut {
+        if c.peer_recv_shut || c.host_send_shut {
             return Err(VsockError::Shutdown);
         }
         let n = MAX_OUTBOX.saturating_sub(c.outbox.len()).min(data.len());
@@ -566,6 +573,33 @@ impl VsockBackend {
             ConnState::Connecting => self.close(id),
             ConnState::Closed => Err(VsockError::Shutdown),
         }
+    }
+
+    /// Send-only half close (`virtio:virtio-1.4§5.10.6.5`): queued data drains, then SHUTDOWN with only
+    /// `VIRTIO_VSOCK_SHUTDOWN_F_SEND` goes out ("the peer will not send any more data"). The receive side stays
+    /// open: the guest's data keeps arriving and `recv` keeps returning it until the guest closes (SHUTDOWN with
+    /// both flags, answered by the host with RST) or resets. Further `send` is refused with
+    /// [`VsockError::Shutdown`]. Idempotent; a no-op on a connection already in [`ConnState::Closing`] (the full
+    /// [`Self::shutdown`] subsumes it). Finish with [`Self::shutdown`] to complete a clean disconnect.
+    pub fn shutdown_send(&mut self, id: ConnId) -> Result<(), VsockError> {
+        let c = self.conns.get_mut(&id).ok_or(VsockError::UnknownConn)?;
+        match c.state {
+            ConnState::Established => {
+                if !c.host_send_shut {
+                    c.host_send_shut = true;
+                    c.send_shut_pending = true;
+                }
+                Ok(())
+            }
+            ConnState::Closing => Ok(()),
+            ConnState::Connecting => Err(VsockError::NotConnected),
+            ConnState::Closed => Err(VsockError::Shutdown),
+        }
+    }
+
+    /// True once [`Self::shutdown_send`] was called (whether or not the SHUTDOWN has gone out yet).
+    pub fn send_shut(&self, id: ConnId) -> bool {
+        self.conns.get(&id).is_some_and(|c| c.host_send_shut)
     }
 
     /// Forcibly end the connection: RST goes to the guest if it was live, and the handle is released (a stale
@@ -851,11 +885,18 @@ impl VsockBackend {
             };
             let (gp, hp) = (c.guest_port, c.host_port);
             if c.outbox.is_empty() {
-                // Drained and closing: SHUTDOWN with both flags.
+                // Drained and closing: SHUTDOWN with both flags; a send-only half close: SHUTDOWN with the send
+                // flag alone.
+                let flags = if c.shutdown_pending {
+                    SHUTDOWN_RECEIVE | SHUTDOWN_SEND
+                } else {
+                    SHUTDOWN_SEND
+                };
                 c.shutdown_pending = false;
+                c.send_shut_pending = false;
                 self.rr = id.0;
                 let mut h = self.host_hdr(gp, hp, TYPE_STREAM, OP_SHUTDOWN);
-                h.flags = SHUTDOWN_RECEIVE | SHUTDOWN_SEND;
+                h.flags = flags;
                 self.note_sent(gp, hp, OP_SHUTDOWN);
                 return Some((h, Vec::new()));
             }
@@ -1172,5 +1213,76 @@ mod tests {
         upd.buf_alloc = 100; // the guest shrank its buffer below what is in flight
         b.guest_packet(&upd, &[]);
         assert_eq!(b.info(id).unwrap().peer_free, 0);
+    }
+    /// An accepted connection (guest port 9, host port 1) with its RESPONSE already taken.
+    fn established() -> (VsockBackend, ConnId) {
+        let mut b = VsockBackend::new(3).unwrap();
+        b.listen(1).unwrap();
+        b.guest_packet(&hdr(OP_REQUEST, 9, 1), &[]);
+        let id = b.accept(1).unwrap();
+        assert_eq!(b.next_packet(4096).unwrap().0.op, OP_RESPONSE);
+        (b, id)
+    }
+
+    #[test]
+    fn shutdown_send_drains_then_sends_only_the_send_flag() {
+        let (mut b, id) = established();
+        b.send(id, b"request").unwrap();
+        b.shutdown_send(id).unwrap();
+        assert!(b.send_shut(id));
+        // Queued data first, then SHUTDOWN with exactly bit 1 (mask 2) set.
+        let (h, d) = b.next_packet(4096).unwrap();
+        assert_eq!((h.op, d.as_slice()), (OP_RW, b"request".as_slice()));
+        let (h, d) = b.next_packet(4096).unwrap();
+        assert_eq!((h.op, h.flags, d.len()), (OP_SHUTDOWN, SHUTDOWN_SEND, 0));
+        assert_eq!(h.flags & SHUTDOWN_RECEIVE, 0, "the receive side stays open");
+        assert!(b.next_packet(4096).is_none(), "sent once");
+        // Still established, not closing.
+        assert_eq!(b.state(id), Some(ConnState::Established));
+        // Idempotent.
+        b.shutdown_send(id).unwrap();
+        assert!(b.next_packet(4096).is_none());
+    }
+
+    #[test]
+    fn after_shutdown_send_the_guest_can_still_deliver_and_send_is_refused() {
+        let (mut b, id) = established();
+        b.shutdown_send(id).unwrap();
+        assert_eq!(b.next_packet(4096).unwrap().0.flags, SHUTDOWN_SEND);
+        assert_eq!(b.send(id, b"more"), Err(VsockError::Shutdown));
+        // The guest's reply and its own close still arrive.
+        let mut rw = hdr(OP_RW, 9, 1);
+        rw.len = 5;
+        b.guest_packet(&rw, b"reply");
+        assert_eq!(b.recv(id).unwrap(), b"reply");
+        assert!(!b.eof(id));
+        let mut sd = hdr(OP_SHUTDOWN, 9, 1);
+        sd.flags = SHUTDOWN_RECEIVE | SHUTDOWN_SEND;
+        b.guest_packet(&sd, &[]);
+        assert_eq!(b.state(id), Some(ConnState::Closed));
+        assert_eq!(b.info(id).unwrap().reason, Some(CloseReason::Shutdown));
+        assert_eq!(b.next_packet(4096).unwrap().0.op, OP_RST);
+    }
+
+    #[test]
+    fn full_shutdown_after_a_half_close_sends_both_flags() {
+        let (mut b, id) = established();
+        b.shutdown_send(id).unwrap();
+        assert_eq!(b.next_packet(4096).unwrap().0.flags, SHUTDOWN_SEND);
+        b.shutdown(id).unwrap();
+        let (h, _) = b.next_packet(4096).unwrap();
+        assert_eq!(
+            (h.op, h.flags),
+            (OP_SHUTDOWN, SHUTDOWN_RECEIVE | SHUTDOWN_SEND)
+        );
+    }
+
+    #[test]
+    fn shutdown_send_on_a_connection_that_is_not_established_is_refused() {
+        let mut b = VsockBackend::new(3).unwrap();
+        assert_eq!(b.shutdown_send(ConnId(99)), Err(VsockError::UnknownConn));
+        let (mut b, id) = established();
+        b.guest_packet(&hdr(OP_RST, 9, 1), &[]);
+        assert_eq!(b.shutdown_send(id), Err(VsockError::Shutdown));
     }
 }

@@ -12,6 +12,10 @@
 //! * [`LinkHandle::serve_loopback`] adds a listener on `127.0.0.1`: each local client becomes one vsock connection
 //!   to a guest port, with two threads per client moving bytes between its `TcpStream` and the buffers.
 //!
+//! A local FIN is a half close: the relay sends SHUTDOWN with only the send flag after the request drains, the
+//! guest's reply keeps flowing to the client, and the relay completes the clean disconnect when the guest ends
+//! its side (`virtio:virtio-1.4§5.10.6.5`).
+//!
 //! The relay moves bytes and never parses frames.
 //!
 //! # Security boundary

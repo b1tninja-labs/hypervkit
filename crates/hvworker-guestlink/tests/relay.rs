@@ -214,6 +214,36 @@ fn local_half_close_flushes_then_sends_shutdown() {
 }
 
 #[test]
+fn local_half_close_still_reads_the_whole_reply() {
+    // A guest that replies only after it sees the host's send-only SHUTDOWN, then closes: a full clean
+    // disconnect at the FIN would have discarded the reply.
+    let mut g = Guest::listening(PORT);
+    g.echo_on_fin = true;
+    let (mut r, addr) = rig(RelayConfig::default(), g);
+    let mut c = client(addr);
+    let request = pattern(150_000, 5);
+    let mut off = 0;
+    r.until("request written", |_| {
+        nb_write(&mut c, &request, &mut off);
+        off == request.len()
+    });
+    c.shutdown(Shutdown::Write).unwrap();
+    let (mut got, mut state) = (Vec::new(), Rd::Open);
+    r.until("whole reply then end of stream", |_| {
+        state = nb_read(&mut c, &mut got, usize::MAX);
+        state == Rd::Eof
+    });
+    assert_eq!(got.len(), request.len());
+    assert!(got == request, "reply corrupted or truncated");
+    let g = r.guest.conns.values().next().unwrap();
+    assert!(g.received == request);
+    // The first SHUTDOWN the guest saw carried only the send flag; the relay then finished with both.
+    assert!(g.host_fin);
+    assert!(g.closed, "clean disconnect completed");
+    r.until("released", drained);
+}
+
+#[test]
 fn guest_reset_ends_the_client_and_frees_the_slot() {
     let (mut r, addr) = rig(RelayConfig::default(), echo_guest());
     let mut c = client(addr);
@@ -435,7 +465,9 @@ fn guest_channel_round_trip_and_clean_shutdown() {
         ChannelState::Closed(CloseCause::Guest(CloseReason::Shutdown))
     );
     assert_eq!(ch.read(10).unwrap(), None);
-    assert!(r.guest.conns.values().next().unwrap().closed);
+    r.until("guest saw the final RST", |r| {
+        r.guest.conns.values().next().unwrap().closed
+    });
     r.until("released", drained);
 }
 
