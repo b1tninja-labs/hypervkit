@@ -455,6 +455,11 @@ fn the_host_kernel_boots_far_enough_to_print() {
     eprintln!("{}", String::from_utf8_lossy(&uart.output));
     eprintln!("----- end -----");
     assert_eq!(
+        hypercalls.get(&0x5d).copied().unwrap_or(0),
+        2,
+        "the guest should signal the host once per reply with HvSignalEvent"
+    );
+    assert_eq!(
         heartbeat_reply,
         Some(2),
         "the guest should answer the heartbeat with the sequence number plus one (see the vmbus lines above)"
