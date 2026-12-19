@@ -59,3 +59,26 @@ with the owner's word in chat, as `cargo test -p hvworker-vm --test <name> -- --
 - Before the first run, around each run and after the last, the process ids of `vmwp`, `vmmem`, `vmms` and
   `vmcompute` are compared, and leftover test processes of this repo are looked for. Changes are reported as
   warnings only; nothing is stopped. A `vmmem`/`vmwp` change during a run can be the test's own partition.
+
+## view-snapshot.ps1 and ppm2png.py
+
+Turns a P6 PPM written by `hvworker run --fb-snapshot` into an 8-bit RGB PNG, and optionally opens it. Starts no partition and
+reads and writes only the two paths given. `ppm2png.py` is Python 3.12+, standard library only (zlib and struct); the script
+calls it with an argument array and `-I`.
+
+    scripts\view-snapshot.ps1 boot.ppm boot.png            # convert
+    scripts\view-snapshot.ps1 boot.ppm boot.png -Open      # convert, then Invoke-Item the PNG
+    scripts\view-snapshot.ps1 boot.ppm boot.png -Force     # replace an existing boot.png
+    scripts\view-snapshot.ps1 boot.ppm boot.png -Watch -MaxIterations 120
+
+The snapshot is the guest's output, so it is validated strictly: magic `P6`, maxval 255 only, width 1 to 1920 and height 1 to 1200,
+a payload of exactly width x height x 3 bytes (truncated files and trailing bytes are refused), a regular file of at most 10 MiB.
+The output path must end in `.png`, its directory must exist, it must not be the input, and an existing file is never replaced
+without `-Force` (`--force` for the Python program). `-Watch` polls the input's mtime and size once a second and re-converts on a
+change, for at most `-MaxIterations` polls (default 600, so at most ten minutes); a snapshot caught mid-write is retried on the
+next poll. The first write obeys `-Force`; later writes replace the file the loop made. Exit codes: 0 done, 1 refused, 2 no Python.
+
+Tests: `python -I scripts/test_ppm2png.py` (22 tests, fixtures generated in a temp directory, nothing committed).
+
+For `docs/quickstart.md`, under the framebuffer bullet about viewing a PPM, add: "or `scripts\view-snapshot.ps1 boot.ppm boot.png -Open`
+(standard library only, no Pillow)."
