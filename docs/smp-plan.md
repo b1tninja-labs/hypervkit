@@ -3,6 +3,11 @@
 Written 2026-12-19. Research only: no code was written, no partition or VM was started, nothing was downloaded. Nothing here
 has been run.
 
+**Status note (2026-12-19, later the same day):** the plan above and below is kept as written. Since then it was run and its two
+main open questions were answered: INIT/SIPI needs no host help (section 8 item 1) and the per-VP APIC id and topology problem was
+measured and fixed (section 8 item 6, the "Per-VP APIC id" section). The last section, "Result of the first two-processor run", and
+`docs/apic-id-notes.md` section 10 hold the measurements; `ROADMAP.md` rows `sys.smp` and `smp.apicid` hold the status.
+
 ## Question
 
 `hvworker-vm` refuses `cpus != 1` (`crates/hvworker-vm/src/vm.rs:271`, `VmError::UnsupportedProcessorCount`). The ACPI MADT
@@ -103,6 +108,11 @@ VP 0 and see whether the guest brings up the AP by itself (the guest log will sa
 the result, not guessed here.
 
 ### Per-VP APIC id
+
+**Answered 2026-12-19 (measured, `docs/apic-id-notes.md` section 10).** `InitialApicId` and `ApicId` read 0 for VP 0 and 1 for VP 1 with no
+write, so the MADT (APIC id = VP index) was right. What was wrong was WHP's topology CPUID leaves (HTT clear, no core count), which made
+the guest count two packages. The fix is a partition-wide CPUID override (`hvworker_hv::cpuid::topology_overrides`, property 0x100D,
+set before `WHvSetupPartition`); per-VP `VpSpecific` entries are rejected at setup with 0xC035000E. The text below is the original plan.
 
 - There is **no APIC-id partition property** and no per-VP creation parameter for it: `WHvCreateVirtualProcessor(Partition,
   VpIndex, Flags)` and `WHvCreateVirtualProcessor2(..., WHV_VIRTUAL_PROCESSOR_PROPERTY*, count)` (`WinHvPlatform.h:154-169`),
@@ -288,13 +298,15 @@ One `#[ignore]` partition test, in `crates/hvworker-vm/tests/smp.rs`, **only wit
 
 ## 8. Unconfirmed claims (collected)
 
-1. Which route Linux uses to start APs on Hyper-V (INIT/SIPI versus `HvStartVirtualProcessor`): not read (`linuxdoc` not served).
+1. Which route Linux uses to start APs on Hyper-V (INIT/SIPI versus `HvStartVirtualProcessor`): not read (`linuxdoc` not served). **Answered by a run, 2026-12-19:** with no INIT/SIPI trap (exits 0x420) the guest brought the second CPU up itself and no start-up hypercall appeared; still not read in the kernel source.
 2. The `HvStartVirtualProcessor` call code and input layout: not read (TLFS not served).
 3. What WHP does with INIT/SIPI when the trap bit is clear; whether an unstarted VP can run; INIT and SIPI as one or two exits;
-   the register state of the AP afterwards; which VP receives the exit.
+   the register state of the AP afterwards; which VP receives the exit. **Partly answered 2026-12-19:** with the trap bit clear WHP's
+   local APIC handled INIT and SIPI and the AP ran; the exit counts and register state of the AP were not examined.
 4. Whether the Hyper-V-enlightened ICR/EOI MSR path (the "enlightened xAPIC" the guest used) raises the INIT/SIPI exit.
 5. The decode of hint bits 0x228 and of mask bits 10 and 22 of 0x4005ff.
-6. `InitialApicId`/`ApicId` defaults per VP and whether they are writable; whether WHP produces per-VP leaf 1 and leaf 0xB values.
+6. `InitialApicId`/`ApicId` defaults per VP and whether they are writable; whether WHP produces per-VP leaf 1 and leaf 0xB values. **Answered 2026-12-19
+   (read back, `apic.log`):** defaults 0 and 1; leaf 1 EBX[31:24] is per VP, leaf 0xB and 0x1F are all zero; writability was not tried.
 7. Whether post/signal/register calls are legal while another thread is inside `WHvRunVirtualProcessor` for the same VP; whether
    the `Partition` handle may be used from several threads; how an idle AP appears (blocked run versus exit 0x8).
 8. That `VP_INDEX` reads the VP index on VP 1; which VP the guest names as message VP and as a channel's target VP; that it
@@ -322,3 +334,12 @@ INIT/SIPI trap):
   topology leaves) read the same as CPU 0's, so the unconfirmed claim about per-VP APIC ids is a real problem to look at; the guest
   ran regardless. The AMD MSR error also appears once more, on CPU 1's hotplug callback.
 - Not changed yet: `hvworker-vm` still refuses more than one processor, VMBus messages and event flags still go to VP 0.
+
+### Update (2026-12-19, later)
+
+- **The APIC id and topology problem above is resolved.** The cause was WHP's CPUID leaves, not the APIC ids (`docs/apic-id-notes.md`
+  section 10). With the topology overrides, `two_processors_boot_and_exchange_ic` (through `hvworker-vm`) passed with `Brought up 1 node,
+  2 CPUs` and `Max logical packages: 1`, with no `Converting physical` line; exits per vp [42989, 200].
+- **`hvworker-vm` now accepts 1 to 8 processors**, so the sentence "Not changed yet: `hvworker-vm` still refuses more than one
+  processor" no longer holds. VMBus messages and event flags still go to VP 0 (`vmbus: connection target vcpu 0`).
+- Section 7 item 1 (the INIT/SIPI exit, 0x460) was not needed for this kernel.

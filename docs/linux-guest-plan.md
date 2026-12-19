@@ -116,6 +116,22 @@ result section). `hvworker-pci` models a PCI bus, `hvworker-virtio` gained a con
 has yet run against a guest: the ignored test `hvworker-vm/tests/linux.rs::pci_console_binds_and_carries_data` has no recorded run.
 `ROADMAP.md` rows `sys.smp`, `boot.pci`, `dev.virtio`, `dev.virtio.attach` and `vm.runner` carry the status.
 
+## Later still (2026-12-19)
+
+This section supersedes the paragraph above where they differ; that text is kept as written. All from run logs and `git log` of the day.
+
+- **PCI console attached and run.** `pci_console_binds_and_carries_data` passed: the guest enumerated `0000:00:03.0 [1af4:1043]`,
+  assigned its BAR, the console reached `DRIVER_OK`, bytes crossed both ways over `hvc0`, 8 MSI-X interrupts were delivered and none
+  dropped (`dev.virtio.attach`, `boot.pci`, `sys.interrupt`). A used-ring `avail_event` bug found on the way was fixed (eb28aaf).
+- **Two processors through `hvworker-vm`.** `two_processors_boot_and_exchange_ic` passed with `Brought up 1 node, 2 CPUs` and, after the
+  topology CPUID overrides (683cc20), `Max logical packages: 1` (`sys.smp`, `smp.apicid`; `docs/smp-plan.md`, `docs/apic-id-notes.md`
+  section 10).
+- **Event-driven loop.** A 60 s run now makes one wake-up instead of about 1200 ticks; two named polls remain (`vm.eventloop`).
+- **More device models.** `hvworker-virtio` has balloon, net, block and vsock models (unit and driver tests only for block and vsock;
+  net and balloon are attached to a guest by written tests, see `vm.config`). The `hvworker` program exists (`cli.hvworker`).
+- **KVP and shutdown** (step 7): codecs and a `KvpStore` are written in `hvworker-hv::ic` with unconfirmed layouts and are not offered
+  to a guest (`ic.kvp-shutdown`).
+
 ## Steps, each with what proves it
 
 1. **Read the kernel's configuration.** The version string and `CONFIG_HYPERV*` come from the compressed payload
@@ -156,7 +172,7 @@ has yet run against a guest: the ignored test `hvworker-vm/tests/linux.rs::pci_c
 
 One partition, one virtual processor, at most 256 MiB of guest memory taken with `VirtualAlloc` and freed on drop, a
 wall-clock limit on every run (the `run_bounded` helper already cancels), no network, no disk, no elevation. The
-processes of the existing VMs are compared before and after, as in every run so far. No existing VM, service, TPM
+processes of the existing VMs are compared before and after, as in every run so far. No existing VM, service
 or setting is touched.
 
 ## What needs the owner
