@@ -20,6 +20,7 @@
 //! at most [`MAX_PROBE_PACKETS_PER_POLL`] packets of at most [`MAX_PROBE_BYTES`] bytes each. The 256 GPADL and 256
 //! channel caps of the host apply unchanged. All caps are the host's choice, not observed values.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
@@ -38,6 +39,11 @@ pub const MAX_PROBE_PACKETS_PER_POLL: usize = 4096;
 pub const MAX_REPLIES_PER_PACKET: usize = 16;
 /// Bytes of ring recorded when a ring cannot be read past.
 pub const STALL_DUMP: usize = 64;
+/// Most bytes one [`ProbeMemory`] read or write may move. The host's choice.
+pub const MAX_PROBE_MEMORY_BYTES: usize = 64 * 1024;
+/// Most [`ProbeMemory`] operations (reads and writes, failed ones included) one responder call may make. The host's
+/// choice.
+pub const MAX_PROBE_MEMORY_OPS: usize = 64;
 
 /// A channel, by its relid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -187,6 +193,188 @@ pub trait ProbeResponder {
     /// Called once per packet the guest wrote, in ring order, including packets past the recording caps. The replies
     /// are written in order to the guest's receive ring; at most [`MAX_REPLIES_PER_PACKET`] are used.
     fn on_packet(&mut self, packet: &Packet) -> Vec<Reply>;
+
+    /// As [`ProbeResponder::on_packet`], with bounded access to guest memory (for packets that point at guest pages,
+    /// such as type 9 GPA-direct packets). The probe calls this one; the default ignores the access and calls
+    /// [`ProbeResponder::on_packet`], so a responder that needs no memory implements only that.
+    fn on_packet_with_memory(
+        &mut self,
+        packet: &Packet,
+        memory: &mut ProbeMemory<'_>,
+    ) -> Vec<Reply> {
+        let _ = memory;
+        self.on_packet(packet)
+    }
+}
+
+/// The page frame numbers of the GPADLs the guest has completed, as a responder may look them up.
+pub trait GpadlLookup {
+    /// The page frame numbers of a completed GPADL, `None` if the handle is unknown or incomplete.
+    fn pfns(&self, gpadl: u32) -> Option<&[u64]>;
+}
+
+impl GpadlLookup for BTreeMap<u32, Vec<u64>> {
+    fn pfns(&self, gpadl: u32) -> Option<&[u64]> {
+        self.get(&gpadl).map(Vec::as_slice)
+    }
+}
+
+/// Why a [`ProbeMemory`] operation did not happen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryError {
+    /// More than [`MAX_PROBE_MEMORY_BYTES`] in one operation.
+    TooLarge,
+    /// The range wraps past the top of the address space or past the end of a GPADL.
+    OutOfRange,
+    /// Part of the range is not backed (or the GPADL handle is unknown).
+    Unbacked,
+    /// [`MAX_PROBE_MEMORY_OPS`] operations were already made during this call.
+    TooManyOps,
+}
+
+impl fmt::Display for MemoryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::TooLarge => "too large",
+            Self::OutOfRange => "out of range",
+            Self::Unbacked => "not backed",
+            Self::TooManyOps => "too many operations",
+        })
+    }
+}
+
+impl std::error::Error for MemoryError {}
+
+/// Bounded access to guest memory for a [`ProbeResponder`], valid for one call. Each operation moves at most
+/// [`MAX_PROBE_MEMORY_BYTES`], the whole call makes at most [`MAX_PROBE_MEMORY_OPS`] operations, a range may not
+/// wrap, and every failure is an error, never a panic. The caller (the guest) chooses every address, so a responder
+/// should prefer [`ProbeMemory::write_gpadl`] for writes: it cannot leave the pages the guest registered.
+pub struct ProbeMemory<'a> {
+    memory: &'a mut dyn PageMemory,
+    gpadls: &'a dyn GpadlLookup,
+    ops: usize,
+    /// Operations that failed, over this call.
+    pub failed: usize,
+}
+
+impl<'a> ProbeMemory<'a> {
+    /// Access over `memory`, with `gpadls` for handle lookups.
+    pub fn new(memory: &'a mut dyn PageMemory, gpadls: &'a dyn GpadlLookup) -> Self {
+        Self {
+            memory,
+            gpadls,
+            ops: 0,
+            failed: 0,
+        }
+    }
+
+    fn charge(&mut self, len: usize) -> Result<(), MemoryError> {
+        let result = if self.ops >= MAX_PROBE_MEMORY_OPS {
+            Err(MemoryError::TooManyOps)
+        } else if len > MAX_PROBE_MEMORY_BYTES {
+            Err(MemoryError::TooLarge)
+        } else {
+            Ok(())
+        };
+        self.ops = self.ops.saturating_add(1);
+        if result.is_err() {
+            self.failed += 1;
+        }
+        result
+    }
+
+    fn note<T>(&mut self, r: Result<T, MemoryError>) -> Result<T, MemoryError> {
+        if r.is_err() {
+            self.failed += 1;
+        }
+        r
+    }
+
+    /// `len` bytes at guest physical address `gpa`.
+    ///
+    /// # Errors
+    /// [`MemoryError`] if the length or operation count is over its cap, the range wraps or is not backed.
+    pub fn read_gpa(&mut self, gpa: u64, len: usize) -> Result<Vec<u8>, MemoryError> {
+        self.charge(len)?;
+        let r = (|| {
+            u64::try_from(len)
+                .ok()
+                .and_then(|l| gpa.checked_add(l))
+                .ok_or(MemoryError::OutOfRange)?;
+            self.memory.read(gpa, len).ok_or(MemoryError::Unbacked)
+        })();
+        self.note(r)
+    }
+
+    /// Writes `bytes` at guest physical address `gpa`.
+    ///
+    /// # Errors
+    /// [`MemoryError`] as for [`ProbeMemory::read_gpa`]; a failed write may have written part of the range if the
+    /// underlying memory does so.
+    pub fn write_gpa(&mut self, gpa: u64, bytes: &[u8]) -> Result<(), MemoryError> {
+        self.charge(bytes.len())?;
+        let r = (|| {
+            u64::try_from(bytes.len())
+                .ok()
+                .and_then(|l| gpa.checked_add(l))
+                .ok_or(MemoryError::OutOfRange)?;
+            if self.memory.write(gpa, bytes) {
+                Ok(())
+            } else {
+                Err(MemoryError::Unbacked)
+            }
+        })();
+        self.note(r)
+    }
+
+    /// The page frame numbers of a completed GPADL.
+    #[must_use]
+    pub fn gpadl_pfns(&self, gpadl: u32) -> Option<&[u64]> {
+        self.gpadls.pfns(gpadl)
+    }
+
+    /// Writes `bytes` at byte `offset` of the GPADL's pages (page `i` of the GPADL is `pfns[i]`, the pages need not be
+    /// contiguous), one operation per page touched.
+    ///
+    /// # Errors
+    /// [`MemoryError::Unbacked`] for an unknown handle, [`MemoryError::OutOfRange`] if the range leaves the GPADL or
+    /// a page frame number cannot be an address, otherwise as [`ProbeMemory::write_gpa`].
+    pub fn write_gpadl(
+        &mut self,
+        gpadl: u32,
+        offset: usize,
+        bytes: &[u8],
+    ) -> Result<(), MemoryError> {
+        if bytes.len() > MAX_PROBE_MEMORY_BYTES {
+            self.charge(bytes.len())?;
+        }
+        let gpadls = self.gpadls;
+        let Some(pfns) = gpadls.pfns(gpadl) else {
+            let r = Err(MemoryError::Unbacked);
+            return self.note(r);
+        };
+        let in_range = offset
+            .checked_add(bytes.len())
+            .and_then(|end| end.checked_next_multiple_of(4096))
+            .is_some_and(|end| end / 4096 <= pfns.len());
+        if !in_range {
+            let r = Err(MemoryError::OutOfRange);
+            return self.note(r);
+        }
+        let mut done = 0;
+        while done < bytes.len() {
+            let at = offset + done;
+            let inside = at % 4096;
+            let n = (4096 - inside).min(bytes.len() - done);
+            let Some(page) = pfns.get(at / 4096).and_then(|p| p.checked_mul(4096)) else {
+                let r = Err(MemoryError::OutOfRange);
+                return self.note(r);
+            };
+            self.write_gpa(page + inside as u64, &bytes[done..done + n])?;
+            done += n;
+        }
+        Ok(())
+    }
 }
 
 /// What a record says happened.
@@ -392,7 +580,13 @@ impl Probe {
 
     /// Reads what the guest wrote to `send`, records it, and writes the responder's replies to `recv`. Returns the
     /// number of packets read.
-    pub(crate) fn poll(&mut self, send: &Ring, recv: &Ring, memory: &mut impl PageMemory) -> usize {
+    pub(crate) fn poll(
+        &mut self,
+        send: &Ring,
+        recv: &Ring,
+        memory: &mut impl PageMemory,
+        gpadls: &dyn GpadlLookup,
+    ) -> usize {
         let size = send.data_size();
         self.ring_size = size;
         let Some((write, read)) = send.indices(memory) else {
@@ -422,7 +616,7 @@ impl Probe {
                     break;
                 };
                 at = next;
-                self.on_packet(packet, recv, memory);
+                self.on_packet(packet, recv, memory, gpadls);
             }
             taken += got;
             if got > 0 && taken < MAX_PROBE_PACKETS_PER_POLL {
@@ -471,7 +665,13 @@ impl Probe {
         );
     }
 
-    fn on_packet(&mut self, packet: Packet, recv: &Ring, memory: &mut impl PageMemory) {
+    fn on_packet(
+        &mut self,
+        packet: Packet,
+        recv: &Ring,
+        memory: &mut impl PageMemory,
+        gpadls: &dyn GpadlLookup,
+    ) {
         self.stats.packets_seen += 1;
         let cost = packet.bytes.len();
         self.stats.bytes_seen += cost as u64;
@@ -480,7 +680,8 @@ impl Probe {
                 let mut guard =
                     r.0.lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let mut replies = guard.on_packet(&packet);
+                let mut access = ProbeMemory::new(&mut *memory, gpadls);
+                let mut replies = guard.on_packet_with_memory(&packet, &mut access);
                 drop(guard);
                 if replies.len() > MAX_REPLIES_PER_PACKET {
                     self.stats.replies_dropped += (replies.len() - MAX_REPLIES_PER_PACKET) as u64;
@@ -493,11 +694,12 @@ impl Probe {
         self.push(ProbeEvent::Packet(packet), cost);
         for reply in replies {
             let ring_offset = recv.indices(memory).map_or(0, |(w, _)| w);
-            let written = recv.write_packet(
+            let written = recv.write_packet_at(
                 memory,
                 reply.packet_type,
                 reply.transaction_id,
                 reply.flags,
+                reply_data_offset8(&reply),
                 &reply.payload,
             );
             if written {
@@ -524,6 +726,35 @@ impl ProbeResponder for ResponderBox {
     fn on_packet(&mut self, packet: &Packet) -> Vec<Reply> {
         self.0.on_packet(packet)
     }
+
+    fn on_packet_with_memory(
+        &mut self,
+        packet: &Packet,
+        memory: &mut ProbeMemory<'_>,
+    ) -> Vec<Reply> {
+        self.0.on_packet_with_memory(packet, memory)
+    }
+}
+
+/// The data offset (8-byte units) a reply is written with: 2 (right after the descriptor) for every type but 7. A type 7
+/// (transfer page set) reply's payload starts with `xfer page set id u16, sender owns set u8, reserved u8, range count
+/// u32` and then 8 bytes per range, and the message the guest reads follows them
+/// (`docs/netvsc-from-kernel-image.md` section 3), so its offset is `3 + range count`; a payload too short for that
+/// keeps 2.
+fn reply_data_offset8(reply: &Reply) -> u16 {
+    if reply.packet_type != 7 {
+        return 2;
+    }
+    let Some(count) = reply.payload.get(4..8).map(|b| {
+        usize::try_from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(usize::MAX)
+    }) else {
+        return 2;
+    };
+    let header = count.saturating_mul(8).saturating_add(8);
+    if header > reply.payload.len() {
+        return 2;
+    }
+    u16::try_from(2 + header / 8).unwrap_or(2)
 }
 
 fn hexdump(f: &mut fmt::Formatter<'_>, base: usize, ring_size: usize, bytes: &[u8]) -> fmt::Result {

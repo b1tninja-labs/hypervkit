@@ -27,14 +27,30 @@
 //! answered whenever they arrive, in any order and any number of times: the responder keeps no sequence state beyond
 //! counters.
 //!
+//! # Stage 2: an absent target (`answer_srb`)
+//!
+//! [`answer_srb`] is a pure function from one `EXECUTE_SRB` packet (type 9 GPA-direct as in section 10.1, or a type-6
+//! packet with no data) and a [`GuestWrite`] to the completion of section 10.7: an INQUIRY gets the 36 absent-target
+//! bytes (`7F` at 0, `1F` at 4, rest zero) written to the guest pages **before** the completion is returned, a REPORT
+//! LUNS gets 8 zero bytes, and every other command gets `srb_status` 0x20 (no such LUN). The completion descriptor is
+//! type 11, flags 0 (inferred in section 10.2; no run has shown it accepted). `srb_status` for a write that failed or a
+//! packet that cannot be parsed is **not invented**: the function returns `None` and the guest waits (its command timer
+//! never expires, section 10.3), which is preferred to an INQUIRY completion with zero data (a phantom disk).
+//!
+//! Wiring: [`StorvscResponder::with_absent_target`] makes `on_packet_with_memory` (the `hvworker-vmbus` memory access added
+//! during this work) route `EXECUTE_SRB` through `answer_srb` over `ProbeMemory::write_gpa`; [`StorvscResponder::with_guest_write`]
+//! does the same with an arbitrary writer for `on_packet`. Without either, `EXECUTE_SRB` is dropped as in stage 1, and
+//! the default responder (used by the real-guest test) is unchanged.
+//!
 //! # Bounds
 //!
 //! The responder holds a fixed-size [`StorvscStats`] of saturating `u64` counters and nothing the guest chooses grows
 //! it. At most one reply is returned per packet. No input panics.
 
+use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use hvworker_vmbus::probe::{Packet, PacketKind, ProbeResponder, Reply};
+use hvworker_vmbus::probe::{Packet, PacketKind, ProbeMemory, ProbeResponder, Reply};
 
 use crate::vm::{ProbeResponderFactory, ProbeSpec};
 
@@ -67,6 +83,164 @@ pub mod op {
     pub const QUERY_PROPERTIES: u32 = 10;
 }
 
+/// Largest transfer `answer_srb` will map (the advertised [`MAX_TRANSFER_BYTES`]); a larger `range.len` is refused.
+pub const MAX_DMA_BYTES: u32 = MAX_TRANSFER_BYTES;
+
+/// `srb_status` of a command to a LUN that does not exist (section 10.3; the guest removes the LUN).
+pub const SRB_INVALID_LUN: u8 = 0x20;
+/// `srb_status` of success.
+pub const SRB_SUCCESS: u8 = 1;
+
+/// Writes into guest physical memory. The one thing the host needs from the guest's memory to answer a read command.
+pub trait GuestWrite {
+    /// Writes all of `data` at guest physical address `gpa`; `false` if any of it could not be written. The caller
+    /// never asks for a range that crosses a 4 KiB page boundary.
+    fn write(&mut self, gpa: u64, data: &[u8]) -> bool;
+}
+
+impl<F: FnMut(u64, &[u8]) -> bool> GuestWrite for F {
+    fn write(&mut self, gpa: u64, data: &[u8]) -> bool {
+        self(gpa, data)
+    }
+}
+
+const PAGE: u64 = 4096;
+/// The 36 bytes of section 10.7 A: peripheral qualifier 3 (byte 0 = 0x7F) and additional length 31 (byte 4 = 0x1F).
+const ABSENT_INQUIRY: [u8; 36] = {
+    let mut d = [0u8; 36];
+    d[0] = 0x7f;
+    d[4] = 0x1f;
+    d
+};
+
+/// The 8 bytes of section 10.7 D: a zero list length and the reserved word.
+const EMPTY_REPORT_LUNS: [u8; 8] = [0; 8];
+
+fn le16(b: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
+}
+
+fn le32(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn le64(b: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(b.get(at..at + 8)?.try_into().ok()?))
+}
+
+/// The completion payload of section 10.7: operation 1, `vm_srb.length` 0x34 (not read by the guest), `srb_status`,
+/// `data_transfer_length`; every other byte zero (`scsi_status` 0).
+fn completion(srb_status: u8, data_transfer_length: u32) -> Vec<u8> {
+    let mut p = vec![0u8; VSTOR_PACKET_LEN];
+    p[0..4].copy_from_slice(&op::COMPLETE_IO.to_le_bytes());
+    p[12..14].copy_from_slice(&0x34u16.to_le_bytes());
+    p[14] = srb_status;
+    p[24..28].copy_from_slice(&data_transfer_length.to_le_bytes());
+    p
+}
+
+/// Splits a transfer of `len` bytes starting at `offset` in the first page into per-page `(gpa, start, end)` pieces of
+/// the data, using the page frame numbers at `pfns(i)`. `None` on any overflow or a missing frame number.
+fn dma_plan(
+    offset: u64,
+    len: u64,
+    pfn_at: impl Fn(usize) -> Option<u64>,
+) -> Option<Vec<(u64, usize, usize)>> {
+    let mut plan = Vec::new();
+    let mut done = 0u64;
+    while done < len {
+        let at = offset.checked_add(done)?;
+        let index = usize::try_from(at / PAGE).ok()?;
+        let in_page = at % PAGE;
+        let n = (PAGE - in_page).min(len - done);
+        let gpa = pfn_at(index)?.checked_mul(PAGE)?.checked_add(in_page)?;
+        gpa.checked_add(n)?;
+        plan.push((
+            gpa,
+            usize::try_from(done).ok()?,
+            usize::try_from(done + n).ok()?,
+        ));
+        done += n;
+    }
+    Some(plan)
+}
+
+/// Answers one `EXECUTE_SRB` packet (`packet` is the whole packet from the descriptor on, as [`Packet::bytes`]) as
+/// an absent target; see the module notes. Any data is written through `memory` before the completion is returned.
+///
+/// `None` when the packet cannot be trusted (wrong type, not operation 3, range count other than 1, `range.len` above
+/// [`MAX_DMA_BYTES`], `range.offset` of 4096 or more, a frame-number array that does not fit in the packet, address
+/// arithmetic that overflows), when a command that must carry data has no buffer, or when `memory` refuses a write.
+/// Nothing is written unless every address was computed first.
+pub fn answer_srb(packet: &[u8], memory: &mut dyn GuestWrite) -> Option<Reply> {
+    let packet_type = le16(packet, 0)?;
+    let data_start = usize::from(le16(packet, 2)?) * 8;
+    let transaction_id = le64(packet, 8)?;
+    let vstor = packet.get(data_start..data_start.checked_add(VSTOR_PACKET_LEN)?)?;
+    if le32(vstor, 0)? != op::EXECUTE_SRB {
+        return None;
+    }
+    // (offset, len, frame numbers) of the one range, if the packet has one.
+    let (range_offset, range_len) = match PacketKind::from_raw(packet_type) {
+        PacketKind::Inband => (0u64, 0u64),
+        PacketKind::GpaDirect => {
+            if le32(packet, 20)? != 1 {
+                return None;
+            }
+            let len = u64::from(le32(packet, 24)?);
+            let offset = u64::from(le32(packet, 28)?);
+            if len > u64::from(MAX_DMA_BYTES) || offset >= PAGE {
+                return None;
+            }
+            let pages = len.checked_add(offset)?.div_ceil(PAGE);
+            // 32 bytes of header, then 8 per page, must fit before the vstor packet.
+            let array_end = pages.checked_mul(8)?.checked_add(32)?;
+            if array_end > u64::try_from(data_start).ok()? {
+                return None;
+            }
+            (offset, len)
+        }
+        _ => return None,
+    };
+    let cdb_length = usize::from(*vstor.get(20)?);
+    let opcode = if cdb_length == 0 {
+        None
+    } else {
+        vstor.get(28).copied()
+    };
+    let data: &[u8] = match opcode {
+        Some(0x12) => &ABSENT_INQUIRY,
+        Some(0xa0) => &EMPTY_REPORT_LUNS,
+        _ => {
+            return Some(Reply {
+                packet_type: PacketKind::Completion.raw(),
+                flags: 0,
+                transaction_id,
+                payload: completion(SRB_INVALID_LUN, 0),
+            });
+        }
+    };
+    let n = u64::try_from(data.len()).ok()?.min(range_len);
+    if n == 0 {
+        return None;
+    }
+    let plan = dma_plan(range_offset, n, |i| {
+        le64(packet, 32usize.checked_add(i.checked_mul(8)?)?)
+    })?;
+    let data = &data[..usize::try_from(n).ok()?];
+    for (gpa, from, to) in plan {
+        if !memory.write(gpa, &data[from..to]) {
+            return None;
+        }
+    }
+    Some(Reply {
+        packet_type: PacketKind::Completion.raw(),
+        flags: 0,
+        transaction_id,
+        payload: completion(SRB_SUCCESS, u32::try_from(n).ok()?),
+    })
+}
+
 /// Counters of one responder. All saturate; none is reset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StorvscStats {
@@ -84,8 +258,10 @@ pub struct StorvscStats {
     pub dropped_kind: u64,
     /// Packets dropped because the payload was not exactly 64 bytes.
     pub dropped_length: u64,
-    /// `EXECUTE_SRB` packets logged and dropped (no LUN exists to answer).
+    /// `EXECUTE_SRB` packets dropped: no [`GuestWrite`] set, or [`answer_srb`] returned `None`.
     pub dropped_srb: u64,
+    /// `EXECUTE_SRB` packets answered by [`answer_srb`].
+    pub answered_srb: u64,
     /// Packets with any other operation, dropped.
     pub dropped_other_operation: u64,
     /// The version the guest offered most recently (`major_minor`), 0 if none.
@@ -100,6 +276,7 @@ impl StorvscStats {
             .saturating_add(self.query_version)
             .saturating_add(self.query_properties)
             .saturating_add(self.end_init)
+            .saturating_add(self.answered_srb)
     }
 
     /// Packets dropped for any reason.
@@ -113,10 +290,32 @@ impl StorvscStats {
 }
 
 /// Answers the storvsc handshake and nothing else; see the module notes.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct StorvscResponder {
     stats: StorvscStats,
     shared: Option<Arc<Mutex<StorvscStats>>>,
+    guest_write: Option<Box<dyn GuestWrite + Send>>,
+    /// Stage 2: answer `EXECUTE_SRB` using the memory the probe hands to `on_packet_with_memory`.
+    absent_target: bool,
+}
+
+/// [`GuestWrite`] over the probe's bounded memory access.
+struct ProbeWrite<'a, 'b>(&'a mut ProbeMemory<'b>);
+
+impl GuestWrite for ProbeWrite<'_, '_> {
+    fn write(&mut self, gpa: u64, data: &[u8]) -> bool {
+        self.0.write_gpa(gpa, data).is_ok()
+    }
+}
+
+impl fmt::Debug for StorvscResponder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StorvscResponder")
+            .field("stats", &self.stats)
+            .field("guest_write", &self.guest_write.is_some())
+            .field("absent_target", &self.absent_target)
+            .finish_non_exhaustive()
+    }
 }
 
 fn bump(counter: &mut u64) {
@@ -136,7 +335,47 @@ impl StorvscResponder {
         Self {
             stats: StorvscStats::default(),
             shared: Some(shared),
+            guest_write: None,
+            absent_target: false,
         }
+    }
+
+    /// Stage 2: answers `EXECUTE_SRB` as an absent target, writing the INQUIRY and REPORT LUNS data through the guest
+    /// memory the probe passes to [`ProbeResponder::on_packet_with_memory`].
+    #[must_use]
+    pub fn with_absent_target(mut self) -> Self {
+        self.absent_target = true;
+        self
+    }
+
+    /// A factory of stage 2 responders (see [`StorvscResponder::with_absent_target`]).
+    #[must_use]
+    pub fn absent_target_factory_with_shared_stats(
+        shared: Arc<Mutex<StorvscStats>>,
+    ) -> ProbeResponderFactory {
+        ProbeResponderFactory::new(move || {
+            Box::new(Self::with_shared_stats(Arc::clone(&shared)).with_absent_target())
+        })
+    }
+
+    /// Answers `EXECUTE_SRB` through [`answer_srb`] with this writer (stage 2). Without one it is dropped.
+    #[must_use]
+    pub fn with_guest_write(mut self, writer: Box<dyn GuestWrite + Send>) -> Self {
+        self.guest_write = Some(writer);
+        self
+    }
+
+    fn execute_srb(
+        &mut self,
+        packet: &Packet,
+        writer: Option<&mut dyn GuestWrite>,
+    ) -> Option<Reply> {
+        let reply = writer.and_then(|memory| answer_srb(&packet.bytes, memory));
+        match &reply {
+            Some(_) => bump(&mut self.stats.answered_srb),
+            None => bump(&mut self.stats.dropped_srb),
+        }
+        reply
     }
 
     /// The counters so far.
@@ -171,8 +410,15 @@ impl StorvscResponder {
         }
     }
 
-    fn handle(&mut self, packet: &Packet) -> Option<Reply> {
+    fn handle(
+        &mut self,
+        packet: &Packet,
+        mut writer: Option<&mut dyn GuestWrite>,
+    ) -> Option<Reply> {
         bump(&mut self.stats.packets);
+        if writer.is_some() && packet.kind() == PacketKind::GpaDirect {
+            return self.execute_srb(packet, writer);
+        }
         if packet.kind() != PacketKind::Inband {
             bump(&mut self.stats.dropped_kind);
             return None;
@@ -200,10 +446,7 @@ impl StorvscResponder {
                 // max_channel_cnt (16) and flags (20) stay 0.
                 reply[24..28].copy_from_slice(&MAX_TRANSFER_BYTES.to_le_bytes());
             }
-            op::EXECUTE_SRB => {
-                bump(&mut self.stats.dropped_srb);
-                return None;
-            }
+            op::EXECUTE_SRB => return self.execute_srb(packet, writer.take()),
             _ => {
                 bump(&mut self.stats.dropped_other_operation);
                 return None;
@@ -215,7 +458,25 @@ impl StorvscResponder {
 
 impl ProbeResponder for StorvscResponder {
     fn on_packet(&mut self, packet: &Packet) -> Vec<Reply> {
-        let reply = self.handle(packet);
+        let mut stored = self.guest_write.take();
+        let reply = self.handle(
+            packet,
+            stored.as_mut().map(|w| w.as_mut() as &mut dyn GuestWrite),
+        );
+        self.guest_write = stored;
+        self.publish();
+        reply.into_iter().collect()
+    }
+
+    fn on_packet_with_memory(
+        &mut self,
+        packet: &Packet,
+        memory: &mut ProbeMemory<'_>,
+    ) -> Vec<Reply> {
+        if !self.absent_target {
+            return self.on_packet(packet);
+        }
+        let reply = self.handle(packet, Some(&mut ProbeWrite(memory)));
         self.publish();
         reply.into_iter().collect()
     }
@@ -410,5 +671,380 @@ mod tests {
         let mut r = StorvscResponder::with_shared_stats(Arc::clone(&shared));
         let _ = r.on_packet(&packet(6, TXID, &vstor(7, 0)));
         assert_eq!(shared.lock().unwrap().begin_init, 1);
+    }
+
+    // ---- stage 2: answer_srb ----
+
+    /// A `vstor_packet` for `EXECUTE_SRB` with `cdb` and `data_in`.
+    fn srb(cdb: &[u8], data_in: u8) -> Vec<u8> {
+        let mut p = vec![0u8; 64];
+        p[0..4].copy_from_slice(&3u32.to_le_bytes());
+        p[4..8].copy_from_slice(&1u32.to_le_bytes());
+        p[12..14].copy_from_slice(&0x34u16.to_le_bytes());
+        p[21] = 0x14;
+        p[20] = u8::try_from(cdb.len()).unwrap();
+        p[22] = data_in;
+        p[28..28 + cdb.len()].copy_from_slice(cdb);
+        p
+    }
+
+    /// A type-9 packet of section 10.1.
+    fn gpa_direct(txid: u64, len: u32, offset: u32, pfns: &[u64], vstor: &[u8]) -> Vec<u8> {
+        let payload = 32 + 8 * pfns.len();
+        let mut b = vec![0u8; payload + 64];
+        b[0..2].copy_from_slice(&9u16.to_le_bytes());
+        b[2..4].copy_from_slice(&u16::try_from(payload / 8).unwrap().to_le_bytes());
+        b[4..6].copy_from_slice(&u16::try_from((payload + 64) / 8).unwrap().to_le_bytes());
+        b[6..8].copy_from_slice(&1u16.to_le_bytes());
+        b[8..16].copy_from_slice(&txid.to_le_bytes());
+        b[20..24].copy_from_slice(&1u32.to_le_bytes());
+        b[24..28].copy_from_slice(&len.to_le_bytes());
+        b[28..32].copy_from_slice(&offset.to_le_bytes());
+        for (i, pfn) in pfns.iter().enumerate() {
+            b[32 + 8 * i..40 + 8 * i].copy_from_slice(&pfn.to_le_bytes());
+        }
+        b[payload..].copy_from_slice(vstor);
+        b
+    }
+
+    /// The observed INQUIRY: pfn 0x48ee, offset 0xe00, length 0x24, id 0xc1.
+    fn observed_inquiry() -> Vec<u8> {
+        gpa_direct(
+            0xc1,
+            0x24,
+            0xe00,
+            &[0x48ee],
+            &srb(&[0x12, 0, 0, 0, 0x24, 0], 1),
+        )
+    }
+
+    #[derive(Default)]
+    struct Mem {
+        writes: Vec<(u64, Vec<u8>)>,
+        fail_after: Option<usize>,
+    }
+
+    impl GuestWrite for Mem {
+        fn write(&mut self, gpa: u64, data: &[u8]) -> bool {
+            if self.fail_after.is_some_and(|n| self.writes.len() >= n) {
+                return false;
+            }
+            self.writes.push((gpa, data.to_vec()));
+            true
+        }
+    }
+
+    fn completion_bytes(srb_status: u8, dtl: u32) -> Vec<u8> {
+        let mut e = vec![0u8; 64];
+        e[0] = 1;
+        e[12] = 0x34;
+        e[14] = srb_status;
+        e[24..28].copy_from_slice(&dtl.to_le_bytes());
+        e
+    }
+
+    #[test]
+    fn inquiry_gets_the_absent_target_bytes_and_the_section_10_7_a_completion() {
+        let mut mem = Mem::default();
+        let reply = answer_srb(&observed_inquiry(), &mut mem).unwrap();
+        assert_eq!(reply.packet_type, 11);
+        assert_eq!(reply.flags, 0);
+        assert_eq!(reply.transaction_id, 0xc1);
+        // 01 00 00 00 at 0; 34 00 at 12; 01 at 14; 00 at 15; 24 00 00 00 at 24.
+        assert_eq!(reply.payload, completion_bytes(1, 36));
+        assert_eq!(&reply.payload[12..16], &[0x34, 0, 1, 0]);
+        assert_eq!(&reply.payload[24..28], &[0x24, 0, 0, 0]);
+        let mut data = vec![0u8; 36];
+        data[0] = 0x7f;
+        data[4] = 0x1f;
+        assert_eq!(mem.writes, vec![(0x48e_e000 + 0xe00, data)]);
+    }
+
+    #[test]
+    fn the_data_is_written_before_the_completion_is_returned() {
+        // A failing writer yields no completion at all (never an INQUIRY completion with no data).
+        let mut mem = Mem {
+            fail_after: Some(0),
+            ..Mem::default()
+        };
+        assert!(answer_srb(&observed_inquiry(), &mut mem).is_none());
+        assert!(mem.writes.is_empty());
+    }
+
+    #[test]
+    fn a_non_inquiry_command_is_no_such_lun_and_writes_nothing() {
+        // TEST UNIT READY (type 6, no data), READ CAPACITY(10) with data, MODE SENSE(6), and an empty CDB.
+        let mut mem = Mem::default();
+        let mut tur = vec![0u8; 16];
+        tur[0..2].copy_from_slice(&6u16.to_le_bytes());
+        tur[2..4].copy_from_slice(&2u16.to_le_bytes());
+        tur[4..6].copy_from_slice(&10u16.to_le_bytes());
+        tur[8..16].copy_from_slice(&0x77u64.to_le_bytes());
+        tur.extend(srb(&[0; 6], 2));
+        let reply = answer_srb(&tur, &mut mem).unwrap();
+        assert_eq!(reply.transaction_id, 0x77);
+        assert_eq!(reply.packet_type, 11);
+        assert_eq!(reply.payload, completion_bytes(0x20, 0));
+        assert_eq!(reply.payload[14], 0x20);
+        assert_eq!(reply.payload[15], 0);
+        assert_eq!(&reply.payload[24..28], &[0, 0, 0, 0]);
+        for cdb in [
+            &[0x25u8, 0, 0, 0, 0, 0, 0, 0, 0, 0][..],
+            &[0x1a, 0, 0x3f, 0, 0x40, 0][..],
+            &[][..],
+        ] {
+            let packet = gpa_direct(9, 8, 0, &[0x100], &srb(cdb, 1));
+            let reply = answer_srb(&packet, &mut mem).unwrap();
+            assert_eq!(reply.payload, completion_bytes(0x20, 0));
+            assert_eq!(reply.transaction_id, 9);
+        }
+        assert!(mem.writes.is_empty());
+    }
+
+    #[test]
+    fn report_luns_is_an_empty_list_of_eight_zero_bytes() {
+        let mut cdb = [0u8; 12];
+        cdb[0] = 0xa0;
+        cdb[6..10].copy_from_slice(&4096u32.to_be_bytes());
+        let packet = gpa_direct(5, 4096, 0, &[0x2000], &srb(&cdb, 1));
+        let mut mem = Mem::default();
+        let reply = answer_srb(&packet, &mut mem).unwrap();
+        assert_eq!(reply.payload, completion_bytes(1, 8));
+        assert_eq!(reply.payload[24], 8);
+        assert_eq!(mem.writes, vec![(0x200_0000, vec![0u8; 8])]);
+    }
+
+    #[test]
+    fn a_transfer_across_pages_is_split_per_page() {
+        let packet = gpa_direct(
+            2,
+            36,
+            0xff0,
+            &[0x10, 0x20],
+            &srb(&[0x12, 0, 0, 0, 0x24, 0], 1),
+        );
+        let mut mem = Mem::default();
+        let reply = answer_srb(&packet, &mut mem).unwrap();
+        assert_eq!(reply.payload, completion_bytes(1, 36));
+        assert_eq!(mem.writes.len(), 2);
+        assert_eq!((mem.writes[0].0, mem.writes[0].1.len()), (0x1_0ff0, 16));
+        assert_eq!((mem.writes[1].0, mem.writes[1].1.len()), (0x20_000, 20));
+        let all: Vec<u8> = mem.writes.iter().flat_map(|w| w.1.clone()).collect();
+        assert_eq!(all[0], 0x7f);
+        assert_eq!(all[4], 0x1f);
+        assert_eq!(all.iter().filter(|b| **b != 0).count(), 2);
+    }
+
+    #[test]
+    fn a_short_buffer_gets_a_short_answer() {
+        let packet = gpa_direct(2, 5, 0, &[0x10], &srb(&[0x12, 0, 0, 0, 5, 0], 1));
+        let mut mem = Mem::default();
+        let reply = answer_srb(&packet, &mut mem).unwrap();
+        assert_eq!(reply.payload, completion_bytes(1, 5));
+        assert_eq!(mem.writes, vec![(0x10_000, vec![0x7f, 0, 0, 0, 0x1f])]);
+    }
+
+    #[test]
+    fn an_inquiry_with_no_buffer_is_not_answered_with_zero_bytes() {
+        // Zero data would make a phantom disk (section 10.3 fact 3).
+        let mut p = vec![0u8; 16];
+        p[0..2].copy_from_slice(&6u16.to_le_bytes());
+        p[2..4].copy_from_slice(&2u16.to_le_bytes());
+        p.extend(srb(&[0x12, 0, 0, 0, 0x24, 0], 1));
+        assert!(answer_srb(&p, &mut Mem::default()).is_none());
+        let zero_len = gpa_direct(1, 0, 0, &[], &srb(&[0x12, 0, 0, 0, 0x24, 0], 1));
+        assert!(answer_srb(&zero_len, &mut Mem::default()).is_none());
+    }
+
+    #[test]
+    fn malformed_ranges_are_refused_without_a_write() {
+        let inq = srb(&[0x12, 0, 0, 0, 0x24, 0], 1);
+        let good = gpa_direct(1, 0x24, 0, &[0x10], &inq);
+        assert!(answer_srb(&good, &mut Mem::default()).is_some());
+        for count in [0u32, 2, 0xffff_ffff] {
+            let mut p = good.clone();
+            p[20..24].copy_from_slice(&count.to_le_bytes());
+            assert!(
+                answer_srb(&p, &mut Mem::default()).is_none(),
+                "count {count}"
+            );
+        }
+        // offset of a page or more
+        for offset in [4096u32, 0xffff_ffff] {
+            let p = gpa_direct(1, 0x24, offset, &[0x10], &inq);
+            assert!(
+                answer_srb(&p, &mut Mem::default()).is_none(),
+                "offset {offset}"
+            );
+        }
+        // frame-number array shorter than the pages the range spans (data offset too small)
+        let p = gpa_direct(1, 0x24, 0xff0, &[0x10], &inq);
+        assert!(answer_srb(&p, &mut Mem::default()).is_none());
+        // truncated packets, at every length
+        for cut in 0..good.len() {
+            let _ = answer_srb(&good[..cut], &mut Mem::default());
+            assert!(
+                answer_srb(&good[..cut], &mut Mem::default()).is_none(),
+                "cut {cut}"
+            );
+        }
+        // data offset beyond the packet
+        let mut p = good.clone();
+        p[2..4].copy_from_slice(&0xffffu16.to_le_bytes());
+        assert!(answer_srb(&p, &mut Mem::default()).is_none());
+        // not operation 3, and wrong packet types
+        let mut p = good.clone();
+        let at = usize::from(u16::from_le_bytes([p[2], p[3]])) * 8;
+        p[at] = 10;
+        assert!(answer_srb(&p, &mut Mem::default()).is_none());
+        for ty in [0u16, 7, 11, 0xffff] {
+            let mut p = good.clone();
+            p[0..2].copy_from_slice(&ty.to_le_bytes());
+            assert!(answer_srb(&p, &mut Mem::default()).is_none(), "type {ty}");
+        }
+    }
+
+    #[test]
+    fn huge_byte_counts_are_refused() {
+        let inq = srb(&[0x12, 0, 0, 0, 0x24, 0], 1);
+        for len in [MAX_DMA_BYTES + 1, 0x7fff_ffff, 0xffff_ffff] {
+            // Even with a frame array that would fit the arithmetic in 32 bits.
+            let p = gpa_direct(1, len, 0xfff, &[0x10], &inq);
+            assert!(answer_srb(&p, &mut Mem::default()).is_none(), "len {len}");
+        }
+        // The cap itself is allowed when the array is complete (offset 0: 16 pages).
+        let pfns: Vec<u64> = (0..16).map(|i| 0x100 + i).collect();
+        let p = gpa_direct(1, MAX_DMA_BYTES, 0, &pfns, &inq);
+        let mut mem = Mem::default();
+        assert!(answer_srb(&p, &mut mem).is_some());
+        assert_eq!(mem.writes.len(), 1);
+        // One page of array for a 16-page range is refused.
+        let p = gpa_direct(1, MAX_DMA_BYTES, 0, &[0x100], &inq);
+        assert!(answer_srb(&p, &mut Mem::default()).is_none());
+    }
+
+    #[test]
+    fn frame_number_arithmetic_that_overflows_is_refused_before_any_write() {
+        let inq = srb(&[0x12, 0, 0, 0, 0x24, 0], 1);
+        // pfn * 4096 overflows
+        for pfn in [u64::MAX, 1u64 << 52, (u64::MAX >> 12) + 1] {
+            let p = gpa_direct(1, 0x24, 0, &[pfn], &inq);
+            let mut mem = Mem::default();
+            assert!(answer_srb(&p, &mut mem).is_none(), "pfn {pfn:#x}");
+            assert!(mem.writes.is_empty());
+        }
+        // The last frame that fits plus an in-page offset overflows nowhere; the highest page is still addressed.
+        let top = u64::MAX >> 12;
+        let p = gpa_direct(1, 0x24, 0xe00, &[top], &inq);
+        let mut mem = Mem::default();
+        assert!(answer_srb(&p, &mut mem).is_some());
+        assert_eq!(mem.writes[0].0, (top << 12) + 0xe00);
+        // The first page is fine and the second overflows: nothing at all is written.
+        let p = gpa_direct(1, 36, 0xff0, &[0x10, u64::MAX], &inq);
+        let mut mem = Mem::default();
+        assert!(answer_srb(&p, &mut mem).is_none());
+        assert!(mem.writes.is_empty());
+        // The second write fails: no completion.
+        let p = gpa_direct(1, 36, 0xff0, &[0x10, 0x20], &inq);
+        let mut mem = Mem {
+            fail_after: Some(1),
+            ..Mem::default()
+        };
+        assert!(answer_srb(&p, &mut mem).is_none());
+    }
+
+    #[test]
+    fn answer_srb_never_panics_on_garbage() {
+        let mut seed = 0x1234_5678_9abc_def1_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let base = observed_inquiry();
+        for _ in 0..5000 {
+            let mut b = base.clone();
+            for _ in 0..=(next() % 6) {
+                let i = usize::try_from(next()).unwrap() % b.len();
+                b[i] = next().to_le_bytes()[0];
+            }
+            let cut = usize::try_from(next()).unwrap() % (b.len() + 1);
+            b.truncate(cut.max(1));
+            if let Some(r) = answer_srb(&b, &mut |_gpa: u64, _d: &[u8]| true) {
+                assert_eq!(r.payload.len(), 64);
+                assert_eq!(r.payload[0], 1);
+            }
+        }
+    }
+
+    #[test]
+    fn the_responder_routes_execute_srb_through_answer_srb_when_it_has_a_writer() {
+        let log = Arc::new(Mutex::new(Vec::<(u64, Vec<u8>)>::new()));
+        let sink = Arc::clone(&log);
+        let mut r =
+            StorvscResponder::new().with_guest_write(Box::new(move |gpa: u64, data: &[u8]| {
+                sink.lock().unwrap().push((gpa, data.to_vec()));
+                true
+            }));
+        let packet = Packet::from_bytes(0, observed_inquiry()).unwrap();
+        let replies = r.on_packet(&packet);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].payload, completion_bytes(1, 36));
+        assert_eq!(log.lock().unwrap().len(), 1);
+        // An inband EXECUTE_SRB (no data) is answered too.
+        let replies = r.on_packet(&packet_with(6, 3, &srb(&[0; 6], 2)));
+        assert_eq!(replies[0].payload, completion_bytes(0x20, 0));
+        // The handshake still works.
+        assert_eq!(r.on_packet(&packet_with(6, 4, &vstor(7, 0))).len(), 1);
+        let s = r.stats();
+        assert_eq!((s.answered_srb, s.dropped_srb, s.begin_init), (2, 0, 1));
+        assert_eq!(s.replies() + s.dropped(), s.packets);
+    }
+
+    fn packet_with(kind: u16, txid: u64, payload: &[u8]) -> Packet {
+        packet(kind, txid, payload)
+    }
+
+    #[test]
+    fn without_a_writer_a_gpa_direct_packet_is_still_dropped() {
+        let mut r = StorvscResponder::new();
+        let packet = Packet::from_bytes(0, observed_inquiry()).unwrap();
+        assert!(r.on_packet(&packet).is_empty());
+        assert_eq!(r.stats().dropped_kind, 1);
+    }
+
+    #[test]
+    fn the_absent_target_responder_writes_through_the_probe_memory() {
+        use hvworker_vmbus::{PageMemory, SparseMemory};
+        use std::collections::BTreeMap;
+        let mut ram = SparseMemory::new();
+        ram.map_page(0x48ee);
+        let gpadls: BTreeMap<u32, Vec<u64>> = BTreeMap::new();
+        let packet = Packet::from_bytes(0, observed_inquiry()).unwrap();
+        let mut r = StorvscResponder::new().with_absent_target();
+        let replies = {
+            let mut access = ProbeMemory::new(&mut ram, &gpadls);
+            r.on_packet_with_memory(&packet, &mut access)
+        };
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].payload, completion_bytes(1, 36));
+        let data = ram.read(0x48e_e000 + 0xe00, 36).unwrap();
+        assert_eq!((data[0], data[4]), (0x7f, 0x1f));
+        assert_eq!(data.iter().filter(|b| **b != 0).count(), 2);
+        // An unbacked page: no completion.
+        let packet = Packet::from_bytes(
+            0,
+            gpa_direct(2, 36, 0, &[0x9999], &srb(&[0x12, 0, 0, 0, 0x24, 0], 1)),
+        )
+        .unwrap();
+        let mut access = ProbeMemory::new(&mut ram, &gpadls);
+        assert!(r.on_packet_with_memory(&packet, &mut access).is_empty());
+        assert_eq!((r.stats().answered_srb, r.stats().dropped_srb), (1, 1));
+        // The default responder ignores the memory and drops the packet as in stage 1.
+        let mut d = StorvscResponder::new();
+        let mut access = ProbeMemory::new(&mut ram, &gpadls);
+        assert!(d.on_packet_with_memory(&packet, &mut access).is_empty());
+        assert_eq!(d.stats().dropped_kind, 1);
     }
 }

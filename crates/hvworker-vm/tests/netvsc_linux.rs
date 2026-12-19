@@ -1,6 +1,7 @@
-//! Netvsc stage 1 (`docs/vmbus-storage-plan.md`, "Netvsc stage 1 result"): boots the host's `WSL2` kernel with the
-//! synthetic network class offered and a [`NetvscResponder`] behind it that answers only the NVSP handshake (INIT, then the
-//! receive- and send-buffer registrations). There is no RNDIS, no MAC and no NIC.
+//! Netvsc stages 1 and 2 (`docs/vmbus-storage-plan.md`, "Netvsc stage 1 result" and "Netvsc stage 2 result"): boots the
+//! host's `WSL2` kernel with the synthetic network class offered and a [`NetvscResponder`] behind it that answers the NVSP
+//! handshake and the RNDIS control requests of the guest's probe. There is no frame path; whether the guest registered a
+//! net device is read from its console lines, not assumed.
 //!
 //! `#[ignore]`: creates a hypervisor partition and runs a real kernel for up to 45 seconds. Run on purpose, with the
 //! owner's word (PLAN.md D3), one partition at a time:
@@ -10,7 +11,7 @@
 //! guest did afterwards is printed (guest lines mentioning netvsc, hv_, vmbus, rndis, gpadl, eth, and the probe log) and is
 //! recorded in the plan, not asserted.
 
-use hvworker_vm::initrd::sleeper_initrd;
+use hvworker_vm::initrd::net_sender_initrd;
 use hvworker_vm::netvsc::{NETWORK_CLASS, NetvscResponder, NetvscStats};
 use hvworker_vm::{Ending, ProbeSpec, Vm, VmConfig, probe_report_text};
 use hvworker_vmbus::probe::ProbeEvent;
@@ -24,11 +25,11 @@ const DEADLINE: Duration = Duration::from_secs(45);
 
 #[test]
 #[ignore = "boots the host's WSL2 kernel with a synthetic network responder in a hypervisor partition for up to 45 seconds; run on purpose"]
-fn the_guest_gets_the_nvsp_init_reply_and_buffer_replies_from_a_responder_with_no_rndis() {
+fn the_guest_gets_nvsp_and_rndis_control_answers_from_a_responder() {
     let kernel = std::fs::read(KERNEL).expect("kernel");
-    let initrd = sleeper_initrd();
+    let initrd = net_sender_initrd();
     let shared = Arc::new(Mutex::new(NetvscStats::default()));
-    let spec = ProbeSpec::new(NETWORK_CLASS, [0x6e; 16], "netvsc-nvsp-only").with_responder(
+    let spec = ProbeSpec::new(NETWORK_CLASS, [0x6e; 16], "netvsc-rndis-control").with_responder(
         NetvscResponder::factory_with_shared_stats(Arc::clone(&shared)),
     );
     let config = VmConfig {
@@ -58,6 +59,8 @@ fn the_guest_gets_the_nvsp_init_reply_and_buffer_replies_from_a_responder_with_n
             || l.contains("probe of")
             || l.contains("eth")
             || l.contains("netvsp")
+            || l.contains("net ")
+            || l.contains("link")
         {
             println!("{line}");
         }

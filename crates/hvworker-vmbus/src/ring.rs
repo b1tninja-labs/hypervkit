@@ -185,6 +185,23 @@ impl Ring {
         flags: u16,
         payload: &[u8],
     ) -> bool {
+        self.write_packet_at(memory, packet_type, transaction_id, flags, 2, payload)
+    }
+
+    /// As [`Ring::write_packet`], with the descriptor's data offset (in 8-byte units) given; it must be at least 2 and
+    /// no further than the padded payload, else nothing is written and `false` is returned.
+    pub fn write_packet_at(
+        &self,
+        memory: &mut impl PageMemory,
+        packet_type: u16,
+        transaction_id: u64,
+        flags: u16,
+        data_offset8: u16,
+        payload: &[u8],
+    ) -> bool {
+        if data_offset8 < 2 || usize::from(data_offset8) * 8 > 16 + payload.len().div_ceil(8) * 8 {
+            return false;
+        }
         let Some((write, read)) = self.indices(memory) else {
             return false;
         };
@@ -203,7 +220,7 @@ impl Ring {
         };
         let mut packet = Vec::with_capacity(total);
         packet.extend_from_slice(&packet_type.to_le_bytes());
-        packet.extend_from_slice(&2u16.to_le_bytes()); // data offset, 8-byte units
+        packet.extend_from_slice(&data_offset8.to_le_bytes());
         packet.extend_from_slice(&length.to_le_bytes());
         packet.extend_from_slice(&flags.to_le_bytes());
         packet.extend_from_slice(&transaction_id.to_le_bytes());

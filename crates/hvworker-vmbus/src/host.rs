@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crate::message::{
     self, GPADL_HEADER_PFNS, GpadlHeader, GuestMessage, Offer, Open, VersionResponse,
 };
-use crate::probe::{ChannelId, Probe, ProbeRecord, ProbeResponder, ProbeStats};
+use crate::probe::{ChannelId, GpadlLookup, Probe, ProbeRecord, ProbeResponder, ProbeStats};
 use crate::ring::{PageMemory, Ring, split_gpadl};
 use crate::synic::HvMessage;
 
@@ -54,6 +54,14 @@ struct Gpadl {
     range_count: u16,
     data: Vec<u8>,
     pfns: Option<Vec<u64>>,
+}
+
+struct GpadlTable<'a>(&'a BTreeMap<u32, Gpadl>);
+
+impl GpadlLookup for GpadlTable<'_> {
+    fn pfns(&self, gpadl: u32) -> Option<&[u64]> {
+        self.0.get(&gpadl)?.pfns.as_deref()
+    }
 }
 
 /// The host side of one guest's VMBus connection.
@@ -147,7 +155,7 @@ impl Host {
                 continue;
             };
             if let Some(p) = self.probes.get_mut(&relid) {
-                total += p.poll(&send, &recv, memory);
+                total += p.poll(&send, &recv, memory, &GpadlTable(&self.gpadls));
             }
         }
         total
