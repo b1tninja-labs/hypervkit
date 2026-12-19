@@ -1,0 +1,26 @@
+//! The virtual machine monitor logic that the first-boot prototype (`hvworker-sys/tests/linux.rs`) kept inside one test,
+//! as a library: device models for the port-I/O devices a Linux guest probes, a port bus, a hypercall decoder, the
+//! integration-component exchanges that drive a heartbeat and a time-sync channel, and a [`Vm`] that owns a partition
+//! and runs it.
+//!
+//! Everything except [`Vm`] is plain data and logic that needs no partition: the device models, [`PortBus`],
+//! [`HypercallHandler`] and [`IcChannel`] have unit tests that run in `cargo test`. This crate contains no `unsafe`; all
+//! of it stays in `hvworker-sys`.
+
+#![allow(clippy::doc_markdown)] // port numbers, VMBus and register names are prose, not code
+#![cfg_attr(test, allow(clippy::assert_is_empty))]
+
+pub mod bus;
+pub mod clock;
+pub mod devices;
+pub mod hypercall;
+pub mod initrd;
+pub mod services;
+pub mod vm;
+
+pub use bus::{IoAccess, PortBus};
+pub use clock::{Clock, ManualClock, SystemClock};
+pub use devices::{CmosStub, Pit, Uart16550};
+pub use hypercall::{Effect, HypercallHandler, HypercallOutcome};
+pub use services::{IcChannel, IcKind, IcResults};
+pub use vm::{Ending, RunReport, Vm, VmError};

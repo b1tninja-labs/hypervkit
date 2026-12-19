@@ -24,5 +24,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hvworker-virtio"
+version = "0.1.0"
+
+[[package]]
+name = "hvworker-vm"
+version = "0.1.0"
+dependencies = [
+ "hvworker-boot",
+ "hvworker-hv",
+ "hvworker-sys",
+ "hvworker-vmbus",
+]
+
+[[package]]
 name = "hvworker-vmbus"
 version = "0.1.0"

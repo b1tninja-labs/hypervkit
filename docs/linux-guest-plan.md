@@ -99,6 +99,14 @@ exchange left it out and the guest answered anyway, but from shifted offsets, wh
 flags 3). With the header the heartbeat reply is flags 5 and sequence number plus one, which the ignored test asserts. The test now
 uses the `hvworker-vmbus` and `hvworker-hv::ic` crates instead of its own copies.
 
+## Crates added 2026-12-19
+
+`hvworker-vm` holds the device models (16550, PIT, CMOS stub), the port bus, the hypercall decoder, the IC service state machines
+and a `Vm` runner extracted from the `hvworker-sys` Linux test; 41 unit tests need no partition, and its ignored test repeated the
+prototype's assertions on 2026-12-19 (heartbeat reply 2, time-sync status 0, four HvSignalEvent, 60 s, one partition). It accepts
+one processor only. `hvworker-virtio` is a pure virtio-mmio v2 register window, split-virtqueue code and an entropy device with
+a test driver (47 tests); it is not wired to a guest, and how an x86 guest finds MMIO devices is still open (`src.virtio`).
+
 ## Steps, each with what proves it
 
 1. **Read the kernel's configuration.** The version string and `CONFIG_HYPERV*` come from the compressed payload

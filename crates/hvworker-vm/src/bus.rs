@@ -1,0 +1,253 @@
+//! The port-I/O bus: routes an I/O port exit to the device that owns the port.
+
+use crate::clock::Clock;
+use crate::devices::{CmosStub, Pit, Uart16550};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+/// What an I/O port exit says about the access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IoAccess {
+    /// True for `out`, false for `in`.
+    pub write: bool,
+    /// Width in bytes: 1, 2 or 4.
+    pub size: u8,
+}
+
+impl IoAccess {
+    /// Decodes the access-information word of an I/O port exit (the high half of the third exit-union word): bit 0 is
+    /// the direction, bits 1 to 3 the width in bytes. A width other than 1 or 2 is taken as 4, as the prototype did.
+    /// String and repeated forms are not decoded.
+    #[must_use]
+    pub fn decode(union_word_2: u64) -> Self {
+        let info = union_word_2 >> 32;
+        let size = match (info >> 1) & 7 {
+            1 => 1,
+            2 => 2,
+            _ => 4,
+        };
+        Self {
+            write: info & 1 == 1,
+            size,
+        }
+    }
+
+    /// The mask of the bits an access of this width touches.
+    #[must_use]
+    pub fn mask(self) -> u32 {
+        match self.size {
+            1 => 0xff,
+            2 => 0xffff,
+            _ => 0xffff_ffff,
+        }
+    }
+}
+
+/// Puts the result of an `in` of width `size` into `rax` the way the processor does: an 8- or 16-bit read replaces only
+/// the low bits, a 32-bit read replaces the register and clears the upper half.
+#[must_use]
+pub fn merge_read(rax: u64, value: u32, access: IoAccess) -> u64 {
+    match access.size {
+        1 => (rax & !0xff) | u64::from(value & 0xff),
+        2 => (rax & !0xffff) | u64::from(value & 0xffff),
+        _ => u64::from(value),
+    }
+}
+
+/// The devices on the port bus and the number of accesses each port saw.
+pub struct PortBus {
+    uart: Uart16550,
+    pit: Pit,
+    cmos: CmosStub,
+    counts: BTreeMap<u16, u32>,
+}
+
+impl PortBus {
+    /// A bus with a 16550 on 0x3F8, a PIT channel 2 with port 0x61 (reading `clock`) and a CMOS stub.
+    #[must_use]
+    pub fn new(clock: Rc<dyn Clock>) -> Self {
+        Self {
+            uart: Uart16550::new(),
+            pit: Pit::new(clock),
+            cmos: CmosStub,
+            counts: BTreeMap::new(),
+        }
+    }
+
+    /// The serial port.
+    #[must_use]
+    pub fn uart(&self) -> &Uart16550 {
+        &self.uart
+    }
+
+    /// Accesses per port, as counted by [`PortBus::handle`].
+    #[must_use]
+    pub fn counts(&self) -> &BTreeMap<u16, u32> {
+        &self.counts
+    }
+
+    /// An `in` of `access.size` bytes from `port`. A port no device answers reads as all ones (of the access width).
+    pub fn read(&mut self, port: u16, access: IoAccess) -> u32 {
+        let answer = if Uart16550::claims(port) {
+            Some(self.uart.read(port - Uart16550::BASE))
+        } else if Pit::claims(port) {
+            Some(self.pit.read(port))
+        } else if CmosStub::claims(port) {
+            self.cmos.read(port)
+        } else {
+            None
+        };
+        answer.map_or(access.mask(), u32::from)
+    }
+
+    /// An `out` to `port`; only the low byte is passed to a device, and a port no device owns drops the write.
+    pub fn write(&mut self, port: u16, value: u32) {
+        let byte = value.to_le_bytes()[0];
+        if Uart16550::claims(port) {
+            self.uart.write(port - Uart16550::BASE, byte);
+        } else if Pit::claims(port) {
+            self.pit.write(port, byte);
+        } else if CmosStub::claims(port) {
+            self.cmos.write(port, byte);
+        }
+    }
+
+    /// Counts the access and performs it against `rax`, returning the new `rax`: for an `in` the merged result, for an
+    /// `out` the register unchanged.
+    pub fn handle(&mut self, port: u16, access: IoAccess, rax: u64) -> u64 {
+        *self.counts.entry(port).or_default() += 1;
+        if access.write {
+            self.write(port, u32::try_from(rax & 0xffff_ffff).unwrap_or(0));
+            rax
+        } else {
+            let value = self.read(port, access);
+            merge_read(rax, value, access)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::ManualClock;
+
+    fn bus() -> PortBus {
+        PortBus::new(Rc::new(ManualClock::new()))
+    }
+
+    const IN8: IoAccess = IoAccess {
+        write: false,
+        size: 1,
+    };
+    const OUT8: IoAccess = IoAccess {
+        write: true,
+        size: 1,
+    };
+
+    #[test]
+    fn the_access_word_decodes_direction_and_width() {
+        // The prototype's reading: info = word >> 32, bit 0 write, bits 1-3 size.
+        assert_eq!(
+            IoAccess::decode(1 << 32 | 1 << 33),
+            IoAccess {
+                write: true,
+                size: 1
+            }
+        );
+        assert_eq!(
+            IoAccess::decode(2 << 33),
+            IoAccess {
+                write: false,
+                size: 2
+            }
+        );
+        assert_eq!(IoAccess::decode(4 << 33).size, 4);
+        assert_eq!(
+            IoAccess::decode(0).size,
+            4,
+            "an unknown width is taken as 4"
+        );
+        // Bits below 32 belong to something else and are ignored.
+        assert_eq!(IoAccess::decode(0xffff_ffff), IoAccess::decode(0));
+        assert_eq!(
+            IoAccess {
+                write: false,
+                size: 2
+            }
+            .mask(),
+            0xffff
+        );
+    }
+
+    #[test]
+    fn a_read_merges_into_rax_the_way_the_processor_does() {
+        let wide = 0x1122_3344_5566_7788u64;
+        let access = |size| IoAccess { write: false, size };
+        assert_eq!(merge_read(wide, 0xab, access(1)), 0x1122_3344_5566_77ab);
+        assert_eq!(merge_read(wide, 0xabcd, access(2)), 0x1122_3344_5566_abcd);
+        assert_eq!(merge_read(wide, 0xaabb_ccdd, access(4)), 0xaabb_ccdd);
+    }
+
+    #[test]
+    fn serial_output_goes_to_the_uart_and_the_port_is_counted() {
+        let mut bus = bus();
+        for byte in b"ok" {
+            assert_eq!(bus.handle(0x3f8, OUT8, u64::from(*byte)), u64::from(*byte));
+        }
+        assert_eq!(bus.uart().output(), b"ok");
+        assert_eq!(bus.counts().get(&0x3f8), Some(&2));
+        // The line status register tells the guest the transmitter is empty.
+        assert_eq!(bus.handle(0x3fd, IN8, 0xffff_ff00), 0xffff_ff60);
+    }
+
+    #[test]
+    fn an_unclaimed_read_is_all_ones_of_the_access_width() {
+        let mut bus = bus();
+        assert_eq!(bus.read(0x1234, IN8), 0xff);
+        assert_eq!(
+            bus.read(
+                0x1234,
+                IoAccess {
+                    write: false,
+                    size: 2
+                }
+            ),
+            0xffff
+        );
+        assert_eq!(
+            bus.read(
+                0x1234,
+                IoAccess {
+                    write: false,
+                    size: 4
+                }
+            ),
+            0xffff_ffff
+        );
+        assert_eq!(bus.handle(0x1234, IN8, 0), 0xff);
+        // An unclaimed write is dropped, but still counted.
+        assert_eq!(bus.handle(0x1234, OUT8, 7), 7);
+        assert_eq!(bus.counts().get(&0x1234), Some(&2));
+    }
+
+    #[test]
+    fn cmos_reads_zero_at_0x71_and_all_ones_at_0x70() {
+        let mut bus = bus();
+        assert_eq!(bus.handle(0x71, IN8, 0xff), 0);
+        assert_eq!(bus.handle(0x70, IN8, 0), 0xff);
+        assert_eq!(bus.handle(0x70, OUT8, 0x0a), 0x0a);
+    }
+
+    #[test]
+    fn the_pit_ports_reach_the_timer() {
+        let clock = Rc::new(ManualClock::new());
+        let mut bus = PortBus::new(clock.clone());
+        for (port, value) in [(0x43, 0xb0), (0x42, 0x00), (0x42, 0x10)] {
+            bus.handle(port, OUT8, value);
+        }
+        assert_eq!(bus.handle(0x61, IN8, 0) & 0x20, 0);
+        clock.advance(std::time::Duration::from_millis(4)); // 4772 ticks of a 4096-tick count
+        assert_eq!(bus.handle(0x61, IN8, 0) & 0x20, 0x20);
+        assert_eq!(bus.counts().get(&0x61), Some(&2));
+    }
+}

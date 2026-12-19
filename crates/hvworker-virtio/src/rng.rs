@@ -1,0 +1,139 @@
+//! The entropy device, the simplest virtio device (`virtio:virtio-1.4§5.4`): device ID 4, one queue
+//! (`requestq`, queue 0), no feature bits and no configuration space of its own.
+
+use crate::memory::GuestMemory;
+use crate::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, MmioDevice, MmioEvent};
+use crate::queue::Queue;
+
+/// Entropy device ID (`virtio:virtio-1.4§5.4.1`, `virtio:virtio-1.4§5` device ID table).
+pub const DEVICE_ID: u32 = 4;
+/// Largest number of random bytes returned for one buffer. The device "MAY use less than the entire buffer
+/// length" (`virtio:virtio-1.4§5.4.6.2`), so a huge buffer is not filled completely.
+pub const MAX_BYTES_PER_REQUEST: usize = 64 * 1024;
+
+/// A source of random bytes.
+pub trait EntropySource {
+    /// Fill `buf` completely.
+    fn fill(&mut self, buf: &mut [u8]);
+}
+
+impl<F: FnMut(&mut [u8])> EntropySource for F {
+    fn fill(&mut self, buf: &mut [u8]) {
+        self(buf);
+    }
+}
+
+/// A virtio-mmio entropy device: an [`MmioDevice`] with one request queue served from an [`EntropySource`].
+#[derive(Debug)]
+pub struct RngDevice<S> {
+    mmio: MmioDevice,
+    source: S,
+    queue: Option<Queue>,
+}
+
+impl<S: EntropySource> RngDevice<S> {
+    /// A device whose request queue holds at most `queue_size_max` entries (a power of two, at most 32768), and
+    /// which offers VIRTIO_F_INDIRECT_DESC and VIRTIO_F_EVENT_IDX besides the mandatory VIRTIO_F_VERSION_1
+    /// (`virtio:virtio-1.4§6`).
+    pub fn new(source: S, queue_size_max: u16) -> Self {
+        Self {
+            mmio: MmioDevice::new(
+                DEVICE_ID,
+                0,
+                F_INDIRECT_DESC | F_EVENT_IDX,
+                &[queue_size_max],
+                &[],
+            ),
+            source,
+            queue: None,
+        }
+    }
+
+    /// The register model, for the interrupt line and for inspection.
+    pub fn mmio(&self) -> &MmioDevice {
+        &self.mmio
+    }
+
+    /// Load from the MMIO window.
+    pub fn read(&self, offset: u64, size: usize) -> u64 {
+        self.mmio.read(offset, size)
+    }
+
+    /// Store to the MMIO window. A notification on queue 0 is served at once against `mem`: each available
+    /// chain is filled with random bytes and returned through the used ring, and the used buffer interrupt is
+    /// raised when the suppression rules (`virtio:virtio-1.4§2.7.7.2`) say so. A malformed chain, or a
+    /// device-readable buffer ("The driver MUST NOT place device-readable buffers into the queue",
+    /// `virtio:virtio-1.4§5.4.6.1`), puts the device in DEVICE_NEEDS_RESET.
+    pub fn write<M: GuestMemory + ?Sized>(
+        &mut self,
+        offset: u64,
+        size: usize,
+        value: u64,
+        mem: &mut M,
+    ) -> MmioEvent {
+        let event = self.mmio.write(offset, size, value);
+        match event {
+            MmioEvent::QueueReady {
+                queue: 0,
+                ready: true,
+            } => {
+                self.queue = self.mmio.queue_layout(0).and_then(|l| {
+                    Queue::new(
+                        l,
+                        self.mmio.negotiated(F_INDIRECT_DESC),
+                        self.mmio.negotiated(F_EVENT_IDX),
+                    )
+                    .ok()
+                });
+            }
+            MmioEvent::QueueReady {
+                queue: 0,
+                ready: false,
+            }
+            | MmioEvent::Reset => self.queue = None,
+            MmioEvent::QueueNotify(0) => self.serve(mem),
+            _ => {}
+        }
+        event
+    }
+
+    fn serve<M: GuestMemory + ?Sized>(&mut self, mem: &mut M) {
+        let Some(queue) = self.queue.as_mut() else {
+            return;
+        };
+        let mut notify = false;
+        loop {
+            let chain = match queue.pop(&*mem) {
+                Ok(Some(c)) => c,
+                Ok(None) => break,
+                Err(_) => {
+                    self.mmio.set_needs_reset();
+                    break;
+                }
+            };
+            if chain.buffers.iter().any(|b| !b.write) {
+                // Hand the buffer back empty so the driver gets it, then stop serving.
+                notify |= queue.push_used(mem, chain.head, 0).unwrap_or(false);
+                self.mmio.set_needs_reset();
+                break;
+            }
+            let want = usize::try_from(chain.writable_len())
+                .unwrap_or(usize::MAX)
+                .min(MAX_BYTES_PER_REQUEST);
+            let mut data = vec![0u8; want];
+            self.source.fill(&mut data);
+            let result = chain
+                .write_all(mem, &data)
+                .and_then(|n| queue.push_used(mem, chain.head, n));
+            if let Ok(n) = result {
+                notify |= n;
+            } else {
+                self.mmio.set_needs_reset();
+                break;
+            }
+        }
+        if notify {
+            self.mmio.raise_used_buffer();
+        }
+    }
+}

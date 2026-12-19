@@ -1,0 +1,330 @@
+//! Models of the port-I/O devices the prototype's Linux guest probes. Each is a plain struct: no partition, no threads.
+
+use crate::clock::Clock;
+use std::rc::Rc;
+use std::time::Duration;
+
+/// A 16550 UART on the legacy COM1 window. Transmitted bytes are collected; nothing is ever received, no interrupt is
+/// ever raised, and the status registers say the transmitter is always empty.
+#[derive(Clone, Debug, Default)]
+pub struct Uart16550 {
+    regs: [u8; 8],
+    output: Vec<u8>,
+}
+
+impl Uart16550 {
+    /// First port of the window.
+    pub const BASE: u16 = 0x3f8;
+    /// Number of ports in the window.
+    pub const PORTS: u16 = 8;
+
+    /// A UART with all registers zero and no output.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether `port` is inside the window.
+    #[must_use]
+    pub fn claims(port: u16) -> bool {
+        (Self::BASE..Self::BASE + Self::PORTS).contains(&port)
+    }
+
+    /// Writes register `offset` (port minus [`Uart16550::BASE`]). With the divisor-latch bit (bit 7 of the line control
+    /// register, offset 3) clear, a write to offset 0 transmits the byte; otherwise the value is stored in the register.
+    pub fn write(&mut self, offset: u16, value: u8) {
+        let offset = usize::from(offset & 7);
+        if offset == 0 && self.regs[3] & 0x80 == 0 {
+            self.output.push(value);
+        } else {
+            self.regs[offset] = value;
+        }
+    }
+
+    /// Reads register `offset`. The interrupt identification register (2) reads 0x01, no interrupt pending; the line
+    /// status register (5) reads 0x60, transmitter holding register and shift register empty; the others read back what
+    /// was stored.
+    #[must_use]
+    pub fn read(&self, offset: u16) -> u8 {
+        match offset & 7 {
+            2 => 0x01,
+            5 => 0x60,
+            other => self.regs[usize::from(other)],
+        }
+    }
+
+    /// Every byte the guest transmitted.
+    #[must_use]
+    pub fn output(&self) -> &[u8] {
+        &self.output
+    }
+}
+
+/// An 8254-style timer for channel 2 (the only one the kernel's TSC calibration uses), counting down at 1.193182 MHz of
+/// host time from the moment the count is loaded, and port 0x61 with its gate, speaker and OUT2 bits.
+pub struct Pit {
+    clock: Rc<dyn Clock>,
+    reload: u16,
+    loaded: Option<Duration>,
+    write_high: bool,
+    read_high: bool,
+    latched: Option<u16>,
+    port61: u8,
+    toggle: bool,
+}
+
+impl Pit {
+    /// Input clock of the 8254, in hertz.
+    pub const HZ: u64 = 1_193_182;
+
+    /// A timer that reads host time from `clock`.
+    #[must_use]
+    pub fn new(clock: Rc<dyn Clock>) -> Self {
+        Self {
+            clock,
+            reload: 0,
+            loaded: None,
+            write_high: false,
+            read_high: false,
+            latched: None,
+            port61: 0,
+            toggle: false,
+        }
+    }
+
+    /// Whether `port` belongs to the timer: channel 2 data (0x42), the command register (0x43) and port 0x61.
+    #[must_use]
+    pub fn claims(port: u16) -> bool {
+        matches!(port, 0x42 | 0x43 | 0x61)
+    }
+
+    /// Input-clock ticks since the count was loaded; zero before the first load.
+    fn ticks(&self) -> u64 {
+        self.loaded.map_or(0, |at| {
+            let nanos = self.clock.now().saturating_sub(at).as_nanos();
+            u64::try_from(nanos * u128::from(Self::HZ) / 1_000_000_000).unwrap_or(u64::MAX)
+        })
+    }
+
+    /// The current 16-bit count: the reload value minus the ticks since the load, modulo 65536.
+    fn count(&self) -> u16 {
+        let ticks = self.ticks();
+        u16::try_from(u64::from(self.reload).wrapping_sub(ticks) & 0xffff).unwrap_or(0)
+    }
+
+    /// Writes `value` to `port`. Only commands for channel 2 are acted on (a command byte selects the channel in bits 7-6
+    /// and the access mode in bits 5-4; mode 0 latches the count); the count is loaded low byte then high byte and
+    /// starts counting when the high byte arrives. Port 0x61 keeps its low four bits.
+    pub fn write(&mut self, port: u16, value: u8) {
+        match port {
+            0x43 => {
+                if value >> 6 == 2 {
+                    self.write_high = false;
+                    self.read_high = false;
+                    if value & 0x30 == 0 {
+                        self.latched = Some(self.count());
+                    }
+                }
+            }
+            0x42 => {
+                if self.write_high {
+                    self.reload = (self.reload & 0xff) | (u16::from(value) << 8);
+                    self.loaded = Some(self.clock.now());
+                } else {
+                    self.reload = (self.reload & 0xff00) | u16::from(value);
+                }
+                self.write_high = !self.write_high;
+            }
+            0x61 => self.port61 = value & 0x0f,
+            _ => {}
+        }
+    }
+
+    /// Reads `port`. Port 0x42 gives the latched or current count, low byte then high byte; port 0x61 gives the stored
+    /// bits, bit 4 (refresh toggle) flipped on every read and bit 5 (OUT2) set once the loaded count has run out; other
+    /// ports read as 0xff.
+    pub fn read(&mut self, port: u16) -> u8 {
+        let [low, high] = match port {
+            0x42 => self.latched.unwrap_or_else(|| self.count()).to_le_bytes(),
+            0x61 => {
+                self.toggle = !self.toggle;
+                let expired = self.loaded.is_some() && self.ticks() >= u64::from(self.reload);
+                return self.port61 | (u8::from(self.toggle) << 4) | (u8::from(expired) << 5);
+            }
+            _ => return 0xff,
+        };
+        let byte = if self.read_high { high } else { low };
+        if self.read_high {
+            self.latched = None;
+        }
+        self.read_high = !self.read_high;
+        byte
+    }
+}
+
+/// The CMOS/RTC index and data ports, stubbed: writes are dropped and a read of the data port gives zero, so the
+/// update-in-progress bit never sticks. A read of the index port is not answered (the bus gives all ones).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CmosStub;
+
+impl CmosStub {
+    /// Whether `port` belongs to the stub (0x70 and 0x71).
+    #[must_use]
+    pub fn claims(port: u16) -> bool {
+        matches!(port, 0x70 | 0x71)
+    }
+
+    /// Drops the write.
+    pub fn write(&mut self, _port: u16, _value: u8) {}
+
+    /// The data port reads zero; the index port is unanswered (`None`).
+    #[must_use]
+    pub fn read(&self, port: u16) -> Option<u8> {
+        (port == 0x71).then_some(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::ManualClock;
+
+    fn pit() -> (Pit, Rc<ManualClock>) {
+        let clock = Rc::new(ManualClock::new());
+        (Pit::new(clock.clone()), clock)
+    }
+
+    /// Loads channel 2 the way the kernel does: command 0xb0 (channel 2, low then high byte), then the two bytes.
+    fn load(pit: &mut Pit, count: u16) {
+        pit.write(0x43, 0xb0);
+        let [low, high] = count.to_le_bytes();
+        pit.write(0x42, low);
+        pit.write(0x42, high);
+    }
+
+    fn read_count(pit: &mut Pit) -> u16 {
+        let low = pit.read(0x42);
+        let high = pit.read(0x42);
+        u16::from_le_bytes([low, high])
+    }
+
+    #[test]
+    fn the_uart_collects_transmitted_bytes_and_reports_an_idle_transmitter() {
+        let mut uart = Uart16550::new();
+        for byte in b"hi\n" {
+            uart.write(0, *byte);
+        }
+        assert_eq!(uart.output(), b"hi\n");
+        assert_eq!(uart.read(5), 0x60);
+        assert_eq!(uart.read(2), 0x01);
+        // The prototype never received anything: offset 0 reads back the stored register, zero.
+        assert_eq!(uart.read(0), 0);
+    }
+
+    #[test]
+    fn the_uart_stores_the_divisor_when_the_latch_bit_is_set() {
+        let mut uart = Uart16550::new();
+        uart.write(3, 0x83); // 8N1 with the divisor latch
+        uart.write(0, 0x01); // divisor low
+        uart.write(1, 0x00); // divisor high
+        assert!(uart.output().is_empty());
+        assert_eq!(uart.read(0), 0x01);
+        assert_eq!(uart.read(3), 0x83);
+        uart.write(3, 0x03);
+        uart.write(0, b'x');
+        assert_eq!(uart.output(), b"x");
+    }
+
+    #[test]
+    fn the_uart_status_registers_ignore_writes_and_the_scratch_register_works() {
+        let mut uart = Uart16550::new();
+        uart.write(5, 0x00);
+        uart.write(2, 0xc7);
+        uart.write(7, 0x5a);
+        assert_eq!(uart.read(5), 0x60);
+        assert_eq!(uart.read(2), 0x01);
+        assert_eq!(uart.read(7), 0x5a);
+        assert!(uart.output().is_empty());
+        assert!(Uart16550::claims(0x3f8) && Uart16550::claims(0x3ff));
+        assert!(!Uart16550::claims(0x3f7) && !Uart16550::claims(0x400));
+    }
+
+    #[test]
+    fn the_pit_counts_down_from_the_moment_the_high_byte_is_written() {
+        let (mut pit, clock) = pit();
+        clock.advance(Duration::from_secs(10)); // time before the load does not count
+        load(&mut pit, 0x1234);
+        assert_eq!(read_count(&mut pit), 0x1234);
+        clock.advance(Duration::from_millis(1)); // 1193 ticks at 1.193182 MHz
+        assert_eq!(read_count(&mut pit), 0x1234 - 1193);
+    }
+
+    #[test]
+    fn the_pit_count_wraps_modulo_65536_after_it_runs_out() {
+        let (mut pit, clock) = pit();
+        load(&mut pit, 100);
+        clock.advance(Duration::from_millis(1));
+        assert_eq!(
+            read_count(&mut pit),
+            u16::try_from(100u32 + 65536 - 1193).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_latch_command_freezes_the_count_for_one_read_pair() {
+        let (mut pit, clock) = pit();
+        load(&mut pit, 0x8000);
+        pit.write(0x43, 0x80); // latch channel 2
+        let frozen = 0x8000;
+        clock.advance(Duration::from_millis(5));
+        assert_eq!(read_count(&mut pit), frozen);
+        // After the high byte the latch is released and the live count shows.
+        assert!(read_count(&mut pit) < frozen);
+    }
+
+    #[test]
+    fn commands_for_other_channels_are_ignored() {
+        let (mut pit, clock) = pit();
+        load(&mut pit, 0x4000);
+        pit.write(0x43, 0x00); // channel 0 latch
+        pit.write(0x43, 0x40); // channel 1
+        clock.advance(Duration::from_millis(1));
+        assert_eq!(pit.latched, None);
+        assert_eq!(read_count(&mut pit), 0x4000 - 1193);
+    }
+
+    #[test]
+    fn port_61_toggles_bit_4_and_sets_out2_when_the_count_has_run_out() {
+        let (mut pit, clock) = pit();
+        pit.write(0x61, 0xff);
+        let first = pit.read(0x61);
+        let second = pit.read(0x61);
+        assert_eq!(first & 0x0f, 0x0f); // only the low four bits are kept
+        assert_eq!(first & 0x10, 0x10);
+        assert_eq!(second & 0x10, 0);
+        assert_eq!(first & 0x20, 0, "no count loaded yet, so OUT2 is low");
+        load(&mut pit, 0x1234); // 4660 ticks, about 3.9 ms
+        clock.advance(Duration::from_millis(3));
+        assert_eq!(pit.read(0x61) & 0x20, 0);
+        clock.advance(Duration::from_millis(2));
+        assert_eq!(pit.read(0x61) & 0x20, 0x20);
+    }
+
+    #[test]
+    fn other_pit_ports_read_all_ones() {
+        let (mut pit, _) = pit();
+        assert_eq!(pit.read(0x43), 0xff);
+        assert!(Pit::claims(0x42) && Pit::claims(0x43) && Pit::claims(0x61));
+        assert!(!Pit::claims(0x40) && !Pit::claims(0x41));
+    }
+
+    #[test]
+    fn cmos_reads_zero_at_the_data_port_and_drops_writes() {
+        let mut cmos = CmosStub;
+        cmos.write(0x70, 0x0a);
+        cmos.write(0x71, 0x80);
+        assert_eq!(cmos.read(0x71), Some(0));
+        assert_eq!(cmos.read(0x70), None);
+        assert!(CmosStub::claims(0x70) && CmosStub::claims(0x71) && !CmosStub::claims(0x72));
+    }
+}
