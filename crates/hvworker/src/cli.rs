@@ -5,7 +5,7 @@
 //!
 //! | code | meaning |
 //! |---|---|
-//! | 0 | success: the guest ran until the deadline or halted, or `info` / `--help` printed |
+//! | 0 | success: the guest ran until the deadline, halted or powered off, or `info` / `--help` printed |
 //! | 2 | usage error: bad or missing argument, unreadable file |
 //! | 3 | boot error: the partition could not be built or started |
 //! | 4 | the run ended in a failed run call or an exit the monitor does not handle |
@@ -42,6 +42,9 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 60;
 pub const DEFAULT_CMDLINE: &str = "earlycon=uart8250,io,0x3f8,115200 console=ttyS0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000 loglevel=8 rdinit=/init";
 /// Where `--kernel wsl` looks, in order.
 pub const WSL_KERNEL_CANDIDATES: &[&str] = &[r"C:\Program Files\WSL\tools\kernel"];
+/// The `--console-of-record hvc0` command line: the recipe of `docs/irq-clash-notes.md` section 7 (the virtio console
+/// is `/dev/console`, the 8250 ports are off, and the bootconsole stays so that early messages are kept).
+pub const CMDLINE_HVC0_RECORD: &str = "earlycon=uart8250,io,0x3f8,115200 keep_bootcon console=ttyS0 console=hvc0 8250.nr_uarts=0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000 loglevel=8 rdinit=/init";
 /// What the `builtin-hvc-writer` initrd writes to the console.
 pub const HVC_WRITER_MESSAGE: &[u8] = b"hello from hvworker\n";
 
@@ -67,8 +70,16 @@ pub enum InitrdSource {
     Path(PathBuf),
 }
 
+/// A named kernel command-line preset for `--console-of-record`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConsoleOfRecord {
+    /// The virtio console (`/dev/hvc0`) is the console of record: [`CMDLINE_HVC0_RECORD`].
+    Hvc0,
+}
+
 /// The options of `hvworker run`.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // independent on/off switches for independent devices, not a state machine
 pub struct RunOptions {
     /// The kernel.
     pub kernel: KernelSource,
@@ -86,6 +97,20 @@ pub struct RunOptions {
     pub timeout_secs: u64,
     /// Push stdin lines to the console.
     pub stdin_console: bool,
+    /// Put the echo virtio network device on the PCI host.
+    pub net: bool,
+    /// Put the virtio memory balloon on the PCI host.
+    pub balloon: bool,
+    /// Balloon target in pages, set once the driver is up. Needs `balloon`.
+    pub balloon_target_pages: Option<u32>,
+    /// Offer the shutdown integration channel.
+    pub shutdown: bool,
+    /// Send the shutdown request this many seconds after the channel opened. Implies `shutdown`.
+    pub shutdown_after_secs: Option<u64>,
+    /// Offer the KVP integration channel.
+    pub kvp: bool,
+    /// The named command-line preset in use, if any (already reflected in `cmdline`).
+    pub console_of_record: Option<ConsoleOfRecord>,
 }
 
 /// A parsed command line.
@@ -137,9 +162,23 @@ RUN OPTIONS:
     --console               attach the virtio console; its output is printed to stdout after the run
     --stdin-console         push lines of stdin to the console (needs --console)
     --timeout-secs <N>      stop the guest after N seconds, 1 to {max_timeout}; default {timeout}
+    --cmdline-append <str>  text appended (after a space) to the default command line; not with --cmdline or
+                            --console-of-record
+    --console-of-record hvc0
+                            use the preset command line that makes the virtio console the console of record
+                            (docs/irq-clash-notes.md section 7); needs --console; not with --cmdline;
+                            --cmdline-append adds to it
+    --net                   put the virtio network device (an echo peer) on the PCI host
+    --balloon               put the virtio memory balloon on the PCI host
+    --balloon-target-pages <N>
+                            balloon target in pages, 1 to the guest's page count; needs --balloon
+    --shutdown              offer the shutdown integration channel
+    --shutdown-after <N>    send the shutdown request N seconds after the channel opened, 1 to the
+                            --timeout-secs value minus 1; implies --shutdown
+    --kvp                   offer the data-exchange (KVP) integration channel
 
 EXIT CODES:
-    0  ok (deadline reached or guest halted; info and --help)
+    0  ok (deadline reached, guest halted or guest powered off; info and --help)
     2  usage error
     3  boot error (partition could not be built or started)
     4  run ended with a failed call or an exit the monitor does not handle
@@ -162,7 +201,9 @@ EXIT CODES:
 /// # Errors
 ///
 /// [`UsageError`] for an unknown subcommand or flag, a repeated flag, a missing or malformed value, a value out of
-/// range, a missing `--kernel`, or `--stdin-console` without `--console`.
+/// range, a missing `--kernel`, or a flag whose prerequisite or exclusive partner is wrong (`--stdin-console` without
+/// `--console`, `--balloon-target-pages` without `--balloon`, `--cmdline` with `--cmdline-append` or
+/// `--console-of-record`, ...).
 pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Command, UsageError> {
     let mut it = args.iter().map(AsRef::as_ref);
     match it.next() {
@@ -189,6 +230,7 @@ fn number(flag: &str, value: &str, min: u64, max: u64) -> Result<u64, UsageError
     }
 }
 
+#[allow(clippy::too_many_lines)] // one flat flag table and its cross-checks; splitting it would scatter them
 fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, UsageError> {
     let mut kernel = None;
     let mut initrd = None;
@@ -196,23 +238,43 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let mut cpus = None;
     let mut mem_mib = None;
     let mut timeout_secs = None;
+    let mut cmdline_append = None;
+    let mut console_of_record = None;
+    let mut balloon_target = None;
+    let mut shutdown_after = None;
     let mut console = false;
     let mut stdin_console = false;
+    let mut net = false;
+    let mut balloon = false;
+    let mut shutdown = false;
+    let mut kvp = false;
     while let Some(flag) = it.next() {
         match flag {
             "--help" | "-h" => return usage("--help must be the only argument"),
-            "--console" | "--stdin-console" => {
-                let slot = if flag == "--console" {
-                    &mut console
-                } else {
-                    &mut stdin_console
+            "--console" | "--stdin-console" | "--net" | "--balloon" | "--shutdown" | "--kvp" => {
+                let slot = match flag {
+                    "--console" => &mut console,
+                    "--stdin-console" => &mut stdin_console,
+                    "--net" => &mut net,
+                    "--balloon" => &mut balloon,
+                    "--shutdown" => &mut shutdown,
+                    _ => &mut kvp,
                 };
                 if *slot {
                     return usage(format!("{flag} given twice"));
                 }
                 *slot = true;
             }
-            "--kernel" | "--initrd" | "--cmdline" | "--cpus" | "--mem-mib" | "--timeout-secs" => {
+            "--kernel"
+            | "--initrd"
+            | "--cmdline"
+            | "--cpus"
+            | "--mem-mib"
+            | "--timeout-secs"
+            | "--cmdline-append"
+            | "--console-of-record"
+            | "--balloon-target-pages"
+            | "--shutdown-after" => {
                 let Some(value) = it.next() else {
                     return usage(format!("{flag} needs a value"));
                 };
@@ -222,6 +284,10 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--cmdline" => cmdline.replace(value).is_some(),
                     "--cpus" => cpus.replace(value).is_some(),
                     "--mem-mib" => mem_mib.replace(value).is_some(),
+                    "--cmdline-append" => cmdline_append.replace(value).is_some(),
+                    "--console-of-record" => console_of_record.replace(value).is_some(),
+                    "--balloon-target-pages" => balloon_target.replace(value).is_some(),
+                    "--shutdown-after" => shutdown_after.replace(value).is_some(),
                     _ => timeout_secs.replace(value).is_some(),
                 };
                 if taken {
@@ -264,19 +330,78 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         )?)
         .unwrap_or(DEFAULT_CPUS),
     };
+    let mem_mib = mem_mib.map_or(Ok(DEFAULT_MEM_MIB), |v| {
+        number("--mem-mib", v, MIN_MEM_MIB, MAX_MEM_MIB)
+    })?;
+    let timeout_secs = timeout_secs.map_or(Ok(DEFAULT_TIMEOUT_SECS), |v| {
+        number("--timeout-secs", v, 1, MAX_TIMEOUT_SECS)
+    })?;
+    let console_of_record = match console_of_record {
+        None => None,
+        Some("hvc0") => Some(ConsoleOfRecord::Hvc0),
+        Some(other) => {
+            return usage(format!(
+                "--console-of-record: {other:?} is not a preset (only hvc0)"
+            ));
+        }
+    };
+    if console_of_record.is_some() && !console {
+        return usage("--console-of-record hvc0 needs --console");
+    }
+    if cmdline.is_some() && (cmdline_append.is_some() || console_of_record.is_some()) {
+        return usage(
+            "--cmdline replaces the command line and cannot be combined with --cmdline-append or --console-of-record",
+        );
+    }
+    let mut cmdline = match (cmdline, console_of_record) {
+        (Some(""), _) => return usage("--cmdline is empty"),
+        (Some(c), _) => c.to_owned(),
+        (None, Some(ConsoleOfRecord::Hvc0)) => CMDLINE_HVC0_RECORD.to_owned(),
+        (None, None) => DEFAULT_CMDLINE.to_owned(),
+    };
+    if let Some(extra) = cmdline_append {
+        if extra.trim().is_empty() {
+            return usage("--cmdline-append is empty");
+        }
+        cmdline.push(' ');
+        cmdline.push_str(extra);
+    }
+    let balloon_target_pages = match balloon_target {
+        None => None,
+        Some(v) => {
+            if !balloon {
+                return usage("--balloon-target-pages needs --balloon");
+            }
+            // One page is 4 KiB: 256 pages per MiB.
+            let n = number("--balloon-target-pages", v, 1, mem_mib * 256)?;
+            Some(u32::try_from(n).or_else(|_| usage("--balloon-target-pages: too large"))?)
+        }
+    };
+    let shutdown_after_secs = match shutdown_after {
+        None => None,
+        Some(v) => {
+            if timeout_secs < 2 {
+                return usage("--shutdown-after needs --timeout-secs of at least 2");
+            }
+            Some(number("--shutdown-after", v, 1, timeout_secs - 1)?)
+        }
+    };
     Ok(RunOptions {
         kernel,
         initrd,
-        cmdline: cmdline.map_or_else(|| DEFAULT_CMDLINE.to_owned(), str::to_owned),
+        cmdline,
         cpus,
-        mem_mib: mem_mib.map_or(Ok(DEFAULT_MEM_MIB), |v| {
-            number("--mem-mib", v, MIN_MEM_MIB, MAX_MEM_MIB)
-        })?,
+        mem_mib,
         console,
-        timeout_secs: timeout_secs.map_or(Ok(DEFAULT_TIMEOUT_SECS), |v| {
-            number("--timeout-secs", v, 1, MAX_TIMEOUT_SECS)
-        })?,
+        timeout_secs,
         stdin_console,
+        net,
+        balloon,
+        balloon_target_pages,
+        shutdown: shutdown || shutdown_after_secs.is_some(),
+        shutdown_after_secs,
+        kvp,
+        console_of_record,
     })
 }
 
@@ -323,6 +448,16 @@ pub fn check_initrd(
             usage(format!("initrd {} does not exist", path.display()))
         }
         _ => Ok(()),
+    }
+}
+
+/// The process exit code for how a run ended.
+#[must_use]
+pub fn exit_code(ending: &hvworker_vm::Ending) -> u8 {
+    use hvworker_vm::Ending;
+    match ending {
+        Ending::Deadline | Ending::Halt { .. } | Ending::GuestPoweredOff => EXIT_OK,
+        Ending::Failed(_) | Ending::Unhandled(_) => EXIT_UNHANDLED,
     }
 }
 
@@ -441,6 +576,198 @@ mod tests {
     }
 
     #[test]
+    fn device_flags_default_off() {
+        let o = run(&["--kernel", "k"]).unwrap();
+        assert!(!o.net && !o.balloon && !o.shutdown && !o.kvp);
+        assert_eq!(
+            (
+                o.balloon_target_pages,
+                o.shutdown_after_secs,
+                o.console_of_record
+            ),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn device_flags_given() {
+        let o = run(&[
+            "--kernel",
+            "k",
+            "--net",
+            "--balloon",
+            "--balloon-target-pages",
+            "1000",
+            "--shutdown",
+            "--kvp",
+        ])
+        .unwrap();
+        assert!(o.net && o.balloon && o.shutdown && o.kvp);
+        assert_eq!(o.balloon_target_pages, Some(1000));
+        assert_eq!(o.shutdown_after_secs, None);
+        assert!(err(&["--kernel", "k", "--net", "--net"]).contains("twice"));
+        assert!(err(&["--kernel", "k", "--kvp", "--kvp"]).contains("twice"));
+    }
+
+    #[test]
+    fn balloon_target_rules() {
+        assert!(err(&["--kernel", "k", "--balloon-target-pages", "5"]).contains("needs --balloon"));
+        let b = ["--kernel", "k", "--balloon", "--balloon-target-pages"];
+        let with = |v: &'static str| {
+            let mut a = b.to_vec();
+            a.push(v);
+            run(&a)
+        };
+        for bad in ["0", "x", "-1", "", "65537", "4294967296"] {
+            assert!(with(bad).is_err(), "{bad}");
+        }
+        // 256 MiB is 65536 pages.
+        assert_eq!(with("65536").unwrap().balloon_target_pages, Some(65536));
+        assert_eq!(with("1").unwrap().balloon_target_pages, Some(1));
+        assert!(
+            err(&["--kernel", "k", "--balloon", "--balloon-target-pages"])
+                .contains("needs a value")
+        );
+        assert!(
+            run(&[
+                "--kernel",
+                "k",
+                "--balloon",
+                "--mem-mib",
+                "512",
+                "--balloon-target-pages",
+                "131072"
+            ])
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn shutdown_after_implies_shutdown_and_is_bounded() {
+        let o = run(&["--kernel", "k", "--shutdown-after", "10"]).unwrap();
+        assert!(o.shutdown);
+        assert_eq!(o.shutdown_after_secs, Some(10));
+        let o = run(&["--kernel", "k", "--shutdown", "--shutdown-after", "59"]).unwrap();
+        assert!(o.shutdown);
+        for bad in ["0", "60", "x", "-1", ""] {
+            assert!(
+                err(&["--kernel", "k", "--shutdown-after", bad]).contains("--shutdown-after"),
+                "{bad}"
+            );
+        }
+        assert!(err(&["--kernel", "k", "--shutdown-after"]).contains("needs a value"));
+        assert!(
+            err(&[
+                "--kernel",
+                "k",
+                "--shutdown-after",
+                "1",
+                "--shutdown-after",
+                "2"
+            ])
+            .contains("twice")
+        );
+        assert!(
+            err(&[
+                "--kernel",
+                "k",
+                "--timeout-secs",
+                "1",
+                "--shutdown-after",
+                "1"
+            ])
+            .contains("at least 2")
+        );
+        assert!(
+            run(&[
+                "--kernel",
+                "k",
+                "--timeout-secs",
+                "2",
+                "--shutdown-after",
+                "1"
+            ])
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn cmdline_append_extends_the_default() {
+        let o = run(&["--kernel", "k", "--cmdline-append", "quiet"]).unwrap();
+        assert_eq!(o.cmdline, format!("{DEFAULT_CMDLINE} quiet"));
+        assert!(err(&["--kernel", "k", "--cmdline-append", "  "]).contains("empty"));
+        assert!(err(&["--kernel", "k", "--cmdline-append"]).contains("needs a value"));
+        assert!(
+            err(&[
+                "--kernel",
+                "k",
+                "--cmdline-append",
+                "a",
+                "--cmdline-append",
+                "b"
+            ])
+            .contains("twice")
+        );
+        let e = err(&["--kernel", "k", "--cmdline", "x", "--cmdline-append", "y"]);
+        assert!(e.contains("--cmdline replaces"));
+        assert!(err(&["--kernel", "k", "--cmdline", ""]).contains("empty"));
+        // --cmdline alone still replaces.
+        assert_eq!(
+            run(&["--kernel", "k", "--cmdline", "x"]).unwrap().cmdline,
+            "x"
+        );
+    }
+
+    #[test]
+    fn console_of_record_preset() {
+        let o = run(&["--kernel", "k", "--console", "--console-of-record", "hvc0"]).unwrap();
+        assert_eq!(o.console_of_record, Some(ConsoleOfRecord::Hvc0));
+        assert_eq!(o.cmdline, CMDLINE_HVC0_RECORD);
+        assert!(o.cmdline.contains("console=hvc0") && o.cmdline.contains("8250.nr_uarts=0"));
+        let o = run(&[
+            "--kernel",
+            "k",
+            "--console",
+            "--console-of-record",
+            "hvc0",
+            "--cmdline-append",
+            "quiet",
+        ])
+        .unwrap();
+        assert_eq!(o.cmdline, format!("{CMDLINE_HVC0_RECORD} quiet"));
+        assert!(err(&["--kernel", "k", "--console-of-record", "hvc0"]).contains("needs --console"));
+        assert!(
+            err(&["--kernel", "k", "--console", "--console-of-record", "ttyS0"])
+                .contains("not a preset")
+        );
+        assert!(
+            err(&[
+                "--kernel",
+                "k",
+                "--console",
+                "--console-of-record",
+                "console=hvc0 x"
+            ])
+            .contains("not a preset")
+        );
+        assert!(
+            err(&["--kernel", "k", "--console", "--console-of-record"]).contains("needs a value")
+        );
+        assert!(
+            err(&[
+                "--kernel",
+                "k",
+                "--console",
+                "--console-of-record",
+                "hvc0",
+                "--cmdline",
+                "x"
+            ])
+            .contains("--cmdline replaces")
+        );
+    }
+
+    #[test]
     fn subcommands() {
         assert_eq!(
             parse::<&str>(&[]).unwrap_err().0,
@@ -484,5 +811,27 @@ mod tests {
     fn help_mentions_exit_codes() {
         let h = help_text();
         assert!(h.contains("EXIT CODES") && h.contains("--stdin-console"));
+        for flag in [
+            "--net",
+            "--balloon ",
+            "--balloon-target-pages",
+            "--shutdown ",
+            "--shutdown-after",
+            "--kvp",
+            "--cmdline-append",
+            "--console-of-record hvc0",
+        ] {
+            assert!(h.contains(flag), "{flag}");
+        }
+    }
+
+    #[test]
+    fn exit_code_of_an_ending() {
+        use hvworker_vm::Ending;
+        assert_eq!(exit_code(&Ending::GuestPoweredOff), EXIT_OK);
+        assert_eq!(exit_code(&Ending::Deadline), EXIT_OK);
+        assert_eq!(exit_code(&Ending::Halt { rip: 1 }), EXIT_OK);
+        assert_eq!(exit_code(&Ending::Failed("x".into())), EXIT_UNHANDLED);
+        assert_eq!(exit_code(&Ending::Unhandled("x".into())), EXIT_UNHANDLED);
     }
 }

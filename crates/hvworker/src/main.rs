@@ -79,6 +79,12 @@ fn run(options: &RunOptions) -> ExitCode {
     };
     let config = VmConfig {
         console: options.console,
+        net: options.net,
+        balloon: options.balloon,
+        balloon_target_pages: options.balloon_target_pages,
+        shutdown: options.shutdown,
+        shutdown_after: options.shutdown_after_secs.map(Duration::from_secs),
+        kvp: options.kvp,
         ..VmConfig::default()
     };
     let mut vm = match Vm::boot_linux_with_config(
@@ -114,10 +120,8 @@ fn run(options: &RunOptions) -> ExitCode {
     println!("--- serial ---");
     println!("{}", report.serial_text());
     report.print();
-    match report.ending {
-        Ending::Deadline | Ending::Halt { .. } | Ending::GuestPoweredOff => {
-            ExitCode::from(cli::EXIT_OK)
-        }
-        Ending::Failed(_) | Ending::Unhandled(_) => ExitCode::from(cli::EXIT_UNHANDLED),
+    if report.ending == Ending::GuestPoweredOff {
+        println!("guest powered off");
     }
+    ExitCode::from(cli::exit_code(&report.ending))
 }
