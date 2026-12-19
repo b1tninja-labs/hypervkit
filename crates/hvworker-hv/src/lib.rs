@@ -16,5 +16,6 @@
 
 pub mod cpuid;
 pub mod hypercall;
+pub mod ic;
 pub mod msr;
 pub mod synic;
