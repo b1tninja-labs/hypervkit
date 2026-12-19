@@ -195,15 +195,16 @@ fn ceil_log2(n: u32) -> u32 {
 /// The topology overrides that make `cpus` virtual processors look like cores of one package on an AMD-style host.
 ///
 /// Measured on 2026-12-19 (`docs/apic-id-notes.md`, section 10): WHP answers leaf 1 with the right initial APIC id in
-/// EBX[31:24] but HTT clear and EBX[23:16] = 0, leaf 0x8000_0008 with NC = 0 and ApicIdSize = 0, and leaf 0x8000_001E with
+/// `EBX[31:24]` but HTT clear and `EBX[23:16]` = 0, leaf 0x8000_0008 with NC = 0 and ApicIdSize = 0, and leaf 0x8000_001E with
 /// core id 0 on every processor, so a guest derives package id = APIC id. The list sets, for `cpus >= 2`:
 ///
-/// - leaf 1: EDX bit 28 (HTT), EBX[23:16] = `cpus` rounded up to a power of two (same on every processor);
-/// - leaf 0x8000_0008: ECX[7:0] = NC = `cpus - 1`, ECX[15:12] = ApicIdSize = `ceil(log2(cpus))` (same on every
+/// - leaf 1: EDX bit 28 (HTT), `EBX[23:16]` = `cpus` rounded up to a power of two (same on every processor);
+/// - leaf 0x8000_0008: `ECX[7:0]` = NC = `cpus - 1`, `ECX[15:12]` = ApicIdSize = `ceil(log2(cpus))` (same on every
 ///   processor);
 ///
 /// Leaf 0x8000_001E (core id = processor index) is not set: a `VpSpecific` entry makes `WHvSetupPartition` fail with
-/// 0xC035000E on this build (`docs/apic-id-notes.md`, section 10). For `cpus < 2` the list is empty. The APIC ids
+/// 0xC035000E on this build (`docs/apic-id-notes.md`, section 10). For `cpus < 2` the list is empty. Every field saturates
+/// at its width (`EBX[23:16]` and NC at 255, ApicIdSize at 15), so no output bit lies outside its mask. The APIC ids
 /// themselves are left to the platform, which reports processor `v` as id `v`.
 #[must_use]
 pub fn topology_overrides(cpus: u32) -> Vec<CpuidResult2> {
@@ -211,7 +212,13 @@ pub fn topology_overrides(cpus: u32) -> Vec<CpuidResult2> {
         return Vec::new();
     }
     let zero = CpuidResult::default();
-    let bits = ceil_log2(cpus);
+    // Each field is narrower than a u32 count: EBX[23:16] and ECX[7:0] hold 8 bits, ECX[15:12] holds 4. Saturate rather
+    // than let a large count spill into a neighbouring field or outside the mask.
+    let bits = ceil_log2(cpus).min(0xf);
+    let logical = cpus
+        .checked_next_power_of_two()
+        .map_or(0xff, |p| p.min(0xff));
+    let nc = (cpus - 1).min(0xff);
     vec![
         CpuidResult2 {
             function: 1,
@@ -219,7 +226,7 @@ pub fn topology_overrides(cpus: u32) -> Vec<CpuidResult2> {
             vp_index: 0,
             flags: 0,
             output: CpuidResult {
-                ebx: cpus.checked_next_power_of_two().unwrap_or(0) << 16,
+                ebx: logical << 16,
                 edx: 1 << 28,
                 ..zero
             },
@@ -235,7 +242,7 @@ pub fn topology_overrides(cpus: u32) -> Vec<CpuidResult2> {
             vp_index: 0,
             flags: 0,
             output: CpuidResult {
-                ecx: (cpus - 1) | (bits << 12),
+                ecx: nc | (bits << 12),
                 ..zero
             },
             mask: CpuidResult {
