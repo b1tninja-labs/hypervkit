@@ -9,7 +9,10 @@
 
 use hvworker_vm::{
     Ending, RunReport, Vm, VmConfig,
-    initrd::{hvc_writer_initrd, net_probe_frame, net_sender_initrd, sleeper_initrd},
+    initrd::{
+        POWEROFF_MARKER, hvc_writer_initrd, net_probe_frame, net_sender_initrd,
+        shutdown_responder_initrd, sleeper_initrd,
+    },
 };
 use std::time::Duration;
 
@@ -156,11 +159,16 @@ fn pci_console_binds_and_carries_data() {
 
 /// Boots with the console, the network device and the balloon on the PCI host, running `initrd`.
 fn boot_with_devices(cpus: u8, initrd: &[u8], config: &VmConfig) -> RunReport {
+    boot_with_deadline(cpus, initrd, config, Duration::from_secs(60))
+}
+
+/// As [`boot_with_devices`], ending at `deadline` at the latest.
+fn boot_with_deadline(cpus: u8, initrd: &[u8], config: &VmConfig, deadline: Duration) -> RunReport {
     let kernel = std::fs::read(KERNEL).expect("kernel");
     let mut vm =
         Vm::boot_linux_with_config(&kernel, initrd, COMMAND_LINE, RAM, cpus, config).expect("boot");
     drop(kernel);
-    let report = vm.run(Duration::from_secs(60));
+    let report = vm.run(deadline);
     drop(vm);
     report.print();
     report
@@ -303,4 +311,64 @@ fn pci_balloon_target_reaches_the_driver() {
     assert!(balloon.queue_notifies[0] >= 1, "{balloon:?}");
     assert!(balloon.msi_delivered >= 1, "{balloon:?}");
     assert_eq!(report.msi_dropped, 0);
+}
+
+#[test]
+#[ignore = "boots the host's WSL2 kernel with the shutdown integration component in a hypervisor partition for up to a minute; run on purpose"]
+fn shutdown_request_powers_the_guest_off() {
+    let config = VmConfig {
+        shutdown_after: Some(Duration::from_secs(2)),
+        ..VmConfig::default()
+    };
+    let report = boot_with_devices(1, &shutdown_responder_initrd(), &config);
+    assert_eq!(
+        report.ending,
+        Ending::GuestPoweredOff,
+        "the run should end when the guest announces its halt (see the serial output above)"
+    );
+    assert!(
+        report.ic.shutdown_negotiated,
+        "the guest never negotiated the shutdown channel (see the vmbus lines above)"
+    );
+    assert_eq!(
+        report.ic.shutdown_reply,
+        Some(0),
+        "the guest never accepted the shutdown request (see the vmbus lines above)"
+    );
+    assert!(
+        report.serial_text().contains(POWEROFF_MARKER.trim_end()),
+        "the orderly-poweroff helper never ran (see the serial output above)"
+    );
+}
+
+#[test]
+#[ignore = "boots the host's WSL2 kernel with the KVP integration component in a hypervisor partition for 15 seconds; run on purpose"]
+fn kvp_channel_opens_and_the_guest_never_answers_without_a_daemon() {
+    // Expected when this was written: the channel negotiates (stage 3) and only requests fail for want of a daemon. What
+    // the run showed (docs/vmbus-observed.md, 2026-12-19): the guest opens the channel, the host's negotiation request
+    // sits unread in the ring and nothing is ever answered, so the channel stays at stage 1 and the probe is never sent.
+    let config = VmConfig {
+        kvp_probe: true,
+        ..VmConfig::default()
+    };
+    let report = boot_with_deadline(1, &sleeper_initrd(), &config, Duration::from_secs(15));
+    assert_not_failed(&report);
+    let channel = report
+        .channels
+        .iter()
+        .find(|c| c.relid == 4)
+        .expect("the guest never opened the KVP channel (see the vmbus lines above)");
+    assert_eq!(channel.stage, 1, "{channel:?}");
+    assert!(!report.ic.kvp_negotiated);
+    assert_eq!(report.ic.kvp_reply, None);
+    assert!(
+        report
+            .vmbus_log
+            .iter()
+            .any(|line| line.starts_with("ic Kvp negotiation unanswered")),
+        "the unanswered-negotiation note was not logged"
+    );
+    // The other components, offered beside it, still answer.
+    assert_eq!(report.ic.heartbeat_reply, Some(2));
+    assert!(report.ic.timesync_ok);
 }

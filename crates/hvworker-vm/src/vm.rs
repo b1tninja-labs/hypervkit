@@ -14,7 +14,9 @@ use crate::bus::{IoAccess, PortBus};
 use crate::clock::{Clock, SystemClock};
 use crate::hypercall::{Effect, HypercallHandler};
 use crate::pci_host::{PciDeviceReport, PciDevices, PciHost};
-use crate::services::{HEARTBEAT_CLASS, IcChannel, IcKind, IcResults, TIMESYNC_CLASS};
+use crate::services::{
+    HEARTBEAT_CLASS, IcChannel, IcKind, IcResults, KVP_CLASS, SHUTDOWN_CLASS, TIMESYNC_CLASS,
+};
 use hvworker_boot::boot::{self, BOOT_CS, BOOT_DS, BootError};
 use hvworker_sys::mmio::{self, MmioKind};
 use hvworker_sys::{
@@ -52,6 +54,10 @@ pub const MAX_CPUS: u8 = 8;
 /// `SynIC` slot, and the guest's end-of-message write that frees the slot is handled by the hypervisor and produces no exit,
 /// so nothing else would say that a retry can succeed.
 const OUTBOX_RETRY: Duration = Duration::from_millis(10);
+/// The console lines with which the guest kernel announces the end of `reboot(2)` with `LINUX_REBOOT_CMD_POWER_OFF`.
+/// A kernel with no power-off handler turns a power-off into a halt, so the first line is what the prototype's guest
+/// printed.
+const POWER_OFF_LINES: [&str; 2] = ["reboot: System halted", "reboot: Power down"];
 /// How long after the last servicing pass the monitor looks again while an IC channel waits for the guest's reply. The one
 /// case that needs it: a guest that writes its reply to the ring without raising the host's signal (a guest that skips the
 /// signal when it believes the ring was not empty, or one that signals through the monitor page, which has not been
@@ -100,6 +106,11 @@ impl std::error::Error for VmError {}
 pub enum Ending {
     /// The deadline passed.
     Deadline,
+    /// The guest accepted the host's shutdown request and then announced on its console that it was halting or powering
+    /// down (`reboot: System halted` or `reboot: Power down`, from the kernel's `kernel_halt` and `kernel_power_off`).
+    /// The monitor recognises it by that line: a halted processor with interrupts off produces no exit under the
+    /// hypervisor's local APIC emulation (`docs/vmbus-observed.md`).
+    GuestPoweredOff,
     /// The guest executed `hlt` with interrupts it cannot take.
     Halt {
         /// The instruction pointer at the halt.
@@ -115,6 +126,7 @@ impl fmt::Display for Ending {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Deadline => write!(f, "deadline"),
+            Self::GuestPoweredOff => write!(f, "guest powered off"),
             Self::Halt { rip } => write!(f, "halt at rip {rip:#x}"),
             Self::Failed(why) => write!(f, "run failed: {why}"),
             Self::Unhandled(exit) => write!(f, "unhandled exit {exit}"),
@@ -325,6 +337,18 @@ fn default_services() -> Vec<(IcKind, Offer)> {
     ]
 }
 
+/// The services a [`VmConfig`] asks for: the defaults, then shutdown as relid 3 and KVP as relid 4 when configured.
+fn configured_services(config: &VmConfig) -> Vec<(IcKind, Offer)> {
+    let mut services = default_services();
+    if config.shutdown || config.shutdown_after.is_some() {
+        services.push((IcKind::Shutdown, Offer::new(SHUTDOWN_CLASS, [0x33; 16], 3)));
+    }
+    if config.kvp || config.kvp_probe {
+        services.push((IcKind::Kvp, Offer::new(KVP_CLASS, [0x44; 16], 4)));
+    }
+    services
+}
+
 /// What the monitor needs from the hypervisor. [`Partition`] is the real one; the tests use a scripted fake, which is
 /// how the threading and the routing are tested without a partition.
 trait Hypervisor: Sync {
@@ -414,6 +438,29 @@ struct Monitor {
     input_queue: Arc<Mutex<Vec<u8>>>,
     /// A balloon target [`BalloonControl`] handles queued and the monitor has not yet given the balloon.
     balloon_queue: Arc<Mutex<Option<u32>>>,
+    /// Set by [`ShutdownControl::request`]; the monitor hands it to the shutdown channel and clears it.
+    shutdown_flag: Arc<AtomicBool>,
+    /// Seconds after a shutdown channel opens that its request is sent without a handle ([`VmConfig::shutdown_after`]).
+    shutdown_after: Option<Duration>,
+    /// Probe the KVP channel with an enumerate request once negotiated ([`VmConfig::kvp_probe`]).
+    kvp_probe: bool,
+}
+
+/// A handle for asking the guest to shut down from another thread while [`Vm::run`] is running. Cloneable; the monitor is
+/// woken and, as soon as the shutdown channel is negotiated, sends one shutdown request (flags 0, reason 0). Taken from
+/// [`Vm::request_shutdown`]. Does nothing for the guest when the VM was not configured with [`VmConfig::shutdown`].
+#[derive(Clone)]
+pub struct ShutdownControl {
+    flag: Arc<AtomicBool>,
+    wake: mpsc::Sender<Request>,
+}
+
+impl ShutdownControl {
+    /// Asks for the shutdown request and wakes the monitor.
+    pub fn request(&self) {
+        self.flag.store(true, Ordering::Release);
+        let _ = self.wake.send(Request::Wake(WakeReason::Input));
+    }
 }
 
 /// A handle for feeding the console from another thread while [`Vm::run`] is running. Cloneable; the bytes reach the
@@ -490,6 +537,29 @@ impl Monitor {
             inbox,
             input_queue: Arc::new(Mutex::new(Vec::new())),
             balloon_queue: Arc::new(Mutex::new(None)),
+            shutdown_flag: Arc::new(AtomicBool::new(false)),
+            shutdown_after: None,
+            kvp_probe: false,
+        }
+    }
+
+    /// Offers the services `config` asks for. Called once, before the first run.
+    fn configure_services(&mut self, config: &VmConfig) {
+        self.services = configured_services(config);
+        self.host = Host::new(
+            self.services
+                .iter()
+                .map(|(_, offer)| offer.clone())
+                .collect(),
+        );
+        self.shutdown_after = config.shutdown_after;
+        self.kvp_probe = config.kvp_probe;
+    }
+
+    fn shutdown_control(&self) -> ShutdownControl {
+        ShutdownControl {
+            flag: self.shutdown_flag.clone(),
+            wake: self.requests.clone(),
         }
     }
 
@@ -628,10 +698,31 @@ impl Monitor {
         if self.outboxes.iter().any(|outbox| !outbox.is_empty()) {
             consider(self.last_service + OUTBOX_RETRY, WakeReason::Poll);
         }
-        if self.channels.iter().any(|c| (1..=2).contains(&c.stage)) {
+        for at in self.channels.iter().filter_map(IcChannel::request_due) {
+            consider(at, WakeReason::Timer);
+        }
+        if self.channels.iter().any(IcChannel::awaiting_reply) || self.watching_for_power_off() {
             consider(self.last_service + REPLY_POLL, WakeReason::Poll);
         }
         best
+    }
+
+    /// Whether the guest has accepted a shutdown request and the run is waiting for it to go quiet.
+    fn watching_for_power_off(&self) -> bool {
+        self.results.shutdown_reply == Some(0)
+    }
+
+    /// Whether the guest has accepted a shutdown request and has since printed the kernel's halt or power-down line. It
+    /// halts with interrupts off, which produces no exit, so nothing else tells the monitor.
+    fn guest_powered_off(&self) -> bool {
+        self.watching_for_power_off() && {
+            let output = self.bus.uart().output();
+            POWER_OFF_LINES.iter().any(|line| {
+                output
+                    .windows(line.len())
+                    .any(|window| window == line.as_bytes())
+            })
+        }
     }
 
     /// Services the monitor if something is due at the clock's time now. Returns whether it did.
@@ -834,6 +925,15 @@ impl Monitor {
 
     fn service_channels(&mut self, hv: &impl Hypervisor) {
         let now = self.clock.now();
+        if self.shutdown_flag.load(Ordering::Acquire)
+            && let Some(channel) = self
+                .channels
+                .iter_mut()
+                .find(|c| c.kind == IcKind::Shutdown)
+        {
+            channel.request_shutdown();
+            self.shutdown_flag.store(false, Ordering::Release);
+        }
         let mut memory = Mem(&mut self.memory);
         for channel in &mut self.channels {
             let vp = self.channel_vp.get(&channel.relid).copied().unwrap_or(0);
@@ -969,8 +1069,15 @@ impl Monitor {
                 self.channel_vp.insert(relid, vp);
                 self.vmbus_log
                     .push(format!("channel {relid} opened; event flags go to vp {vp}"));
-                self.channels
-                    .push(IcChannel::new(relid, kind, send, recv, self.clock.now()));
+                let now = self.clock.now();
+                let mut channel = IcChannel::new(relid, kind, send, recv, now);
+                if let Some(after) = self.shutdown_after {
+                    channel.request_shutdown_at(now + after);
+                }
+                if self.kvp_probe {
+                    channel.probe_kvp();
+                }
+                self.channels.push(channel);
             }
         }
     }
@@ -1095,6 +1202,9 @@ fn run_vps(
         };
         let mut live = cpus;
         while live > 0 {
+            if !stop.load(Ordering::Acquire) && monitor.guest_powered_off() {
+                finish(Ending::GuestPoweredOff, &mut ending);
+            }
             let request = if stop.load(Ordering::Acquire) {
                 // Stopping: every processor was cancelled and will say `Gone`.
                 match monitor.inbox.recv() {
@@ -1168,6 +1278,7 @@ fn send_reply(answers: &[mpsc::Sender<Reply>], vp: u32, reply: Reply) {
 
 /// The devices a [`Vm`] is built with, beyond the always-present serial port, PIT, CMOS and `VMBus` services.
 #[derive(Clone, Debug, Default)]
+#[allow(clippy::struct_excessive_bools)] // independent on/off switches for independent devices, not a state machine
 pub struct VmConfig {
     /// Declare a PCI host bridge and put one virtio console (modern virtio-pci, MSI-X) on it. The PCI devices
     /// (console, `net`, `balloon`) take consecutive slots from [`crate::pci_host::FIRST_DEVICE_SLOT`] in that order.
@@ -1185,6 +1296,18 @@ pub struct VmConfig {
     /// A balloon target the monitor sets the moment the balloon driver reaches DRIVER_OK, so that the driver learns of
     /// it through a configuration-change interrupt after probe. Needs `balloon`.
     pub balloon_target_pages: Option<u32>,
+    /// Offer the shutdown integration component (relid 3). Once its channel is negotiated the host sends one shutdown
+    /// request (flags 0, reason 0) when [`Vm::request_shutdown`]'s handle is used or [`VmConfig::shutdown_after`] has passed.
+    pub shutdown: bool,
+    /// Send the shutdown request this long after the shutdown channel opened (or at negotiation, if later). Implies
+    /// `shutdown`.
+    pub shutdown_after: Option<Duration>,
+    /// Offer the data-exchange (KVP) integration component (relid 4) and negotiate it. No daemon answers for the guest:
+    /// see `docs/vmbus-observed.md`.
+    pub kvp: bool,
+    /// Send one KVP enumerate request (pool 0, index 0) once the KVP channel is negotiated, and record the answer or its
+    /// absence. Implies `kvp`.
+    pub kvp_probe: bool,
 }
 
 impl VmConfig {
@@ -1384,6 +1507,7 @@ impl Vm {
 
         let mut monitor = Monitor::new(memory, clock, u32::from(cpus));
         monitor.pci = pci;
+        monitor.configure_services(config);
         Ok(Self { partition, monitor })
     }
 
@@ -1414,6 +1538,12 @@ impl Vm {
     #[must_use]
     pub fn balloon_control(&self) -> BalloonControl {
         self.monitor.balloon_control()
+    }
+
+    /// A handle that asks the guest to shut down from another thread during [`Vm::run`] (see [`ShutdownControl`]).
+    #[must_use]
+    pub fn request_shutdown(&self) -> ShutdownControl {
+        self.monitor.shutdown_control()
     }
 
     /// A handle that feeds the console from another thread during [`Vm::run`] (see [`ConsoleInput`]).

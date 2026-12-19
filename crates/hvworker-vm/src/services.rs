@@ -19,12 +19,34 @@ pub const TIMESYNC_CLASS: [u8; 16] = [
     0x30, 0xe6, 0x27, 0x95, 0xae, 0xd0, 0x7b, 0x49, 0xad, 0xce, 0xe8, 0x0a, 0xb0, 0x17, 0x5c, 0xaf,
 ];
 
+/// The shutdown device class, as the mixed-endian bytes of 0e0b6031-5213-4934-818b-38d90ced39db: the value the Linux
+/// `hv_utils` driver binds to. The hyperward note records it at index 3 of a GUID table in `vmiccore.dll` and lists the
+/// other candidate, b6650ff7-33bc-4840-8048-e0676786f393, as unresolved (`guest-service-re.md`, H4); the guest kernel
+/// decides, and a run shows whether it binds this one.
+pub const SHUTDOWN_CLASS: [u8; 16] = [
+    0x31, 0x60, 0x0b, 0x0e, 0x13, 0x52, 0x34, 0x49, 0x81, 0x8b, 0x38, 0xd9, 0x0c, 0xed, 0x39, 0xdb,
+];
+
+/// The data-exchange (KVP) device class, as the mixed-endian bytes of a9a0f4e7-5a45-4d96-b827-8a841e8c03e6 (the value
+/// the hyperward note found in `vmiccore.dll`'s table).
+pub const KVP_CLASS: [u8; 16] = [
+    0xe7, 0xf4, 0xa0, 0xa9, 0x45, 0x5a, 0x96, 0x4d, 0xb8, 0x27, 0x8a, 0x84, 0x1e, 0x8c, 0x03, 0xe6,
+];
+
 /// IC message type of time synchronisation (0 negotiate, 1 heartbeat, 2 KVP, 3 shutdown, 4 time sync, 5 VSS, 7 guest
 /// service).
 pub const TIMESYNC_TYPE: u16 = 4;
 
+/// Message versions the host offers for shutdown (the guest picks the highest it also supports).
+const SHUTDOWN_MESSAGE_VERSIONS: [(u16, u16); 4] = [(1, 0), (3, 0), (3, 1), (3, 2)];
+/// Message versions the host offers for KVP (the versions the hyperward note read from the host's own constructor).
+const KVP_MESSAGE_VERSIONS: [(u16, u16); 3] = [(3, 0), (4, 0), (5, 0)];
+
 /// How long after the open the host sends its negotiation request (the prototype's 300 ms).
 pub const NEGOTIATE_DELAY: Duration = Duration::from_millis(300);
+
+/// How long a negotiation request may go unanswered before the channel logs the state of its ring, once.
+const UNANSWERED_AFTER: Duration = Duration::from_secs(3);
 
 /// Bytes before the IC header in a ring packet: the 16-byte packet descriptor and the 8-byte pipe header.
 const IC_AT: usize = 16 + 8;
@@ -36,19 +58,43 @@ pub enum IcKind {
     Heartbeat,
     /// Time synchronisation: the host sends a time sample, the guest answers with a status.
     TimeSync,
+    /// Shutdown: after negotiation the host may send a [`ic::shutdown::ShutdownRequest`]; the guest answers with a status.
+    Shutdown,
+    /// Data exchange (KVP): after negotiation the host may send one request (an enumerate, for the probe).
+    Kvp,
 }
 
 impl IcKind {
-    /// The component a device class GUID (mixed-endian bytes) names, if it is one of the two.
+    /// The component a device class GUID (mixed-endian bytes) names, if it is one of the four.
     #[must_use]
     pub fn from_class(class: &[u8; 16]) -> Option<Self> {
         if *class == HEARTBEAT_CLASS {
             Some(Self::Heartbeat)
         } else if *class == TIMESYNC_CLASS {
             Some(Self::TimeSync)
+        } else if *class == SHUTDOWN_CLASS {
+            Some(Self::Shutdown)
+        } else if *class == KVP_CLASS {
+            Some(Self::Kvp)
         } else {
             None
         }
+    }
+
+    /// Whether the exchange stops at stage 3 (negotiated) until the host decides to send a request, rather than sending
+    /// its one request straight after the negotiation.
+    const fn waits_for_the_host(self) -> bool {
+        matches!(self, Self::Shutdown | Self::Kvp)
+    }
+
+    /// The message versions the negotiation request offers.
+    fn message_versions(self) -> Vec<IcVersion> {
+        let pairs: &[(u16, u16)] = match self {
+            Self::Shutdown => &SHUTDOWN_MESSAGE_VERSIONS,
+            Self::Kvp => &KVP_MESSAGE_VERSIONS,
+            Self::Heartbeat | Self::TimeSync => &[(3, 0), (4, 0)],
+        };
+        pairs.iter().map(|&(a, b)| IcVersion::new(a, b)).collect()
     }
 }
 
@@ -59,6 +105,14 @@ pub struct IcResults {
     pub heartbeat_reply: Option<u64>,
     /// Whether the guest answered a time-sync message with status zero.
     pub timesync_ok: bool,
+    /// The guest answered the shutdown channel's negotiation with status zero and a version pair.
+    pub shutdown_negotiated: bool,
+    /// The status in the guest's reply to the shutdown request (`Some(0)` is acceptance); `None` until it replied.
+    pub shutdown_reply: Option<u32>,
+    /// The guest answered the KVP channel's negotiation with status zero and a version pair.
+    pub kvp_negotiated: bool,
+    /// The status in the guest's reply to the KVP probe request; `None` until it replied.
+    pub kvp_reply: Option<u32>,
 }
 
 /// One opened channel, from the host's side.
@@ -71,8 +125,19 @@ pub struct IcChannel {
     send: Ring,
     recv: Ring,
     opened: Duration,
-    /// 0 waiting to negotiate, 1 negotiation sent, 2 request sent, 3 answered.
+    /// 0 waiting to negotiate, 1 negotiation sent, 2 request sent, 3 answered. For shutdown and KVP, which wait for the
+    /// host to decide: 3 negotiated and idle, 4 request sent, 5 request answered.
     pub stage: u8,
+    /// The framework and message versions the guest's negotiation reply chose (shutdown and KVP only).
+    versions: Option<(IcVersion, IcVersion)>,
+    /// A shutdown request is wanted as soon as the channel is negotiated.
+    request_pending: bool,
+    /// Clock time at which a shutdown request becomes due.
+    request_at: Option<Duration>,
+    /// Send a KVP enumerate request as soon as the channel is negotiated.
+    probe: bool,
+    /// The unanswered-negotiation note has been logged.
+    diagnosed: bool,
 }
 
 /// A pipe header (flags 1 and the message size) followed by `message`; IC messages on a ring carry it
@@ -105,6 +170,12 @@ pub fn ic_request(
     Some(pipe_packet(&ic::write_packet(&header, payload).ok()?))
 }
 
+/// The payload of the IC message `body` starts with, as its header says (the ring packet may carry padding after it).
+fn payload_of<'a>(header: &IcHeader, body: &'a [u8]) -> &'a [u8] {
+    body.get(ic::HEADER_SIZE..ic::HEADER_SIZE + usize::from(header.payload_size))
+        .unwrap_or_default()
+}
+
 impl IcChannel {
     /// A channel opened at clock time `opened` whose guest send ring is `send` and receive ring `recv`.
     #[must_use]
@@ -116,7 +187,49 @@ impl IcChannel {
             recv,
             opened,
             stage: 0,
+            versions: None,
+            request_pending: false,
+            request_at: None,
+            probe: false,
+            diagnosed: false,
         }
+    }
+
+    /// Asks for a shutdown request to be sent once the channel is negotiated (a shutdown channel only).
+    pub fn request_shutdown(&mut self) {
+        if self.kind == IcKind::Shutdown {
+            self.request_pending = true;
+        }
+    }
+
+    /// Sets the clock time at which a shutdown request is sent, once the channel is negotiated.
+    pub fn request_shutdown_at(&mut self, at: Duration) {
+        if self.kind == IcKind::Shutdown {
+            self.request_at = Some(at);
+        }
+    }
+
+    /// Asks for a KVP enumerate request (pool 0, index 0) once the channel is negotiated (a KVP channel only).
+    pub fn probe_kvp(&mut self) {
+        if self.kind == IcKind::Kvp {
+            self.probe = true;
+        }
+    }
+
+    /// The clock time at which a timed shutdown request becomes due, while the channel is negotiated and idle.
+    #[must_use]
+    pub fn request_due(&self) -> Option<Duration> {
+        if self.stage == 3 {
+            self.request_at
+        } else {
+            None
+        }
+    }
+
+    /// Whether the channel is waiting for the guest's answer to something the host sent.
+    #[must_use]
+    pub fn awaiting_reply(&self) -> bool {
+        matches!(self.stage, 1 | 2 | 4)
     }
 
     /// How long the channel has been open at clock time `now`.
@@ -162,12 +275,34 @@ impl IcChannel {
         if self.stage == 0 && self.age(now) > NEGOTIATE_DELAY {
             let packet = ic::negotiate::build(
                 &[IcVersion::new(1, 0), IcVersion::new(3, 0)],
-                &[IcVersion::new(3, 0), IcVersion::new(4, 0)],
+                &self.kind.message_versions(),
             )
             .ok()
             .and_then(|payload| ic_request(ic::NEGOTIATE_TYPE, (1, 0), (0, 0), &payload));
             self.send_request(memory, "negotiate", packet, log, signal);
             self.stage = 1;
+        }
+        if self.stage == 1 && !self.diagnosed && self.age(now) > NEGOTIATE_DELAY + UNANSWERED_AFTER
+        {
+            // Whether the guest read the request: the host-to-guest ring's write index is at +0 of its header page and the
+            // guest's read index at +4. Equal means the guest consumed it and chose not to answer.
+            self.diagnosed = true;
+            let header = self
+                .recv
+                .pages()
+                .first()
+                .and_then(|pfn| memory.read(pfn << 12, 8));
+            let indices = header.map(|h| {
+                (
+                    u32::from_le_bytes([h[0], h[1], h[2], h[3]]),
+                    u32::from_le_bytes([h[4], h[5], h[6], h[7]]),
+                )
+            });
+            log.push(format!(
+                "ic {:?} negotiation unanswered {:?} after the request: host ring (write, read) indices {indices:?}",
+                self.kind,
+                self.age(now).saturating_sub(NEGOTIATE_DELAY)
+            ));
         }
         if self.stage < 1 {
             return;
@@ -184,6 +319,10 @@ impl IcChannel {
                 continue;
             };
             log.push(format!("ic reply header {header:?}"));
+            if self.kind.waits_for_the_host() {
+                self.on_host_driven_packet(&header, body, results, log);
+                continue;
+            }
             let timesync = self.kind == IcKind::TimeSync;
             if self.stage == 1 && header.msg_type == ic::NEGOTIATE_TYPE && timesync {
                 // ictimesync_ref_data: parent time u64, reference time u64, flags (1 = sync), leap, stratum, pad.
@@ -215,6 +354,118 @@ impl IcChannel {
                 self.stage = 3;
             }
         }
+        if self.kind.waits_for_the_host() {
+            self.send_host_request(memory, now, log, signal);
+        }
+    }
+
+    /// Reads a guest packet on a shutdown or KVP channel: the negotiation reply (stage 1 to 3) or the answer to the host's
+    /// one request (stage 4 to 5).
+    fn on_host_driven_packet(
+        &mut self,
+        header: &IcHeader,
+        body: &[u8],
+        results: &mut IcResults,
+        log: &mut Vec<String>,
+    ) {
+        let shutdown = self.kind == IcKind::Shutdown;
+        let expected = if shutdown {
+            ic::shutdown::MESSAGE_TYPE
+        } else {
+            ic::kvp::MESSAGE_TYPE
+        };
+        if self.stage == 1 && header.msg_type == ic::NEGOTIATE_TYPE {
+            let payload = payload_of(header, body);
+            let chosen = ic::negotiate::parse(payload)
+                .ok()
+                .and_then(|(frame, message)| Some((*frame.first()?, *message.first()?)));
+            log.push(format!(
+                "ic {:?} negotiation reply status {:#x} chose {chosen:?}",
+                self.kind, header.status
+            ));
+            if header.status == 0
+                && let Some(chosen) = chosen
+            {
+                self.versions = Some(chosen);
+                self.stage = 3;
+                if shutdown {
+                    results.shutdown_negotiated = true;
+                } else {
+                    results.kvp_negotiated = true;
+                }
+            }
+        } else if self.stage == 4 && header.msg_type == expected {
+            log.push(format!(
+                "ic {:?} request answered: status {:#x} flags {} payload {} bytes, first 16 {:02x?}",
+                self.kind,
+                header.status,
+                header.flags,
+                header.payload_size,
+                &payload_of(header, body)[..payload_of(header, body).len().min(16)]
+            ));
+            if shutdown {
+                results.shutdown_reply = Some(header.status);
+            } else {
+                results.kvp_reply = Some(header.status);
+            }
+            self.stage = 5;
+        }
+    }
+
+    /// Sends the one request of a negotiated, idle shutdown or KVP channel if the host wants it now.
+    fn send_host_request(
+        &mut self,
+        memory: &mut impl PageMemory,
+        now: Duration,
+        log: &mut Vec<String>,
+        signal: &mut impl FnMut(u32) -> String,
+    ) {
+        if self.stage != 3 {
+            return;
+        }
+        let Some((frame, message)) = self.versions else {
+            return;
+        };
+        let versions = ((frame.major, frame.minor), (message.major, message.minor));
+        let (what, request) = match self.kind {
+            IcKind::Shutdown => {
+                if !(self.request_pending || self.request_at.is_some_and(|at| now >= at)) {
+                    return;
+                }
+                let payload = ic::shutdown::ShutdownRequest {
+                    reason_code: 0,
+                    timeout_seconds: 30,
+                    flags: 0,
+                    message: "hvworker shutdown request".to_owned(),
+                }
+                .to_payload()
+                .ok();
+                (
+                    "shutdown",
+                    payload.and_then(|p| {
+                        ic_request(ic::shutdown::MESSAGE_TYPE, versions.0, versions.1, &p)
+                    }),
+                )
+            }
+            IcKind::Kvp => {
+                if !self.probe {
+                    return;
+                }
+                let payload = ic::kvp::build_enumerate(0, 0).ok();
+                (
+                    "kvp enumerate",
+                    payload.and_then(|p| {
+                        ic_request(ic::kvp::MESSAGE_TYPE, versions.0, versions.1, &p)
+                    }),
+                )
+            }
+            IcKind::Heartbeat | IcKind::TimeSync => return,
+        };
+        self.request_pending = false;
+        self.request_at = None;
+        self.probe = false;
+        self.send_request(memory, what, request, log, signal);
+        self.stage = 4;
     }
 }
 
@@ -283,6 +534,204 @@ mod tests {
         );
         assert_eq!(IcKind::from_class(&TIMESYNC_CLASS), Some(IcKind::TimeSync));
         assert_eq!(IcKind::from_class(&[0; 16]), None);
+    }
+
+    #[test]
+    fn the_shutdown_and_kvp_classes_are_the_mixed_endian_guids() {
+        assert_eq!(IcKind::from_class(&SHUTDOWN_CLASS), Some(IcKind::Shutdown));
+        assert_eq!(IcKind::from_class(&KVP_CLASS), Some(IcKind::Kvp));
+        // The first group of each GUID is stored little-endian.
+        assert_eq!(SHUTDOWN_CLASS[..4], 0x0e0b_6031u32.to_le_bytes());
+        assert_eq!(KVP_CLASS[..4], 0xa9a0_f4e7u32.to_le_bytes());
+        // The third and fourth groups: 4934 stored little-endian, 818b big-endian.
+        assert_eq!(SHUTDOWN_CLASS[6..10], [0x34, 0x49, 0x81, 0x8b]);
+        assert_eq!(KVP_CLASS[6..10], [0x96, 0x4d, 0xb8, 0x27]);
+    }
+
+    /// Negotiates `channel` (the guest accepts message version `message`) and returns the memory, rings and results.
+    fn negotiated(
+        kind: IcKind,
+        message: (u16, u16),
+    ) -> (IcChannel, SparseMemory, Ring, Ring, IcResults, Signals) {
+        let (mut channel, mut memory, send, recv) = channel(kind);
+        let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+        let later = Duration::from_secs(2);
+        step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        let request = recv.read(&mut memory);
+        let header = IcHeader::parse_prefix(&request[0][IC_AT..]).unwrap();
+        assert_eq!(header.msg_type, ic::NEGOTIATE_TYPE);
+        let offered = ic::negotiate::parse(payload_of(&header, &request[0][IC_AT..])).unwrap();
+        assert_eq!(offered.1, kind.message_versions());
+        let reply = ic::negotiate::build(
+            &[IcVersion::new(3, 0)],
+            &[IcVersion::new(message.0, message.1)],
+        )
+        .unwrap();
+        guest_reply(&send, &mut memory, ic::NEGOTIATE_TYPE, 0, &reply);
+        step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        (channel, memory, send, recv, results, signals)
+    }
+
+    #[test]
+    fn a_shutdown_channel_negotiates_then_waits_for_the_host_and_records_the_reply() {
+        let (mut channel, mut memory, send, recv, mut results, mut signals) =
+            negotiated(IcKind::Shutdown, (3, 2));
+        assert_eq!(channel.stage, 3);
+        assert!(results.shutdown_negotiated);
+        assert!(!results.kvp_negotiated);
+        assert!(recv.read(&mut memory).is_empty(), "nothing is sent unasked");
+        let later = Duration::from_secs(5);
+        step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        assert!(recv.read(&mut memory).is_empty());
+        channel.request_shutdown();
+        let log = step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        assert!(
+            log.contains(&"ic shutdown written: true".to_string()),
+            "{log:?}"
+        );
+        assert_eq!(channel.stage, 4);
+        let packets = recv.read(&mut memory);
+        assert_eq!(packets.len(), 1);
+        let header = IcHeader::parse_prefix(&packets[0][IC_AT..]).unwrap();
+        assert_eq!(header.msg_type, ic::shutdown::MESSAGE_TYPE);
+        assert_eq!(
+            (header.frame, header.message),
+            (IcVersion::new(3, 0), IcVersion::new(3, 2))
+        );
+        let payload = payload_of(&header, &packets[0][IC_AT..]);
+        let request = ic::shutdown::ShutdownRequest::from_payload(payload).unwrap();
+        assert_eq!((request.reason_code, request.flags), (0, 0));
+        assert!(channel.awaiting_reply());
+        // The guest accepts.
+        guest_reply(
+            &send,
+            &mut memory,
+            ic::shutdown::MESSAGE_TYPE,
+            0,
+            &vec![0; ic::shutdown::PAYLOAD_SIZE],
+        );
+        step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        assert_eq!(channel.stage, 5);
+        assert_eq!(results.shutdown_reply, Some(0));
+        assert!(!channel.awaiting_reply());
+        // Only one request is ever sent.
+        channel.request_shutdown();
+        step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        assert!(recv.read(&mut memory).is_empty());
+    }
+
+    #[test]
+    fn a_timed_shutdown_request_waits_for_its_time_and_for_the_negotiation() {
+        let (mut channel, mut memory, _, recv, mut results, mut signals) =
+            negotiated(IcKind::Shutdown, (3, 0));
+        channel.request_shutdown_at(Duration::from_secs(4));
+        assert_eq!(channel.request_due(), Some(Duration::from_secs(4)));
+        step(
+            &mut channel,
+            &mut memory,
+            Duration::from_secs(3),
+            &mut results,
+            &mut signals,
+        );
+        assert!(recv.read(&mut memory).is_empty());
+        step(
+            &mut channel,
+            &mut memory,
+            Duration::from_secs(4),
+            &mut results,
+            &mut signals,
+        );
+        assert_eq!(recv.read(&mut memory).len(), 1);
+        assert_eq!(channel.request_due(), None);
+    }
+
+    #[test]
+    fn a_request_before_the_negotiation_is_answered_is_sent_when_it_is() {
+        let (mut channel, mut memory, send, recv) = channel(IcKind::Shutdown);
+        let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+        let later = Duration::from_secs(2);
+        channel.request_shutdown();
+        step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        recv.read(&mut memory);
+        assert_eq!(channel.stage, 1);
+        let reply = ic::negotiate::build(&[IcVersion::new(3, 0)], &[IcVersion::new(3, 0)]).unwrap();
+        guest_reply(&send, &mut memory, ic::NEGOTIATE_TYPE, 0, &reply);
+        step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        assert_eq!(channel.stage, 4);
+        assert_eq!(recv.read(&mut memory).len(), 1);
+    }
+
+    #[test]
+    fn a_refused_negotiation_leaves_a_shutdown_channel_unnegotiated() {
+        let (mut channel, mut memory, send, recv) = channel(IcKind::Shutdown);
+        let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+        let later = Duration::from_secs(2);
+        channel.request_shutdown();
+        step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        recv.read(&mut memory);
+        let reply = ic::negotiate::build(&[IcVersion::new(3, 0)], &[IcVersion::new(3, 0)]).unwrap();
+        guest_reply(&send, &mut memory, ic::NEGOTIATE_TYPE, 0x8000_4005, &reply);
+        step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        assert_eq!(channel.stage, 1);
+        assert!(!results.shutdown_negotiated);
+        assert!(recv.read(&mut memory).is_empty());
+    }
+
+    #[test]
+    fn a_kvp_channel_negotiates_and_sends_an_enumerate_only_when_probing() {
+        let (mut channel, mut memory, send, recv, mut results, mut signals) =
+            negotiated(IcKind::Kvp, (4, 0));
+        assert_eq!(channel.stage, 3);
+        assert!(results.kvp_negotiated);
+        assert!(!results.shutdown_negotiated);
+        let later = Duration::from_secs(3);
+        step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        assert!(recv.read(&mut memory).is_empty());
+        channel.request_shutdown(); // not a shutdown channel: no effect
+        channel.probe_kvp();
+        step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        assert_eq!(channel.stage, 4);
+        let packets = recv.read(&mut memory);
+        assert_eq!(packets.len(), 1);
+        let header = IcHeader::parse_prefix(&packets[0][IC_AT..]).unwrap();
+        assert_eq!(header.msg_type, ic::kvp::MESSAGE_TYPE);
+        assert_eq!(header.message, IcVersion::new(4, 0));
+        let payload = payload_of(&header, &packets[0][IC_AT..]);
+        assert_eq!(
+            ic::kvp::read_request_header(payload),
+            Ok((ic::kvp::Operation::Enumerate, 0))
+        );
+        // The guest's refusal is recorded with its status; silence would leave `kvp_reply` empty.
+        assert_eq!(results.kvp_reply, None);
+        assert!(channel.awaiting_reply());
+        guest_reply(
+            &send,
+            &mut memory,
+            ic::kvp::MESSAGE_TYPE,
+            0x8000_4005,
+            &vec![0; ic::kvp::PAYLOAD_SIZE],
+        );
+        step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        assert_eq!(channel.stage, 5);
+        assert_eq!(results.kvp_reply, Some(0x8000_4005));
+    }
+
+    #[test]
+    fn a_heartbeat_channel_ignores_shutdown_and_kvp_requests() {
+        let (mut channel, mut memory, _, recv, mut results, mut signals) =
+            negotiated(IcKind::Heartbeat, (3, 0));
+        channel.request_shutdown();
+        channel.probe_kvp();
+        step(
+            &mut channel,
+            &mut memory,
+            Duration::from_secs(3),
+            &mut results,
+            &mut signals,
+        );
+        // The only packet is the heartbeat request that followed the negotiation.
+        assert_eq!(recv.read(&mut memory).len(), 1);
+        assert_eq!(channel.stage, 2);
     }
 
     #[test]

@@ -80,3 +80,69 @@ IOCTL struct of `vmbuspiper.dll`, not the wire message.
 - Meaning of ring feature bit 0, of the u32 at +0x7c, and of flags beyond bit 0; whether +0x78 is a VP index.
 - The device class GUID values: most were found by searching for remembered values, so treat them as medium
   confidence at best (see the hyperward note).
+
+## Shutdown and KVP integration components on a real Linux guest (2026-12-19, WSL2 kernel, 1 vCPU, 256 MiB)
+
+Observed with `hvworker-vm` (`crates/hvworker-vm/tests/linux.rs`: `shutdown_request_powers_the_guest_off`,
+`kvp_channel_opens_and_the_guest_never_answers_without_a_daemon`), kernel `C:\Program Files\WSL\tools\kernel` (Linux
+6.6.87.2 as in the earlier sections), no disk and no network. The values come from the guest's own console and from the
+host-side log; nothing here was read from a Microsoft binary.
+
+**Classes offered.** Shutdown `0e0b6031-5213-4934-818b-38d90ced39db` (relid 3) and data exchange
+`a9a0f4e7-5a45-4d96-b827-8a841e8c03e6` (relid 4), as mixed-endian bytes. The Linux guest bound the shutdown class to
+`hv_utils` (`hv_utils: Shutdown IC version 3.2`), which settles the hyperward note's open naming conflict (H4) for the
+guest's side: `0e0b6031-...` is shutdown, as far as `hv_utils` is concerned. `b6650ff7-...` was not offered.
+
+**Shutdown negotiation.** The host offered frame versions 1.0 and 3.0 and message versions 1.0, 3.0, 3.1 and 3.2. The
+guest replied with status 0 and chose frame 3.0 (the first entry of its reply; its console says IC version 3.2 for the
+message). The negotiation reply carries one frame and one message version, as the other components' do.
+
+**Shutdown request.** Sent 2 s after the channel opened: pipe header, IC header (frame 3.0, message version as chosen,
+type 3, flags 3, transaction id 1), then the 2060-byte payload (reason code 0, timeout 30 s, flags 0, message
+"hvworker shutdown request"). The layout in `hvworker_hv::ic::shutdown` (reason u32, timeout u32, flags u32, 2048-byte
+message) was therefore accepted by a real guest, which closes the "unconfirmed" on the layout for this guest.
+
+- The guest answered at once with a reply of type 3, flags 5, **status 0**, payload size 2060 (the payload begins
+  `00 00 00 00 1e 00 00 00`: the request echoed, reason 0 and timeout 30), and signalled with HvSignalEvent as it does for
+  every reply.
+- Its console then printed `hv_utils: Shutdown request received - graceful shutdown initiated`. About 1 ms later the
+  helper `/sbin/poweroff` of the test initramfs ran (the kernel's `orderly_poweroff` runs `/sbin/poweroff` as a
+  usermode helper with no standard streams, so the helper opens its own console) and about 120 ms after that the kernel
+  printed `reboot: System halted`:
+
+      [    3.249484] hv_utils: Shutdown request received - graceful shutdown initiated
+      [    3.250419] hvworker-helper: /sbin/poweroff ran
+      [    3.372539] reboot: System halted
+
+- The helper calls `reboot(2)` with `LINUX_REBOOT_CMD_POWER_OFF`. The line is "System halted", not "Power down":
+  this machine has no ACPI power-off (the tables hvworker builds declare no `_S5`, no PM1 control block), and the
+  `reboot` system call turns a power-off into a halt when the kernel has no power-off handler. The kernel then stops
+  every processor with `cli; hlt`.
+- **That halt produces no exit.** With the hypervisor's local APIC emulation a processor in `hlt` with interrupts off is
+  parked inside `WHvRunVirtualProcessor`; no `WHvRunVpExitReasonX64Halt` arrives, and the run went on to its 60 s
+  deadline (first run, which also had the helper's marker missing, see below). The monitor therefore recognises the end
+  from the guest's own announcement: once a shutdown reply with status 0 has been seen, a console line `reboot: System
+  halted` or `reboot: Power down` ends the run as `Ending::GuestPoweredOff` (the monitor polls every 50 ms while it
+  watches, because nothing else would wake it). A run: `ended: guest powered off after 43421 exits, 4.07 s`.
+  A guest that halts without announcing it, or a kernel that prints other text, is not recognised and runs to the
+  deadline; `reboot: Restarting system` is deliberately not treated as a power-off.
+- **A tty write is not enough for the marker.** The first helper wrote its marker line to `/dev/console` (the serial tty)
+  and nothing appeared, although the same run showed `System halted` 4 ms after the request. A write to a tty is queued
+  for the serial driver, which sends it from the transmitter-empty interrupt, and the machine halted first. Writing to
+  `/dev/kmsg` (character device 1:11) makes the kernel `printk` it, which reaches the console at once, and the marker
+  appeared. It is unconfirmed that the missing line was the transmitter interrupt (the UART model's interrupt behaviour was
+  not examined); what is observed is only that the `/dev/console` write was lost and the `/dev/kmsg` write was not.
+
+**KVP negotiation: not answered.** The guest opened the channel (relid 4) and the host wrote its negotiation request
+(frame 1.0 and 3.0; message 3.0, 4.0 and 5.0, the list the hyperward note read from the host's constructor) and raised
+the event flag, exactly as for the other components, but **the guest never read the packet and never answered**: after
+3.04 s the host's ring header showed write index 80 and the guest's read index 0, and that stayed so until the 15 s
+deadline. No `hv_utils: KVP IC version` line was printed (heartbeat, time sync and shutdown each print theirs). The
+channel stayed at stage 1, so no host-initiated request (the enumerate probe) was ever sent and there is no reply or
+failure status to report: the question "what does the guest do with an enumerate request" has the answer "nothing
+reachable without a daemon: the driver does not even take the negotiation". This differs from the expectation that the
+channel negotiates and only requests fail. Heartbeat and time sync, offered beside it, answered as before. The cause is
+not confirmed: the guest-side `hv_kvp` driver is built into this kernel and registers a character device for a
+userspace daemon; the observation is consistent with its channel callback returning before it reads anything while no
+daemon is registered, but the kernel source was not read for this and no daemon was run (none was invented). A daemon
+inside the guest, which this prototype does not have, is the first thing to try next.

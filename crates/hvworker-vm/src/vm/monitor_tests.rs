@@ -600,3 +600,118 @@ fn a_queued_host_message_is_retried_on_the_outbox_interval_once_the_clock_reache
         "the outbox is empty and no channel waits"
     );
 }
+
+fn print_line(monitor: &mut Monitor, line: &str) {
+    for byte in line.bytes() {
+        monitor.bus.handle(
+            0x3f8,
+            IoAccess {
+                write: true,
+                size: 1,
+            },
+            u64::from(byte),
+        );
+    }
+}
+
+fn a_shutdown_channel(monitor: &mut Monitor) {
+    let ring = |first: u64| hvworker_vmbus::Ring::new((first..first + 4).collect()).unwrap();
+    monitor.channels.push(IcChannel::new(
+        3,
+        IcKind::Shutdown,
+        ring(0x10),
+        ring(0x20),
+        Duration::ZERO,
+    ));
+}
+
+#[test]
+fn the_config_picks_which_services_are_offered_after_heartbeat_and_time_sync() {
+    let kinds = |config: &VmConfig| -> Vec<(IcKind, u32)> {
+        configured_services(config)
+            .iter()
+            .map(|(kind, offer)| (*kind, offer.relid))
+            .collect()
+    };
+    let base = [(IcKind::Heartbeat, 1), (IcKind::TimeSync, 2)];
+    assert_eq!(kinds(&VmConfig::default()), base);
+    let shutdown = VmConfig {
+        shutdown: true,
+        ..VmConfig::default()
+    };
+    assert_eq!(kinds(&shutdown), [base[0], base[1], (IcKind::Shutdown, 3)]);
+    let timed = VmConfig {
+        shutdown_after: Some(Duration::from_secs(1)),
+        kvp_probe: true,
+        ..VmConfig::default()
+    };
+    assert_eq!(
+        kinds(&timed),
+        [base[0], base[1], (IcKind::Shutdown, 3), (IcKind::Kvp, 4)]
+    );
+    let (mut m, _) = monitor(1);
+    m.configure_services(&timed);
+    assert_eq!(m.services.len(), 4);
+    assert_eq!(m.shutdown_after, Some(Duration::from_secs(1)));
+    assert!(m.kvp_probe);
+}
+
+#[test]
+fn a_shutdown_request_waits_for_a_shutdown_channel_and_is_then_handed_to_it() {
+    let hv = Fake::new(1);
+    let (mut m, _) = monitor(1);
+    let control = m.shutdown_control();
+    control.request();
+    m.service_channels(&hv);
+    assert!(
+        m.shutdown_flag.load(Ordering::Acquire),
+        "with no shutdown channel yet, the request stays pending"
+    );
+    a_shutdown_channel(&mut m);
+    m.service_channels(&hv);
+    assert!(!m.shutdown_flag.load(Ordering::Acquire));
+    assert!(matches!(
+        m.inbox.try_recv(),
+        Ok(Request::Wake(WakeReason::Input))
+    ));
+}
+
+#[test]
+fn the_halt_line_ends_the_run_only_after_the_guest_accepted_the_request() {
+    let (mut m, _) = monitor(1);
+    print_line(&mut m, "[    3.372539] reboot: System halted\n");
+    assert!(!m.guest_powered_off(), "no request was answered yet");
+    m.results.shutdown_reply = Some(0x8000_4005);
+    assert!(!m.guest_powered_off(), "a refusal is not a power-off");
+    m.results.shutdown_reply = Some(0);
+    assert!(m.guest_powered_off());
+    let (mut other, _) = monitor(1);
+    other.results.shutdown_reply = Some(0);
+    print_line(&mut other, "[    3.3] reboot: Restarting system\n");
+    assert!(!other.guest_powered_off(), "a restart is not a power-off");
+    assert!(other.watching_for_power_off());
+    assert!(
+        other.next_due().is_some(),
+        "the monitor polls while it watches"
+    );
+}
+
+#[test]
+fn a_run_ends_as_guest_powered_off_without_any_exit_once_the_halt_line_is_in_the_log() {
+    let hv = Fake::new(1);
+    let (mut m, _) = monitor(1);
+    m.results.shutdown_reply = Some(0);
+    print_line(&mut m, "reboot: Power down\n");
+    let ending = run_vps(&hv, &mut m, Instant::now(), Duration::from_secs(5));
+    assert_eq!(ending, Ending::GuestPoweredOff);
+    assert_eq!(ending.to_string(), "guest powered off");
+}
+
+#[test]
+fn a_run_with_the_line_but_no_accepted_request_runs_to_the_deadline() {
+    let hv = Fake::new(1);
+    let (mut m, _) = monitor(1);
+    print_line(&mut m, "reboot: System halted\n");
+    let ending = run_vps(&hv, &mut m, Instant::now(), Duration::from_millis(100));
+    assert_eq!(ending, Ending::Deadline);
+}

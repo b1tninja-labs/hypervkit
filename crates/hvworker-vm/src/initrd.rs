@@ -298,6 +298,93 @@ pub fn net_sender_initrd() -> Vec<u8> {
     )])
 }
 
+/// The path the shutdown helpers write their marker to: the kernel log device (character device 1:11). A write to it is
+/// a `printk`, which the kernel sends to the serial console at once. The first version wrote to `/dev/console` (the tty)
+/// and the marker never appeared: a tty write is queued for the serial driver, which sends it from the transmitter-empty
+/// interrupt, and the machine halted before that ran (`docs/vmbus-observed.md`). The kernel runs `/sbin/poweroff` with no
+/// standard streams, so the helper opens the device itself.
+const KMSG_PATH: &[u8] = b"/dev/kmsg\0";
+
+/// `reboot(2)`'s two magic numbers.
+const REBOOT_MAGIC1: u32 = 0xfee1_dead;
+const REBOOT_MAGIC2: u32 = 672_274_793;
+/// `LINUX_REBOOT_CMD_POWER_OFF`.
+pub const REBOOT_CMD_POWER_OFF: u32 = 0x4321_fedc;
+/// `LINUX_REBOOT_CMD_RESTART`.
+pub const REBOOT_CMD_RESTART: u32 = 0x0123_4567;
+
+/// The code of a shutdown helper: `open("/dev/kmsg", O_WRONLY)`, `write(fd, marker, len)`, then
+/// `reboot(0xfee1dead, 0x28121969, command, 0)`, then sleep forever (the call returns when the kernel has no way to
+/// power the machine off). Position independent; the path and the marker follow the code.
+fn shutdown_helper_code(marker: &[u8], command: u32) -> Vec<u8> {
+    let mut code = vec![0xb8, 2, 0, 0, 0, 0x48, 0x8d, 0x3d]; // mov eax, 2 (open); lea rdi, [rip + rel32]
+    let path_field = code.len();
+    code.extend_from_slice(&[0; 4]);
+    code.extend_from_slice(&[0xbe, 1, 0, 0, 0]); // mov esi, O_WRONLY
+    code.extend_from_slice(&[0x31, 0xd2]); // xor edx, edx
+    code.extend_from_slice(&[0x0f, 0x05]); // syscall
+    code.extend_from_slice(&[0x48, 0x89, 0xc7]); // mov rdi, rax
+    code.extend_from_slice(&[0xb8, 1, 0, 0, 0]); // mov eax, 1 (write)
+    code.extend_from_slice(&[0x48, 0x8d, 0x35]); // lea rsi, [rip + rel32]
+    let marker_field = code.len();
+    code.extend_from_slice(&[0; 4]);
+    code.push(0xba); // mov edx, len
+    code.extend_from_slice(&u32::try_from(marker.len()).unwrap_or(0).to_le_bytes());
+    code.extend_from_slice(&[0x0f, 0x05]); // syscall
+    code.extend_from_slice(&[0xb8, 169, 0, 0, 0]); // mov eax, 169 (reboot)
+    code.push(0xbf); // mov edi, magic1
+    code.extend_from_slice(&REBOOT_MAGIC1.to_le_bytes());
+    code.push(0xbe); // mov esi, magic2
+    code.extend_from_slice(&REBOOT_MAGIC2.to_le_bytes());
+    code.push(0xba); // mov edx, command
+    code.extend_from_slice(&command.to_le_bytes());
+    code.extend_from_slice(&[0x45, 0x31, 0xd2]); // xor r10d, r10d
+    code.extend_from_slice(&[0x0f, 0x05]); // syscall
+    code.extend_from_slice(&CODE); // pause forever
+    let path_at = code.len();
+    code.extend_from_slice(KMSG_PATH);
+    let marker_at = code.len();
+    code.extend_from_slice(marker);
+    let rel = |target: usize, field_at: usize| {
+        i32::try_from(target).unwrap_or(0) - i32::try_from(field_at + 4).unwrap_or(0)
+    };
+    let to_path = rel(path_at, path_field);
+    let to_marker = rel(marker_at, marker_field);
+    code[path_field..path_field + 4].copy_from_slice(&to_path.to_le_bytes());
+    code[marker_field..marker_field + 4].copy_from_slice(&to_marker.to_le_bytes());
+    code
+}
+
+/// What `/sbin/poweroff` writes to the console before it calls `reboot(2)`.
+pub const POWEROFF_MARKER: &str = "hvworker-helper: /sbin/poweroff ran\n";
+/// What `/sbin/shutdown` writes.
+pub const SHUTDOWN_MARKER: &str = "hvworker-helper: /sbin/shutdown ran\n";
+/// What `/sbin/reboot` writes.
+pub const REBOOT_MARKER: &str = "hvworker-helper: /sbin/reboot ran\n";
+
+/// An initramfs for the shutdown test: `/init` sleeps forever (as [`sleeper_initrd`]'s does) and the three helpers the
+/// kernel's orderly-poweroff path may run exist as static ELFs that write a marker line to `/dev/kmsg` and call
+/// `reboot(2)`: `/sbin/poweroff` ([`POWEROFF_MARKER`]) and `/sbin/shutdown` ([`SHUTDOWN_MARKER`]) with
+/// `LINUX_REBOOT_CMD_POWER_OFF`, `/sbin/reboot` ([`REBOOT_MARKER`]) with `LINUX_REBOOT_CMD_RESTART`. The Linux
+/// `hv_utils` shutdown handler runs `/sbin/poweroff` (`orderly_poweroff`'s default `poweroff_cmd`). The archive carries
+/// the `/dev/kmsg` node (1:11) the helpers write to.
+#[must_use]
+pub fn shutdown_responder_initrd() -> Vec<u8> {
+    let helper = |marker: &str, command| elf(&shutdown_helper_code(marker.as_bytes(), command));
+    let poweroff = helper(POWEROFF_MARKER, REBOOT_CMD_POWER_OFF);
+    let shutdown = helper(SHUTDOWN_MARKER, REBOOT_CMD_POWER_OFF);
+    let reboot = helper(REBOOT_MARKER, REBOOT_CMD_RESTART);
+    cpio(&[
+        ("dev", 0o040_755, (0, 0), &[]),
+        ("dev/kmsg", 0o020_600, (1, 11), &[]),
+        ("sbin", 0o040_755, (0, 0), &[]),
+        ("sbin/poweroff", 0o100_755, (0, 0), &poweroff),
+        ("sbin/shutdown", 0o100_755, (0, 0), &shutdown),
+        ("sbin/reboot", 0o100_755, (0, 0), &reboot),
+        ("init", 0o100_755, (0, 0), &sleeper_elf()),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,6 +474,74 @@ mod tests {
                 ("TRAILER!!!".to_string(), 0, 0),
             ]
         );
+    }
+
+    #[test]
+    fn a_shutdown_helper_writes_its_marker_then_calls_reboot_with_its_command() {
+        let code = shutdown_helper_code(b"marker\n", REBOOT_CMD_POWER_OFF);
+        // `lea rdi` at offset 5: displacement at 8, relative to offset 12.
+        let rdi = i32::from_le_bytes(code[8..12].try_into().unwrap());
+        let path = usize::try_from(12 + rdi).unwrap();
+        assert_eq!(&code[path..path + KMSG_PATH.len()], KMSG_PATH);
+        assert!(code.ends_with(b"marker\n"));
+        // The reboot call: eax 169, then the two magic numbers and the command, then syscall.
+        let at = code
+            .windows(5)
+            .position(|w| w == [0xb8, 169, 0, 0, 0])
+            .unwrap();
+        assert_eq!(code[at + 5], 0xbf);
+        assert_eq!(code[at + 6..at + 10], REBOOT_MAGIC1.to_le_bytes());
+        assert_eq!(code[at + 11..at + 15], REBOOT_MAGIC2.to_le_bytes());
+        assert_eq!(code[at + 16..at + 20], REBOOT_CMD_POWER_OFF.to_le_bytes());
+        assert_eq!(code[at + 20..at + 25], [0x45, 0x31, 0xd2, 0x0f, 0x05]);
+        let restart = shutdown_helper_code(b"m", REBOOT_CMD_RESTART);
+        assert!(
+            restart
+                .windows(4)
+                .any(|w| w == REBOOT_CMD_RESTART.to_le_bytes())
+        );
+    }
+
+    #[test]
+    fn the_responder_archive_has_the_kmsg_node_and_the_three_helpers_before_init() {
+        let cpio = shutdown_responder_initrd();
+        let mut at = 0;
+        let mut seen = Vec::new();
+        loop {
+            let name_len = field(&cpio, at, 11);
+            let name = &cpio[at + 110..at + 110 + name_len - 1];
+            seen.push((
+                String::from_utf8(name.to_vec()).unwrap(),
+                field(&cpio, at, 1),
+            ));
+            if name == b"TRAILER!!!" {
+                break;
+            }
+            let data = (at + 110 + name_len).next_multiple_of(4);
+            at = (data + field(&cpio, at, 6)).next_multiple_of(4);
+        }
+        let names: Vec<_> = seen.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "dev",
+                "dev/kmsg",
+                "sbin",
+                "sbin/poweroff",
+                "sbin/shutdown",
+                "sbin/reboot",
+                "init",
+                "TRAILER!!!"
+            ]
+        );
+        assert_eq!(seen[1].1, 0o020_600);
+        assert!(seen[3..7].iter().all(|(_, mode)| *mode == 0o100_755));
+        for marker in [POWEROFF_MARKER, SHUTDOWN_MARKER, REBOOT_MARKER] {
+            assert!(
+                cpio.windows(marker.len()).any(|w| w == marker.as_bytes()),
+                "{marker:?} is not in the archive"
+            );
+        }
     }
 
     #[test]
