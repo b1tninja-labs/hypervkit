@@ -62,6 +62,8 @@ pub const MAX_PAYLOAD: usize = 0x33ec;
 pub const MAX_PACKET: usize = 0x3400;
 /// Flags value requests are sent with.
 pub const REQUEST_FLAGS: u8 = 3;
+/// Flags value of a reply (bits 0 and 2); recorded from a real guest reply.
+pub const REPLY_FLAGS: u8 = 5;
 /// Message type of version negotiation.
 pub const NEGOTIATE_TYPE: u16 = 0;
 
@@ -139,6 +141,23 @@ impl IcHeader {
             status: 0,
             transaction_id,
             flags: REQUEST_FLAGS,
+            reserved: 0,
+        }
+    }
+
+    /// Builds the header of a reply to `self`: the same versions, type and transaction id, flags 5 (the recorded reply
+    /// flags), the given status and payload size. Unconfirmed: that a host-side reply to a guest-initiated request uses
+    /// exactly these flags (a real Linux guest reply to a host request was recorded with 5).
+    #[must_use]
+    pub const fn reply(&self, payload_size: u16, status: u32) -> Self {
+        Self {
+            frame: self.frame,
+            msg_type: self.msg_type,
+            message: self.message,
+            payload_size,
+            status,
+            transaction_id: self.transaction_id,
+            flags: REPLY_FLAGS,
             reserved: 0,
         }
     }
@@ -369,6 +388,9 @@ pub mod kvp {
     /// Operations seen host to guest.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Operation {
+        /// Get a key (0). **Unconfirmed**: the number and the layout come from memory of public Linux headers; the
+        /// operation was not seen in either direction in the recorded notes.
+        Get,
         /// Set a key (1).
         Set,
         /// Delete a key (2).
@@ -382,6 +404,7 @@ pub mod kvp {
     impl Operation {
         const fn from_u8(v: u8) -> Self {
             match v {
+                0 => Self::Get,
                 1 => Self::Set,
                 2 => Self::Delete,
                 3 => Self::Enumerate,
@@ -543,6 +566,442 @@ pub mod kvp {
             key: key.to_vec(),
             value: value.to_vec(),
         })
+    }
+
+    /// Status of the packet header when an enumeration has no item at the index (recorded: `0x80070103`).
+    pub const STATUS_NO_MORE_ITEMS: u32 = 0x8007_0103;
+    /// Status of a successful reply. Unconfirmed for KVP replies; zero is the status the recorded requests and the
+    /// recorded heartbeat reply carry.
+    pub const STATUS_OK: u32 = 0;
+    /// Status this module returns for a malformed request. **Chosen here, not observed**: `E_INVALIDARG`.
+    pub const STATUS_INVALID: u32 = 0x8007_0057;
+    /// Status this module returns when a key is not present. **Chosen here, not observed**:
+    /// `HRESULT_FROM_WIN32(ERROR_NOT_FOUND)`.
+    pub const STATUS_NOT_FOUND: u32 = 0x8007_0490;
+
+    /// A parsed set request.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct SetRequest {
+        /// Pool number (0 to 3).
+        pub pool: u8,
+        /// Value type.
+        pub value_type: u32,
+        /// Key bytes (UTF-16LE, NUL-terminated).
+        pub key: Vec<u8>,
+        /// Value bytes.
+        pub value: Vec<u8>,
+    }
+
+    /// Parses a set request (type +4, key size +8, value size +0xc, key +0x10, value +0x210) and validates key and
+    /// value as the host does. The pool restriction of the host (0 and 3) is **not** applied here.
+    ///
+    /// # Errors
+    /// [`IcError::SizeMismatch`] unless the payload is the fixed size; [`IcError::Invalid`] for a bad pool, key or value.
+    pub fn parse_set(payload: &[u8]) -> Result<SetRequest, IcError> {
+        let (op, pool) = read_request_header(payload)?;
+        if op != Operation::Set {
+            return Err(IcError::Invalid);
+        }
+        let u32at = |i: usize| {
+            u32::from_le_bytes([payload[i], payload[i + 1], payload[i + 2], payload[i + 3]])
+        };
+        let key_size = u32at(8) as usize;
+        let value_size = u32at(0xc) as usize;
+        if !(4..=KEY_BYTES).contains(&key_size) || value_size > VALUE_BYTES {
+            return Err(IcError::Invalid);
+        }
+        let value_type = u32at(4);
+        let key = &payload[0x10..0x10 + key_size];
+        let value = &payload[0x210..0x210 + value_size];
+        if !is_valid_key(key) || !is_valid_value(value_type, value) {
+            return Err(IcError::Invalid);
+        }
+        Ok(SetRequest {
+            pool,
+            value_type,
+            key: key.to_vec(),
+            value: value.to_vec(),
+        })
+    }
+
+    /// Parses a delete request (key size +4, key +8) or, **unconfirmed**, a get request laid out the same way, and
+    /// returns the pool and key. `expect` is [`Operation::Delete`] or [`Operation::Get`].
+    ///
+    /// # Errors
+    /// [`IcError::SizeMismatch`] unless the payload is the fixed size; [`IcError::Invalid`] for a wrong operation, bad
+    /// pool or bad key.
+    pub fn parse_key_only(payload: &[u8], expect: Operation) -> Result<(u8, Vec<u8>), IcError> {
+        let (op, pool) = read_request_header(payload)?;
+        if op != expect || !matches!(expect, Operation::Delete | Operation::Get) {
+            return Err(IcError::Invalid);
+        }
+        let key_size =
+            u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
+        if !(4..=KEY_BYTES).contains(&key_size) {
+            return Err(IcError::Invalid);
+        }
+        let key = &payload[8..8 + key_size];
+        if !is_valid_key(key) {
+            return Err(IcError::Invalid);
+        }
+        Ok((pool, key.to_vec()))
+    }
+
+    /// Builds a get request. **Unconfirmed**: operation 0, pool at +1, key size at +4, key at +8, the delete layout; no
+    /// get message appears in the recorded notes.
+    ///
+    /// # Errors
+    /// [`IcError::Invalid`] for a pool of 4 or more or a bad key.
+    pub fn build_get(pool: u8, key: &[u8]) -> Result<Vec<u8>, IcError> {
+        if pool >= POOL_COUNT || !is_valid_key(key) {
+            return Err(IcError::Invalid);
+        }
+        let mut p = vec![0u8; PAYLOAD_SIZE];
+        p[1] = pool;
+        p[4..8].copy_from_slice(&(key.len() as u32).to_le_bytes());
+        p[8..8 + key.len()].copy_from_slice(key);
+        Ok(p)
+    }
+
+    /// Builds an enumerate reply payload (index +4, type +8, key size +0xc, value size +0x10, key +0x14, value
+    /// +0x214: the recorded layout). Bytes 0..4 are zero; what the host-recorded guest reply puts there is not recorded.
+    ///
+    /// # Errors
+    /// [`IcError::Invalid`] for a bad key or value.
+    pub fn build_enumerate_reply(
+        index: u32,
+        value_type: u32,
+        key: &[u8],
+        value: &[u8],
+    ) -> Result<Vec<u8>, IcError> {
+        if !is_valid_key(key) || !is_valid_value(value_type, value) {
+            return Err(IcError::Invalid);
+        }
+        let mut p = vec![0u8; PAYLOAD_SIZE];
+        p[4..8].copy_from_slice(&index.to_le_bytes());
+        p[8..12].copy_from_slice(&value_type.to_le_bytes());
+        p[12..16].copy_from_slice(&(key.len() as u32).to_le_bytes());
+        p[16..20].copy_from_slice(&(value.len() as u32).to_le_bytes());
+        p[0x14..0x14 + key.len()].copy_from_slice(key);
+        p[0x214..0x214 + value.len()].copy_from_slice(value);
+        Ok(p)
+    }
+
+    /// A reply the store produced: the status for the packet header and the fixed-size payload to send.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct KvpReply {
+        /// Header status ([`STATUS_OK`], [`STATUS_NO_MORE_ITEMS`], ...).
+        pub status: u32,
+        /// Payload, always [`PAYLOAD_SIZE`] bytes.
+        pub payload: Vec<u8>,
+    }
+
+    impl KvpReply {
+        fn status_only(status: u32, request: &[u8]) -> Self {
+            // Unconfirmed: a set, delete or error reply echoes the request payload (the zero-filled fixed size when the
+            // request had another size) and carries its answer in the header status only.
+            let payload = if request.len() == PAYLOAD_SIZE {
+                request.to_vec()
+            } else {
+                vec![0u8; PAYLOAD_SIZE]
+            };
+            Self { status, payload }
+        }
+    }
+
+    /// One stored item: value type and value bytes.
+    type Item = (u32, Vec<u8>);
+
+    /// Host-side key-value pools: four maps from key bytes (UTF-16LE, NUL-terminated) to a typed value. Pure data; the
+    /// wire layouts are in this module. Enumeration order is the sorted key order, **chosen here**, not observed.
+    #[derive(Clone, Debug, Default)]
+    pub struct KvpStore {
+        pools: [std::collections::BTreeMap<Vec<u8>, Item>; POOL_COUNT as usize],
+    }
+
+    impl KvpStore {
+        /// An empty store.
+        #[must_use]
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        /// Inserts or replaces an item; returns true when the key was new.
+        ///
+        /// # Errors
+        /// [`IcError::Invalid`] for a pool of 4 or more, a bad key or a bad value.
+        pub fn set(
+            &mut self,
+            pool: u8,
+            value_type: u32,
+            key: &[u8],
+            value: &[u8],
+        ) -> Result<bool, IcError> {
+            if pool >= POOL_COUNT || !is_valid_key(key) || !is_valid_value(value_type, value) {
+                return Err(IcError::Invalid);
+            }
+            Ok(self.pools[usize::from(pool)]
+                .insert(key.to_vec(), (value_type, value.to_vec()))
+                .is_none())
+        }
+
+        /// The item stored under `key`, if any.
+        #[must_use]
+        pub fn get(&self, pool: u8, key: &[u8]) -> Option<(u32, &[u8])> {
+            self.pools
+                .get(usize::from(pool))?
+                .get(key)
+                .map(|(t, v)| (*t, v.as_slice()))
+        }
+
+        /// Removes an item; true when it existed.
+        pub fn delete(&mut self, pool: u8, key: &[u8]) -> bool {
+            self.pools
+                .get_mut(usize::from(pool))
+                .is_some_and(|m| m.remove(key).is_some())
+        }
+
+        /// The item at `index` in key order.
+        #[must_use]
+        pub fn enumerate(&self, pool: u8, index: u32) -> Option<(&[u8], u32, &[u8])> {
+            self.pools
+                .get(usize::from(pool))?
+                .iter()
+                .nth(index as usize)
+                .map(|(k, (t, v))| (k.as_slice(), *t, v.as_slice()))
+        }
+
+        /// Number of items in a pool (0 for a pool of 4 or more).
+        #[must_use]
+        pub fn len(&self, pool: u8) -> usize {
+            self.pools
+                .get(usize::from(pool))
+                .map_or(0, std::collections::BTreeMap::len)
+        }
+
+        /// True when no pool holds an item.
+        #[must_use]
+        pub fn is_empty(&self) -> bool {
+            self.pools.iter().all(std::collections::BTreeMap::is_empty)
+        }
+
+        /// Applies one KVP request payload and returns the reply to send.
+        ///
+        /// The set, delete and enumerate layouts are the recorded host-to-guest ones; **that a guest-initiated request
+        /// uses the same layouts is unconfirmed** (no guest-initiated KVP operation was recovered), as is the get
+        /// request (see [`build_get`]). A get reply uses the enumerate reply layout with index 0. Statuses other than
+        /// [`STATUS_NO_MORE_ITEMS`] are chosen here.
+        pub fn handle_request(&mut self, payload: &[u8]) -> KvpReply {
+            let Ok((op, pool)) = read_request_header(payload) else {
+                return KvpReply::status_only(STATUS_INVALID, payload);
+            };
+            match op {
+                Operation::Set => match parse_set(payload) {
+                    Ok(r) => match self.set(r.pool, r.value_type, &r.key, &r.value) {
+                        Ok(_) => KvpReply::status_only(STATUS_OK, payload),
+                        Err(_) => KvpReply::status_only(STATUS_INVALID, payload),
+                    },
+                    Err(_) => KvpReply::status_only(STATUS_INVALID, payload),
+                },
+                Operation::Delete => match parse_key_only(payload, Operation::Delete) {
+                    Ok((pool, key)) if self.delete(pool, &key) => {
+                        KvpReply::status_only(STATUS_OK, payload)
+                    }
+                    Ok(_) => KvpReply::status_only(STATUS_NOT_FOUND, payload),
+                    Err(_) => KvpReply::status_only(STATUS_INVALID, payload),
+                },
+                Operation::Get => match parse_key_only(payload, Operation::Get) {
+                    Ok((pool, key)) => match self.get(pool, &key) {
+                        Some((t, v)) => build_enumerate_reply(0, t, &key, v).map_or_else(
+                            |_| KvpReply::status_only(STATUS_INVALID, payload),
+                            |p| KvpReply {
+                                status: STATUS_OK,
+                                payload: p,
+                            },
+                        ),
+                        None => KvpReply::status_only(STATUS_NOT_FOUND, payload),
+                    },
+                    Err(_) => KvpReply::status_only(STATUS_INVALID, payload),
+                },
+                Operation::Enumerate => {
+                    let index =
+                        u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
+                    match self.enumerate(pool, index) {
+                        Some((k, t, v)) => build_enumerate_reply(index, t, k, v).map_or_else(
+                            |_| KvpReply::status_only(STATUS_INVALID, payload),
+                            |p| KvpReply {
+                                status: STATUS_OK,
+                                payload: p,
+                            },
+                        ),
+                        None => KvpReply::status_only(STATUS_NO_MORE_ITEMS, payload),
+                    }
+                }
+                Operation::Other(_) => KvpReply::status_only(STATUS_INVALID, payload),
+            }
+        }
+
+        /// Wraps [`Self::handle_request`] for a whole request packet: the reply header (same versions, type and
+        /// transaction id, reply flags) followed by the reply payload.
+        ///
+        /// # Errors
+        /// [`IcError`] when the packet does not parse, is not a KVP request, or is a reply.
+        pub fn handle_packet(
+            &mut self,
+            packet: &[u8],
+            negotiated: Option<&super::IcVersions>,
+        ) -> Result<Vec<u8>, IcError> {
+            let (h, payload) = super::parse_packet(packet, negotiated)?;
+            if h.msg_type != MESSAGE_TYPE || h.is_reply() {
+                return Err(IcError::Invalid);
+            }
+            let r = self.handle_request(payload);
+            super::write_packet(&h.reply(PAYLOAD_SIZE as u16, r.status), &r.payload)
+        }
+    }
+}
+
+/// Shutdown (message type 3). **Everything in this module is unconfirmed**: the recorded notes name the shutdown device
+/// (`ICShutdownVdevDevice`) and nothing else about it, so the type number comes from the task statement and the payload
+/// layout (reason code, timeout, flags, message) from memory of public Linux headers, not from a source read in this
+/// project. Treat it as a plan to check against a guest, not as an observation.
+pub mod shutdown {
+    use super::{IcError, IcHeader};
+
+    /// Message type of shutdown. Unconfirmed.
+    pub const MESSAGE_TYPE: u16 = 3;
+    /// Bytes of the message field. Unconfirmed.
+    pub const MESSAGE_BYTES: usize = 2048;
+    /// Payload size: three u32 then the message field. Unconfirmed.
+    pub const PAYLOAD_SIZE: usize = 12 + MESSAGE_BYTES;
+    /// Flags bit 0: shut down even if applications object. Unconfirmed.
+    pub const FLAG_FORCE: u32 = 1;
+    /// Reply status for acceptance. Unconfirmed that a shutdown reply uses zero.
+    pub const STATUS_OK: u32 = 0;
+    /// Reply status for refusal. **Chosen here**: `E_FAIL`.
+    pub const STATUS_FAIL: u32 = 0x8000_4005;
+
+    /// What the host asks the guest to do. Layout (unconfirmed): reason code +0, timeout in seconds +4, flags +8,
+    /// message +0xc (2048 bytes, UTF-8 and NUL-terminated here; the encoding is unconfirmed).
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct ShutdownRequest {
+        /// Reason code (meaning of the values unconfirmed).
+        pub reason_code: u32,
+        /// Seconds the guest is given.
+        pub timeout_seconds: u32,
+        /// Flags; see [`FLAG_FORCE`].
+        pub flags: u32,
+        /// Text shown to the user, at most 2047 bytes.
+        pub message: String,
+    }
+
+    impl ShutdownRequest {
+        /// Serialises the payload.
+        ///
+        /// # Errors
+        /// [`IcError::TooLong`] when the message needs more than 2047 bytes.
+        pub fn to_payload(&self) -> Result<Vec<u8>, IcError> {
+            let m = self.message.as_bytes();
+            if m.len() >= MESSAGE_BYTES {
+                return Err(IcError::TooLong);
+            }
+            let mut p = vec![0u8; PAYLOAD_SIZE];
+            p[0..4].copy_from_slice(&self.reason_code.to_le_bytes());
+            p[4..8].copy_from_slice(&self.timeout_seconds.to_le_bytes());
+            p[8..12].copy_from_slice(&self.flags.to_le_bytes());
+            p[12..12 + m.len()].copy_from_slice(m);
+            Ok(p)
+        }
+
+        /// Whole request packet with the request header (zero versions; send them as negotiated if the peer demands).
+        ///
+        /// # Errors
+        /// As [`Self::to_payload`].
+        pub fn to_packet(&self, transaction_id: u8) -> Result<Vec<u8>, IcError> {
+            let p = self.to_payload()?;
+            super::write_packet(
+                &IcHeader::request(MESSAGE_TYPE, PAYLOAD_SIZE as u16, transaction_id),
+                &p,
+            )
+        }
+
+        /// Reads a payload.
+        ///
+        /// # Errors
+        /// [`IcError::SizeMismatch`] unless [`PAYLOAD_SIZE`] bytes; [`IcError::Invalid`] when the message is not
+        /// NUL-terminated UTF-8.
+        pub fn from_payload(payload: &[u8]) -> Result<Self, IcError> {
+            if payload.len() != PAYLOAD_SIZE {
+                return Err(IcError::SizeMismatch);
+            }
+            let u32at = |i: usize| {
+                u32::from_le_bytes([payload[i], payload[i + 1], payload[i + 2], payload[i + 3]])
+            };
+            let text = &payload[12..];
+            let end = text.iter().position(|&b| b == 0).ok_or(IcError::Invalid)?;
+            let message = std::str::from_utf8(&text[..end])
+                .map_err(|_| IcError::Invalid)?
+                .to_owned();
+            Ok(Self {
+                reason_code: u32at(0),
+                timeout_seconds: u32at(4),
+                flags: u32at(8),
+                message,
+            })
+        }
+
+        /// True when [`FLAG_FORCE`] is set.
+        #[must_use]
+        pub const fn is_forced(&self) -> bool {
+            self.flags & FLAG_FORCE != 0
+        }
+    }
+
+    /// The guest's answer: a status in the header. Unconfirmed that nothing else is carried.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct ShutdownReply {
+        /// Header status.
+        pub status: u32,
+    }
+
+    impl ShutdownReply {
+        /// A reply that accepts the request.
+        #[must_use]
+        pub const fn accepted() -> Self {
+            Self { status: STATUS_OK }
+        }
+
+        /// True when the status is [`STATUS_OK`].
+        #[must_use]
+        pub const fn is_accepted(&self) -> bool {
+            self.status == STATUS_OK
+        }
+
+        /// Reads a reply packet (flags must mark a reply, type must be [`MESSAGE_TYPE`]). The payload is not
+        /// interpreted (unconfirmed what a guest puts there; a guest was not asked).
+        ///
+        /// # Errors
+        /// [`IcError`] from [`super::parse_packet`], or [`IcError::Invalid`] for a request or another message type.
+        pub fn from_packet(packet: &[u8]) -> Result<(IcHeader, Self), IcError> {
+            let (h, _) = super::parse_packet(packet, None)?;
+            if h.msg_type != MESSAGE_TYPE || !h.is_reply() {
+                return Err(IcError::Invalid);
+            }
+            Ok((h, Self { status: h.status }))
+        }
+
+        /// Builds a reply packet to `request` (header and payload of the request packet): the request payload is
+        /// echoed (unconfirmed convention), the status is this reply's.
+        ///
+        /// # Errors
+        /// [`IcError`] when the request does not parse or is not a shutdown request.
+        pub fn to_packet(&self, request_packet: &[u8]) -> Result<Vec<u8>, IcError> {
+            let (h, payload) = super::parse_packet(request_packet, None)?;
+            if h.msg_type != MESSAGE_TYPE || h.is_reply() {
+                return Err(IcError::Invalid);
+            }
+            super::write_packet(&h.reply(h.payload_size, self.status), payload)
+        }
     }
 }
 
@@ -976,6 +1435,209 @@ mod tests {
         assert_eq!(
             guest_service::read_operation(&[0; 8]),
             Err(IcError::Truncated)
+        );
+    }
+
+    // ---- KVP store and shutdown. Tests below check this module's own arithmetic and round trips, not recorded bytes,
+    // except where a test says "recorded".
+
+    #[test]
+    fn recorded_no_more_items_status_and_reply_flags() {
+        // Recorded: 0x80070103 ends an enumeration (notes, follow-up 5); reply flags 5 (recorded heartbeat reply).
+        assert_eq!(kvp::STATUS_NO_MORE_ITEMS, 0x8007_0103);
+        let req = IcHeader::request(kvp::MESSAGE_TYPE, 1, 7);
+        let r = req.reply(0x28, 0);
+        assert_eq!((r.flags, r.transaction_id, r.msg_type), (5, 7, 2));
+        assert!(r.is_reply());
+        assert_eq!(
+            IcHeader::parse_prefix(&RECORDED).unwrap().flags,
+            REPLY_FLAGS
+        );
+    }
+
+    #[test]
+    fn kvp_set_parses_back_what_build_set_wrote() {
+        // Own arithmetic: round trip of the recorded set offsets.
+        let k = kvp::utf16z("Name");
+        let v = kvp::utf16z("value");
+        let p = kvp::build_set(3, kvp::TYPE_STRING, &k, &v).unwrap();
+        let r = kvp::parse_set(&p).unwrap();
+        assert_eq!((r.pool, r.value_type, r.key, r.value), (3, 1, k.clone(), v));
+        let mut bad = p.clone();
+        bad[8..12].copy_from_slice(&0x201u32.to_le_bytes());
+        assert_eq!(kvp::parse_set(&bad), Err(IcError::Invalid));
+        assert_eq!(
+            kvp::parse_set(&kvp::build_delete(0, &k).unwrap()),
+            Err(IcError::Invalid)
+        );
+        assert_eq!(kvp::parse_set(&p[..20]), Err(IcError::SizeMismatch));
+    }
+
+    #[test]
+    fn kvp_enumerate_reply_round_trips() {
+        let k = kvp::utf16z("Key");
+        let v = 7u32.to_le_bytes();
+        let p = kvp::build_enumerate_reply(9, kvp::TYPE_DWORD, &k, &v).unwrap();
+        assert_eq!(&p[4..8], &9u32.to_le_bytes());
+        assert_eq!(&p[0x14..0x14 + k.len()], &k[..]);
+        assert_eq!(&p[0x214..0x218], &v);
+        let r = kvp::parse_enumerate_reply(&p).unwrap();
+        assert_eq!(
+            (r.index, r.value_type, r.key, r.value),
+            (9, 4, k, v.to_vec())
+        );
+        assert!(kvp::build_enumerate_reply(0, 99, &kvp::utf16z("K"), &v).is_err());
+    }
+
+    #[test]
+    fn kvp_store_set_get_delete_enumerate() {
+        let mut s = kvp::KvpStore::new();
+        assert!(s.is_empty());
+        let (ka, kb) = (kvp::utf16z("a"), kvp::utf16z("b"));
+        let (va, vb) = (kvp::utf16z("one"), kvp::utf16z("two"));
+        assert_eq!(s.set(1, 1, &kb, &vb), Ok(true));
+        assert_eq!(s.set(1, 1, &ka, &va), Ok(true));
+        assert_eq!(s.set(1, 1, &ka, &vb), Ok(false), "replace");
+        assert_eq!(s.set(4, 1, &ka, &va), Err(IcError::Invalid));
+        assert_eq!(s.len(1), 2);
+        assert_eq!(s.len(0), 0);
+        assert_eq!(s.get(1, &ka), Some((1, &vb[..])));
+        assert_eq!(s.get(0, &ka), None);
+        // Sorted key order (chosen here): a then b.
+        assert_eq!(s.enumerate(1, 0).map(|e| e.0.to_vec()), Some(ka.clone()));
+        assert_eq!(s.enumerate(1, 1).map(|e| e.0.to_vec()), Some(kb.clone()));
+        assert_eq!(s.enumerate(1, 2), None);
+        assert!(s.delete(1, &ka));
+        assert!(!s.delete(1, &ka));
+        assert!(!s.delete(9, &ka));
+        assert_eq!(s.len(1), 1);
+    }
+
+    #[test]
+    fn kvp_store_handles_requests_into_replies() {
+        let mut s = kvp::KvpStore::new();
+        let k = kvp::utf16z("Key");
+        let v = kvp::utf16z("Val");
+        let set = kvp::build_set(3, kvp::TYPE_STRING, &k, &v).unwrap();
+        let r = s.handle_request(&set);
+        assert_eq!(
+            (r.status, r.payload.len()),
+            (kvp::STATUS_OK, kvp::PAYLOAD_SIZE)
+        );
+        assert_eq!(s.get(3, &k), Some((1, &v[..])));
+
+        let en = s.handle_request(&kvp::build_enumerate(3, 0).unwrap());
+        assert_eq!(en.status, kvp::STATUS_OK);
+        let parsed = kvp::parse_enumerate_reply(&en.payload).unwrap();
+        assert_eq!(
+            (parsed.index, parsed.key, parsed.value),
+            (0, k.clone(), v.clone())
+        );
+        let end = s.handle_request(&kvp::build_enumerate(3, 1).unwrap());
+        assert_eq!(end.status, kvp::STATUS_NO_MORE_ITEMS);
+
+        let get = s.handle_request(&kvp::build_get(3, &k).unwrap());
+        assert_eq!(get.status, kvp::STATUS_OK);
+        assert_eq!(kvp::parse_enumerate_reply(&get.payload).unwrap().value, v);
+        let miss = s.handle_request(&kvp::build_get(3, &kvp::utf16z("Nope")).unwrap());
+        assert_eq!(miss.status, kvp::STATUS_NOT_FOUND);
+
+        let del = s.handle_request(&kvp::build_delete(3, &k).unwrap());
+        assert_eq!(del.status, kvp::STATUS_OK);
+        let again = s.handle_request(&kvp::build_delete(3, &k).unwrap());
+        assert_eq!(again.status, kvp::STATUS_NOT_FOUND);
+        assert!(s.is_empty());
+
+        assert_eq!(s.handle_request(&[1, 2, 3]).status, kvp::STATUS_INVALID);
+        let mut unk = vec![0u8; kvp::PAYLOAD_SIZE];
+        unk[0] = 77;
+        assert_eq!(s.handle_request(&unk).status, kvp::STATUS_INVALID);
+    }
+
+    #[test]
+    fn kvp_store_packet_reply_carries_header_fields() {
+        let mut s = kvp::KvpStore::new();
+        let payload = kvp::build_enumerate(0, 0).unwrap();
+        let h = IcHeader::request(kvp::MESSAGE_TYPE, kvp::PAYLOAD_SIZE as u16, 42);
+        let packet = write_packet(&h, &payload).unwrap();
+        let reply = s.handle_packet(&packet, None).unwrap();
+        let (rh, rp) = parse_packet(&reply, None).unwrap();
+        assert!(rh.is_reply());
+        assert_eq!(
+            (rh.transaction_id, rh.status),
+            (42, kvp::STATUS_NO_MORE_ITEMS)
+        );
+        assert_eq!(rp.len(), kvp::PAYLOAD_SIZE);
+        // A reply is not a request.
+        assert_eq!(s.handle_packet(&reply, None), Err(IcError::Invalid));
+        let hb = write_packet(&IcHeader::request(1, 1, 1), &[0]).unwrap();
+        assert_eq!(s.handle_packet(&hb, None), Err(IcError::Invalid));
+    }
+
+    #[test]
+    fn shutdown_request_round_trips_unconfirmed_layout() {
+        // Own arithmetic on an unconfirmed layout: 3 u32 then 2048 message bytes.
+        assert_eq!(shutdown::PAYLOAD_SIZE, 12 + 2048);
+        let r = shutdown::ShutdownRequest {
+            reason_code: 5,
+            timeout_seconds: 30,
+            flags: shutdown::FLAG_FORCE,
+            message: "bye".into(),
+        };
+        let p = r.to_payload().unwrap();
+        assert_eq!(&p[..12], &[5, 0, 0, 0, 30, 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(&p[12..16], b"bye\0");
+        let back = shutdown::ShutdownRequest::from_payload(&p).unwrap();
+        assert_eq!(back, r);
+        assert!(back.is_forced());
+        let long = shutdown::ShutdownRequest {
+            message: "x".repeat(2048),
+            ..r.clone()
+        };
+        assert_eq!(long.to_payload(), Err(IcError::TooLong));
+        assert!(shutdown::ShutdownRequest::from_payload(&p[..20]).is_err());
+        let mut unterminated = p.clone();
+        unterminated[12..].fill(b'x');
+        assert_eq!(
+            shutdown::ShutdownRequest::from_payload(&unterminated),
+            Err(IcError::Invalid)
+        );
+    }
+
+    #[test]
+    fn shutdown_reply_packet_pairs_with_the_request() {
+        let r = shutdown::ShutdownRequest {
+            reason_code: 0,
+            timeout_seconds: 0,
+            flags: 0,
+            message: String::new(),
+        };
+        let req = r.to_packet(3).unwrap();
+        let (h, _) = parse_packet(&req, None).unwrap();
+        assert_eq!((h.msg_type, h.flags, h.transaction_id), (3, 3, 3));
+        let reply = shutdown::ShutdownReply::accepted().to_packet(&req).unwrap();
+        let (rh, got) = shutdown::ShutdownReply::from_packet(&reply).unwrap();
+        assert!(got.is_accepted());
+        assert_eq!((rh.transaction_id, rh.flags), (3, 5));
+        let failed = shutdown::ShutdownReply {
+            status: shutdown::STATUS_FAIL,
+        }
+        .to_packet(&req)
+        .unwrap();
+        assert!(
+            !shutdown::ShutdownReply::from_packet(&failed)
+                .unwrap()
+                .1
+                .is_accepted()
+        );
+        // A request is not a reply, and a reply cannot be replied to.
+        assert_eq!(
+            shutdown::ShutdownReply::from_packet(&req),
+            Err(IcError::Invalid)
+        );
+        assert_eq!(
+            shutdown::ShutdownReply::accepted().to_packet(&reply),
+            Err(IcError::Invalid)
         );
     }
 }
