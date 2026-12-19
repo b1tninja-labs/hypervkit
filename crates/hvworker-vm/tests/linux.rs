@@ -441,3 +441,73 @@ fn kvp_channel_opens_and_the_guest_never_answers_without_a_daemon() {
     assert_eq!(report.ic.heartbeat_reply, Some(2));
     assert!(report.ic.timesync_ok);
 }
+
+/// The command line of [`COMMAND_LINE`] plus `no_timer_check`: with an I/O APIC declared the kernel checks that the timer
+/// interrupt arrives through it, and nothing here raises IRQ 0 (the PIT model never interrupts); `docs/irq-clash-notes.md`
+/// section 4, option 4, predicted that need.
+const CHIPSET_COMMAND_LINE: &str = "earlycon=uart8250,io,0x3f8,115200 console=ttyS0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000 loglevel=8 no_timer_check rdinit=/init";
+
+/// Boots one processor with `CHIPSET_COMMAND_LINE`, running `initrd`, and prints the report.
+fn boot_with_chipset_line(initrd: &[u8], config: &VmConfig, deadline: Duration) -> RunReport {
+    let kernel = std::fs::read(KERNEL).expect("kernel");
+    let mut vm = Vm::boot_linux_with_config(&kernel, initrd, CHIPSET_COMMAND_LINE, RAM, 1, config)
+        .expect("boot");
+    drop(kernel);
+    let report = vm.run(deadline);
+    drop(vm);
+    report.print();
+    report
+}
+
+#[test]
+#[ignore = "boots the host's WSL2 kernel with the I/O APIC, HPET and RTC attached, and PCI virtio console, net and balloon, for up to 40 seconds; run on purpose"]
+fn ioapic_and_hpet_are_seen_by_the_guest() {
+    let config = VmConfig {
+        console: true,
+        net: true,
+        balloon: true,
+        chipset: true,
+        ..VmConfig::default()
+    };
+    let report = boot_with_chipset_line(
+        &hvc_writer_initrd(HVC_MESSAGE),
+        &config,
+        Duration::from_secs(40),
+    );
+    assert_not_failed(&report);
+    assert!(
+        !matches!(report.ending, Ending::Unhandled(_)),
+        "an exit was not handled: {}",
+        report.ending
+    );
+    let chipset = report.chipset.as_ref().expect("the chipset was configured");
+    assert!(chipset.ioapic_accesses > 0, "{chipset:?}");
+    // The lines below are the ones the run of 2026-12-19 showed (docs/irq-clash-notes.md, section 8); nothing is asserted
+    // about a line that run did not print (no HPET line: no `HPET` ACPI table is built).
+    let serial = report.serial_text();
+    for needle in [
+        // The MADT entry: the ID is the processor count, the address and the 24 inputs are the model's.
+        "IOAPIC[0]: apic_id 1, version 32, address 0xfec00000, GSI 0-23",
+        "ACPI: Using IOAPIC for interrupt routing",
+        // The DSDT's PNP0B00 device and the RTC model behind ports 0x70 and 0x71.
+        "rtc_cmos 00:00: registered as rtc0",
+        "rtc_cmos 00:00: setting system clock to ",
+        "rtc_cmos 00:00: alarms up to one day, 114 bytes nvram",
+        "virtio console reached DRIVER_OK",
+    ] {
+        assert!(
+            serial.contains(needle) || report.pci_log.iter().any(|l| l.contains(needle)),
+            "the kernel log has no line with {needle:?} (see the serial output above)"
+        );
+    }
+    // With an I/O APIC the virtio vectors no longer start at the ISA numbers: the clash of docs/irq-clash-notes.md is gone.
+    assert!(
+        !serial.contains("Flags mismatch"),
+        "the irq 4 clash came back (see the serial output above)"
+    );
+    // rtc_cmos requested IRQ 8, so its redirection entry was programmed and left unmasked.
+    assert!(
+        chipset.ioapic_entries.iter().any(|(pin, _)| *pin == 8),
+        "{chipset:?}"
+    );
+}

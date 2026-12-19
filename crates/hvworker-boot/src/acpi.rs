@@ -79,6 +79,89 @@ const RSDP_LEN: usize = 36;
 /// The physical address ACPI expects each processor's local APIC at (MADT field "Local Interrupt Controller Address").
 pub const LOCAL_APIC_ADDRESS: u32 = 0xFEE0_0000;
 
+const IOAPIC_STRUCT_LEN: usize = 12;
+const ISO_STRUCT_LEN: usize = 10;
+/// Most interrupt source overrides a [`Chipset`] may list (the ISA interrupts are 16; ACPI allows one per source).
+pub const MAX_SOURCE_OVERRIDES: usize = 16;
+
+/// The I/O APIC structure of the MADT (type 1, length 12), ACPI 6.6 §5.2.12.3, Table 5.24, read through `primarysource`
+/// `uefi_read` on 2026-12-19.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IoApicEntry {
+    /// The I/O APIC's ID (one byte).
+    pub id: u8,
+    /// The 32-bit physical address at which the I/O APIC is accessed.
+    pub address: u32,
+    /// The Global System Interrupt number where its inputs start.
+    pub gsi_base: u32,
+}
+
+/// An Interrupt Source Override structure (type 2, length 10), ACPI 6.6 §5.2.12.5, Tables 5.25 and 5.26, read through
+/// `primarysource` `uefi_read` on 2026-12-19. The bus is always 0 (ISA): "This specification only supports overriding ISA
+/// interrupt sources." The text also says the ISA interrupts are assumed to be identity-mapped onto the first I/O APIC's
+/// inputs, so an override is needed only for a source that is not, or whose polarity or trigger is not the bus's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceOverride {
+    /// The bus-relative interrupt source (ISA IRQ).
+    pub source: u8,
+    /// The Global System Interrupt the source signals.
+    pub gsi: u32,
+    /// MPS INTI flags: polarity in bits 1:0 (00 conforms, 01 active high, 11 active low), trigger mode in bits 3:2 (00
+    /// conforms, 01 edge, 11 level); `10` in either field and bits 15:4 are reserved and refused.
+    pub flags: u16,
+}
+
+/// What the MADT says about the I/O APIC (see [`build_with_chipset`]). No HPET table is described: the layout of the
+/// `HPET` table is defined by the IA-PC HPET specification, which is not in the `primarysource` catalogue (ACPI 6.6 §5.2.6,
+/// Table 5.6 only reserves the signature), so it is **not built**.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chipset {
+    /// The I/O APIC.
+    pub ioapic: IoApicEntry,
+    /// The interrupt source overrides, in order (none by default: identity mapping).
+    pub overrides: Vec<SourceOverride>,
+    /// When set, the DSDT also declares `Device(RTC_)` with `_HID` `PNP0B00` (ACPI 6.6 §9.14.1, the PC/AT-compatible
+    /// RTC/CMOS device) and a `_CRS` of the I/O ports 0x70 and 0x71 and this ISA interrupt, so that a guest has a device
+    /// to bind its RTC driver to and an interrupt resource that maps through the I/O APIC. The IRQ descriptor is §6.4.2.1
+    /// (small item 0x22, a 16-bit mask, no information byte: edge, active high, exclusive). Values above 15 are refused.
+    pub rtc_irq: Option<u8>,
+}
+
+/// Why a [`Chipset`] was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChipsetError {
+    /// More than [`MAX_SOURCE_OVERRIDES`] overrides.
+    TooManyOverrides,
+    /// An override's flags have a reserved polarity or trigger encoding, or a reserved bit set.
+    ReservedFlags,
+    /// Two overrides name the same ISA source.
+    DuplicateSource,
+    /// The RTC's interrupt is not an ISA interrupt (0 to 15).
+    RtcIrq,
+}
+
+impl Chipset {
+    fn validate(&self) -> Result<(), ChipsetError> {
+        if self.overrides.len() > MAX_SOURCE_OVERRIDES {
+            return Err(ChipsetError::TooManyOverrides);
+        }
+        if self.rtc_irq.is_some_and(|irq| irq > 15) {
+            return Err(ChipsetError::RtcIrq);
+        }
+        for (i, over) in self.overrides.iter().enumerate() {
+            let polarity = over.flags & 3;
+            let trigger = (over.flags >> 2) & 3;
+            if polarity == 2 || trigger == 2 || over.flags >> 4 != 0 {
+                return Err(ChipsetError::ReservedFlags);
+            }
+            if self.overrides[..i].iter().any(|o| o.source == over.source) {
+                return Err(ChipsetError::DuplicateSource);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A set of tables laid out contiguously from `base`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tables {
@@ -431,9 +514,27 @@ fn name_s5(slp_typ_a: u8) -> Vec<u8> {
     out
 }
 
-fn dsdt(pci: Option<&PciBridge>, pm: Option<&PowerManagement>) -> Vec<u8> {
-    let mut devices = vec![vmbus_device(pci.is_none())];
+/// `Device(RTC_)`: `_HID` `PNP0B00` (EISAID `41 D0 0B 00`), `_CRS` = `IO(Decode16, 0x70, 0x70, 1, 2)` (§6.4.2.5) and`n/// `IRQNoFlags(){irq}` (§6.4.2.1: `0x22`, mask low byte, mask high byte), End Tag. `irq` is at most 15.
+fn rtc_device(irq: u8) -> Vec<u8> {
+    let mask = 1u16 << (irq & 15);
+    let mut r = vec![0x47, 0x01, 0x70, 0x00, 0x70, 0x00, 0x01, 0x02];
+    r.push(0x22);
+    r.extend(mask.to_le_bytes());
+    r.extend([0x79, 0x00]);
+    let mut body = name_eisa(*b"_HID", [0x41, 0xD0, 0x0B, 0x00]);
+    body.extend(name_crs(&r));
+    device(*b"RTC_", &body)
+}
+
+fn dsdt(
+    pci: Option<&PciBridge>,
+    pm: Option<&PowerManagement>,
+    chipset: Option<&Chipset>,
+) -> Vec<u8> {
+    let rtc = chipset.and_then(|c| c.rtc_irq);
+    let mut devices = vec![vmbus_device(pci.is_none() && rtc.is_none())];
     devices.extend(pci.map(pci_device));
+    devices.extend(rtc.map(rtc_device));
     let mut aml = scope_sb(&devices);
     if let Some(pm) = pm {
         aml.extend(name_s5(pm.slp_typ_s5));
@@ -486,8 +587,11 @@ fn fadt(dsdt_address: u64, pm: Option<&PowerManagement>) -> Vec<u8> {
     table
 }
 
-fn madt(cpus: u8) -> Vec<u8> {
-    let length = 44 + 8 * usize::from(cpus);
+fn madt(cpus: u8, chipset: Option<&Chipset>) -> Vec<u8> {
+    let extra = chipset.map_or(0, |c| {
+        IOAPIC_STRUCT_LEN + ISO_STRUCT_LEN * c.overrides.len()
+    });
+    let length = 44 + 8 * usize::from(cpus) + extra;
     let mut table = header(*b"APIC", length, 7);
     table[36..40].copy_from_slice(&LOCAL_APIC_ADDRESS.to_le_bytes());
     // Flags (offset 40) stay 0: no dual-8259 setup.
@@ -498,6 +602,25 @@ fn madt(cpus: u8) -> Vec<u8> {
         table[at + 2] = cpu; // ACPI Processor UID
         table[at + 3] = cpu; // APIC ID
         table[at + 4..at + 8].copy_from_slice(&1u32.to_le_bytes()); // Enabled
+    }
+    if let Some(chipset) = chipset {
+        // Table 5.24: type 1, length 12, ID, reserved, 32-bit address, Global System Interrupt Base.
+        let at = 44 + 8 * usize::from(cpus);
+        table[at] = 1;
+        table[at + 1] = IOAPIC_STRUCT_LEN as u8;
+        table[at + 2] = chipset.ioapic.id;
+        table[at + 4..at + 8].copy_from_slice(&chipset.ioapic.address.to_le_bytes());
+        table[at + 8..at + 12].copy_from_slice(&chipset.ioapic.gsi_base.to_le_bytes());
+        // Table 5.25: type 2, length 10, bus 0 (ISA), source, Global System Interrupt, MPS INTI flags.
+        for (i, over) in chipset.overrides.iter().enumerate() {
+            let at = at + IOAPIC_STRUCT_LEN + ISO_STRUCT_LEN * i;
+            table[at] = 2;
+            table[at + 1] = ISO_STRUCT_LEN as u8;
+            table[at + 2] = 0;
+            table[at + 3] = over.source;
+            table[at + 4..at + 8].copy_from_slice(&over.gsi.to_le_bytes());
+            table[at + 8..at + 10].copy_from_slice(&over.flags.to_le_bytes());
+        }
     }
     checksum_fix(&mut table, 9);
     table
@@ -536,7 +659,7 @@ fn align8(len: usize) -> usize {
 /// `base` must be 8-byte aligned. Returns the bytes to place at `base` and the RSDP address (which is `base`).
 #[must_use]
 pub fn build(base: u64, cpus: u8) -> Tables {
-    assemble(base, cpus, None, None)
+    assemble(base, cpus, None, None, None)
 }
 
 /// Like [`build`], and when `pci` is given also declares `Device(PCI0)` in the DSDT and, if the bridge asks for it, adds an
@@ -549,7 +672,7 @@ pub fn build_with_pci(base: u64, cpus: u8, pci: Option<PciBridge>) -> Result<Tab
     if let Some(bridge) = &pci {
         bridge.validate()?;
     }
-    Ok(assemble(base, cpus, pci, None))
+    Ok(assemble(base, cpus, pci, None, None))
 }
 
 /// Like [`build_with_pci`], and when `pm` is given the FADT drops `HW_REDUCED_ACPI` and describes a PM1a register block, and
@@ -567,13 +690,50 @@ pub fn build_with_pm(
     if let Some(bridge) = &pci {
         bridge.validate()?;
     }
-    Ok(assemble(base, cpus, pci, pm))
+    Ok(assemble(base, cpus, pci, pm, None))
 }
 
-/// Builds the tables. `pci` must already be validated.
-fn assemble(base: u64, cpus: u8, pci: Option<PciBridge>, pm: Option<PowerManagement>) -> Tables {
-    let dsdt = dsdt(pci.as_ref(), pm.as_ref());
-    let madt = madt(cpus);
+/// Why [`build_with_chipset`] refused a description.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildError {
+    /// The PCI host bridge description was refused.
+    Pci(PciError),
+    /// The chipset description was refused.
+    Chipset(ChipsetError),
+}
+
+/// Like [`build_with_pm`], and when `chipset` is given the MADT also carries an I/O APIC structure and the interrupt source
+/// overrides it lists (see [`Chipset`]). With `None` the bytes equal [`build_with_pm`]'s.
+///
+/// # Errors
+///
+/// [`BuildError`]: [`PciError`] as for [`build_with_pci`], or a [`ChipsetError`].
+pub fn build_with_chipset(
+    base: u64,
+    cpus: u8,
+    pci: Option<PciBridge>,
+    pm: Option<PowerManagement>,
+    chipset: Option<&Chipset>,
+) -> Result<Tables, BuildError> {
+    if let Some(bridge) = &pci {
+        bridge.validate().map_err(BuildError::Pci)?;
+    }
+    if let Some(chipset) = chipset {
+        chipset.validate().map_err(BuildError::Chipset)?;
+    }
+    Ok(assemble(base, cpus, pci, pm, chipset))
+}
+
+/// Builds the tables. `pci` and `chipset` must already be validated.
+fn assemble(
+    base: u64,
+    cpus: u8,
+    pci: Option<PciBridge>,
+    pm: Option<PowerManagement>,
+    chipset: Option<&Chipset>,
+) -> Tables {
+    let dsdt = dsdt(pci.as_ref(), pm.as_ref(), chipset);
+    let madt = madt(cpus, chipset);
     let mcfg = pci.filter(|b| b.with_mcfg).map(|b| mcfg(&b));
     let fadt_len = align8(FADT_LEN);
     let rsdp_len = align8(RSDP_LEN);
@@ -1251,5 +1411,157 @@ mod tests {
             assert!(pair[0].1 <= pair[1].0, "{pair:?}");
         }
         assert!(spans.last().unwrap().1 <= tables.base + tables.bytes.len() as u64);
+    }
+
+    fn chipset() -> Chipset {
+        Chipset {
+            ioapic: IoApicEntry {
+                id: 1,
+                address: 0xFEC0_0000,
+                gsi_base: 0,
+            },
+            overrides: vec![SourceOverride {
+                source: 0,
+                gsi: 2,
+                flags: 0,
+            }],
+            rtc_irq: None,
+        }
+    }
+
+    #[test]
+    fn without_a_chipset_every_builder_gives_the_same_bytes() {
+        for cpus in [1, 2, 8] {
+            let plain = build(BASE, cpus);
+            let via = build_with_chipset(BASE, cpus, None, None, None).unwrap();
+            assert_eq!(plain, via);
+            let pm = PowerManagement {
+                pm1a_evt_blk: 0x600,
+                pm1a_cnt_blk: 0x604,
+                sci_int: 9,
+                slp_typ_s5: 5,
+                hw_reduced: true,
+                sleep_control: 0x608,
+                sleep_status: 0x609,
+            };
+            assert_eq!(
+                build_with_pm(BASE, cpus, Some(bridge()), Some(pm)).unwrap(),
+                build_with_chipset(BASE, cpus, Some(bridge()), Some(pm), None).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn the_madt_lists_the_io_apic_and_the_overrides_after_the_processors() {
+        let tables = build_with_chipset(BASE, 2, None, None, Some(&chipset())).unwrap();
+        let xsdt = table_at(&tables, u64_at(&tables.bytes, 24));
+        let madt = table_at(&tables, u64_at(xsdt, HEADER_LEN + 8));
+        assert_eq!(&madt[0..4], b"APIC");
+        assert!(sums_to_zero(madt));
+        assert_eq!(madt.len(), 44 + 2 * 8 + 12 + 10);
+        // Table 5.24: type 1, length 12, ID, reserved, address, GSI base.
+        let io = &madt[44 + 16..44 + 28];
+        assert_eq!(io[..4], [1, 12, 1, 0]);
+        assert_eq!(u32_at(io, 4), 0xFEC0_0000);
+        assert_eq!(u32_at(io, 8), 0);
+        // Table 5.25: type 2, length 10, bus 0, source, GSI, flags.
+        let iso = &madt[44 + 28..44 + 38];
+        assert_eq!(iso[..4], [2, 10, 0, 0]);
+        assert_eq!(u32_at(iso, 4), 2);
+        assert_eq!(iso[8..10], [0, 0]);
+        // The processors are untouched.
+        assert_eq!(madt[44], 0);
+        assert_eq!(madt[44 + 8], 0);
+        // Every other table is the table the plain builder makes (the tables sit at the same offsets only up to the MADT).
+        assert_eq!(&tables.bytes[..40], &build(BASE, 2).bytes[..40]);
+    }
+
+    #[test]
+    fn a_chipset_with_reserved_flags_or_repeated_sources_is_refused() {
+        let with = |overrides: Vec<SourceOverride>| Chipset {
+            overrides,
+            ..chipset()
+        };
+        let one = |flags| SourceOverride {
+            source: 9,
+            gsi: 9,
+            flags,
+        };
+        for bad in [0b10, 0b1000, 0x10, 0x8000] {
+            assert_eq!(
+                build_with_chipset(BASE, 1, None, None, Some(&with(vec![one(bad)]))).unwrap_err(),
+                BuildError::Chipset(ChipsetError::ReservedFlags),
+                "{bad:#x}"
+            );
+        }
+        for good in [0, 0b0101, 0b1111, 0b1101] {
+            build_with_chipset(BASE, 1, None, None, Some(&with(vec![one(good)]))).unwrap();
+        }
+        assert_eq!(
+            build_with_chipset(BASE, 1, None, None, Some(&with(vec![one(0), one(5)]))).unwrap_err(),
+            BuildError::Chipset(ChipsetError::DuplicateSource)
+        );
+        let many: Vec<_> = (0..=MAX_SOURCE_OVERRIDES as u8)
+            .map(|source| SourceOverride {
+                source,
+                gsi: 0,
+                flags: 0,
+            })
+            .collect();
+        assert_eq!(
+            build_with_chipset(BASE, 1, None, None, Some(&with(many))).unwrap_err(),
+            BuildError::Chipset(ChipsetError::TooManyOverrides)
+        );
+    }
+
+    #[test]
+    fn the_rtc_device_is_declared_with_its_ports_and_interrupt() {
+        let with = |rtc_irq| Chipset {
+            rtc_irq,
+            ..chipset()
+        };
+        let plain = build_with_chipset(BASE, 1, None, None, Some(&with(None))).unwrap();
+        let tables = build_with_chipset(BASE, 1, None, None, Some(&with(Some(8)))).unwrap();
+        assert_ne!(plain, tables);
+        let devices = walk(&dsdt_aml(&tables));
+        assert_eq!(
+            devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+            ["VMBS", "RTC_"]
+        );
+        // EISAID("PNP0B00") compresses to 41 D0 0B 00, read back as a big-endian-packed DWord by `read_value`.
+        assert_eq!(
+            int(&devices[1], "_HID"),
+            u64::from(u32::from_le_bytes([0x41, 0xD0, 0x0B, 0x00]))
+        );
+        let Some((_, Value::Buffer(crs))) = devices[1].names.iter().find(|(n, _)| n == "_CRS")
+        else {
+            panic!("no _CRS");
+        };
+        assert_eq!(
+            crs[..],
+            [
+                0x47, 0x01, 0x70, 0x00, 0x70, 0x00, 0x01,
+                0x02, // IO(Decode16, 0x70, 0x70, 1, 2)
+                0x22, 0x00, 0x01, // IRQNoFlags(){8}
+                0x79, 0x00
+            ]
+        );
+        // The VMBus device keeps its legacy bytes only when nothing follows it.
+        assert_eq!(
+            build_with_chipset(BASE, 1, None, None, Some(&with(Some(15))))
+                .unwrap()
+                .bytes
+                .len()
+                % 8,
+            0
+        );
+        for bad in [16, 255] {
+            assert_eq!(
+                build_with_chipset(BASE, 1, None, None, Some(&with(Some(bad)))).unwrap_err(),
+                BuildError::Chipset(ChipsetError::RtcIrq)
+            );
+        }
+        // The I/O APIC alone leaves the DSDT as it was.
+        assert_eq!(dsdt_aml(&plain), dsdt_aml(&build(BASE, 1)));
     }
 }

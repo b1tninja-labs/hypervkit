@@ -11,6 +11,7 @@
 #![cfg_attr(test, allow(clippy::assert_is_empty))]
 
 pub mod bus;
+pub mod chipset_host;
 pub mod clock;
 pub mod devices;
 pub mod hypercall;
@@ -20,6 +21,7 @@ pub mod services;
 pub mod vm;
 
 pub use bus::{IoAccess, PortBus};
+pub use chipset_host::{ChipsetHost, ChipsetReport};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use devices::{CmosStub, Pit, Pm1a, SleepRegs, Uart16550};
 pub use hypercall::{Effect, HypercallHandler, HypercallOutcome};

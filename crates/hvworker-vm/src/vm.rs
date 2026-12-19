@@ -11,6 +11,7 @@
 //! one at a time, in the order they arrive.
 
 use crate::bus::{IoAccess, PortBus};
+use crate::chipset_host::{ChipsetHost, ChipsetReport};
 use crate::clock::{Clock, SystemClock};
 use crate::devices::SleepRegs;
 use crate::hypercall::{Effect, HypercallHandler};
@@ -47,6 +48,9 @@ const EXITS: u64 = (1 << 5) | (1 << 10);
 const SYNTHETIC_MASK: u64 = 0x0040_05ff;
 /// The SINT the host's messages and event flags go to.
 const SINT: u32 = 2;
+/// `WHvRunVpExitReasonX64ApicEoi` (`WinHvPlatformDefs.h:2817`): the guest acknowledged a level-triggered interrupt. The exit
+/// context is the vector (`WHV_X64_APIC_EOI_CONTEXT`, :3268). Never observed here: see [`crate::chipset_host`].
+const EXIT_APIC_EOI: u32 = 0x0000_0009;
 /// The most virtual processors a [`Vm`] runs. Each has a host thread and an outbox; the limit is a sanity bound, not a
 /// measured one: only 1 and 2 have been run (`docs/smp-plan.md`).
 pub const MAX_CPUS: u8 = 8;
@@ -246,6 +250,8 @@ pub struct RunReport {
     pub balloon_inflated: Vec<u32>,
     /// The Ethernet frames the guest sent through the network device (empty without one).
     pub net_frames: Vec<Vec<u8>>,
+    /// What the I/O APIC, HPET and RTC did; None unless [`VmConfig::chipset`] was set.
+    pub chipset: Option<ChipsetReport>,
 }
 
 impl RunReport {
@@ -313,6 +319,30 @@ impl RunReport {
                 device.counters
             );
         }
+        if let Some(chipset) = &self.chipset {
+            eprintln!(
+                "chipset: ioapic {} hpet {} rtc {} refused {} deliveries {} (level {}) hpet fires {} messages {} dropped {} failures {} eois {} hpet counter {}",
+                chipset.ioapic_accesses,
+                chipset.hpet_accesses,
+                chipset.rtc_accesses,
+                chipset.refused,
+                chipset.ioapic_deliveries,
+                chipset.level_deliveries,
+                chipset.hpet_fires,
+                chipset.hpet_messages,
+                chipset.dropped,
+                chipset.request_failures,
+                chipset.eois,
+                chipset.hpet_counter
+            );
+            eprintln!(
+                "chipset i/o apic entries (pin, raw, unmasked): {:x?}",
+                chipset.ioapic_entries
+            );
+            for line in &chipset.log {
+                eprintln!("chipset: {line}");
+            }
+        }
         eprintln!("pm1a power-off write seen: {}", self.pm1a_powered_off);
         eprintln!("----- serial output ({} bytes) -----", self.serial.len());
         eprintln!("{}", self.serial_text());
@@ -345,6 +375,27 @@ fn power_management() -> hvworker_boot::acpi::PowerManagement {
         sleep_control: SLEEP_CONTROL_PORT,
         sleep_status: SLEEP_STATUS_PORT,
     }
+}
+
+/// The MADT's description of the chipset: one I/O APIC whose ID is the processor count (so that it differs from every local
+/// APIC ID), at [`crate::chipset_host::IOAPIC_BASE`], GSI base 0, and no interrupt source override.
+fn chipset_tables(cpus: u8) -> hvworker_boot::acpi::Chipset {
+    hvworker_boot::acpi::Chipset {
+        ioapic: hvworker_boot::acpi::IoApicEntry {
+            id: cpus,
+            address: u32::try_from(crate::chipset_host::IOAPIC_BASE).unwrap_or(0xFEC0_0000),
+            gsi_base: 0,
+        },
+        overrides: Vec::new(),
+        rtc_irq: Some(crate::chipset_host::RTC_PIN),
+    }
+}
+
+/// The host's calendar time as Unix seconds, the RTC's starting point.
+fn wall_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0))
 }
 
 fn features_buffer(bits: u64) -> [u8; 16] {
@@ -466,6 +517,8 @@ struct Monitor {
     last_service: Duration,
     /// The PCI bus and its console, when the VM was configured with one.
     pci: Option<PciHost>,
+    /// The I/O APIC, HPET and RTC, when [`VmConfig::chipset`] asked for them.
+    chipset: Option<ChipsetHost>,
     /// Where processor threads and wakers send; the monitor holds the sender so that it can hand out [`Waker`]s.
     requests: mpsc::Sender<Request>,
     inbox: mpsc::Receiver<Request>,
@@ -570,6 +623,7 @@ impl Monitor {
             cancels: 0,
             last_service: Duration::ZERO,
             pci: None,
+            chipset: None,
             requests,
             inbox,
             input_queue: Arc::new(Mutex::new(Vec::new())),
@@ -695,6 +749,7 @@ impl Monitor {
                 .as_ref()
                 .map(PciHost::net_frames)
                 .unwrap_or_default(),
+            chipset: self.chipset.as_ref().map(ChipsetHost::report),
         }
     }
 
@@ -713,6 +768,7 @@ impl Monitor {
         }
         self.pump_console();
         self.deliver_msi(hv);
+        self.deliver_chipset(hv);
         self.housekeep(hv, true);
     }
 
@@ -742,6 +798,9 @@ impl Monitor {
         }
         if self.channels.iter().any(IcChannel::awaiting_reply) || self.watching_for_power_off() {
             consider(self.last_service + REPLY_POLL, WakeReason::Poll);
+        }
+        if let Some(at) = self.chipset.as_ref().and_then(ChipsetHost::next_due) {
+            consider(at, WakeReason::Timer);
         }
         best
     }
@@ -823,6 +882,14 @@ impl Monitor {
                 }
             },
             EXIT_HYPERCALL => self.hypercall_exit(hv, vp, exit),
+            EXIT_APIC_EOI if self.chipset.is_some() => {
+                // The exit context is the vector in its low 32 bits; `Rip` is left alone (nothing says the instruction
+                // must be skipped, and nothing has been observed).
+                if let Some(chipset) = self.chipset.as_mut() {
+                    chipset.eoi(exit.union_words[0].to_le_bytes()[0]);
+                }
+                Ok(())
+            }
             EXIT_HALT => return Step::End(Ending::Halt { rip: exit.rip }),
             _ => return Step::End(Ending::Unhandled(format!("{exit:x?}"))),
         };
@@ -840,8 +907,22 @@ impl Monitor {
             return Step::End(Ending::GuestPoweredOff);
         }
         self.deliver_msi(hv);
+        self.deliver_chipset(hv);
         self.housekeep(hv, false);
         Step::Continue
+    }
+
+    /// Runs the chipset's timers and lines to the clock's time and asks the platform to deliver what the I/O APIC and the
+    /// HPET have to send. A request the platform refuses is counted and logged, and the interrupt is lost.
+    fn deliver_chipset(&mut self, hv: &impl Hypervisor) {
+        let Some(chipset) = self.chipset.as_mut() else {
+            return;
+        };
+        for control in chipset.sync() {
+            if let Err(error) = hv.request_interrupt(control) {
+                chipset.request_failed(&control, &format!("{error:?}"));
+            }
+        }
     }
 
     /// Injects the MSI-X messages the console has raised (or that the guest's unmasking released). A message that does
@@ -889,10 +970,13 @@ impl Monitor {
         let access = exit
             .memory_access()
             .ok_or_else(|| "memory exit without detail".to_string())?;
-        let pci = self
-            .pci
-            .as_mut()
-            .ok_or_else(|| format!("memory access at {:#x} with no PCI host", access.gpa))?;
+        let chipset_hit = self.chipset.is_some() && ChipsetHost::claims_mmio(access.gpa);
+        if !chipset_hit && self.pci.is_none() {
+            return Err(format!(
+                "memory access at {:#x} with no PCI host",
+                access.gpa
+            ));
+        }
         let bytes = access.instruction();
         if bytes.is_empty() {
             return Err(format!(
@@ -917,8 +1001,7 @@ impl Monitor {
         let next = exit.rip + u64::from(op.length);
         match op.kind {
             MmioKind::Read { dest_reg, size, .. } => {
-                let Some(loaded) = pci.mmio_read(access.gpa, usize::from(size), &mut self.memory)
-                else {
+                let Some(loaded) = self.mmio_load(access.gpa, usize::from(size)) else {
                     return Err(format!("no BAR decodes the read at {:#x}", access.gpa));
                 };
                 let old = file[usize::from(dest_reg & 15)];
@@ -932,12 +1015,35 @@ impl Monitor {
                 ))
             }
             MmioKind::Write { value, size } => {
-                if !pci.mmio_write(access.gpa, usize::from(size), value, &mut self.memory) {
+                if !self.mmio_store(access.gpa, usize::from(size), value) {
                     return Err(format!("no BAR decodes the write at {:#x}", access.gpa));
                 }
                 Ok(hv.set_registers(vp, &[(reg::RIP, RegisterValue::from_u64(next))]))
             }
         }
+    }
+
+    /// A load of `size` bytes from guest-physical `gpa`: the chipset's pages first, then the PCI BARs. `None` when nothing
+    /// decodes it.
+    fn mmio_load(&mut self, gpa: u64, size: usize) -> Option<u64> {
+        if let Some(chipset) = self.chipset.as_mut()
+            && ChipsetHost::claims_mmio(gpa)
+        {
+            return chipset.mmio_read(gpa, size);
+        }
+        self.pci.as_mut()?.mmio_read(gpa, size, &mut self.memory)
+    }
+
+    /// A store of the low `size` bytes of `value` to guest-physical `gpa`; false when nothing decodes it.
+    fn mmio_store(&mut self, gpa: u64, size: usize, value: u64) -> bool {
+        if let Some(chipset) = self.chipset.as_mut()
+            && ChipsetHost::claims_mmio(gpa)
+        {
+            return chipset.mmio_write(gpa, size, value);
+        }
+        self.pci
+            .as_mut()
+            .is_some_and(|pci| pci.mmio_write(gpa, size, value, &mut self.memory))
     }
 
     /// Posts the message at the front of processor `vp`'s outbox to its SINT 2, if there is one. A refused post (the guest
@@ -1016,8 +1122,12 @@ impl Monitor {
         exit: &ExitContext,
     ) -> Result<(), HResult> {
         let access = IoAccess::decode(exit.union_words[2]);
-        let rax = match self.pci.as_mut() {
-            Some(pci) if PciHost::claims_port(exit.port) => {
+        let rax = match (self.pci.as_mut(), self.chipset.as_mut()) {
+            (_, Some(chipset)) if ChipsetHost::claims_port(exit.port) => {
+                self.bus.count(exit.port);
+                chipset.port_io(exit.port, access, exit.union_words[4])
+            }
+            (Some(pci), _) if PciHost::claims_port(exit.port) => {
                 self.bus.count(exit.port);
                 pci.port_io(exit.port, access, exit.union_words[4])
             }
@@ -1362,6 +1472,12 @@ pub struct VmConfig {
     /// Send one KVP enumerate request (pool 0, index 0) once the KVP channel is negotiated, and record the answer or its
     /// absence. Implies `kvp`.
     pub kvp_probe: bool,
+    /// Attach an I/O APIC (MMIO `0xFEC0_0000`), an HPET (`0xFED0_0000`) and a CMOS RTC (ports 0x70 and 0x71, replacing the
+    /// stub that reads zero). The MADT then carries an I/O APIC structure (ID = the processor count, GSI base 0, no source
+    /// override: the ISA interrupts are identity-mapped) and the DSDT a `PNP0B00` RTC device with IRQ 8. **No `HPET` ACPI table is built**: its layout is in the IA-PC HPET
+    /// specification, which is not in the `primarysource` catalogue, so a guest does not discover the HPET (see
+    /// [`crate::chipset_host`]). Off by default; with it off the ACPI bytes and every device are as before.
+    pub chipset: bool,
 }
 
 impl VmConfig {
@@ -1485,7 +1601,8 @@ impl Vm {
         } else {
             None
         };
-        let plan = boot::plan_with_pm(
+        let madt_chipset = config.chipset.then(|| chipset_tables(cpus));
+        let plan = boot::plan_with_chipset(
             kernel,
             initrd,
             cmdline,
@@ -1493,6 +1610,7 @@ impl Vm {
             cpus,
             pci.as_ref().map(|_| PciHost::bridge()),
             Some(power_management()),
+            madt_chipset.as_ref(),
         )
         .map_err(VmError::Boot)?;
         let size = usize::try_from(ram).map_err(|_| VmError::Memory(ram))?;
@@ -1560,7 +1678,11 @@ impl Vm {
             )
             .map_err(platform("WHvSetVirtualProcessorRegisters"))?;
 
+        let chipset = config
+            .chipset
+            .then(|| ChipsetHost::new(clock.clone(), wall_seconds()));
         let mut monitor = Monitor::new(memory, clock, u32::from(cpus));
+        monitor.chipset = chipset;
         monitor.bus.set_sleep_regs(SleepRegs::new(
             SLEEP_CONTROL_PORT,
             SLEEP_STATUS_PORT,
@@ -1719,6 +1841,7 @@ mod tests {
             pci_devices: Vec::new(),
             balloon_inflated: Vec::new(),
             net_frames: Vec::new(),
+            chipset: None,
         };
         assert_eq!(report.hypercalls(0x5d), 4);
         assert_eq!(report.hypercalls(0x5c), 0);

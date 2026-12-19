@@ -53,6 +53,17 @@ pub enum BootError {
     OutOfMemory,
     /// The PCI host bridge description was refused.
     Pci(acpi::PciError),
+    /// The I/O APIC description was refused.
+    Chipset(acpi::ChipsetError),
+}
+
+impl From<acpi::BuildError> for BootError {
+    fn from(error: acpi::BuildError) -> Self {
+        match error {
+            acpi::BuildError::Pci(e) => Self::Pci(e),
+            acpi::BuildError::Chipset(e) => Self::Chipset(e),
+        }
+    }
 }
 
 /// A run of bytes to copy to a guest-physical address.
@@ -146,7 +157,7 @@ pub fn plan(
     ram: u64,
     cpus: u8,
 ) -> Result<BootPlan, BootError> {
-    plan_inner(kernel, initrd, command_line, ram, cpus, None, None)
+    plan_inner(kernel, initrd, command_line, ram, cpus, None, None, None)
 }
 
 /// Like [`plan`], and when `pci` is given the ACPI tables declare a PCI host bridge (and an MCFG table if asked); see
@@ -165,7 +176,7 @@ pub fn plan_with_pci(
     cpus: u8,
     pci: Option<acpi::PciBridge>,
 ) -> Result<BootPlan, BootError> {
-    plan_inner(kernel, initrd, command_line, ram, cpus, pci, None)
+    plan_inner(kernel, initrd, command_line, ram, cpus, pci, None, None)
 }
 
 /// Like [`plan_with_pci`], and when `pm` is given the ACPI tables describe PM1a power-management registers and an `_S5_`
@@ -183,9 +194,30 @@ pub fn plan_with_pm(
     pci: Option<acpi::PciBridge>,
     pm: Option<acpi::PowerManagement>,
 ) -> Result<BootPlan, BootError> {
-    plan_inner(kernel, initrd, command_line, ram, cpus, pci, pm)
+    plan_inner(kernel, initrd, command_line, ram, cpus, pci, pm, None)
 }
 
+/// Like [`plan_with_pm`], and when `chipset` is given the MADT carries an I/O APIC structure and the listed interrupt source
+/// overrides; see [`acpi::build_with_chipset`]. With `None` the plan equals [`plan_with_pm`]'s.
+///
+/// # Errors
+///
+/// [`BootError`] as for [`plan_with_pm`], plus [`BootError::Chipset`] for a refused I/O APIC description.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_with_chipset(
+    kernel: &[u8],
+    initrd: &[u8],
+    command_line: &str,
+    ram: u64,
+    cpus: u8,
+    pci: Option<acpi::PciBridge>,
+    pm: Option<acpi::PowerManagement>,
+    chipset: Option<&acpi::Chipset>,
+) -> Result<BootPlan, BootError> {
+    plan_inner(kernel, initrd, command_line, ram, cpus, pci, pm, chipset)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn plan_inner(
     kernel: &[u8],
     initrd: &[u8],
@@ -194,6 +226,7 @@ fn plan_inner(
     cpus: u8,
     pci: Option<acpi::PciBridge>,
     pm: Option<acpi::PowerManagement>,
+    chipset: Option<&acpi::Chipset>,
 ) -> Result<BootPlan, BootError> {
     let header = SetupHeader::parse(kernel).map_err(BootError::Setup)?;
     if header.xloadflags & 1 == 0 {
@@ -223,7 +256,7 @@ fn plan_inner(
         return Err(BootError::OutOfMemory);
     }
 
-    let tables = acpi::build_with_pm(ACPI_BASE, cpus, pci, pm).map_err(BootError::Pci)?;
+    let tables = acpi::build_with_chipset(ACPI_BASE, cpus, pci, pm, chipset)?;
     let acpi_len = (tables.bytes.len() as u64).div_ceil(PAGE) * PAGE;
     if acpi_len > 0x10_0000 - ACPI_BASE {
         return Err(BootError::OutOfMemory);

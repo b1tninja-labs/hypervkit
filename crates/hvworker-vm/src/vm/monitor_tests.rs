@@ -25,6 +25,8 @@ struct Fake {
     answers: Mutex<Vec<(u32, u64, u64, bool)>>,
     /// Calls of `cancel`, over all processors.
     cancel_calls: AtomicU32,
+    /// Interrupts the monitor asked the platform to deliver, and the vectors it refuses.
+    interrupts: Mutex<Vec<InterruptControl>>,
 }
 
 impl Fake {
@@ -39,6 +41,7 @@ impl Fake {
             signals: Mutex::new(Vec::new()),
             answers: Mutex::new(Vec::new()),
             cancel_calls: AtomicU32::new(0),
+            interrupts: Mutex::new(Vec::new()),
         }
     }
 
@@ -126,6 +129,11 @@ impl Hypervisor for Fake {
     fn signal_synic_event(&self, vp: u32, sint: u8, flag: u16) -> Result<bool, HResult> {
         self.signals.lock().unwrap().push((vp, sint, flag));
         Ok(true)
+    }
+
+    fn request_interrupt(&self, control: InterruptControl) -> Result<(), HResult> {
+        self.interrupts.lock().unwrap().push(control);
+        Ok(())
     }
 }
 
@@ -714,4 +722,145 @@ fn a_run_with_the_line_but_no_accepted_request_runs_to_the_deadline() {
     print_line(&mut m, "reboot: System halted\n");
     let ending = run_vps(&hv, &mut m, Instant::now(), Duration::from_millis(100));
     assert_eq!(ending, Ending::Deadline);
+}
+
+/// `in al, dx` from `port`: width 1, direction read, with `rax` as the register's old value.
+fn in_byte(port: u16, rax: u64, rip: u64) -> ExitContext {
+    let mut e = with_word(exit(EXIT_IO_PORT, rip), 2, 1 << 33);
+    e.port = port;
+    with_word(e, 4, rax)
+}
+
+fn chipset_monitor(cpus: u32) -> (Monitor, Arc<ManualClock>) {
+    let (mut m, clock) = monitor(cpus);
+    m.chipset = Some(ChipsetHost::new(clock.clone(), 1_800_000_000));
+    (m, clock)
+}
+
+#[test]
+fn without_a_chipset_no_memory_decodes_the_chipset_pages_and_nothing_is_ever_due() {
+    let (mut m, clock) = monitor(1);
+    assert_eq!(m.mmio_load(crate::chipset_host::IOAPIC_BASE, 4), None);
+    assert!(!m.mmio_store(crate::chipset_host::HPET_BASE, 4, 0));
+    assert!(m.next_due().is_none());
+    clock.advance(Duration::from_secs(1));
+    assert!(!m.wake_if_due(&Fake::new(1)));
+    // The CMOS stub still answers zero at 0x71.
+    let hv = Fake::new(1);
+    m.handle_exit(&hv, 0, &out_byte(0x70, 0x0a, 0x100));
+    m.handle_exit(&hv, 0, &in_byte(0x71, 0xff, 0x101));
+    assert_eq!(hv.answers.lock().unwrap().last().unwrap().1, 0);
+    assert!(hv.interrupts.lock().unwrap().is_empty());
+}
+
+#[test]
+fn with_a_chipset_the_rtc_ports_reach_the_clock_chip_and_are_counted() {
+    let (mut m, _) = chipset_monitor(1);
+    let hv = Fake::new(1);
+    m.handle_exit(&hv, 0, &out_byte(0x70, 0x0a, 0x100));
+    m.handle_exit(&hv, 0, &in_byte(0x71, 0, 0x101));
+    assert_eq!(
+        hv.answers.lock().unwrap().last().unwrap().1 & 0xff,
+        0x26,
+        "status A at reset (the model's own value), not the stub's zero"
+    );
+    assert_eq!(m.bus.counts().get(&0x70), Some(&1));
+    assert_eq!(m.bus.counts().get(&0x71), Some(&1));
+    assert_eq!(m.chipset.as_ref().unwrap().report().rtc_accesses, 2);
+}
+
+#[test]
+fn the_chipset_pages_are_served_through_the_memory_path_and_hostile_sizes_are_refused() {
+    use crate::chipset_host::{HPET_BASE, IOAPIC_BASE};
+    let (mut m, _) = chipset_monitor(1);
+    assert!(m.mmio_store(IOAPIC_BASE, 4, 1));
+    assert_eq!(m.mmio_load(IOAPIC_BASE + 0x10, 4), Some(0x0017_0020));
+    assert_eq!(m.mmio_load(HPET_BASE, 8).unwrap() >> 32, 100_000_000);
+    for size in [0, 3, 7, 9, usize::MAX] {
+        assert!(m.mmio_load(IOAPIC_BASE, size).is_some());
+        assert!(m.mmio_store(HPET_BASE, size, u64::MAX));
+    }
+    // Any other address is still nobody's.
+    assert_eq!(m.mmio_load(0xFEE0_0000, 4), None);
+    assert!(!m.mmio_store(0x1000, 4, 0));
+    assert_eq!(m.chipset.as_ref().unwrap().report().refused, 10);
+}
+
+#[test]
+fn an_hpet_timer_wakes_the_monitor_once_and_its_interrupt_is_requested_from_the_platform() {
+    use crate::chipset_host::{HPET_BASE, IOAPIC_BASE};
+    let (mut m, clock) = chipset_monitor(1);
+    let hv = Fake::new(1);
+    // I/O APIC pin 8: vector 0x41, fixed, edge, destination 0, unmasked.
+    assert!(m.mmio_store(IOAPIC_BASE, 4, 0x11 + 16));
+    assert!(m.mmio_store(IOAPIC_BASE + 0x10, 4, 0));
+    assert!(m.mmio_store(IOAPIC_BASE, 4, 0x10 + 16));
+    assert!(m.mmio_store(IOAPIC_BASE + 0x10, 4, 0x41));
+    // HPET timer 0: interrupt enabled, pin 8; counter running; comparator 100 us ahead.
+    assert!(m.mmio_store(HPET_BASE + 0x100, 8, (1 << 2) | (8 << 9)));
+    assert!(m.mmio_store(HPET_BASE + 0x10, 8, 1));
+    assert!(m.mmio_store(HPET_BASE + 0x108, 8, 1000));
+    assert_eq!(m.wait_for_due(), Some(Duration::from_micros(100)));
+    assert!(!m.wake_if_due(&hv), "nothing is due before the deadline");
+    clock.advance(Duration::from_micros(100));
+    assert!(m.wake_if_due(&hv));
+    assert_eq!(m.wake_counts.timer, 1);
+    let sent = hv.interrupts.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].vector, 0x41);
+    assert_eq!(sent[0].trigger_mode, hvworker_sys::TriggerMode::Edge);
+    assert!(m.next_due().is_none(), "a one-shot is spent");
+    assert!(!m.wake_if_due(&hv));
+}
+
+#[test]
+fn an_interrupt_the_platform_refuses_is_counted_not_fatal() {
+    struct Refusing(Fake);
+    impl Hypervisor for Refusing {
+        fn run_once(&self, vp: u32) -> Result<Run, HResult> {
+            self.0.run_once(vp)
+        }
+        fn cancel(&self, vp: u32) {
+            self.0.cancel(vp);
+        }
+        fn set_registers(&self, vp: u32, r: &[(u32, RegisterValue)]) -> Result<(), HResult> {
+            self.0.set_registers(vp, r)
+        }
+        fn post_synic_message(&self, vp: u32, sint: u32, m: &[u8]) -> Result<(), HResult> {
+            self.0.post_synic_message(vp, sint, m)
+        }
+        fn signal_synic_event(&self, vp: u32, sint: u8, flag: u16) -> Result<bool, HResult> {
+            self.0.signal_synic_event(vp, sint, flag)
+        }
+    }
+    use crate::chipset_host::{HPET_BASE, IOAPIC_BASE};
+    let (mut m, clock) = chipset_monitor(1);
+    let hv = Refusing(Fake::new(1));
+    assert!(m.mmio_store(IOAPIC_BASE, 4, 0x10 + 16));
+    assert!(m.mmio_store(IOAPIC_BASE + 0x10, 4, 0x41));
+    assert!(m.mmio_store(HPET_BASE + 0x100, 8, (1 << 2) | (8 << 9)));
+    assert!(m.mmio_store(HPET_BASE + 0x10, 8, 1));
+    assert!(m.mmio_store(HPET_BASE + 0x108, 8, 10));
+    clock.advance(Duration::from_millis(1));
+    assert!(m.wake_if_due(&hv));
+    let report = m.chipset.as_ref().unwrap().report();
+    assert_eq!(report.request_failures, 1);
+}
+
+#[test]
+fn an_apic_eoi_exit_reaches_the_chipset_when_there_is_one_and_ends_the_run_when_there_is_not() {
+    let (mut m, _) = chipset_monitor(1);
+    let hv = Fake::new(1);
+    let eoi = with_word(exit(EXIT_APIC_EOI, 0x300), 0, 0x60);
+    assert_eq!(m.handle_exit(&hv, 0, &eoi), Step::Continue);
+    assert_eq!(m.chipset.as_ref().unwrap().report().eois, 1);
+    assert!(
+        hv.answers.lock().unwrap().is_empty(),
+        "no register was written for it"
+    );
+    let (mut plain, _) = monitor(1);
+    assert!(matches!(
+        plain.handle_exit(&hv, 0, &eoi),
+        Step::End(Ending::Unhandled(_))
+    ));
 }

@@ -198,3 +198,26 @@ Observed `[log]`:
 
 Not examined: `/proc/interrupts` (run B), a user-space write to `ttyS0` (run C: there is no `ttyS0` now), the numbers the
 virtio vectors received (U-a to U-c).
+
+## 8. I/O APIC, RTC and HPET attached to the monitor (observed 2026-12-19)
+
+`VmConfig::chipset` (opt-in, default off) attaches the `hvworker-chipset` I/O APIC (0xFEC00000, 24 pins), HPET (0xFED00000) and CMOS RTC (ports 0x70 and 0x71) to the monitor, and declares the I/O APIC in the MADT (ACPI 6.6 section 5.2.12.3, Table 5.24, read through `uefi_read`) plus a `PNP0B00` RTC device in the DSDT (ACPI 6.6 sections 9.14.1 and 6.4.2.1, read through `uefi_read`) with IRQ 8. No interrupt source override is declared: ACPI 6.6 section 5.2.12.5 says ISA interrupts are identity mapped to the I/O APIC. No HPET table is built, because its layout is not in primarysource (ACPI 6.6 section 5.2.6 only reserves the signature); the HPET page is decoded but a guest cannot discover it. Run: WSL2 kernel 6.6.87.2, 1 vCPU, 256 MiB, console, net and balloon on, command line as the baseline plus `no_timer_check`, 40 s. Logs: `D:\temp\claude\s\783438191693\scratchpad\chip-ioapic2.log` and `chip-ioapic4.log`.
+
+Kernel lines observed with the option on:
+
+- `IOAPIC[0]: apic_id 1, version 32, address 0xfec00000, GSI 0-23`
+- `NR_IRQS: 524544, nr_irqs: 256, preallocated irqs: 0` (it was `nr_irqs: 16` and `ACPI: No IOAPIC entries present` without the option)
+- `ACPI: Using IOAPIC for interrupt routing`
+- `rtc_cmos 00:00: registered as rtc0`, `rtc_cmos 00:00: setting system clock to 2026-12-19T18:34:39 UTC (1797705279)`, `rtc_cmos 00:00: alarms up to one day, 114 bytes nvram`
+- `virtio-pci 0000:00:03.0: PCI INT A: no GSI` (still: no `_PRT` is declared, so INTx routing, run B/C of section 5, was not attempted; the virtio devices use MSI)
+- No `Flags mismatch` or `genirq` line with console, net and balloon all on, and all three reach DRIVER_OK. So the irq 4 clash did not return once an I/O APIC was declared (the clash was seen only without one).
+
+Counters at the end of the run: I/O APIC accesses 116, RTC accesses 148, HPET accesses 0, refused 0, deliveries 0, request failures 0. The only unmasked redirection entry is pin 8, raw `0x010000000000082a` (vector 0x2a, logical destination mode, destination 1).
+
+Dead ends, recorded so they are not repeated:
+
+- Without the `PNP0B00` device the first run printed `platform rtc_cmos: registered platform RTC device (no PNP device found)` and then `rtc_cmos: probe of rtc_cmos failed with error -22`. Declaring the device fixed it. The cause of -22 is unconfirmed (suspected: IRQ 8 had no descriptor).
+- To provoke a real pin 8 delivery a tiny `/init` was tried that writes status register B (UIE) from user space. `iopl(3)` and then `ioperm(0x70, 2, 1)` followed by `out` both ended in `general protection fault` in the guest at the first `out`, and a third version using `/dev/port` showed no write reaching the RTC (the RTC access count was unchanged at 148, so most likely the kernel has no `/dev/port`; not confirmed). That helper was removed. Hence a delivery of an I/O APIC interrupt into a running guest is NOT proven by this run; it is covered only by unit tests against the fake platform (the request reaches `request_interrupt` with the expected vector and destination).
+- Level-triggered pins and the APIC EOI exit (`WHvRunVpExitReasonX64ApicEoi`, value 9 in `WinHvPlatformDefs.h`) are handled but unobserved: no pin was routed as level in any run.
+
+Regression with the option off: `the_host_kernel_boots_and_answers_the_integration_components` ok (60 s deadline, `chip-reg-ic.log`) and `shutdown_request_powers_the_guest_off` ok (guest powered off after 6.1 s, `chip-reg-shutdown.log`).

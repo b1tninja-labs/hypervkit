@@ -54,6 +54,7 @@ name = "hvworker-vm"
 version = "0.1.0"
 dependencies = [
  "hvworker-boot",
+ "hvworker-chipset",
  "hvworker-hv",
  "hvworker-pci",
  "hvworker-sys",
