@@ -5,20 +5,28 @@ hvworker: a user-mode virtual machine monitor on the Windows Hypervisor Platform
 Status (2026-12-19): a research prototype, not a usable product. On the development host, with the owner's word in chat, it has
 booted the host's WSL2 Linux kernel (read in place, never copied) in a WHP partition on one and on two virtual processors, shown it
 the Hyper-V synthetic interface (SynIC, hypercall page) and a VMBus, and had an unmodified Linux `hv_utils` answer a heartbeat, a
-time-sync and a shutdown exchange: the shutdown integration component negotiated version 3.2, the guest logged a graceful shutdown
-and the run ended as `Ending::GuestPoweredOff`. A KVP channel is offered and opens, but the guest never reads the negotiation
-(cause unconfirmed; no daemon runs in the guest). A PCI host bridge, a virtio-pci transport and a virtio console are attached to the
+time-sync and a shutdown exchange: the shutdown integration component negotiated version 3.2, the guest logged a graceful shutdown,
+wrote the ACPI sleep control register at port 0x608 and printed `reboot: Power down`, and the run ended as `Ending::GuestPoweredOff`
+(seen in two runs). A KVP channel is offered and opens, but the guest never reads the negotiation: `docs/kvp-investigation.md`
+traces it, by disassembling the kernel image, to the guest's `hv_kvp` not reading the ring until a userspace daemon registers; the
+experiment that would test it (a daemon in the initramfs) has not been run, so no KVP exchange has ever happened. A PCI host bridge, a virtio-pci transport and a virtio console are attached to the
 guest: it enumerated the device (`1af4:1043` at `00:03.0`), set `DRIVER_OK` and exchanged bytes with the host over `hvc0` through
 MSI-X delivered with `WHvRequestInterrupt` (2026-12-19, 8 interrupts, none dropped). Two processors boot and exchange the
 integration components (`Max logical packages: 1` after topology CPUID overrides), and the monitor loop is event-driven (one wake-up
 in a 60 s run). Virtio network and balloon devices are attached by written tests whose runs `ROADMAP.md` does not itemise (three
 devices on the bus draw a `genirq: Flags mismatch irq 4` line, see `docs/irq-clash-notes.md`); block and vsock device models exist
-and are unit-tested only, as do the chipset models (`hvworker-chipset`: I/O APIC, HPET, RTC, 8259 PIC) and a loopback relay for
-vsock connections (`hvworker-guestlink`). Guest-controlled parsers have seeded hardening tests, which found and fixed several
+and are unit-tested only, as is a loopback relay for vsock connections (`hvworker-guestlink`) and a VMBus probe channel that
+records what a guest writes to a channel of any class (`hvworker-vmbus`, not attached to the monitor; a design note,
+`docs/vmbus-storage-plan.md`, plans synthetic storage and network on it). The chipset models (`hvworker-chipset`: I/O APIC, HPET,
+RTC, 8259 PIC) are unit-tested, and an opt-in `VmConfig::chipset` attaches the I/O APIC, HPET and RTC to the monitor: the Linux
+kernel then logs the I/O APIC and registers the RTC, and the irq 4 clash does not appear, but the HPET cannot be discovered (no
+ACPI table layout in any source available here) and no interrupt delivery through the I/O APIC has been seen in a guest. Guest-controlled parsers have seeded hardening tests, which found and fixed several
 arithmetic and size-bound bugs. There is no disk or network a guest can use, no shell in the guest, no Windows guest (a plan only:
 `docs/windows-guest-plan.md`). `ROADMAP.md` holds every claim with the test that backs it. The `hvworker` program (`info`, `help`,
-`run`) parses its arguments under test; `run` has not been exercised on a guest from the binary, and at d75a47d the program does
-not compile (a missing `Ending::GuestPoweredOff` arm). Every crate is `publish = false`.
+`run`, with flags for the console, net, balloon, shutdown, KVP and an `hvc0` console preset) parses its arguments under test;
+`run` has not been exercised on a guest from the binary. The workspace builds and its non-ignored tests passed on 2026-12-19 at
+78db969 (counts in `docs/layout.md`). `docs/quickstart.md` walks a new clone through the build and the gates. Every crate is
+`publish = false`.
 
 Nothing in this repository starts a partition unless an ignored test is run on purpose (`PLAN.md` D3). Other people's VMs run on the
 development host.
