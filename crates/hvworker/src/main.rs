@@ -3,13 +3,14 @@
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 use hvworker::cli::{self, Command, InitrdSource, RunOptions};
 use hvworker_vm::initrd::{
     KVP_DAEMON_SECONDS, hvc_writer_initrd, kvp_daemon_initrd_for, sleeper_initrd,
 };
-use hvworker_vm::{Ending, ProbeSpec, Vm, VmConfig};
+use hvworker_vm::{Ending, FollowHandle, ProbeSpec, SystemClock, TerminalFollow, Vm, VmConfig};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -95,6 +96,13 @@ fn run(options: &RunOptions) -> ExitCode {
             .iter()
             .map(|p| ProbeSpec::new(p.class, p.instance, &p.name))
             .collect(),
+        follow: options.follow.then(|| {
+            FollowHandle::new(TerminalFollow::new(
+                std::io::stdout(),
+                Arc::new(SystemClock::new()),
+                options.timestamps,
+            ))
+        }),
         ..VmConfig::default()
     };
     let mut vm = match Vm::boot_linux_with_config(
@@ -121,18 +129,38 @@ fn run(options: &RunOptions) -> ExitCode {
         });
     }
     let report = vm.run(Duration::from_secs(options.timeout_secs));
-    // `Vm::run` blocks and the report is only available when it returns, so the console output is printed here.
-    if options.console {
-        let mut out = std::io::stdout().lock();
-        let _ = out.write_all(&report.console_output);
-        let _ = out.flush();
-    }
-    println!("--- serial ---");
-    println!("{}", report.serial_text());
+    print_streams(options, &report);
     // `print` writes the probe records too, once: they are not printed again here.
     report.print();
     if report.ending == Ending::GuestPoweredOff {
         println!("guest powered off");
     }
     ExitCode::from(cli::exit_code(&report.ending))
+}
+
+/// Prints the serial text and console output, or, with `--follow`, a note that they were streamed while the guest ran.
+fn print_streams(options: &RunOptions, report: &hvworker_vm::RunReport) {
+    // Without `--follow`, `Vm::run` blocks and the report is the only place the output is, so it is printed here. With
+    // it the same bytes were streamed (sanitised) while the guest ran, and a one-line note stands in for the repeat.
+    if options.follow {
+        println!();
+        println!("--- serial ---");
+        println!(
+            "(streamed above with --follow: {} bytes{})",
+            report.serial.len(),
+            if options.console {
+                format!(", console {} bytes", report.console_output.len())
+            } else {
+                String::new()
+            }
+        );
+    } else {
+        if options.console {
+            let mut out = std::io::stdout().lock();
+            let _ = out.write_all(&report.console_output);
+            let _ = out.flush();
+        }
+        println!("--- serial ---");
+        println!("{}", report.serial_text());
+    }
 }

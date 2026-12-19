@@ -1434,3 +1434,34 @@ fn the_report_prints_the_probe_records_once() {
     assert_eq!(text.matches("----- vmbus probe").count(), 1, "{text}");
     assert_eq!(text.matches("txid=0x77").count(), 1, "{text}");
 }
+
+#[test]
+fn the_monitor_follows_serial_bytes_as_the_guest_writes_them() {
+    use crate::follow::{ConsoleFollow, FollowHandle, Stream};
+    #[derive(Clone, Default)]
+    struct Seen(Arc<Mutex<Vec<u8>>>);
+    impl ConsoleFollow for Seen {
+        fn chunk(&mut self, stream: Stream, bytes: &[u8]) {
+            assert_eq!(stream, Stream::Serial);
+            self.0.lock().unwrap().extend_from_slice(bytes);
+        }
+    }
+    let seen = Seen::default();
+    let (mut m, _) = monitor(1);
+    m.pump_follow(); // no sink configured: nothing happens
+    m.configure_services(&VmConfig {
+        follow: Some(FollowHandle::new(seen.clone())),
+        ..VmConfig::default()
+    });
+    for byte in *b"Linux" {
+        m.bus.write(0x3f8, u32::from(byte));
+    }
+    m.pump_follow();
+    assert_eq!(*seen.0.lock().unwrap(), b"Linux");
+    m.bus.write(0x3f8, u32::from(b'!'));
+    m.pump_follow();
+    assert_eq!(*seen.0.lock().unwrap(), b"Linux!");
+    // The report still holds all of it, once.
+    let report = m.report(Ending::Deadline, Duration::ZERO);
+    assert_eq!(report.serial, b"Linux!");
+}

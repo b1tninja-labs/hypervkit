@@ -1,3 +1,6 @@
 /target
 *.log
 *.out
+
+# demo boot logs (scripts/demo-boot.ps1)
+/docs/demo/

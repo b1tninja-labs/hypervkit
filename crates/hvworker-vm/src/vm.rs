@@ -715,6 +715,8 @@ struct Monitor {
     /// Bytes examined by the power-off scan, over the run (for the tests: the scan looks at each new byte once).
     #[cfg_attr(not(test), allow(dead_code))]
     power_scan_work: u64,
+    /// Live output to a sink ([`VmConfig::follow`]).
+    follow: Option<crate::follow::FollowPump>,
     /// The probe channels offered ([`VmConfig::probe`]), by channel.
     probes: Vec<ChannelId>,
     /// Probe channels the guest has opened.
@@ -900,6 +902,7 @@ impl Monitor {
             power_scanned: 0,
             power_line_found: false,
             power_scan_work: 0,
+            follow: None,
             probes: Vec::new(),
             probes_open: std::collections::BTreeSet::new(),
             probe_log: ProbeLog::default(),
@@ -917,6 +920,7 @@ impl Monitor {
         );
         self.shutdown_after = config.shutdown_after;
         self.kvp_probe = config.kvp_probe;
+        self.follow = config.follow.clone().map(crate::follow::FollowPump::new);
         self.probes.clear();
         for spec in &config.probe {
             let id = self.host.offer_probe(spec.class, spec.instance, &spec.name);
@@ -1072,6 +1076,15 @@ impl Monitor {
         self.deliver_msi(hv);
         self.deliver_chipset(hv);
         self.housekeep(hv, true);
+    }
+
+    /// Hands the follow sink, if any, the serial and console bytes written since the last call.
+    fn pump_follow(&mut self) {
+        if let Some(follow) = self.follow.as_mut() {
+            let uart = self.bus.uart();
+            let console = self.pci.as_ref().map_or(&[][..], PciHost::output);
+            follow.pump(uart.output(), uart.dropped(), console);
+        }
     }
 
     fn pump_console(&mut self) {
@@ -1761,6 +1774,7 @@ fn run_vps(
         };
         let mut live = cpus;
         while live > 0 {
+            monitor.pump_follow();
             if !stop.load(Ordering::Acquire) && monitor.power_off_by_text() {
                 finish(Ending::GuestPoweredOff, &mut ending);
             }
@@ -1829,6 +1843,7 @@ fn run_vps(
     // Every processor has stopped, so guest memory is quiet: take what the guest wrote since the last pass (a packet
     // written just before a halt, a power-off or the deadline raises no exit, and the report would otherwise miss it).
     monitor.service_channels(hv);
+    monitor.pump_follow();
     ending.unwrap_or(Ending::Deadline)
 }
 
@@ -1880,6 +1895,9 @@ pub struct VmConfig {
     /// Each is a channel the host accepts and records and, without a responder, never writes to
     /// (`hvworker_vmbus::probe`). Empty by default; empty, the offers and every other behaviour are as before.
     pub probe: Vec<ProbeSpec>,
+    /// Receives the serial port's and the console's output as it arrives, while [`Vm::run`] is running. The report holds
+    /// the same bytes afterwards and its caps are unchanged. `None` by default.
+    pub follow: Option<crate::follow::FollowHandle>,
 }
 
 /// Builds the [`ProbeResponder`] of one probe when the [`Vm`] is created. A factory rather than the responder itself so

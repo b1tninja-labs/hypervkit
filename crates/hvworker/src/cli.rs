@@ -138,6 +138,10 @@ pub struct RunOptions {
     pub kvp_daemon_seconds: Option<u8>,
     /// `VMBus` probe channels, in the order given; at most [`MAX_PROBES`].
     pub probes: Vec<ProbeOption>,
+    /// Stream the serial (and, with `console`, the virtio console) output to stdout while the guest runs.
+    pub follow: bool,
+    /// Prefix each followed line with the seconds since the run started. Needs `follow`.
+    pub timestamps: bool,
     /// The named command-line preset in use, if any (already reflected in `cmdline`).
     pub console_of_record: Option<ConsoleOfRecord>,
 }
@@ -265,6 +269,11 @@ RUN OPTIONS:
     --cpus <N>              virtual processors, {min_cpus} to {max_cpus}; default {cpus}
     --mem-mib <N>           guest memory in MiB, {min_mem} to {max_mem}; default {mem}
     --console               attach the virtio console; its output is printed to stdout after the run
+                            (as it arrives with --follow)
+    --follow                stream the serial output (and the console's, with --console) to stdout while the
+                            guest runs; non-printable bytes are shown as '.'. The end-of-run report is unchanged
+                            except that the serial text and console output are not printed a second time
+    --timestamps            prefix each followed line with [seconds.millis] since the run started; needs --follow
     --stdin-console         push lines of stdin to the console (needs --console)
     --timeout-secs <N>      stop the guest after N seconds, 1 to {max_timeout}; default {timeout}
     --cmdline-append <str>  text appended (after a space) to the default command line or to the
@@ -365,18 +374,23 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let mut balloon = false;
     let mut shutdown = false;
     let mut kvp = false;
+    let mut follow = false;
+    let mut timestamps = false;
     let mut kvp_daemon_seconds = None;
     let mut probe_values: Vec<&str> = Vec::new();
     while let Some(flag) = it.next() {
         match flag {
             "--help" | "-h" => return usage("--help must be the only argument"),
-            "--console" | "--stdin-console" | "--net" | "--balloon" | "--shutdown" | "--kvp" => {
+            "--console" | "--stdin-console" | "--net" | "--balloon" | "--shutdown" | "--kvp"
+            | "--follow" | "--timestamps" => {
                 let slot = match flag {
                     "--console" => &mut console,
                     "--stdin-console" => &mut stdin_console,
                     "--net" => &mut net,
                     "--balloon" => &mut balloon,
                     "--shutdown" => &mut shutdown,
+                    "--follow" => &mut follow,
+                    "--timestamps" => &mut timestamps,
                     _ => &mut kvp,
                 };
                 if *slot {
@@ -432,6 +446,9 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     };
     if stdin_console && !console {
         return usage("--stdin-console needs --console");
+    }
+    if timestamps && !follow {
+        return usage("--timestamps needs --follow");
     }
     let kernel = if kernel == "wsl" {
         KernelSource::Wsl
@@ -594,6 +611,8 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         kvp,
         kvp_daemon_seconds,
         probes,
+        follow,
+        timestamps,
         console_of_record,
     })
 }
@@ -940,9 +959,34 @@ mod tests {
             "--probe <class-guid>",
             "--kvp-daemon-seconds",
             "builtin-kvp-daemon",
+            "--follow",
+            "--timestamps",
         ] {
             assert!(h.contains(t), "{t}");
         }
+    }
+
+    #[test]
+    fn follow_and_timestamps_parse_and_default_off() {
+        let o = run(&["--kernel", "k"]).unwrap();
+        assert!(!o.follow && !o.timestamps);
+        let o = run(&["--kernel", "k", "--follow"]).unwrap();
+        assert!(o.follow && !o.timestamps);
+        let o = run(&["--timestamps", "--kernel", "k", "--follow"]).unwrap();
+        assert!(o.follow && o.timestamps);
+        let o = run(&["--kernel", "k", "--follow", "--console", "--timestamps"]).unwrap();
+        assert!(o.follow && o.timestamps && o.console);
+    }
+
+    #[test]
+    fn timestamps_need_follow_and_neither_repeats() {
+        assert!(err(&["--kernel", "k", "--timestamps"]).contains("--timestamps needs --follow"));
+        assert!(err(&["--kernel", "k", "--follow", "--follow"]).contains("twice"));
+        assert!(
+            err(&["--kernel", "k", "--follow", "--timestamps", "--timestamps"]).contains("twice")
+        );
+        // A value is not taken by the switch: the next word is still a flag.
+        assert!(err(&["--kernel", "k", "--follow", "x"]).contains("unknown option"));
     }
 
     #[test]

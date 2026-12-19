@@ -67,6 +67,8 @@ word in chat (`AGENTS.md`). The program's `run` path has not been exercised on a
 | `--mem-mib <N>` | guest memory in MiB | 64 to 16384, default 256; since f3c4f8d `Vm::boot_linux_with_config` refuses a size that would put RAM over the device windows (`VmError::RamOverlapsMmio`): above 3072 MiB (`0xC000_0000`) when a PCI device is configured, above 4076 MiB (`0xFEC0_0000`) otherwise. The argument parser itself still accepts up to 16384 **(not verified: that the program turns this into a boot error and exit code 3 was read from the code path, not run)** |
 | `--console` | attach the virtio console; its output is printed to stdout after the run | off |
 | `--stdin-console` | push lines of stdin to the console; needs `--console` | off |
+| `--follow` | stream the serial output (and the console's, with `--console`) to stdout while the guest runs; see Watching a boot | off |
+| `--timestamps` | prefix each followed line with `[seconds.millis]` since the run started; needs `--follow` | off |
 | `--timeout-secs <N>` | stop the guest after N seconds | 1 to 86400, default 60 |
 | `--cmdline-append <str>` | text appended, after a space, to the command line in force (the default, or the `--console-of-record` preset) | not with `--cmdline`; must not be blank |
 | `--console-of-record hvc0` | use the preset command line that makes the virtio console the console of record (`docs/irq-clash-notes.md` section 7; `CMDLINE_HVC0_RECORD`) | needs `--console`; not with `--cmdline`; `hvc0` is the only preset |
@@ -256,3 +258,25 @@ From the `[open]` rows of `ROADMAP.md` (revised 2026-12-19), plus the `[part]` r
 - Block and vsock device models, the chipset models and the guestlink relay are unit-tested only; no disk or network a guest can use;
   no Windows guest (a plan only); no UEFI.
 - The `hvworker run` command has not been exercised on a guest from the binary (`AGENTS.md`).
+
+## Watching a boot
+
+Without `--follow`, the serial text is printed only after the run ends. With it you watch the guest boot as it happens. **This
+starts a hypervisor partition: do not run it on the development host without the owner's word in chat.**
+
+    hvworker run --kernel wsl --follow --timestamps --mem-mib 256 --cpus 1 --timeout-secs 60 --shutdown-after 30
+
+- `--follow` streams the guest's serial port (and, with `--console`, the virtio console, each of its lines prefixed `hvc0: `) to
+  stdout, flushed as the monitor sees it. The monitor looks once per pass of its loop and once more when the processors have stopped,
+  so a line appears as soon as the exit that wrote it has been answered.
+- `--timestamps` (needs `--follow`) starts each line with `[  1.234] `: seconds since the run started, from the host's monotonic clock.
+- **Sanitised.** The guest's bytes are untrusted. Only printable ASCII, newline, carriage return and tab are shown; every other byte
+  (ESC, the other control characters, DEL, anything from `0x80` up) is shown as `.`, so a guest cannot send your terminal an escape
+  sequence. The report's copy of the bytes is not altered.
+- **No second copy.** With `--follow` the post-run `--- serial ---` section prints one line (`streamed above with --follow: N bytes`)
+  instead of the text again, and the console output is not printed again either. Everything else in the end-of-run report is
+  unchanged, and the caps are too: the serial buffer still keeps its first 4 MiB and counts the rest in `serial bytes dropped`. Bytes
+  past the cap are not streamed; a single `[hvworker: ...]` line says so when that first happens.
+- `scripts\demo-boot.ps1 -IUnderstand` builds the release binary if needed, runs the command above and tees everything to
+  `docs\demo\boot-<yyyyMMdd-HHmmss>.log` (git-ignored), then prints the kernel version line, how the run ended and the exit code.
+  Without `-IUnderstand` it refuses and starts nothing. The script has not been run on a guest as of 2026-12-19 **(not verified)**.
