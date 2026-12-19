@@ -194,3 +194,25 @@ fails first; nothing guest-controlled is dropped silently):
 | 29 | `PLAN.md` approval of two partitions in one process | unconfirmed (not read) |
 | 30 | User-mode NAT needs a TCP/IP implementation or a new dependency | unconfirmed (design judgement) |
 | 31 | The `ieee802_*` tools hold the frame-length and MAC-bit facts | unconfirmed (not searched) |
+
+## 8. Switch crate
+
+`crates/hvworker-netswitch` implements milestone M0 (option A, section 3.1) as a pure library; its README has the API and the
+bounds table. Status measured 2026-12-19 on this tree: 21 unit tests and 3 fixed-seed property tests pass, `cargo clippy
+-p hvworker-netswitch --all-targets -- -D warnings` is clean. Nothing uses it yet: no NIC model is wired to it and no
+partition has run with it.
+
+Decisions that differ from or refine section 5:
+
+- MAC table overflow **evicts** (expired entries first, then the smallest `last_seen`) instead of "stops learning (floods)
+  and increments `mac_table_full`"; the counters are `aged` and `evicted`. Rationale: a stale-first rule keeps active guests
+  switched when a flooder fills the table with random sources. Say if the owner prefers the original rule.
+- Queue overflow counters are named `queue_full` (ingress) and `egress_full` (receiver), not `port_overflow`.
+- The 64-per-poll budget counts ingress frames processed, served one per port in rotating order; a flood of one frame to
+  seven ports can therefore produce up to 448 deliveries from one poll.
+- Per-port egress queue (256 frames, 1 MiB) is the "frame waits in the port queue" of section 3.5; whether the netvsc 16-section
+  receive ring drains it is the netvsc stage-3 agent's concern, not the switch's.
+- M0's "a deliberately broken learning rule makes one test fail": checked once by making the same-port filter never match;
+  `frame_is_never_echoed_to_ingress` failed, then the change was reverted.
+
+Not done: the guest-facing adapters (M2, M4), the protocol peer (M1), any locally-administered-MAC uniqueness check (M5).

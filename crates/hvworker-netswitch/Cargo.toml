@@ -1,0 +1,11 @@
+[package]
+name = "hvworker-netswitch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hvworker-netswitch: pure in-process learning Ethernet switch (bounded ports, queues and MAC table, injected tick); no I/O, no unsafe"
+publish = false
+
+[lints]
+workspace = true

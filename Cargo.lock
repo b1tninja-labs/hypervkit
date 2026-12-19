@@ -30,6 +30,10 @@ name = "hvworker-hv"
 version = "0.1.0"
 
 [[package]]
+name = "hvworker-netswitch"
+version = "0.1.0"
+
+[[package]]
 name = "hvworker-pci"
 version = "0.1.0"
 
