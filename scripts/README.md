@@ -23,6 +23,10 @@ one at a time. These tests create hypervisor partitions on the host, so the scri
 The approved envelope is 1 partition at a time, at most 2 vCPUs, 256 MiB, 60 s, no disk or network; the script has
 no parameter to change it (the limits live in the tests).
 
+It scans only those two places, so the ignored tests of `crates/hvworker-vm/tests/kvp_linux.rs` (2) and
+`crates/hvworker-vm/tests/probe_linux.rs` (3) are not listed by `-List` and are not run by it: at 7567e11 `-List` prints 26
+ignored tests (11 + 15) while the workspace holds 31. The script was not edited for them.
+
     scripts\run-guest-tests.ps1 -List                         # names only; runs nothing, needs no switch
     scripts\run-guest-tests.ps1 -List -Filter apic
     scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter two_processors

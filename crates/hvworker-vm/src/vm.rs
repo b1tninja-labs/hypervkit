@@ -132,10 +132,10 @@ impl std::error::Error for VmError {}
 pub enum Ending {
     /// The deadline passed.
     Deadline,
-    /// The guest accepted the host's shutdown request and then announced on its console that it was halting or powering
-    /// down (`reboot: System halted` or `reboot: Power down`, from the kernel's `kernel_halt` and `kernel_power_off`).
-    /// The monitor recognises it by that line: a halted processor with interrupts off produces no exit under the
-    /// hypervisor's local APIC emulation (`docs/vmbus-observed.md`).
+    /// The guest accepted the host's shutdown request and powered off. The primary signal is the guest's ACPI
+    /// sleep-control write (port 0x608, `SLP_EN` with the S5 type); the fallback is the console text `reboot: Power down`
+    /// or `reboot: System halted` (from the kernel's `kernel_power_off` and `kernel_halt`), needed because a halted
+    /// processor with interrupts off produces no exit under the hypervisor's local APIC emulation (`docs/vmbus-observed.md`).
     GuestPoweredOff,
     /// The guest executed `hlt` with interrupts it cannot take.
     Halt {

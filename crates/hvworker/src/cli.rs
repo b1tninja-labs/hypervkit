@@ -262,8 +262,8 @@ RUN OPTIONS:
     --console               attach the virtio console; its output is printed to stdout after the run
     --stdin-console         push lines of stdin to the console (needs --console)
     --timeout-secs <N>      stop the guest after N seconds, 1 to {max_timeout}; default {timeout}
-    --cmdline-append <str>  text appended (after a space) to the default command line; not with --cmdline or
-                            --console-of-record
+    --cmdline-append <str>  text appended (after a space) to the default command line or to the
+                            --console-of-record preset; not with --cmdline
     --console-of-record hvc0
                             use the preset command line that makes the virtio console the console of record
                             (docs/irq-clash-notes.md section 7); needs --console; not with --cmdline;
