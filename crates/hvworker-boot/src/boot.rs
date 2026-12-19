@@ -51,6 +51,8 @@ pub enum BootError {
     CommandLineTooLong,
     /// The kernel, its init area and the initramfs do not fit in the memory given.
     OutOfMemory,
+    /// The PCI host bridge description was refused.
+    Pci(acpi::PciError),
 }
 
 /// A run of bytes to copy to a guest-physical address.
@@ -144,6 +146,36 @@ pub fn plan(
     ram: u64,
     cpus: u8,
 ) -> Result<BootPlan, BootError> {
+    plan_inner(kernel, initrd, command_line, ram, cpus, None)
+}
+
+/// Like [`plan`], and when `pci` is given the ACPI tables declare a PCI host bridge (and an MCFG table if asked); see
+/// [`acpi::build_with_pci`]. The window addresses are the caller's and are not added to the e820 map: they must lie outside
+/// RAM.
+///
+/// # Errors
+///
+/// [`BootError`] as for [`plan`], plus [`BootError::Pci`] for a bridge description that is refused, and
+/// [`BootError::OutOfMemory`] when the tables no longer fit the 128 KiB ACPI region below 1 MiB.
+pub fn plan_with_pci(
+    kernel: &[u8],
+    initrd: &[u8],
+    command_line: &str,
+    ram: u64,
+    cpus: u8,
+    pci: Option<acpi::PciBridge>,
+) -> Result<BootPlan, BootError> {
+    plan_inner(kernel, initrd, command_line, ram, cpus, pci)
+}
+
+fn plan_inner(
+    kernel: &[u8],
+    initrd: &[u8],
+    command_line: &str,
+    ram: u64,
+    cpus: u8,
+    pci: Option<acpi::PciBridge>,
+) -> Result<BootPlan, BootError> {
     let header = SetupHeader::parse(kernel).map_err(BootError::Setup)?;
     if header.xloadflags & 1 == 0 {
         return Err(BootError::NoSixtyFourBitEntry);
@@ -160,8 +192,11 @@ pub fn plan(
         return Err(BootError::OutOfMemory);
     }
 
-    let tables = acpi::build(ACPI_BASE, cpus);
+    let tables = acpi::build_with_pci(ACPI_BASE, cpus, pci).map_err(BootError::Pci)?;
     let acpi_len = (tables.bytes.len() as u64).div_ceil(PAGE) * PAGE;
+    if acpi_len > 0x10_0000 - ACPI_BASE {
+        return Err(BootError::OutOfMemory);
+    }
 
     // The zero page: the setup header copied from the image (0x1f1 up to 0x202 plus the byte at 0x201), then the fields the
     // loader writes.
@@ -399,6 +434,72 @@ mod tests {
         assert_eq!(
             plan(&kernel(), &[], "", 32 << 20, 1),
             Err(BootError::OutOfMemory)
+        );
+    }
+
+    fn bridge() -> acpi::PciBridge {
+        acpi::PciBridge::new(acpi::PciWindows {
+            mem32: (0xC000_0000, 0x1000_0000),
+            mem64: Some((0x40_0000_0000, 0x10_0000_0000)),
+        })
+        .with_mcfg(0xB000_0000)
+    }
+
+    #[test]
+    fn plan_with_no_bridge_equals_plan() {
+        assert_eq!(
+            plan_with_pci(&kernel(), &[1, 2, 3], "x", RAM, 2, None),
+            plan(&kernel(), &[1, 2, 3], "x", RAM, 2)
+        );
+    }
+
+    #[test]
+    fn a_bridge_grows_the_acpi_region_but_it_still_fits_below_one_mib() {
+        let base = plan(&kernel(), &[], "", RAM, 2).unwrap();
+        let with = plan_with_pci(&kernel(), &[], "", RAM, 2, Some(bridge())).unwrap();
+        let tables = segment(&with, ACPI_BASE);
+        assert!(tables.bytes.len() > segment(&base, ACPI_BASE).bytes.len());
+        // The e820 ACPI entry covers the whole table segment and the next entry still starts at or below 1 MiB.
+        let zero = &segment(&with, ZERO_PAGE).bytes;
+        let entry = |i: usize| {
+            (
+                word64(zero, 0x2d0 + 20 * i),
+                word64(zero, 0x2d0 + 20 * i + 8),
+                word32(zero, 0x2d0 + 20 * i + 16),
+            )
+        };
+        let acpi = entry(2);
+        assert_eq!((acpi.0, acpi.2), (ACPI_BASE, 3));
+        assert!(acpi.1 >= tables.bytes.len() as u64);
+        assert_eq!(
+            acpi.0 + acpi.1,
+            entry(3).0,
+            "the reserved gap follows without a hole"
+        );
+        assert_eq!(entry(3).0 + entry(3).1, 0x10_0000);
+        assert_eq!(entry(4).0, 0x10_0000);
+        // The RSDP and the segment are where the zero page says.
+        assert_eq!(word64(zero, 0x70), with.rsdp);
+        assert_eq!(&tables.bytes[..8], b"RSD PTR ");
+        // No other segment overlaps.
+        let mut spans: Vec<(u64, u64)> = with
+            .segments
+            .iter()
+            .map(|s| (s.gpa, s.gpa + s.bytes.len() as u64))
+            .collect();
+        spans.sort_unstable();
+        for pair in spans.windows(2) {
+            assert!(pair[0].1 <= pair[1].0, "{pair:?} overlap");
+        }
+    }
+
+    #[test]
+    fn a_refused_bridge_is_a_boot_error() {
+        let mut b = bridge();
+        b.bus_range = (5, 1);
+        assert_eq!(
+            plan_with_pci(&kernel(), &[], "", RAM, 1, Some(b)),
+            Err(BootError::Pci(acpi::PciError::BusRange))
         );
     }
 }

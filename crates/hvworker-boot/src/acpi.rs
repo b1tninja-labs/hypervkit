@@ -9,6 +9,40 @@
 //! comes from the WSL2 kernel image on this host, whose ACPI id table holds both "VMBUS" and "VMBus" (observed in
 //! binary, not catalogue-backed). The AML is assembled by hand and checked here only for its lengths and checksums; the
 //! kernel decides whether it binds. Whether an empty `_CRS` is enough is **unknown** until a guest boots.
+//!
+//! # PCI host bridge (optional)
+//!
+//! [`build_with_pci`] adds `Device(PCI0)` under `\_SB_` and, on request, an MCFG table. Sources, all read through
+//! `primarysource` `uefi_read` on 2026-12-19 (ACPI Specification 6.6):
+//!
+//! - §20.2.4 Package Length Encoding: [`pkg_length`]. The lead byte's bits 7-6 count the bytes that follow (0 to 3); with
+//!   no following byte bits 5-0 hold the length (0 to 63); otherwise bits 5-4 are reserved zero and bits 3-0 are the least
+//!   significant nybble, then each following byte supplies the next 8 bits, least significant first. The length counts the
+//!   PkgLength bytes themselves. Maximum 2^28 - 1.
+//! - §20.2.3 Data Objects Encoding (ByteConst 0x0A, WordConst 0x0B, DWordConst 0x0C, QWordConst 0x0E, ZeroOp 0x00, OneOp
+//!   0x01, StringPrefix 0x0D); §20.2.5.1 (NameOp 0x08, ScopeOp 0x10); §20.2.5.4 (BufferOp 0x11, `DefBuffer := BufferOp
+//!   PkgLength BufferSize ByteList`). DeviceOp `0x5B 0x82` is carried over from the existing builder and was **not**
+//!   re-read in this pass.
+//! - §19.3.4 `EISAID`: the 7-character id compresses to a DWordConst; for `PNP0A08` the bytes are `41 D0 0A 08`, for
+//!   `PNP0A03` `41 D0 0A 03`.
+//! - §6.5.6 `_SEG` (omitted means segment 0; the lower 16 bits are the group) and its example host bridge (`_HID
+//!   EISAID("PNP0A03")`, `_ADR`, `_SEG`, `_BBN` as `Name` objects); §6.5.5 `_BBN` is cited by `docs/virtio-transport-plan.md`.
+//! - §6.4.2.5 I/O Port Descriptor (`0x47`, 7 bytes of body: information with bit 0 = 16-bit decode, min, max, alignment,
+//!   length): emitted as fixed `0xCF8` length 8, the legacy configuration-mechanism #1 ports.
+//! - §6.4.3.5.3 Word Address Space Descriptor (`0x88`, length 13) with resource type 2 (bus number range) and §6.4.3.5.5
+//!   Table 6.51 (type specific flags all zero); §6.4.3.5.2 DWord (`0x87`, length 23) and §6.4.3.5.1 QWord (`0x8A`, length
+//!   43) with resource type 0 (memory) and §6.4.3.5.5 Table 6.49 (bit 0 = read/write).
+//! - §6.4.2.9 End Tag (`0x79`, checksum 0 means "treat as passed").
+//!
+//! **Not confirmed from any source read**: the general-flags value 0x0C (min and max fixed, positive decode) is the
+//! meaning of bits 3-2 and 1 in §6.4.3.5.2, but whether the Linux ACPI PCI root driver wants the windows marked as
+//! bridge-produced is not stated there; the MCFG layout (36-byte header, 8 reserved bytes, 16-byte allocation structures:
+//! base u64, segment u16, start bus u8, end bus u8, 4 reserved) comes from the PCI Firmware Specification, which is not in the
+//! catalogue (ACPI 6.6 §21.1 only says MCFG is defined elsewhere), so it is **from memory and unconfirmed**; `PNP0A08`
+//! semantics and any `_OSC` method are PCI Firmware territory and **not read**; no `_PRT` is emitted.
+
+// Every cast narrows a value that the match arm or the validated range has already bounded.
+#![allow(clippy::cast_possible_truncation)]
 
 const OEM_ID: &[u8; 6] = b"HVWKR ";
 const OEM_TABLE_ID: &[u8; 8] = b"HVWORKER";
@@ -50,12 +84,107 @@ fn header(signature: [u8; 4], length: usize, revision: u8) -> Vec<u8> {
     table
 }
 
-/// The AML for `Scope(\_SB_) { Device(VMBS) { Name(_HID,"VMBus") Name(_UID,0) Name(_CRS,Buffer(){0x79,0x00}) } }`.
+/// Encodes an AML PkgLength for a body of `body_len` bytes (ACPI 6.6 §20.2.4). The encoded value counts the PkgLength
+/// bytes themselves, so the smallest form that holds `body_len` plus its own size is chosen: one byte up to a total of 63,
+/// two up to 4095, three up to 2^20 - 1, four up to 2^28 - 1.
 ///
-/// Every package length here is below 64, so each is the one-byte form that counts itself and what follows it.
-fn vmbus_aml() -> Vec<u8> {
+/// # Panics
+///
+/// When the total does not fit in 28 bits, which no table here can reach.
+#[must_use]
+pub fn pkg_length(body_len: usize) -> Vec<u8> {
+    for count in 1..=4usize {
+        let total = body_len + count;
+        let limit = if count == 1 {
+            1usize << 6
+        } else {
+            1usize << (4 + 8 * (count - 1))
+        };
+        if total < limit {
+            let mut out = Vec::with_capacity(count);
+            if count == 1 {
+                out.push(u8::try_from(total).unwrap_or(0));
+            } else {
+                // The count of following bytes in bits 7-6, the low nybble of the length in bits 3-0.
+                out.push(u8::try_from(((count - 1) << 6) | (total & 0x0F)).unwrap_or(0));
+                for i in 0..count - 1 {
+                    out.push(u8::try_from((total >> (4 + 8 * i)) & 0xFF).unwrap_or(0));
+                }
+            }
+            return out;
+        }
+    }
+    panic!("AML package of {body_len} bytes does not fit a 4-byte PkgLength");
+}
+
+/// A PkgLength, then the body: the tail of every AML object that carries one.
+fn with_pkg_length(op: &[u8], name_and_body: &[u8]) -> Vec<u8> {
+    let mut out = op.to_vec();
+    out.extend(pkg_length(name_and_body.len()));
+    out.extend(name_and_body);
+    out
+}
+
+/// The shortest integer constant: ZeroOp, OneOp, then Byte, Word, DWord or QWord constants (§20.2.3).
+fn integer(value: u64) -> Vec<u8> {
+    match value {
+        0 => vec![0x00],
+        1 => vec![0x01],
+        2..=0xFF => vec![0x0A, value as u8],
+        0x100..=0xFFFF => [&[0x0B][..], &(value as u16).to_le_bytes()].concat(),
+        0x1_0000..=0xFFFF_FFFF => [&[0x0C][..], &(value as u32).to_le_bytes()].concat(),
+        _ => [&[0x0E][..], &value.to_le_bytes()].concat(),
+    }
+}
+
+/// `Name(<name>, <integer>)`.
+fn name_integer(name: [u8; 4], value: u64) -> Vec<u8> {
+    [&[0x08][..], &name, &integer(value)].concat()
+}
+
+/// `Name(<name>, <DWordConst of an EISAID>)`; the id is the already-compressed 4 bytes (§19.3.4).
+fn name_eisa(name: [u8; 4], id: [u8; 4]) -> Vec<u8> {
+    [&[0x08][..], &name, &[0x0C], &id].concat()
+}
+
+/// `Buffer(<size>) { resources }` where `resources` already ends with the End Tag.
+fn name_crs_body(resources: &[u8]) -> Vec<u8> {
+    let mut buffer_body = integer(resources.len() as u64);
+    buffer_body.extend(resources);
+    with_pkg_length(&[0x11], &buffer_body)
+}
+
+/// `Name(_CRS, Buffer(<size>) { resources })`.
+fn name_crs(resources: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x08];
+    out.extend(b"_CRS");
+    out.extend(name_crs_body(resources));
+    out
+}
+
+/// `Device(<name>) { body }`: ExtOpPrefix, DeviceOp, PkgLength, NameSeg, body.
+fn device(name: [u8; 4], body: &[u8]) -> Vec<u8> {
+    with_pkg_length(&[0x5B, 0x82], &[&name[..], body].concat())
+}
+
+/// `Scope(\_SB_) { devices }`.
+fn scope_sb(devices: &[Vec<u8>]) -> Vec<u8> {
+    let mut body = b"\\_SB_".to_vec();
+    for d in devices {
+        body.extend(d);
+    }
+    with_pkg_length(&[0x10], &body)
+}
+
+/// The `Device(VMBS)` object: `Name(_HID,"VMBus") Name(_UID,0) Name(_CRS,Buffer(){0x79,0x00})`.
+///
+/// `legacy_crs` keeps the bytes the builder has always emitted when no bridge is requested, whose `_CRS` Buffer PkgLength is
+/// 6 although the PkgLength, the size and the two data bytes add up to 5 (a one-byte over-count: a strict AML parser takes the
+/// buffer to end one byte past its device). With a bridge present the next device follows, so the correct 5 is emitted
+/// there. Whether a guest kernel tolerates the old form is **unobserved**; the old bytes stay only because the existing test
+/// pins them.
+fn vmbus_device(legacy_crs: bool) -> Vec<u8> {
     let mut device_body = Vec::new();
-    device_body.extend(b"VMBS");
     device_body.extend([0x08]); // NameOp
     device_body.extend(b"_HID");
     device_body.push(0x0D); // StringPrefix
@@ -66,22 +195,176 @@ fn vmbus_aml() -> Vec<u8> {
     device_body.push(0x00); // ZeroOp
     device_body.push(0x08);
     device_body.extend(b"_CRS");
-    device_body.extend([0x11, 0x06, 0x0A, 0x02, 0x79, 0x00]); // BufferOp, PkgLength 6, size 2 (ByteConst), EndTag
-    let device_len = u8::try_from(device_body.len() + 1).unwrap_or(u8::MAX);
-    let mut scope_body = Vec::new();
-    scope_body.extend(b"\\_SB_");
-    scope_body.extend([0x5B, 0x82, device_len]); // ExtOpPrefix, DeviceOp, PkgLength
-    scope_body.extend(device_body);
-    let scope_len = u8::try_from(scope_body.len() + 1).unwrap_or(u8::MAX);
-    let mut aml = vec![0x10, scope_len]; // ScopeOp, PkgLength
-    aml.extend(scope_body);
-    aml
+    if legacy_crs {
+        device_body.extend([0x11, 0x06, 0x0A, 0x02, 0x79, 0x00]); // BufferOp, PkgLength 6, size 2 (ByteConst), EndTag
+    } else {
+        device_body.extend(name_crs_body(&[0x79, 0x00]));
+    }
+    device(*b"VMBS", &device_body)
 }
 
-fn dsdt() -> Vec<u8> {
-    let aml = vmbus_aml();
+/// The AML for `Scope(\_SB_) { Device(VMBS) { Name(_HID,"VMBus") Name(_UID,0) Name(_CRS,Buffer(){0x79,0x00}) } }`.
+#[cfg(test)]
+fn vmbus_aml() -> Vec<u8> {
+    scope_sb(&[vmbus_device(true)])
+}
+
+/// Why a PCI host bridge description was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PciError {
+    /// The 32-bit memory window is empty or ends above 4 GiB.
+    Mem32,
+    /// The 64-bit memory window is empty or wraps past 2^64.
+    Mem64,
+    /// The first bus number is above the last.
+    BusRange,
+}
+
+/// The memory apertures the guest may place BARs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PciWindows {
+    /// 32-bit window: guest-physical base and length in bytes.
+    pub mem32: (u64, u64),
+    /// Optional 64-bit window: guest-physical base and length in bytes.
+    pub mem64: Option<(u64, u64)>,
+}
+
+/// A PCI host bridge to declare in the DSDT, and optionally in an MCFG table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PciBridge {
+    /// The memory windows for BARs.
+    pub windows: PciWindows,
+    /// First and last bus number below the bridge (`_BBN` is the first). `(0, 0)` without MCFG, `(0, 255)` with it, by
+    /// the constructors; a caller may set any range with the first not above the last.
+    pub bus_range: (u8, u8),
+    /// Emit an MCFG table with one allocation structure for segment 0 at [`PciBridge::ecam_base`].
+    pub with_mcfg: bool,
+    /// ECAM base address for the MCFG structure; ignored unless `with_mcfg`.
+    pub ecam_base: u64,
+}
+
+impl PciBridge {
+    /// A bridge on bus 0 only, with configuration mechanism #1 and no MCFG.
+    #[must_use]
+    pub fn new(windows: PciWindows) -> Self {
+        Self {
+            windows,
+            bus_range: (0, 0),
+            with_mcfg: false,
+            ecam_base: 0,
+        }
+    }
+
+    /// The same bridge with an MCFG table at `ecam_base` and buses 0 to 255.
+    #[must_use]
+    pub fn with_mcfg(mut self, ecam_base: u64) -> Self {
+        self.with_mcfg = true;
+        self.ecam_base = ecam_base;
+        self.bus_range = (0, 255);
+        self
+    }
+
+    fn validate(&self) -> Result<(), PciError> {
+        let (base, len) = self.windows.mem32;
+        if len == 0
+            || base
+                .checked_add(len - 1)
+                .is_none_or(|end| end > u64::from(u32::MAX))
+        {
+            return Err(PciError::Mem32);
+        }
+        if let Some((base, len)) = self.windows.mem64
+            && (len == 0 || base.checked_add(len - 1).is_none())
+        {
+            return Err(PciError::Mem64);
+        }
+        if self.bus_range.0 > self.bus_range.1 {
+            return Err(PciError::BusRange);
+        }
+        Ok(())
+    }
+}
+
+/// ACPI 6.6 §6.4.3.5 general flags: Min Address Fixed (bit 2) and Max Address Fixed (bit 3), positive decode.
+const FIXED_RANGE: u8 = 0x0C;
+
+/// A Word Address Space Descriptor for the bus number range (resource type 2).
+fn bus_number_descriptor(first: u8, last: u8) -> Vec<u8> {
+    let mut d = vec![0x88, 13, 0, 2, FIXED_RANGE, 0];
+    d.extend(0u16.to_le_bytes()); // granularity
+    d.extend(u16::from(first).to_le_bytes());
+    d.extend(u16::from(last).to_le_bytes());
+    d.extend(0u16.to_le_bytes()); // translation
+    d.extend((u16::from(last) - u16::from(first) + 1).to_le_bytes());
+    d
+}
+
+/// A DWord Address Space Descriptor for a read/write memory range (resource type 0, flags bit 0).
+fn dword_memory_descriptor(base: u32, len: u32) -> Vec<u8> {
+    let mut d = vec![0x87, 23, 0, 0, FIXED_RANGE, 0x01];
+    d.extend(0u32.to_le_bytes());
+    d.extend(base.to_le_bytes());
+    d.extend((base + (len - 1)).to_le_bytes());
+    d.extend(0u32.to_le_bytes());
+    d.extend(len.to_le_bytes());
+    d
+}
+
+/// A QWord Address Space Descriptor for a read/write memory range.
+fn qword_memory_descriptor(base: u64, len: u64) -> Vec<u8> {
+    let mut d = vec![0x8A, 43, 0, 0, FIXED_RANGE, 0x01];
+    d.extend(0u64.to_le_bytes());
+    d.extend(base.to_le_bytes());
+    d.extend((base + (len - 1)).to_le_bytes());
+    d.extend(0u64.to_le_bytes());
+    d.extend(len.to_le_bytes());
+    d
+}
+
+/// The `_CRS` resource bytes of the bridge, ending with the End Tag. Call only after [`PciBridge::validate`].
+fn pci_resources(bridge: &PciBridge) -> Vec<u8> {
+    let mut r = bus_number_descriptor(bridge.bus_range.0, bridge.bus_range.1);
+    // I/O Port Descriptor: 16-bit decode, fixed 0xCF8, alignment 1, length 8.
+    r.extend([0x47, 0x01, 0xF8, 0x0C, 0xF8, 0x0C, 0x01, 0x08]);
+    let (base, len) = bridge.windows.mem32;
+    r.extend(dword_memory_descriptor(base as u32, len as u32));
+    if let Some((base, len)) = bridge.windows.mem64 {
+        r.extend(qword_memory_descriptor(base, len));
+    }
+    r.extend([0x79, 0x00]);
+    r
+}
+
+/// `Device(PCI0)` with `_HID PNP0A08`, `_CID PNP0A03`, `_UID 0`, `_SEG 0`, `_BBN` and `_CRS`.
+fn pci_device(bridge: &PciBridge) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend(name_eisa(*b"_HID", [0x41, 0xD0, 0x0A, 0x08]));
+    body.extend(name_eisa(*b"_CID", [0x41, 0xD0, 0x0A, 0x03]));
+    body.extend(name_integer(*b"_UID", 0));
+    body.extend(name_integer(*b"_SEG", 0));
+    body.extend(name_integer(*b"_BBN", u64::from(bridge.bus_range.0)));
+    body.extend(name_crs(&pci_resources(bridge)));
+    device(*b"PCI0", &body)
+}
+
+fn dsdt(pci: Option<&PciBridge>) -> Vec<u8> {
+    let mut devices = vec![vmbus_device(pci.is_none())];
+    devices.extend(pci.map(pci_device));
+    let aml = scope_sb(&devices);
     let mut table = header(*b"DSDT", HEADER_LEN + aml.len(), 2);
     table[HEADER_LEN..].copy_from_slice(&aml);
+    checksum_fix(&mut table, 9);
+    table
+}
+
+/// MCFG: header, 8 reserved bytes, one allocation structure (see the module docs: layout unconfirmed).
+fn mcfg(bridge: &PciBridge) -> Vec<u8> {
+    let mut table = header(*b"MCFG", HEADER_LEN + 8 + 16, 1);
+    let at = HEADER_LEN + 8;
+    table[at..at + 8].copy_from_slice(&bridge.ecam_base.to_le_bytes());
+    table[at + 8..at + 10].copy_from_slice(&0u16.to_le_bytes()); // segment group
+    table[at + 10] = bridge.bus_range.0;
+    table[at + 11] = bridge.bus_range.1;
     checksum_fix(&mut table, 9);
     table
 }
@@ -150,23 +433,52 @@ fn align8(len: usize) -> usize {
 /// `base` must be 8-byte aligned. Returns the bytes to place at `base` and the RSDP address (which is `base`).
 #[must_use]
 pub fn build(base: u64, cpus: u8) -> Tables {
-    let dsdt = dsdt();
+    assemble(base, cpus, None)
+}
+
+/// Like [`build`], and when `pci` is given also declares `Device(PCI0)` in the DSDT and, if the bridge asks for it, adds an
+/// MCFG table (listed third in the XSDT, stored after the DSDT). With `None` the bytes equal [`build`]'s.
+///
+/// # Errors
+///
+/// [`PciError`] when a window is empty or does not fit its address width, or the bus range is reversed.
+pub fn build_with_pci(base: u64, cpus: u8, pci: Option<PciBridge>) -> Result<Tables, PciError> {
+    if let Some(bridge) = &pci {
+        bridge.validate()?;
+    }
+    Ok(assemble(base, cpus, pci))
+}
+
+/// Builds the tables. `pci` must already be validated.
+fn assemble(base: u64, cpus: u8, pci: Option<PciBridge>) -> Tables {
+    let dsdt = dsdt(pci.as_ref());
     let madt = madt(cpus);
+    let mcfg = pci.filter(|b| b.with_mcfg).map(|b| mcfg(&b));
     let fadt_len = align8(FADT_LEN);
     let rsdp_len = align8(RSDP_LEN);
-    let xsdt_len = align8(HEADER_LEN + 16);
+    let xsdt_len = align8(HEADER_LEN + 8 * (2 + usize::from(mcfg.is_some())));
     let fadt_at = base + (rsdp_len + xsdt_len) as u64;
     let madt_at = fadt_at + fadt_len as u64;
     let dsdt_at = madt_at + align8(madt.len()) as u64;
+    let mcfg_at = dsdt_at + align8(dsdt.len()) as u64;
     let xsdt_at = base + rsdp_len as u64;
-    let mut bytes = Vec::new();
-    for (table, padded) in [
+    let mut pointers = vec![fadt_at, madt_at];
+    if mcfg.is_some() {
+        pointers.push(mcfg_at);
+    }
+    let mut parts = vec![
         (rsdp(xsdt_at), rsdp_len),
-        (xsdt(&[fadt_at, madt_at]), xsdt_len),
+        (xsdt(&pointers), xsdt_len),
         (fadt(dsdt_at), fadt_len),
         (madt.clone(), align8(madt.len())),
         (dsdt.clone(), align8(dsdt.len())),
-    ] {
+    ];
+    if let Some(mcfg) = mcfg {
+        let padded = align8(mcfg.len());
+        parts.push((mcfg, padded));
+    }
+    let mut bytes = Vec::new();
+    for (table, padded) in parts {
         let start = bytes.len();
         bytes.extend(table);
         bytes.resize(start + padded, 0);
@@ -295,5 +607,441 @@ mod tests {
         assert_eq!(tables.bytes.len() % 8, 0);
         let xsdt = u64_at(&tables.bytes, 24);
         assert_eq!(xsdt % 8, 0);
+    }
+
+    // ---- PkgLength ----
+
+    #[test]
+    fn pkg_length_matches_hand_computed_encodings() {
+        // body 0: total 1.
+        assert_eq!(pkg_length(0), [0x01]);
+        // body 62: total 63, the largest one-byte form.
+        assert_eq!(pkg_length(62), [0x3F]);
+        // body 63: one byte would be 64, so two: total 65 = 0x41, lead = 01<<6 | 1, next = 0x41 >> 4.
+        assert_eq!(pkg_length(63), [0x41, 0x04]);
+        // body 100: total 102 = 0x66.
+        assert_eq!(pkg_length(100), [0x46, 0x06]);
+        // body 4093: total 4095 = 0xFFF, the largest two-byte form.
+        assert_eq!(pkg_length(4093), [0x4F, 0xFF]);
+        // body 4094: total 4097 = 0x1001, three bytes: lead = 10<<6 | 1, then bits 4..12 = 0x00, bits 12..20 = 0x01.
+        assert_eq!(pkg_length(4094), [0x81, 0x00, 0x01]);
+        // body 0xF_FFFD: total 0xF_FFFF + 0 ... three bytes hold up to 0xF_FFFF: total 0xF_FFFF = body + 3.
+        assert_eq!(pkg_length(0xF_FFFC), [0x8F, 0xFF, 0xFF]);
+        // body 0xF_FFFD: total 0x10_0001 needs four bytes: lead = 11<<6 | 1, then 0x00, 0x00, 0x01.
+        assert_eq!(pkg_length(0xF_FFFD), [0xC1, 0x00, 0x00, 0x01]);
+    }
+
+    /// Decodes a PkgLength at `at`: (value counting the PkgLength bytes, number of bytes used).
+    fn read_pkg_length(bytes: &[u8], at: usize) -> (usize, usize) {
+        let lead = bytes[at];
+        let follow = usize::from(lead >> 6);
+        if follow == 0 {
+            return (usize::from(lead & 0x3F), 1);
+        }
+        assert_eq!(
+            lead & 0x30,
+            0,
+            "bits 5-4 are reserved when more bytes follow"
+        );
+        let mut value = usize::from(lead & 0x0F);
+        for i in 0..follow {
+            value |= usize::from(bytes[at + 1 + i]) << (4 + 8 * i);
+        }
+        (value, 1 + follow)
+    }
+
+    #[test]
+    fn pkg_length_round_trips_across_every_size_boundary() {
+        for body in [
+            0usize,
+            1,
+            61,
+            62,
+            63,
+            64,
+            4090,
+            4093,
+            4094,
+            4095,
+            1 << 16,
+            0xF_FFFC,
+            0xF_FFFD,
+            1 << 24,
+        ] {
+            let encoded = pkg_length(body);
+            let (value, used) = read_pkg_length(&encoded, 0);
+            assert_eq!(used, encoded.len());
+            assert_eq!(value, body + used, "body {body}");
+        }
+    }
+
+    // ---- A walker for the AML subset emitted here ----
+
+    #[derive(Debug, PartialEq, Eq, Clone)]
+    enum Value {
+        Int(u64),
+        Str(String),
+        Buffer(Vec<u8>),
+    }
+
+    #[derive(Debug)]
+    struct Dev {
+        name: String,
+        names: Vec<(String, Value)>,
+    }
+
+    /// Parses `Scope(\_SB_) { Device... }` of the DSDT body into its devices; panics on anything outside the subset or on
+    /// an inconsistent length, which is the point.
+    fn walk(aml: &[u8]) -> Vec<Dev> {
+        assert_eq!(aml[0], 0x10, "ScopeOp");
+        let (len, used) = read_pkg_length(aml, 1);
+        assert_eq!(1 + len, aml.len(), "scope length covers the whole AML");
+        assert_eq!(&aml[1 + used..1 + used + 5], b"\\_SB_");
+        let mut at = 1 + used + 5;
+        let mut devices = Vec::new();
+        while at < aml.len() {
+            assert_eq!(&aml[at..at + 2], &[0x5B, 0x82], "DeviceOp");
+            let (len, used) = read_pkg_length(aml, at + 2);
+            let end = at + 2 + len;
+            let name = String::from_utf8(aml[at + 2 + used..at + 6 + used].to_vec()).unwrap();
+            let mut p = at + 6 + used;
+            let mut names = Vec::new();
+            while p < end {
+                assert_eq!(aml[p], 0x08, "NameOp");
+                let key = String::from_utf8(aml[p + 1..p + 5].to_vec()).unwrap();
+                p += 5;
+                let (value, size) = read_value(&aml[p..end]);
+                names.push((key, value));
+                p += size;
+            }
+            assert_eq!(p, end);
+            devices.push(Dev { name, names });
+            at = end;
+        }
+        devices
+    }
+
+    fn read_value(b: &[u8]) -> (Value, usize) {
+        match b[0] {
+            0x00 => (Value::Int(0), 1),
+            0x01 => (Value::Int(1), 1),
+            0x0A => (Value::Int(u64::from(b[1])), 2),
+            0x0B => (Value::Int(u64::from(u16::from_le_bytes([b[1], b[2]]))), 3),
+            0x0C => (
+                Value::Int(u64::from(u32::from_le_bytes(b[1..5].try_into().unwrap()))),
+                5,
+            ),
+            0x0E => (
+                Value::Int(u64::from_le_bytes(b[1..9].try_into().unwrap())),
+                9,
+            ),
+            0x0D => {
+                let end = b.iter().skip(1).position(|c| *c == 0).unwrap() + 1;
+                (
+                    Value::Str(String::from_utf8(b[1..end].to_vec()).unwrap()),
+                    end + 1,
+                )
+            }
+            0x11 => {
+                let (len, used) = read_pkg_length(b, 1);
+                let (size, size_len) = read_value(&b[1 + used..]);
+                let Value::Int(size) = size else {
+                    panic!("BufferSize")
+                };
+                let data = &b[(1 + used + size_len)..=len];
+                assert_eq!(data.len() as u64, size, "BufferSize equals the byte list");
+                (Value::Buffer(data.to_vec()), 1 + len)
+            }
+            other => panic!("opcode {other:#x} is outside the subset"),
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Resource {
+        Io {
+            min: u16,
+            max: u16,
+            align: u8,
+            len: u8,
+        },
+        Bus {
+            flags: u8,
+            min: u16,
+            max: u16,
+            len: u16,
+        },
+        Memory {
+            wide: bool,
+            flags: u8,
+            min: u64,
+            max: u64,
+            len: u64,
+        },
+        End,
+    }
+
+    fn le(bytes: &[u8]) -> u64 {
+        bytes.iter().rev().fold(0, |a, b| (a << 8) | u64::from(*b))
+    }
+
+    fn resources(mut b: &[u8]) -> Vec<Resource> {
+        let mut out = Vec::new();
+        while !b.is_empty() {
+            let (r, used) = match b[0] {
+                0x47 => {
+                    assert_eq!(b[1], 1, "16-bit decode");
+                    (
+                        Resource::Io {
+                            min: le(&b[2..4]) as u16,
+                            max: le(&b[4..6]) as u16,
+                            align: b[6],
+                            len: b[7],
+                        },
+                        8,
+                    )
+                }
+                0x79 => (Resource::End, 2),
+                tag @ (0x87 | 0x88 | 0x8A) => {
+                    let length = usize::from(u16::from_le_bytes([b[1], b[2]]));
+                    let width = match tag {
+                        0x88 => 2,
+                        0x87 => 4,
+                        _ => 8,
+                    };
+                    assert_eq!(length, 3 + 5 * width, "descriptor length field");
+                    let body = &b[3..3 + length];
+                    let field = |i: usize| le(&body[3 + i * width..3 + (i + 1) * width]);
+                    let (kind, flags, tflags) = (body[0], body[1], body[2]);
+                    assert_eq!(field(0), 0, "granularity");
+                    assert_eq!(field(3), 0, "translation");
+                    let r = if kind == 2 {
+                        assert_eq!(tflags, 0);
+                        Resource::Bus {
+                            flags,
+                            min: field(1) as u16,
+                            max: field(2) as u16,
+                            len: field(4) as u16,
+                        }
+                    } else {
+                        assert_eq!(kind, 0);
+                        Resource::Memory {
+                            wide: tag == 0x8A,
+                            flags: tflags,
+                            min: field(1),
+                            max: field(2),
+                            len: field(4),
+                        }
+                    };
+                    (r, 3 + length)
+                }
+                other => panic!("descriptor {other:#x} is outside the subset"),
+            };
+            out.push(r);
+            b = &b[used..];
+        }
+        out
+    }
+
+    fn dsdt_aml(tables: &Tables) -> Vec<u8> {
+        let xsdt = table_at(tables, u64_at(&tables.bytes, 24));
+        let fadt = table_at(tables, u64_at(xsdt, HEADER_LEN));
+        table_at(tables, u64_at(fadt, 140))[HEADER_LEN..].to_vec()
+    }
+
+    fn bridge() -> PciBridge {
+        PciBridge::new(PciWindows {
+            mem32: (0xC000_0000, 0x1000_0000),
+            mem64: Some((0x40_0000_0000, 0x10_0000_0000)),
+        })
+    }
+
+    fn int(dev: &Dev, name: &str) -> u64 {
+        match dev.names.iter().find(|(n, _)| n == name).map(|(_, v)| v) {
+            Some(Value::Int(v)) => *v,
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn no_bridge_leaves_the_tables_byte_identical() {
+        for cpus in [1u8, 4] {
+            assert_eq!(build_with_pci(BASE, cpus, None).unwrap(), build(BASE, cpus));
+        }
+        // Without a bridge the DSDT body is exactly the legacy one-device scope (its _CRS length is the old over-count).
+        assert_eq!(dsdt_aml(&build(BASE, 1)), vmbus_aml());
+    }
+
+    #[test]
+    fn the_host_bridge_is_declared_next_to_vmbus_and_parses_back() {
+        let tables = build_with_pci(BASE, 2, Some(bridge())).unwrap();
+        let devices = walk(&dsdt_aml(&tables));
+        assert_eq!(
+            devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+            ["VMBS", "PCI0"]
+        );
+        let pci = &devices[1];
+        assert_eq!(int(pci, "_HID"), 0x080A_D041, "EISAID PNP0A08");
+        assert_eq!(int(pci, "_CID"), 0x030A_D041, "EISAID PNP0A03");
+        assert_eq!(int(pci, "_UID"), 0);
+        assert_eq!(int(pci, "_SEG"), 0);
+        assert_eq!(int(pci, "_BBN"), 0);
+        let Some((_, Value::Buffer(crs))) = pci.names.iter().find(|(n, _)| n == "_CRS") else {
+            panic!("no _CRS");
+        };
+        assert_eq!(
+            resources(crs),
+            [
+                Resource::Bus {
+                    flags: 0x0C,
+                    min: 0,
+                    max: 0,
+                    len: 1
+                },
+                Resource::Io {
+                    min: 0xCF8,
+                    max: 0xCF8,
+                    align: 1,
+                    len: 8
+                },
+                Resource::Memory {
+                    wide: false,
+                    flags: 1,
+                    min: 0xC000_0000,
+                    max: 0xCFFF_FFFF,
+                    len: 0x1000_0000
+                },
+                Resource::Memory {
+                    wide: true,
+                    flags: 1,
+                    min: 0x40_0000_0000,
+                    max: 0x4F_FFFF_FFFF,
+                    len: 0x10_0000_0000
+                },
+                Resource::End,
+            ]
+        );
+        // The scope is now longer than 63 bytes and used the two-byte PkgLength form.
+        let aml = dsdt_aml(&tables);
+        assert_eq!(aml[1] >> 6, 1);
+    }
+
+    #[test]
+    fn the_64_bit_window_is_optional_and_the_bus_range_a_parameter() {
+        let mut b = bridge();
+        b.windows.mem64 = None;
+        b.bus_range = (0, 255);
+        let tables = build_with_pci(BASE, 1, Some(b)).unwrap();
+        let devices = walk(&dsdt_aml(&tables));
+        let Some((_, Value::Buffer(crs))) = devices[1].names.iter().find(|(n, _)| n == "_CRS")
+        else {
+            panic!("no _CRS");
+        };
+        let found = resources(crs);
+        assert_eq!(found.len(), 4);
+        assert_eq!(
+            found[0],
+            Resource::Bus {
+                flags: 0x0C,
+                min: 0,
+                max: 255,
+                len: 256
+            }
+        );
+    }
+
+    #[test]
+    fn a_nonzero_first_bus_becomes_bbn() {
+        let mut b = bridge();
+        b.bus_range = (4, 9);
+        let devices = walk(&dsdt_aml(&build_with_pci(BASE, 1, Some(b)).unwrap()));
+        assert_eq!(int(&devices[1], "_BBN"), 4);
+    }
+
+    #[test]
+    fn refused_descriptions() {
+        let mut b = bridge();
+        b.windows.mem32 = (0xF000_0000, 0x2000_0000); // ends above 4 GiB
+        assert_eq!(
+            build_with_pci(BASE, 1, Some(b)).unwrap_err(),
+            PciError::Mem32
+        );
+        b.windows.mem32 = (0xC000_0000, 0);
+        assert_eq!(
+            build_with_pci(BASE, 1, Some(b)).unwrap_err(),
+            PciError::Mem32
+        );
+        let mut b = bridge();
+        b.windows.mem64 = Some((u64::MAX, 2));
+        assert_eq!(
+            build_with_pci(BASE, 1, Some(b)).unwrap_err(),
+            PciError::Mem64
+        );
+        let mut b = bridge();
+        b.bus_range = (3, 2);
+        assert_eq!(
+            build_with_pci(BASE, 1, Some(b)).unwrap_err(),
+            PciError::BusRange
+        );
+    }
+
+    #[test]
+    fn the_mcfg_table_is_reachable_from_the_xsdt_and_checksummed() {
+        let tables = build_with_pci(BASE, 2, Some(bridge().with_mcfg(0xB000_0000))).unwrap();
+        let xsdt = table_at(&tables, u64_at(&tables.bytes, 24));
+        assert_eq!((xsdt.len() - HEADER_LEN) / 8, 3);
+        let mut signatures = Vec::new();
+        for i in 0..3 {
+            let table = table_at(&tables, u64_at(xsdt, HEADER_LEN + 8 * i));
+            assert!(sums_to_zero(table), "table {i}");
+            signatures.push(table[0..4].to_vec());
+        }
+        assert_eq!(
+            signatures,
+            [b"FACP".to_vec(), b"APIC".to_vec(), b"MCFG".to_vec()]
+        );
+        let mcfg = table_at(&tables, u64_at(xsdt, HEADER_LEN + 16));
+        assert_eq!(mcfg.len(), 60);
+        assert_eq!(u64_at(mcfg, 44), 0xB000_0000);
+        assert_eq!(&mcfg[52..56], &[0, 0, 0, 255], "segment 0, buses 0 to 255");
+        assert!(sums_to_zero(&tables.bytes[..RSDP_LEN]));
+        assert_eq!(tables.bytes.len() % 8, 0);
+        // The bridge's bus range follows the MCFG constructor.
+        let devices = walk(&dsdt_aml(&tables));
+        let Some((_, Value::Buffer(crs))) = devices[1].names.iter().find(|(n, _)| n == "_CRS")
+        else {
+            panic!("no _CRS");
+        };
+        assert_eq!(
+            resources(crs)[0],
+            Resource::Bus {
+                flags: 0x0C,
+                min: 0,
+                max: 255,
+                len: 256
+            }
+        );
+    }
+
+    #[test]
+    fn every_table_with_a_bridge_checksums_and_all_pointers_resolve() {
+        let tables = build_with_pci(BASE, 8, Some(bridge().with_mcfg(0xB000_0000))).unwrap();
+        let xsdt = table_at(&tables, u64_at(&tables.bytes, 24));
+        let fadt = table_at(&tables, u64_at(xsdt, HEADER_LEN));
+        let dsdt = table_at(&tables, u64_at(fadt, 140));
+        assert!(sums_to_zero(fadt) && sums_to_zero(dsdt) && sums_to_zero(xsdt));
+        assert_eq!(&dsdt[0..4], b"DSDT");
+        // Every table lies inside the buffer and none overlaps the next.
+        let mut spans: Vec<(u64, u64)> = vec![(tables.base, tables.base + RSDP_LEN as u64)];
+        for i in 0..3 {
+            let at = u64_at(xsdt, HEADER_LEN + 8 * i);
+            spans.push((at, at + u64::from(u32_at(table_at(&tables, at), 4))));
+        }
+        let dsdt_at = u64_at(fadt, 140);
+        spans.push((dsdt_at, dsdt_at + dsdt.len() as u64));
+        spans.sort_unstable();
+        for pair in spans.windows(2) {
+            assert!(pair[0].1 <= pair[1].0, "{pair:?}");
+        }
+        assert!(spans.last().unwrap().1 <= tables.base + tables.bytes.len() as u64);
     }
 }
