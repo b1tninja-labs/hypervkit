@@ -107,6 +107,15 @@ prototype's assertions on 2026-12-19 (heartbeat reply 2, time-sync status 0, fou
 one processor only. `hvworker-virtio` is a pure virtio-mmio v2 register window, split-virtqueue code and an entropy device with
 a test driver (47 tests); it is not wired to a guest, and how an x86 guest finds MMIO devices is still open (`src.virtio`).
 
+## Later the same day (2026-12-19)
+
+This section supersedes the two sentences above where they differ; the text above is kept as written. `hvworker-vm` now accepts 1 to 8
+processors (its two-processor ignored test has no recorded run; the prototype in `hvworker-sys` did boot two, see `docs/smp-plan.md`,
+result section). `hvworker-pci` models a PCI bus, `hvworker-virtio` gained a console device and the virtio-pci transport, and
+`hvworker-boot` can declare a PCI host bridge; `hvworker-sys` binds `WHvRequestInterrupt` and decodes memory-access exits. None of that
+has yet run against a guest: the ignored test `hvworker-vm/tests/linux.rs::pci_console_binds_and_carries_data` has no recorded run.
+`ROADMAP.md` rows `sys.smp`, `boot.pci`, `dev.virtio`, `dev.virtio.attach` and `vm.runner` carry the status.
+
 ## Steps, each with what proves it
 
 1. **Read the kernel's configuration.** The version string and `CONFIG_HYPERV*` come from the compressed payload
