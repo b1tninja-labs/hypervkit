@@ -156,7 +156,7 @@ impl MsixTable {
     /// Read table bytes at `offset` (relative to the table start) into `buf`; bytes past the end read as zero.
     pub fn read(&self, offset: u64, buf: &mut [u8]) {
         for (i, b) in buf.iter_mut().enumerate() {
-            let o = offset + i as u64;
+            let o = offset.saturating_add(i as u64);
             *b = if o < self.table_bytes() {
                 self.dword(o as usize / 4).to_le_bytes()[o as usize % 4]
             } else {
@@ -168,7 +168,7 @@ impl MsixTable {
     /// Write table bytes; byte, word, dword and qword accesses all work (each byte merges into its dword).
     pub fn write(&mut self, offset: u64, data: &[u8]) {
         for (i, &b) in data.iter().enumerate() {
-            let o = offset + i as u64;
+            let o = offset.saturating_add(i as u64);
             if o >= self.table_bytes() {
                 continue;
             }
@@ -182,7 +182,7 @@ impl MsixTable {
     /// Read PBA bytes at `offset` (relative to the PBA start); the guest cannot write it.
     pub fn pba_read(&self, offset: u64, buf: &mut [u8]) {
         for (i, b) in buf.iter_mut().enumerate() {
-            let o = offset + i as u64;
+            let o = offset.saturating_add(i as u64);
             *b = self
                 .pba
                 .get(o as usize / 8)

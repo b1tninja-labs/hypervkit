@@ -90,12 +90,13 @@ impl<'a> MessagePage<'a> {
 
     fn slot(&self, sint: usize) -> Option<&[u8]> {
         let start = sint.checked_mul(MESSAGE_SLOT_SIZE)?;
-        self.bytes.get(start..start + MESSAGE_SLOT_SIZE)
+        self.bytes.get(start..start.checked_add(MESSAGE_SLOT_SIZE)?)
     }
 
     fn slot_mut(&mut self, sint: usize) -> Option<&mut [u8]> {
         let start = sint.checked_mul(MESSAGE_SLOT_SIZE)?;
-        self.bytes.get_mut(start..start + MESSAGE_SLOT_SIZE)
+        self.bytes
+            .get_mut(start..start.checked_add(MESSAGE_SLOT_SIZE)?)
     }
 
     /// The message type in a slot, or `None` for a SINT number of 16 or more.
@@ -240,14 +241,15 @@ impl<'a> EventFlagsPage<'a> {
     #[must_use]
     pub fn flags(&self, sint: usize) -> Option<&[u8]> {
         let start = sint.checked_mul(EVENT_FLAGS_BYTES_PER_SINT)?;
-        self.bytes.get(start..start + EVENT_FLAGS_BYTES_PER_SINT)
+        self.bytes
+            .get(start..start.checked_add(EVENT_FLAGS_BYTES_PER_SINT)?)
     }
 
     /// The 256-byte array of one SINT, mutable.
     pub fn flags_mut(&mut self, sint: usize) -> Option<&mut [u8]> {
         let start = sint.checked_mul(EVENT_FLAGS_BYTES_PER_SINT)?;
         self.bytes
-            .get_mut(start..start + EVENT_FLAGS_BYTES_PER_SINT)
+            .get_mut(start..start.checked_add(EVENT_FLAGS_BYTES_PER_SINT)?)
     }
 }
 

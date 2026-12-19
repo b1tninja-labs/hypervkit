@@ -267,6 +267,7 @@ impl PciBridge {
     fn validate(&self) -> Result<(), PciError> {
         let (base, len) = self.windows.mem32;
         if len == 0
+            || len > u64::from(u32::MAX)
             || base
                 .checked_add(len - 1)
                 .is_none_or(|end| end > u64::from(u32::MAX))
@@ -457,11 +458,13 @@ fn assemble(base: u64, cpus: u8, pci: Option<PciBridge>) -> Tables {
     let fadt_len = align8(FADT_LEN);
     let rsdp_len = align8(RSDP_LEN);
     let xsdt_len = align8(HEADER_LEN + 8 * (2 + usize::from(mcfg.is_some())));
-    let fadt_at = base + (rsdp_len + xsdt_len) as u64;
-    let madt_at = fadt_at + fadt_len as u64;
-    let dsdt_at = madt_at + align8(madt.len()) as u64;
-    let mcfg_at = dsdt_at + align8(dsdt.len()) as u64;
-    let xsdt_at = base + rsdp_len as u64;
+    // A base near the top of the address space makes the table pointers wrap; no caller places tables there, and the
+    // result is only ever a pointer a guest would find unmapped.
+    let fadt_at = base.wrapping_add((rsdp_len + xsdt_len) as u64);
+    let madt_at = fadt_at.wrapping_add(fadt_len as u64);
+    let dsdt_at = madt_at.wrapping_add(align8(madt.len()) as u64);
+    let mcfg_at = dsdt_at.wrapping_add(align8(dsdt.len()) as u64);
+    let xsdt_at = base.wrapping_add(rsdp_len as u64);
     let mut pointers = vec![fadt_at, madt_at];
     if mcfg.is_some() {
         pointers.push(mcfg_at);

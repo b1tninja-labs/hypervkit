@@ -187,7 +187,9 @@ impl CpuidResult2 {
 
 /// `ceil(log2(n))` for `n >= 1` (0 for 1 and 0).
 fn ceil_log2(n: u32) -> u32 {
-    n.next_power_of_two().trailing_zeros()
+    // Above 2^31 the next power of two does not fit; 32 is the honest answer for such a count.
+    n.checked_next_power_of_two()
+        .map_or(32, u32::trailing_zeros)
 }
 
 /// The topology overrides that make `cpus` virtual processors look like cores of one package on an AMD-style host.
@@ -217,7 +219,7 @@ pub fn topology_overrides(cpus: u32) -> Vec<CpuidResult2> {
             vp_index: 0,
             flags: 0,
             output: CpuidResult {
-                ebx: cpus.next_power_of_two() << 16,
+                ebx: cpus.checked_next_power_of_two().unwrap_or(0) << 16,
                 edx: 1 << 28,
                 ..zero
             },

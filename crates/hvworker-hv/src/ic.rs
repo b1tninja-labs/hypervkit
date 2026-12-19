@@ -709,6 +709,11 @@ pub mod kvp {
         }
     }
 
+    /// Most items one pool holds. A guest picks the keys, each up to [`KEY_BYTES`] plus [`VALUE_BYTES`] of value, so
+    /// without a bound it could grow the host's store for ever; a set beyond this for a new key is refused as
+    /// [`IcError::Invalid`] (replacing an existing key is always allowed). **Chosen here**, not observed.
+    pub const MAX_ITEMS_PER_POOL: usize = 1024;
+
     /// One stored item: value type and value bytes.
     type Item = (u32, Vec<u8>);
 
@@ -738,6 +743,10 @@ pub mod kvp {
             value: &[u8],
         ) -> Result<bool, IcError> {
             if pool >= POOL_COUNT || !is_valid_key(key) || !is_valid_value(value_type, value) {
+                return Err(IcError::Invalid);
+            }
+            let items = &self.pools[usize::from(pool)];
+            if items.len() >= MAX_ITEMS_PER_POOL && !items.contains_key(key) {
                 return Err(IcError::Invalid);
             }
             Ok(self.pools[usize::from(pool)]

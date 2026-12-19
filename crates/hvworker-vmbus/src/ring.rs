@@ -43,7 +43,12 @@ impl PageMemory for SparseMemory {
             let inside = usize::try_from(at & 0xfff).ok()?;
             let n = (4096 - inside).min(len - out.len());
             out.extend_from_slice(&page[inside..inside + n]);
-            at += u64::try_from(n).ok()?;
+            // A read that ends exactly at the top of the address space is complete; one that would go on is not.
+            match at.checked_add(u64::try_from(n).ok()?) {
+                Some(next) => at = next,
+                None if out.len() < len => return None,
+                None => {}
+            }
         }
         Some(out)
     }
@@ -59,7 +64,11 @@ impl PageMemory for SparseMemory {
             let n = (4096 - inside).min(rest.len());
             page[inside..inside + n].copy_from_slice(&rest[..n]);
             rest = &rest[n..];
-            at += u64::try_from(n).unwrap_or(0);
+            match at.checked_add(u64::try_from(n).unwrap_or(0)) {
+                Some(next) => at = next,
+                None if !rest.is_empty() => return false,
+                None => {}
+            }
         }
         true
     }
@@ -206,6 +215,12 @@ impl Ring {
     pub fn read(&self, memory: &mut impl PageMemory) -> Vec<Vec<u8>> {
         let size = self.data_size();
         let mut out = Vec::new();
+        // The bytes the indices say are pending, taken once: a guest that lays packets so the read index steps past the
+        // write index without ever equalling it would otherwise keep this loop (and `out`) growing for ever.
+        let mut pending = match self.indices(memory) {
+            Some((write, read)) if write < size && read < size => (write + size - read) % size,
+            _ => return out,
+        };
         while let Some((write, read)) = self.indices(memory) {
             if write == read || write >= size || read >= size {
                 break;
@@ -213,9 +228,10 @@ impl Ring {
             let header = self.read_wrapped(memory, read, 8);
             let off = (usize::from(header[2]) | usize::from(header[3]) << 8) * 8;
             let len = (usize::from(header[4]) | usize::from(header[5]) << 8) * 8;
-            if len < 16 || len > size || off > len {
+            if len < 16 || len > size || off > len || len + 8 > pending {
                 break;
             }
+            pending -= len + 8;
             out.push(self.read_wrapped(memory, read, len));
             let Ok(next) = u32::try_from((read + len + 8) % size) else {
                 break;

@@ -26,6 +26,19 @@ pub const SUPPORTED_VERSIONS: [u32; 11] = [
 /// Status in a GPADL_CREATED for a GPADL whose ranges did not parse. The host's choice; not observed.
 pub const GPADL_FAILED: u32 = u32::MAX;
 
+/// Status in an OPEN_RESULT for an OPEN the host refused because it already tracks [`MAX_CHANNELS`] channels. The
+/// host's choice; not observed.
+pub const OPEN_REFUSED: u32 = u32::MAX;
+
+/// Most GPADLs the host tracks at once. A guest chooses GPADL handles freely, so without a bound it could make the
+/// host hold up to 64 KiB of range bytes per handle for ever. A header for a new handle beyond this is answered with
+/// [`GPADL_FAILED`]. The host's choice; the prototype guests use a handful.
+pub const MAX_GPADLS: usize = 256;
+
+/// Most channels the host tracks as open at once (the guest chooses the relids). An OPEN for a new relid beyond this
+/// is answered with [`OPEN_REFUSED`]. The host's choice.
+pub const MAX_CHANNELS: usize = 256;
+
 /// A channel the guest has opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenChannel {
@@ -122,10 +135,14 @@ impl Host {
                 }
             }
             GuestMessage::Open(open) => {
-                let reply = message::open_result(open.relid, open.open_id, 0);
                 self.channels.retain(|c| c.open.relid != open.relid);
-                self.channels.push(OpenChannel { open });
-                vec![reply]
+                if self.channels.len() >= MAX_CHANNELS {
+                    vec![message::open_result(open.relid, open.open_id, OPEN_REFUSED)]
+                } else {
+                    let reply = message::open_result(open.relid, open.open_id, 0);
+                    self.channels.push(OpenChannel { open });
+                    vec![reply]
+                }
             }
             GuestMessage::Close { relid } => {
                 self.channels.retain(|c| c.open.relid != relid);
@@ -147,6 +164,9 @@ impl Host {
     }
 
     fn gpadl_header(&mut self, h: &GpadlHeader) -> Vec<Vec<u8>> {
+        if self.gpadls.len() >= MAX_GPADLS && !self.gpadls.contains_key(&h.gpadl) {
+            return vec![message::gpadl_created(h.relid, h.gpadl, GPADL_FAILED)];
+        }
         let range_len = usize::from(h.range_len);
         let mut g = Gpadl {
             relid: h.relid,

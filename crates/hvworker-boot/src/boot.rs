@@ -183,12 +183,24 @@ fn plan_inner(
     if command_line.len() >= COMMAND_LINE_MAX {
         return Err(BootError::CommandLineTooLong);
     }
+    // The setup header is copied up to `0x202 + kernel[0x201]`; an image that claims a header longer than itself is
+    // truncated, not something to slice past the end of.
+    let header_end = 0x202 + usize::from(kernel[0x201]);
+    if kernel.len() < header_end {
+        return Err(BootError::Setup(crate::setup::SetupError::TooShort));
+    }
     let protected = &kernel[header.protected_mode_offset().min(kernel.len())..];
     let load = header.pref_address;
-    let kernel_end = load + u64::from(header.init_size).max(protected.len() as u64);
-    let initrd_at = kernel_end.div_ceil(0x20_0000) * 0x20_0000;
-    let initrd_end = initrd_at + initrd.len() as u64;
-    if initrd_end > ram || ram > 4 << 30 {
+    // Every address below comes from the image or the caller; none of it may wrap.
+    let initrd_at = load
+        .checked_add(u64::from(header.init_size).max(protected.len() as u64))
+        .and_then(|kernel_end| kernel_end.checked_next_multiple_of(0x20_0000));
+    let initrd_end = initrd_at.and_then(|at| at.checked_add(initrd.len() as u64));
+    let (Some(initrd_at), Some(initrd_end)) = (initrd_at, initrd_end) else {
+        return Err(BootError::OutOfMemory);
+    };
+    // The memory map below starts RAM at 1 MiB, so a guest with less has no map to describe.
+    if initrd_end > ram || !(0x10_0000..=4 << 30).contains(&ram) {
         return Err(BootError::OutOfMemory);
     }
 
@@ -201,7 +213,6 @@ fn plan_inner(
     // The zero page: the setup header copied from the image (0x1f1 up to 0x202 plus the byte at 0x201), then the fields the
     // loader writes.
     let mut zero = vec![0u8; PAGE as usize];
-    let header_end = 0x202 + usize::from(kernel[0x201]);
     zero[0x1f1..header_end].copy_from_slice(&kernel[0x1f1..header_end]);
     zero[0x210] = 0xFF; // type_of_loader: undefined
     put(&mut zero, 0x218, &(initrd_at as u32).to_le_bytes());
