@@ -217,3 +217,27 @@ with byte 0 = 100. Reasoning in `docs/kvp-investigation.md`, section 8.
   payload size 2,580 bytes, the first byte of the payload 3 and the rest of the first 16 bytes zero. Seen within a 40 s run;
   the delay was not measured.
 - The registration line `hv_utils: KVP: userspace daemon registered` was **not** printed at `loglevel=8`.
+
+## 2026-12-19: probe channel offered with the candidate SCSI, network and shutdown classes (WSL2 6.6.87.2, 1 vCPU, 256 MiB, 60 s each, one partition at a time, no disk or network)
+
+Observed with `crates/hvworker-vm/tests/probe_linux.rs` (three `#[ignore]` tests, run once each). Instance id `5c5c...` for every probe. Logs: `D:\temp\claude\s\783438191693\scratchpad\probe-scsi.log`, `probe-net.log`, `probe-shutdown.log`. Each run ended at the 60 s deadline. A first network run used wrongly typed bytes (the last six bytes scrambled, my typing error); the guest printed `hv_vmbus: Unknown GUID: f8615163-df3e-46c5-913f-f2d965f20ed0` and recorded nothing; it is kept as `probe-net-wrongbytes.log` and not counted. The constants are now checked against the textual GUIDs by a non-ignored test.
+
+**SCSI candidate `ba6163d9-04a1-4d29-b605-72e2ffb1dc7f` (relid 3).** The guest bound `hv_storvsc` to it. Records: GPADL 0xe1e10 of 64 pages (256 KiB: upstream ring 32 pages including header page, `downstream=32` pages), then OPEN (`vcpu=0`, 120 bytes of user data, all zero), then exactly one packet and nothing else for the rest of the run: type 6 (inband), flags 0x0001, txid `0xfffffffffffffffd`, data offset 2, length 10 (80 bytes), payload 64 bytes:
+
+    06 00 02 00 0a 00 01 00 fd ff ff ff ff ff ff ff
+    07 00 00 00 01 00 00 00 00 00 ... (all zero to the end)
+
+Console, with the host never replying: `hv_vmbus: probe failed for device 5c5c5c5c-5c5c-5c5c-5c5c-5c5c5c5c5c5c (-110)` and `hv_storvsc: probe of 5c5c5c5c-... failed with error -110` at 6.16 s (the open was about 1 s into guest time); -110 is ETIMEDOUT. No repeated packet, no close record. Heartbeat and time sync, offered beside it, opened after the probe failed. **Confirmed (bytes and console): the class bytes are the class `hv_storvsc` binds; the guest sends one request on open and gives up after about 5 s without a reply.** Inferred, from my memory of the Linux driver and not read from any source here: the payload is a 64-byte request whose first u32 (7) is an operation code "begin initialization" and second u32 (1) a request-completion flag, and the txid is the driver's reserved init id. Unconfirmed: all of that, the meaning of the remaining zero bytes, and what a reply must contain. No responder was written: the first packet is not shown to be a version negotiation by any document read.
+
+**Network candidate `f8615163-df3e-46c5-913f-f2d2f965ed0e` (relid 3).** The guest opened it and logged `hv_vmbus: registering driver hv_netvsc` around then, with no `Unknown GUID` line. Records: GPADL 0xe1e10 of 256 pages (1 MiB, `downstream=128`), OPEN (`vcpu=0`, user data zero), then one packet: type 6 (inband), flags 0x0001, txid 0x1, data offset 2, length 7 (56 bytes), payload 40 bytes:
+
+    06 00 02 00 07 00 01 00 01 00 00 00 00 00 00 00
+    01 00 00 00 01 00 06 00 01 00 06 00 00 00 00 00
+    00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+    00 00 00 00 00 00 00 00
+
+Before the open the guest sent eight GPADL body messages (a 1 MiB table). **Differently from the SCSI run, within the 60 s the console printed nothing after `registering driver hv_netvsc` (last line 1.9 s) and the heartbeat and time sync channels never opened** (`channels: []`): the guest stayed in this device's probe, waiting for a reply, with no timeout line and no repeated packet seen. Confirmed: class bytes are bound by `hv_netvsc` in the sense that the guest opened the channel after the offer. Inferred from memory only: the payload is `type 1` followed by two u32 `0x00060001` (an init message with a minimum and maximum protocol version). Unconfirmed: that reading, and why the guest does not time out (not read from kernel source).
+
+**Shutdown class `0e0b6031-5213-4934-818b-38d90ced39db` as a bare probe (control).** Record: GPADL 0xe1e12 of 8 pages (`downstream=4`), OPEN, and no packet in 60 s: the guest's `hv_utils` opens the channel and waits for the host's negotiation, as the section above says. This shows the probe sees a real guest's GPADL and OPEN; it does not show a guest packet through the probe other than the two above.
+
+**Both runs:** `vmbus: post to vp 0 failed: HResult(-1070268391)` (0xC0350019) was logged 54 times in each of the SCSI and network runs; not examined and not in the shutdown-control tail I read.

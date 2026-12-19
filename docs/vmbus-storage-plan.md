@@ -317,3 +317,10 @@ Principles: pure tests first, one guest run per question, break the code once an
 4. The ring code has no GPA-direct or transfer-page packet parsing, no sub-channels, and offers are fixed at construction.
 5. No approved disk or network: nothing past S0 and N0 can run without the owner.
 6. Windows needs more than these two devices, and firmware that has its own VMBus drivers.
+
+## Observed (2026-12-19, probe runs; detail in `docs/vmbus-observed.md`)
+
+- **Confirmed (bytes seen):** offering `ba6163d9-04a1-4d29-b605-72e2ffb1dc7f` made the guest bind `hv_storvsc`; it sent one 64-byte-payload inband packet (txid `0xfffffffffffffffd`, payload begins `07 00 00 00 01 00 00 00`, rest zero) and, unanswered, failed the probe with -110 about 5 s later. Offering `f8615163-df3e-46c5-913f-f2d2f965ed0e` made the guest open a channel with a 1 MiB ring GPADL and send one 40-byte-payload inband packet, txid 1, payload begins `01 00 00 00 01 00 06 00 01 00 06 00`; the guest then stalled (no timeout line in 60 s) and the integration components behind it never opened. Ring sizes: SCSI 64 pages total (32 + 32), network 256 pages (128 + 128), shutdown probe 8 pages.
+- **Inferred (not read from a source):** the first is a version/init request of storvsc and the second an NVSP init with min and max version 0x00060001, because of how they look beside my memory of the Linux drivers. The class names (SCSI, network) follow from the guest binding the two named drivers, which section 2 had only inferred from table position.
+- **Unconfirmed:** every field meaning, the reply layouts, the effect of a reply, why netvsc did not time out, and whether the guest ever sends more than one packet before a reply. No responder was written.
+- **Consequence for stage S0/N0:** both candidates are the classes of those drivers and a first packet is recorded; any reply needs a source for the layouts, which this page still lacks.
