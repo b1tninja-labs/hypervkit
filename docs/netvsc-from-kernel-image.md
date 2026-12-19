@@ -295,3 +295,21 @@ round trips and a 15 MiB receive buffer cap; accepting `0x60001` is the shorter 
    pending-send counter and request-id table then fill. The safe course is to complete them with `{0x6c, 1}`.
 9. **One kernel build.** Everything is kernel 6.6.87.2; other guests (older Linux, Windows, FreeBSD) may propose other
    versions or order the queries differently.
+
+## 10. Stage 2: what was observed against a real guest (2026-12-19)
+
+Method: two runs of the WSL2 kernel in a partition against the responder of `crates/hvworker-vm/src/netvsc.rs`, reading the
+probe's record of the guest's ring and the responder's counters. No Capstone or BTF reading was needed: every field below was
+read from the guest's packets or is a statement that the guest accepted a reply. Labels as in the head of this note; "observed"
+means seen on the wire in a run.
+
+| Fact | Label |
+|---|---|
+| The guest sends its RNDIS control messages in the order of section 5 step 10 with NVSP 6.1: INITIALIZE, QUERY `0x10106`, `0x1010101`, `0x20216`, `0xfc01020d`, SET `0xfc01020c`, QUERY `0x10114`, `0x10107`, `0x10203`; nothing else before interface up | observed (counters: 1 init, 7 queries, 1 set; last query `0x10203`; the guest sent each only after the previous answer) |
+| A type-9 control packet is `type 9, data offset 5, length 10 (80 bytes), flags 1`, `reserved @0x10`, `range count @0x14` = 1, `byte count @0x18`, `byte offset @0x1c` = 0x88 or the request's page offset, `pfn @0x20`, then the 40-byte NVSP message at 0x28: `6b 00 00 00 \| 01 00 00 00 \| ff ff ff ff` | observed |
+| The SET `0x0001010e` request is 0x20 bytes (0x1c header and 4 bytes of filter); it follows the ninth answer when the interface is opened and no earlier | observed |
+| The guest accepts a host type-7 packet of the form `xfer id 0xcafe u16 @0x10`, `sender owns u8 @0x12` = 1, `range count u32 @0x14` = 1, `{byte count, byte offset}` @0x18, NVSP `{0x6b, 1, 0xffffffff}` at data offset 4 (0x20), flags 1, and acknowledges it with a type-0xb completion carrying the same transaction id; it also accepts the separate type-0xb completion `{0x6c, 1}` for its own packet | observed (9 and 10 acknowledgements, no "Invalid xfer page set id" or "Packet too big" lines) |
+| The guest accepts INITIALIZE_C of 0x34 bytes with the field values of `netvsc.rs`, QUERY_C answers with `info_buf_offset` 0x10 for 4, 6 and 0x9c (offload, header `a7 03 9c 00`, zero body) bytes and for an empty "not supported" answer, and SET_C status 0 for `0xfc01020c` and `0x1010e` | observed (the probe completed; none of the failure lines of section 7 appeared) |
+| The `sender owns set` value (1), the host's NVSP channel type for a control response (1), `max_packets_per_message` 8, `max_transfer_size` 0x4000, alignment factor 0 and the status `0xc00000bb` for "not supported" are not read by the guest or not distinguished by it | unconfirmed (accepted, not shown to matter) |
+| After interface up the guest sends frames as inband (type 6, flags 1) `SEND_RNDIS_PKT` with channel type 0, a send-buffer section index and a section size, and expects a `{0x6c, 1}` completion | observed (52 packets in 45 s; first fields `6b 00 00 00 \| 00 00 00 00 \| 00 00 00 00 \| 68 00 00 00`) |
+| The contents of the send-buffer section (the RNDIS PACKET of the guest-to-host direction) | unconfirmed (not read) |

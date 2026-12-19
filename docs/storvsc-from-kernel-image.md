@@ -24,8 +24,10 @@ stream at file offset 17100 holds a statically linked x86-64 `vmlinux`). A scrip
    values by name: `struct vstor_packet`, `vmscsi_request`, `vmstorage_channel_properties`, `vmstorage_protocol_version`,
    `enum vstor_packet_operation`, `struct storvsc_device`, `struct Scsi_Host`. Confirmed.
 2. Disassembly with Capstone of the `drivers/scsi/storvsc_drv.c` text (virtual addresses `0xffffffff81bfbd00` to
-   `0xffffffff81bfe400`; functions are located by the immediate addresses of their log strings, because the image has no
-   symbol table in the ELF). Used for constants, compares, call order and timeouts. Confirmed unless tagged.
+   `0xffffffff81bfe400`; functions are located by the immediate addresses of their log strings, because the ELF carries no symbol table; the
+   image does carry one, though: its embedded kallsyms table decodes in memory and holds 186,378 symbols (figure
+   given by the coordinating agent, 2026-12-19, not re-measured here), and the `.BTF` section above gives the struct layouts).
+   Used for constants, compares, call order and timeouts. Confirmed unless tagged.
 
 Licensing posture: the image is GPL-licensed software. This note records observed wire facts (sizes, offsets, operation
 codes, version numbers, timeouts, which fields a receiver tests). It reproduces no code, no listing and no source text, and

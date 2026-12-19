@@ -383,3 +383,97 @@ Two runs, identical (a third was not needed):
   ring); a RNDIS layer would need the host to read the page at `0x60fd` (guest memory access from the responder, which the
   `ProbeResponder` trait does not offer: `on_packet` sees ring bytes only) and to write INITIALIZE_C into the receive buffer
   (`0xe1e11`) and announce it with a type-7 packet. That is the next blocker.
+
+## Storvsc stage 2 (absent target) result (2026-12-19)
+
+Scope: `crates/hvworker-vm/src/storvsc.rs` only. **No guest was run**; everything below is unit-tested bytes, not an
+observation, and no real-guest test was changed.
+
+- **`answer_srb(packet, &mut dyn GuestWrite) -> Option<Reply>`** is a pure function. It parses the type-9 packet of
+  `docs/storvsc-from-kernel-image.md` 10.1 (rangecount must be 1, `range.len` at most `MAX_DMA_BYTES` = 0x10000,
+  `range.offset` below 4096, the frame-number array must fit before the vstor packet, every address computed with checked
+  arithmetic and planned **before** the first write, so an overflow on page 2 writes nothing on page 1) or a type-6 packet with no
+  data, requires operation 3, writes the data through `GuestWrite`, and only then returns the completion (type 11, flags 0,
+  txid echoed, 64-byte payload). `None` means "do not answer": untrusted packet, a command that must carry data has no buffer, or
+  a write failed. That is deliberate: a zero-byte INQUIRY completion makes a phantom disk (10.3 fact 3), and the guest's
+  command timer never fires, so silence is a hang and not a wrong answer.
+- **Answers** (payload offsets as in 10.7; byte 12..14 = `34 00` is set in all three although only A lists it, the guest does not
+  read it): INQUIRY (0x12) -> A: `srb_status` 1, `data_transfer_length` 36, DMA `7F 00 00 00 1F` then 31 zero bytes (shorter if
+  `range.len` is shorter); REPORT LUNS (0xA0) -> D: `srb_status` 1, `data_transfer_length` 8, DMA 8 zero bytes; every other opcode,
+  an empty CDB included, and a type-6 command with no data -> C: `srb_status` 0x20, everything else 0. No present LUN is ever
+  reported.
+- **Tested exact vectors**: A = `01 00 00 00 | 00*8 | 34 00 01 00 | 00*8 | 24 00 00 00 | 00*36` (64 bytes; DMA of 36 bytes at
+  `0x48ee * 4096 + 0xe00` for the observed packet `pfn 0x48ee, offset 0xe00, len 0x24, txid 0xc1`); C = same with byte 14 = `20` and
+  bytes 24..28 = 0; D = same as A with bytes 24..28 = `08 00 00 00`. Also tested: a transfer across two pages (16 + 20 bytes), a
+  short buffer, rangecount 0/2/0xffffffff, offset 4096/0xffffffff, an array too short for the range, every truncation of a valid
+  packet, data offset past the packet, operation not 3, packet types 0/7/11/0xffff, `range.len` of 0x10001/0x7fffffff/0xffffffff,
+  the cap itself, `pfn` of `u64::MAX`, `1 << 52` and `(u64::MAX >> 12) + 1` (the top valid frame is accepted), a failing writer
+  (first and second write), and 5000 mutated packets that must not panic.
+- **Wiring status: wired to the vmbus memory access, not exercised on a real guest.** While this was written the other agent added
+  `ProbeResponder::on_packet_with_memory` and `ProbeMemory` to `hvworker-vmbus`. `StorvscResponder::with_absent_target()` (factory:
+  `absent_target_factory_with_shared_stats`) implements it and routes `EXECUTE_SRB` (type 9, and type 6 with operation 3) through
+  `answer_srb` over `ProbeMemory::write_gpa`; a failed write or a refused packet is counted in `dropped_srb`, an answer in
+  `answered_srb` (included in `replies()`). `with_guest_write` does the same with any writer for `on_packet`. The default
+  responder, used by `tests/storvsc_linux.rs`, is unchanged (stage 1: `EXECUTE_SRB` dropped), so the real-guest test still runs
+  stage 1; a stage 2 real-guest run needs that test pointed at the absent-target factory, which is for the coordinator. Tested
+  against `SparseMemory` through `ProbeMemory` (INQUIRY bytes land at `0x48ee * 4096 + 0xe00`; an unbacked page yields no reply).
+- **Still unconfirmed** (from 10.8): that a type-11 completion is accepted exactly like the handshake's type-6 replies, and that a
+  real host answers an absent target this way. Both are for the first real-guest run to show.
+
+## Netvsc stage 2 result (2026-12-19)
+
+Scope: `hvworker-vmbus` (probe memory access), `hvworker-vm` `netvsc.rs` and `tests/netvsc_linux.rs`. Two real-guest runs (one
+partition at a time, 1 vCPU, 256 MiB, 45 s, the WSL2 kernel); logs kept outside the repository. A third was not needed.
+
+- **API change (additive).** `hvworker_vmbus::probe::ProbeResponder` gained a defaulted `on_packet_with_memory(&mut self, packet,
+  &mut ProbeMemory)` that calls `on_packet` unless overridden, so existing responders compile unchanged. `ProbeMemory` offers
+  `read_gpa(gpa, len)`, `write_gpa(gpa, bytes)`, `gpadl_pfns(handle)` and `write_gpadl(handle, offset, bytes)`; each moves at
+  most `MAX_PROBE_MEMORY_BYTES` (64 KiB), one call makes at most `MAX_PROBE_MEMORY_OPS` (64) operations, a wrapping range, an
+  unbacked page, an unknown handle and a range past the end of a GPADL are `MemoryError`s, never panics. `Ring::write_packet_at`
+  writes a packet with a chosen data offset, and a type-7 reply is written with data offset `3 + range count` (past the
+  transfer-page header and ranges); every other type keeps 2. `Probe::poll` receives the GPADL table of the `Host`. `vm.rs` and
+  `services.rs` needed no change: `Host::poll_probes` already runs over the monitor's guest memory.
+- **`NetvscResponder` now answers RNDIS control requests.** It reads the request from the type-9 packet's ranges (each range is
+  `len u32, offset u32, pfn u64 * ceil((offset + len) / 4096)`; this covers both the netvsc form of one pfn per range and the
+  storvsc form of one range with a pfn array), builds the response, writes it to section `n mod 16` (1728-byte sub-allocations)
+  of the receive buffer GPADL of the last `RECV_BUF`, and returns a type-7 packet then the completion. Reply bytes, payloads from
+  ring offset 0x10, `req_id` 1: INITIALIZE_C `02 00 00 80 34 00 00 00 01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 01 00 00
+  00 00 00 00 00 08 00 00 00 00 40 00 00 00 00 00 00 00 00 00 00 00 00 00 00` (52 bytes: status 0, version 1.0, flags 1, medium
+  0, 8 packets per message, 0x4000 transfer size, alignment 0); type-7 packet payload `fe ca 01 00 01 00 00 00 <len u32>
+  <section offset u32> 6b 00 00 00 01 00 00 00 ff ff ff ff 00 .. 00` (set id `0xcafe`, sender-owns 1, one range, 40-byte NVSP
+  message) with flags 1 and a host transaction id from `0x1000`; completion `6c 00 00 00 01 00 00 00` plus 32 zero bytes with the
+  guest's transaction id. Values for QUERY, SET and the other answers are in the module notes of `netvsc.rs`; every one is
+  **chosen**, not seen on a real host (MAC `02:48:57:00:00:01`, frame size 1500, link up, 1 Gbit/s, no offload, `0xc00000bb` for
+  "not supported", which is from memory and unconfirmed). An inband (type 6) `SEND_RNDIS_PKT` (a frame in a send-buffer section) and a
+  type-9 one of channel type 0 are only completed with `{0x6c, 1}`; there is no frame path.
+- **Unit tests on the fake platform** (`SparseMemory`): every answer's bytes against the note's checks, the section ring over a
+  receive buffer of non-adjacent pages, two request forms across a page, and hostile packets (no ranges, nine ranges, zero length,
+  offset 4096 and `u32::MAX`, oversize length, over the 0x2000 request cap, a short pfn array, a pfn of `u64::MAX`, `1 << 52` and an
+  unbacked one, a wrong NVSP type, a short NVSP message, a RNDIS length over the ranges or under 12, no receive buffer, a receive
+  buffer GPADL too small); 3000 random packets that must not panic with the counters adding up to the packets sent.
+- **Run 1 (the sleeper initramfs, no userspace network code).** The guest sent, in order, INIT (answered), NDIS_CONFIG, NDIS_VER,
+  the 4096-page GPADL, RECV_BUF (answered), the 255-page GPADL, SEND_BUF (answered), and then nine type-9 packets, **all answered**:
+  INITIALIZE, then QUERY `0x00010106`, `0x01010101`, `0x00020216`, `0xfc01020d`, then SET `0xfc01020c`, then QUERY `0x00010114`,
+  `0x00010107`, `0x00010203` (counters: `rndis_init 1, rndis_query 7, rndis_set 1, rndis_answered 9, rndis_dropped 0`,
+  `rndis_bad_layout 0, rndis_memory_errors 0`, `last_query_oid 0x10203`, `last_set_oid 0xfc01020c`). The guest acknowledged each
+  type-7 packet with a type-0xb completion carrying our transaction id. After the ninth answer **no further packet arrived** for the
+  rest of the run: the probe had finished. The only console line about the network was `[    1.269915] hv_vmbus: registering driver
+  hv_netvsc`. No `eth0` line, no failure line (`unable to connect`, `Fail to set offload`, `invalid recv_section_size`). The kernel
+  prints nothing when a net device registers, so run 1 alone does not show one.
+- **Run 2 (the net-sender initramfs, which brings `eth0` up with `SIOCSIFFLAGS` and sends a frame once a second).** The same ten
+  answered requests, then a **tenth RNDIS request: SET `0x0001010e`** (packet filter, sent by the driver only when the interface
+  is opened; request length 0x20, answered with status 0), then **52 inband `SEND_RNDIS_PKT` packets** of channel type 0 (data),
+  send-buffer section 0, size 0x68 in the observed one, each completed. Counters: `packets 77, rndis_init 1, rndis_query 7,
+  rndis_set 2, rndis_answered 10, data_completed 52, rndis_dropped 0, last_set_oid 0x1010e`. The console again printed only
+  `[    1.310243] hv_vmbus: registering driver hv_netvsc` about the network. **Conclusion, stated precisely:** the guest's `hv_netvsc`
+  probe completed against these answers, registered a network device that user space could open as `eth0` (the opened interface
+  produced the packet-filter SET and data packets), and transmitted frames into our send buffer. **That is a NIC in the sense of a
+  guest-visible interface only**: no console line says so, the frames were not read or checked (the responder discards them), nothing
+  was received by the guest, and the link state, MAC and MTU the guest settled on were not read back.
+- **Not done:** no host-to-guest frame (RNDIS PACKET in the receive buffer), no read of the send buffer, no inspection of the
+  guest's view (`ip link` or `/sys`), no NVSP version other than 6.1, no sub-channels, no RNDIS HALT or keepalive handling beyond
+  completing the packet.
+- **Next blocker.** A frame path: read the guest's frames from the send-buffer section named by an inband `SEND_RNDIS_PKT` (needs
+  the send buffer's GPADL and the RNDIS PACKET layout of the guest-to-host direction, which the note records only for host to
+  guest) and write RNDIS PACKET messages into receive-buffer sections announced by type-7 packets (layout in the note, section 6).
+  Reading the guest's own view of the interface needs an initramfs that prints it.

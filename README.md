@@ -20,18 +20,25 @@ in a 60 s run). Virtio network and balloon devices are attached by written tests
 devices on the bus draw a `genirq: Flags mismatch irq 4` line, see `docs/irq-clash-notes.md`); block and vsock device models exist
 and are unit-tested only, as is a loopback relay for vsock connections (`hvworker-guestlink`) and a VMBus probe channel that
 records what a guest writes to a channel of any class (`hvworker-vmbus`; attached to the monitor as `VmConfig::probe` since 430acb6,
-with `RunReport::probe_log`, and reachable from the program as `--probe` since 7567e11, but tested against a fake platform only:
-what a real guest writes to a probe channel is the open part and no observation is recorded in this repository yet; a design note,
-`docs/vmbus-storage-plan.md`, plans synthetic storage and network on it). The chipset models (`hvworker-chipset`: I/O APIC, HPET,
+with `RunReport::probe_log`, and reachable from the program as `--probe` since 7567e11). On 2026-12-19 a real guest was observed
+through it: offered the SCSI and the network class GUIDs, the unmodified Linux `hv_storvsc` and `hv_netvsc` each opened the channel
+and sent one packet (`docs/vmbus-observed.md`). The wire layouts of those two drivers were then read from the WSL2 kernel image
+(`docs/storvsc-from-kernel-image.md`, `docs/netvsc-from-kernel-image.md`) and two stage-1 responders were built on the probe
+(library-only: the program's `--probe` has no responder option). **Storage:** the guest completes the storvsc init handshake,
+registers `scsi host0`, then sends an EXECUTE_SRB INQUIRY that nothing answers: no disk. **Network:** the guest's NVSP init and its
+receive and send buffer setups are answered and accepted (a 4096-page GPADL included), then it sends the first RNDIS request,
+which nothing answers: no NIC. A design note, `docs/vmbus-storage-plan.md`, holds the stages. The review fixes of 29c1d00 bound the
+monitor's outbox, VMBus log, integration-component ring reads and serial buffer, count what they drop in `RunReport`, and make
+the VMBus host answer an OPEN of an unoffered relid or without a usable ring GPADL with `OPEN_REFUSED`. The chipset models (`hvworker-chipset`: I/O APIC, HPET,
 RTC, 8259 PIC) are unit-tested, and an opt-in `VmConfig::chipset` attaches the I/O APIC, HPET and RTC to the monitor: the Linux
 kernel then logs the I/O APIC and registers the RTC, and the irq 4 clash does not appear, but the HPET cannot be discovered (no
 ACPI table layout in any source available here) and no interrupt delivery through the I/O APIC has been seen in a guest. Guest-controlled parsers have seeded hardening tests, which found and fixed several
-arithmetic and size-bound bugs. There is no disk or network a guest can use, no shell in the guest, no Windows guest (a plan only:
+arithmetic and size-bound bugs. There is no disk or network a guest can use (virtio block and net models and the two VMBus responders stop short of one), no shell in the guest, no Windows guest (a plan only:
 `docs/windows-guest-plan.md`). `ROADMAP.md` holds every claim with the test that backs it. The `hvworker` program (`info`, `help`,
 `run`, with flags for the console, net, balloon, shutdown, KVP, a built-in KVP daemon initramfs, VMBus probe channels and an `hvc0`
 console preset) parses its arguments under test;
 `run` has not been exercised on a guest from the binary. The workspace builds and its non-ignored tests passed on 2026-12-19 at
-7567e11 (729 passed, 0 failed, 31 ignored; counts in `docs/layout.md`). `docs/quickstart.md` walks a new clone through the build and the gates. Every crate is
+29c1d00 (767 passed, 0 failed, 33 ignored; counts in `docs/layout.md`). `docs/quickstart.md` walks a new clone through the build and the gates. Every crate is
 `publish = false`.
 
 Nothing in this repository starts a partition unless an ignored test is run on purpose (`PLAN.md` D3). Other people's VMs run on the

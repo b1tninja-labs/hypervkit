@@ -23,9 +23,12 @@ one at a time. These tests create hypervisor partitions on the host, so the scri
 The approved envelope is 1 partition at a time, at most 2 vCPUs, 256 MiB, 60 s, no disk or network; the script has
 no parameter to change it (the limits live in the tests).
 
-It scans only those two places, so the ignored tests of `crates/hvworker-vm/tests/kvp_linux.rs` (2) and
-`crates/hvworker-vm/tests/probe_linux.rs` (3) are not listed by `-List` and are not run by it: at 7567e11 `-List` prints 26
-ignored tests (11 + 15) while the workspace holds 31. The script was not edited for them.
+It scans only those two places, so the ignored tests of `crates/hvworker-vm/tests/kvp_linux.rs` (2),
+`crates/hvworker-vm/tests/probe_linux.rs` (3), `crates/hvworker-vm/tests/storvsc_linux.rs` (1) and
+`crates/hvworker-vm/tests/netvsc_linux.rs` (1) are not listed by `-List` and are not run by it: `-List` printed 26
+ignored tests (11 + 15) at 7567e11, and the workspace held 33 at 29c1d00 (`--ignored --list`; `-List` was not re-run at 29c1d00).
+The script was not edited for the seven it omits, so the storvsc, netvsc, KVP and probe real-guest tests are run by hand,
+with the owner's word in chat, as `cargo test -p hvworker-vm --test <name> -- --ignored --nocapture`.
 
     scripts\run-guest-tests.ps1 -List                         # names only; runs nothing, needs no switch
     scripts\run-guest-tests.ps1 -List -Filter apic
