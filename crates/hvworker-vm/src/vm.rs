@@ -67,6 +67,15 @@ const OUTBOX_RETRY: Duration = Duration::from_millis(10);
 /// A kernel with no power-off handler turns a power-off into a halt, so the first line is what the prototype's guest
 /// printed.
 const POWER_OFF_LINES: [&str; 2] = ["reboot: System halted", "reboot: Power down"];
+/// Most host messages queued for one processor's `SynIC` slot. The guest decides whether it frees the slot, so without a bound
+/// a guest that never does (and keeps asking for offers) grows the queue for ever; the newest message past the bound is
+/// dropped and counted in [`RunReport::outbox_dropped`]. The host's choice, not an observed value.
+pub const MAX_OUTBOX: usize = 256;
+/// Most lines of [`RunReport::vmbus_log`], the last of them the note that the log is full; later lines are counted in
+/// [`RunReport::vmbus_log_dropped`]. The host's choice.
+pub const MAX_VMBUS_LOG_LINES: usize = 2000;
+/// Most refused-post lines written to the log; every refusal is counted in [`RunReport::post_refusals`]. The host's choice.
+const MAX_REFUSAL_LINES: u64 = 8;
 /// The ACPI PM1a event block (status, enable) port, chosen outside every port the bus and the PCI host use (0x40 to 0x43, 0x61,
 /// 0x70 and 0x71, 0x3F8 to 0x3FF, 0xCF8 to 0xCFF).
 pub const PM1A_EVT_PORT: u16 = 0x600;
@@ -224,13 +233,22 @@ pub struct RunReport {
     pub hypercall_counts: BTreeMap<u16, u32>,
     /// The first hypercalls, one line each.
     pub hypercall_log: Vec<String>,
-    /// The VMBus and IC exchange, one line per event.
+    /// The VMBus and IC exchange, one line per event, at most [`MAX_VMBUS_LOG_LINES`].
     pub vmbus_log: Vec<String>,
+    /// Lines [`RunReport::vmbus_log`] did not keep for want of room.
+    pub vmbus_log_dropped: u64,
+    /// Posts to a processor's `SynIC` slot the platform refused (the guest still held the previous message), over all
+    /// retries. Only the first few are logged.
+    pub post_refusals: u64,
+    /// Host messages dropped because a processor's outbox already held [`MAX_OUTBOX`] (the guest never freed its slot).
+    pub outbox_dropped: u64,
     /// Whether the guest wrote `SLP_EN` with the S5 sleep type to the ACPI PM1a control register: the primary power-off signal.
     /// False when the run ended by the console-text fallback or not at all.
     pub pm1a_powered_off: bool,
-    /// Everything the guest wrote to the serial port.
+    /// The first [`crate::devices::Uart16550::MAX_OUTPUT`] bytes the guest wrote to the serial port.
     pub serial: Vec<u8>,
+    /// Serial bytes past that, counted and not kept.
+    pub serial_dropped: u64,
     /// The opened channels.
     pub channels: Vec<ChannelSummary>,
     /// What the IC exchanges showed.
@@ -261,7 +279,8 @@ pub struct RunReport {
     /// for the whole run; what did not fit is counted in [`RunReport::probe_dropped`]. The guest chose every byte:
     /// nothing here is interpreted.
     pub probe_log: Vec<ProbeRecord>,
-    /// Records the probe caps kept out of [`RunReport::probe_log`].
+    /// Records kept out of [`RunReport::probe_log`]: those the run-wide caps refused plus those each probe's own caps
+    /// refused before the monitor took them.
     pub probe_dropped: u64,
 }
 
@@ -303,33 +322,57 @@ impl RunReport {
         String::from_utf8_lossy(&self.console_output).into_owned()
     }
 
-    /// Prints the report to standard error in the prototype's layout.
+    /// Prints the report to standard error in the prototype's layout, the probe records included (once).
     pub fn print(&self) {
-        eprintln!(
+        eprint!("{}", self.diagnostics());
+    }
+
+    /// The text [`RunReport::print`] writes.
+    #[must_use]
+    #[allow(clippy::too_many_lines)] // one line of text per counter of the report
+    pub fn diagnostics(&self) -> String {
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
             "ended: {} after {} exits, {:?}",
             self.ending, self.exits, self.elapsed
         );
-        eprintln!("exits per vp: {:?}", self.vp_exits);
-        eprintln!(
+        let _ = writeln!(out, "exits per vp: {:?}", self.vp_exits);
+        let _ = writeln!(
+            out,
             "channels: {:?} wakeups {} {:?} cancels {}",
             self.channels, self.wakeups, self.wake_counts, self.cancels
         );
-        eprintln!("io ports (port: count): {:x?}", self.port_counts);
-        eprintln!(
+        let _ = writeln!(out, "io ports (port: count): {:x?}", self.port_counts);
+        let _ = writeln!(
+            out,
             "hypercall codes (code: count): {:x?}",
             self.hypercall_counts
         );
         for line in &self.vmbus_log {
-            eprintln!("vmbus: {line}");
+            let _ = writeln!(out, "vmbus: {line}");
+        }
+        if self.vmbus_log_dropped + self.post_refusals + self.outbox_dropped + self.serial_dropped
+            > 0
+        {
+            let _ = writeln!(
+                out,
+                "limits: vmbus log lines dropped {}, refused posts {}, outbox messages dropped {}, serial bytes dropped {}",
+                self.vmbus_log_dropped,
+                self.post_refusals,
+                self.outbox_dropped,
+                self.serial_dropped
+            );
         }
         for line in &self.hypercall_log {
-            eprintln!("hypercall: {line}");
+            let _ = writeln!(out, "hypercall: {line}");
         }
         for line in &self.pci_log {
-            eprintln!("pci: {line}");
+            let _ = writeln!(out, "pci: {line}");
         }
         if let Some(status) = self.console_status {
-            eprintln!(
+            let _ = writeln!(
+                out,
                 "console: status {status:#x} driver_ok_seen {} msi {} dropped {} output {:?}",
                 self.console_driver_ok,
                 self.msi_delivered,
@@ -338,7 +381,8 @@ impl RunReport {
             );
         }
         for device in &self.pci_devices {
-            eprintln!(
+            let _ = writeln!(
+                out,
                 "pci device {} slot {}: status {:#x} driver_ok_seen {} notifies {:?} msi {} {:?}",
                 device.name,
                 device.slot,
@@ -350,7 +394,8 @@ impl RunReport {
             );
         }
         if let Some(chipset) = &self.chipset {
-            eprintln!(
+            let _ = writeln!(
+                out,
                 "chipset: ioapic {} hpet {} rtc {} refused {} deliveries {} (level {}) hpet fires {} messages {} dropped {} failures {} eois {} hpet counter {}",
                 chipset.ioapic_accesses,
                 chipset.hpet_accesses,
@@ -365,23 +410,33 @@ impl RunReport {
                 chipset.eois,
                 chipset.hpet_counter
             );
-            eprintln!(
+            let _ = writeln!(
+                out,
                 "chipset i/o apic entries (pin, raw, unmasked): {:x?}",
                 chipset.ioapic_entries
             );
             for line in &chipset.log {
-                eprintln!("chipset: {line}");
+                let _ = writeln!(out, "chipset: {line}");
             }
         }
         let probe = probe_report_text(self);
         if !probe.is_empty() {
-            eprintln!("----- vmbus probe ({} records) -----", self.probe_log.len());
-            eprint!("{probe}");
+            let _ = writeln!(
+                out,
+                "----- vmbus probe ({} records) -----",
+                self.probe_log.len()
+            );
+            let _ = write!(out, "{probe}");
         }
-        eprintln!("pm1a power-off write seen: {}", self.pm1a_powered_off);
-        eprintln!("----- serial output ({} bytes) -----", self.serial.len());
-        eprintln!("{}", self.serial_text());
-        eprintln!("----- end -----");
+        let _ = writeln!(out, "pm1a power-off write seen: {}", self.pm1a_powered_off);
+        let _ = writeln!(
+            out,
+            "----- serial output ({} bytes) -----",
+            self.serial.len()
+        );
+        let _ = writeln!(out, "{}", self.serial_text());
+        let _ = writeln!(out, "----- end -----");
+        out
     }
 }
 
@@ -447,14 +502,26 @@ fn slot_kind(slot: &[u8]) -> u32 {
         .map_or(0, u32::from_le_bytes)
 }
 
+/// The instance GUID bytes of the heartbeat offer.
+pub const HEARTBEAT_INSTANCE: [u8; 16] = [0x11; 16];
+/// The instance GUID bytes of the time-sync offer.
+pub const TIMESYNC_INSTANCE: [u8; 16] = [0x22; 16];
+/// The instance GUID bytes of the shutdown offer, present when [`VmConfig::shutdown`] or [`VmConfig::shutdown_after`] is set.
+pub const SHUTDOWN_INSTANCE: [u8; 16] = [0x33; 16];
+/// The instance GUID bytes of the KVP offer, present when [`VmConfig::kvp`] or [`VmConfig::kvp_probe`] is set.
+pub const KVP_INSTANCE: [u8; 16] = [0x44; 16];
+
 /// The services the VM offers: heartbeat as relid 1 and time sync as relid 2.
 fn default_services() -> Vec<(IcKind, Offer)> {
     vec![
         (
             IcKind::Heartbeat,
-            Offer::new(HEARTBEAT_CLASS, [0x11; 16], 1),
+            Offer::new(HEARTBEAT_CLASS, HEARTBEAT_INSTANCE, 1),
         ),
-        (IcKind::TimeSync, Offer::new(TIMESYNC_CLASS, [0x22; 16], 2)),
+        (
+            IcKind::TimeSync,
+            Offer::new(TIMESYNC_CLASS, TIMESYNC_INSTANCE, 2),
+        ),
     ]
 }
 
@@ -462,10 +529,13 @@ fn default_services() -> Vec<(IcKind, Offer)> {
 fn configured_services(config: &VmConfig) -> Vec<(IcKind, Offer)> {
     let mut services = default_services();
     if config.shutdown || config.shutdown_after.is_some() {
-        services.push((IcKind::Shutdown, Offer::new(SHUTDOWN_CLASS, [0x33; 16], 3)));
+        services.push((
+            IcKind::Shutdown,
+            Offer::new(SHUTDOWN_CLASS, SHUTDOWN_INSTANCE, 3),
+        ));
     }
     if config.kvp || config.kvp_probe {
-        services.push((IcKind::Kvp, Offer::new(KVP_CLASS, [0x44; 16], 4)));
+        services.push((IcKind::Kvp, Offer::new(KVP_CLASS, KVP_INSTANCE, 4)));
     }
     services
 }
@@ -543,8 +613,14 @@ struct Monitor {
     contact_vp: u32,
     /// Host messages waiting for the `SynIC` slot of each processor, indexed by processor.
     outboxes: Vec<VecDeque<Vec<u8>>>,
+    /// Host messages dropped because an outbox held [`MAX_OUTBOX`].
+    outbox_dropped: u64,
+    /// Posts the platform refused, over all retries.
+    post_refusals: u64,
     results: IcResults,
-    vmbus_log: Vec<String>,
+    vmbus_log: VmbusLog,
+    /// Channels whose open was logged as having no service, so that it is said once per relid.
+    unserved_noted: std::collections::BTreeSet<u32>,
     vp_exits: Vec<u32>,
     wake_counts: WakeCounts,
     cancels: u32,
@@ -569,12 +645,50 @@ struct Monitor {
     kvp_probe: bool,
     /// When the console-text fallback first saw the kernel's power-off line.
     power_line_seen: Option<Instant>,
+    /// How many serial bytes ([`Uart16550::total_written`]) have been scanned for a power-off line.
+    power_scanned: u64,
+    /// Whether a power-off line has appeared on the serial port.
+    power_line_found: bool,
+    /// Bytes examined by the power-off scan, over the run (for the tests: the scan looks at each new byte once).
+    #[cfg_attr(not(test), allow(dead_code))]
+    power_scan_work: u64,
     /// The probe channels offered ([`VmConfig::probe`]), by channel.
     probes: Vec<ChannelId>,
     /// Probe channels the guest has opened.
     probes_open: std::collections::BTreeSet<u32>,
     /// What the probes recorded, held for the report under the caps of [`RunReport::probe_log`].
     probe_log: ProbeLog,
+}
+
+/// The VMBus and IC log of a run: at most [`MAX_VMBUS_LOG_LINES`] lines, the last of them a note that the log is full,
+/// and a count of the lines past that. Guest actions cause lines, so the bound is on the host's side.
+#[derive(Debug, Default)]
+struct VmbusLog {
+    lines: Vec<String>,
+    dropped: u64,
+}
+
+impl VmbusLog {
+    fn push(&mut self, line: String) {
+        if self.lines.len() + 1 < MAX_VMBUS_LOG_LINES {
+            self.lines.push(line);
+            return;
+        }
+        if self.lines.len() + 1 == MAX_VMBUS_LOG_LINES {
+            self.lines.push(format!(
+                "vmbus log full at {MAX_VMBUS_LOG_LINES} lines; later lines are counted, not kept"
+            ));
+        }
+        self.dropped += 1;
+    }
+}
+
+impl std::ops::Deref for VmbusLog {
+    type Target = [String];
+
+    fn deref(&self) -> &[String] {
+        &self.lines
+    }
 }
 
 /// The probe records of a run, capped across the whole run.
@@ -701,8 +815,11 @@ impl Monitor {
             channel_vp: BTreeMap::new(),
             contact_vp: 0,
             outboxes: vec![VecDeque::new(); count],
+            outbox_dropped: 0,
+            post_refusals: 0,
             results: IcResults::default(),
-            vmbus_log: Vec::new(),
+            vmbus_log: VmbusLog::default(),
+            unserved_noted: std::collections::BTreeSet::new(),
             vp_exits: vec![0; count],
             wake_counts: WakeCounts::default(),
             cancels: 0,
@@ -717,6 +834,9 @@ impl Monitor {
             shutdown_after: None,
             kvp_probe: false,
             power_line_seen: None,
+            power_scanned: 0,
+            power_line_found: false,
+            power_scan_work: 0,
             probes: Vec::new(),
             probes_open: std::collections::BTreeSet::new(),
             probe_log: ProbeLog::default(),
@@ -803,9 +923,13 @@ impl Monitor {
             port_counts: self.bus.counts().clone(),
             hypercall_counts: self.hypercalls.counts().clone(),
             hypercall_log: self.hypercalls.log().to_vec(),
-            vmbus_log: self.vmbus_log.clone(),
+            vmbus_log: self.vmbus_log.lines.clone(),
+            vmbus_log_dropped: self.vmbus_log.dropped,
+            post_refusals: self.post_refusals,
+            outbox_dropped: self.outbox_dropped,
             pm1a_powered_off: self.bus.pm1a_powered_off(),
             serial: self.bus.uart().output().to_vec(),
+            serial_dropped: self.bus.uart().dropped(),
             channels: self
                 .channels
                 .iter()
@@ -847,7 +971,13 @@ impl Monitor {
                 .unwrap_or_default(),
             chipset: self.chipset.as_ref().map(ChipsetHost::report),
             probe_log: self.probe_log.records.clone(),
-            probe_dropped: self.probe_log.dropped,
+            probe_dropped: self.probe_log.dropped
+                + self
+                    .probes
+                    .iter()
+                    .filter_map(|&id| self.host.probe_stats(id))
+                    .map(|stats| stats.packets_overflowed + stats.events_overflowed)
+                    .sum::<u64>(),
         }
     }
 
@@ -914,15 +1044,38 @@ impl Monitor {
 
     /// Whether the guest has accepted a shutdown request and has since printed the kernel's halt or power-down line. It
     /// halts with interrupts off, which produces no exit, so nothing else tells the monitor.
-    fn guest_powered_off(&self) -> bool {
-        self.watching_for_power_off() && {
-            let output = self.bus.uart().output();
-            POWER_OFF_LINES.iter().any(|line| {
-                output
-                    .windows(line.len())
-                    .any(|window| window == line.as_bytes())
-            })
+    ///
+    /// Each call looks only at the serial bytes written since the last call, plus as many before them as the longest line
+    /// is long less one (a line may straddle two calls); the answer, once the line has been seen, is remembered.
+    fn guest_powered_off(&mut self) -> bool {
+        self.scan_for_power_line();
+        self.watching_for_power_off() && self.power_line_found
+    }
+
+    fn scan_for_power_line(&mut self) {
+        if self.power_line_found {
+            return;
         }
+        let uart = self.bus.uart();
+        let total = uart.total_written();
+        let new = total - self.power_scanned;
+        if new == 0 {
+            return;
+        }
+        let longest = POWER_OFF_LINES.iter().map(|l| l.len()).max().unwrap_or(0);
+        let recent = uart.recent();
+        let want = usize::try_from(new)
+            .unwrap_or(usize::MAX)
+            .saturating_add(longest - 1)
+            .min(recent.len());
+        let window = &recent[recent.len() - want..];
+        self.power_scan_work += window.len() as u64;
+        self.power_line_found = POWER_OFF_LINES.iter().any(|line| {
+            window
+                .windows(line.len())
+                .any(|candidate| candidate == line.as_bytes())
+        });
+        self.power_scanned = total;
     }
 
     /// The console-text fallback: [`Monitor::guest_powered_off`] has held for [`POWER_OFF_GRACE`] of wall time without the
@@ -1175,8 +1328,10 @@ impl Monitor {
                 true
             }
             Err(error) => {
-                // The prototype logged refusals only in the exit paths; a tick that fails every 50 ms would flood the log.
-                if suffix.is_empty() && self.vmbus_log.len() < 60 {
+                // Every refusal is counted; only the first few are written, because a retry that fails every 10 ms would
+                // flood the log (and a guest can keep it failing).
+                self.post_refusals += 1;
+                if self.post_refusals <= MAX_REFUSAL_LINES {
                     self.vmbus_log
                         .push(format!("post to vp {vp} failed: {error:?}"));
                 }
@@ -1197,6 +1352,7 @@ impl Monitor {
             self.shutdown_flag.store(false, Ordering::Release);
         }
         let mut memory = Mem(&mut self.memory);
+        let mut lines = Vec::new();
         for channel in &mut self.channels {
             let vp = self.channel_vp.get(&channel.relid).copied().unwrap_or(0);
             let mut signal = |relid: u32| {
@@ -1207,13 +1363,10 @@ impl Monitor {
                     format!("signal event flag {relid} on vp {vp}: {result:?}")
                 }
             };
-            channel.service(
-                &mut memory,
-                now,
-                &mut self.results,
-                &mut self.vmbus_log,
-                &mut signal,
-            );
+            channel.service(&mut memory, now, &mut self.results, &mut lines, &mut signal);
+        }
+        for line in lines {
+            self.vmbus_log.push(line);
         }
         self.service_probes(hv);
     }
@@ -1329,13 +1482,32 @@ impl Monitor {
     /// Queues host messages for the processor that took the connection (INITIATE_CONTACT's target vCPU).
     fn queue(&mut self, replies: &[HvMessage]) {
         let at = usize::try_from(self.contact_vp).unwrap_or(0);
-        if let Some(outbox) = self.outboxes.get_mut(at) {
-            outbox.extend(replies.iter().map(|m| m.to_bytes().to_vec()));
+        let Some(outbox) = self.outboxes.get_mut(at) else {
+            return;
+        };
+        for message in replies {
+            if outbox.len() >= MAX_OUTBOX {
+                // The newest is the one dropped: what is queued keeps its order.
+                self.outbox_dropped += 1;
+                if self.outbox_dropped == 1 {
+                    self.vmbus_log.push(format!(
+                        "outbox of vp {at} holds {MAX_OUTBOX} messages the guest has not taken; newer ones are dropped"
+                    ));
+                }
+                continue;
+            }
+            outbox.push_back(message.to_bytes().to_vec());
         }
     }
 
+    /// The processor named by an OPEN's target, or processor 0 when it names none of this VM's.
+    fn clamp_vp(&self, target: u32) -> u32 {
+        if target < self.cpus { target } else { 0 }
+    }
+
     /// Starts an exchange on every channel the guest has opened since the last call, and notes the processor named by
-    /// its OPEN message for the channel's event flag.
+    /// its OPEN message for the channel's event flag. A probe channel's processor follows each OPEN, and a probe the guest
+    /// has closed (or unloaded) is no longer polled.
     fn discover_channels(&mut self) {
         let opened: Vec<(u32, u32)> = self
             .host
@@ -1343,14 +1515,23 @@ impl Monitor {
             .iter()
             .map(|c| (c.open.relid, c.open.target_vcpu))
             .collect();
+        self.probes_open
+            .retain(|relid| opened.iter().any(|(open, _)| open == relid));
         for (relid, target) in opened {
             if self.channels.iter().any(|c| c.relid == relid) {
                 continue;
             }
             if self.probes.iter().any(|id| id.0 == relid) {
-                if self.probes_open.insert(relid) {
-                    let vp = self.in_range(target, "probe channel target vcpu");
-                    self.channel_vp.insert(relid, vp);
+                let vp = self.clamp_vp(target);
+                let newly_open = self.probes_open.insert(relid);
+                let moved = self.channel_vp.insert(relid, vp) != Some(vp);
+                if newly_open || moved {
+                    if target >= self.cpus {
+                        self.vmbus_log.push(format!(
+                            "probe channel target vcpu {target} is not a processor of this VM ({}); using vp 0",
+                            self.cpus
+                        ));
+                    }
                     self.vmbus_log.push(format!(
                         "probe channel {relid} opened; event flags go to vp {vp}"
                     ));
@@ -1362,8 +1543,10 @@ impl Monitor {
                 .iter()
                 .find_map(|(kind, offer)| (offer.relid == relid).then_some(*kind))
             else {
-                self.vmbus_log
-                    .push(format!("channel {relid} opened; no service for it"));
+                if self.unserved_noted.insert(relid) {
+                    self.vmbus_log
+                        .push(format!("channel {relid} opened; no service for it"));
+                }
                 continue;
             };
             if let Some((send, recv)) = self.host.rings(relid) {
@@ -1569,6 +1752,9 @@ fn run_vps(
         stop.store(true, Ordering::Release);
     });
     monitor.cancels += cancels;
+    // Every processor has stopped, so guest memory is quiet: take what the guest wrote since the last pass (a packet
+    // written just before a halt, a power-off or the deadline raises no exit, and the report would otherwise miss it).
+    monitor.service_channels(hv);
     ending.unwrap_or(Ending::Deadline)
 }
 
@@ -2022,8 +2208,12 @@ mod tests {
             hypercall_counts: counts,
             hypercall_log: Vec::new(),
             vmbus_log: Vec::new(),
+            vmbus_log_dropped: 0,
+            post_refusals: 0,
+            outbox_dropped: 0,
             pm1a_powered_off: false,
             serial: b"login:".to_vec(),
+            serial_dropped: 0,
             channels: Vec::new(),
             ic: IcResults::default(),
             console_output: Vec::new(),

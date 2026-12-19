@@ -10,6 +10,12 @@ use std::time::Duration;
 pub struct Uart16550 {
     regs: [u8; 8],
     output: Vec<u8>,
+    /// Bytes transmitted after `output` reached [`Uart16550::MAX_OUTPUT`].
+    dropped: u64,
+    /// Every byte ever transmitted, kept or not.
+    total: u64,
+    /// The most recent transmitted bytes, kept or not: at least the last [`Uart16550::RECENT`] of them.
+    recent: Vec<u8>,
 }
 
 impl Uart16550 {
@@ -17,6 +23,11 @@ impl Uart16550 {
     pub const BASE: u16 = 0x3f8;
     /// Number of ports in the window.
     pub const PORTS: u16 = 8;
+    /// Most bytes of transmitted output kept (the first ones); later bytes are counted in [`Uart16550::dropped`]. The
+    /// guest chooses how much it prints. The host's choice, not an observed value.
+    pub const MAX_OUTPUT: usize = 4 << 20;
+    /// How many of the most recent bytes [`Uart16550::recent`] holds at least, whether or not the output cap was reached.
+    pub const RECENT: usize = 256;
 
     /// A UART with all registers zero and no output.
     #[must_use]
@@ -35,7 +46,16 @@ impl Uart16550 {
     pub fn write(&mut self, offset: u16, value: u8) {
         let offset = usize::from(offset & 7);
         if offset == 0 && self.regs[3] & 0x80 == 0 {
-            self.output.push(value);
+            self.total += 1;
+            if self.output.len() < Self::MAX_OUTPUT {
+                self.output.push(value);
+            } else {
+                self.dropped += 1;
+            }
+            self.recent.push(value);
+            if self.recent.len() >= 2 * Self::RECENT {
+                self.recent.drain(..Self::RECENT);
+            }
         } else {
             self.regs[offset] = value;
         }
@@ -53,10 +73,30 @@ impl Uart16550 {
         }
     }
 
-    /// Every byte the guest transmitted.
+    /// The first [`Uart16550::MAX_OUTPUT`] bytes the guest transmitted.
     #[must_use]
     pub fn output(&self) -> &[u8] {
         &self.output
+    }
+
+    /// Bytes transmitted past [`Uart16550::MAX_OUTPUT`] that `output` does not hold.
+    #[must_use]
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    /// How many bytes the guest has transmitted in all, kept or not.
+    #[must_use]
+    pub fn total_written(&self) -> u64 {
+        self.total
+    }
+
+    /// The most recent transmitted bytes, oldest first: the last [`Uart16550::RECENT`] and possibly some before them
+    /// (all of them while fewer have been written), whether or not `output` is full. For a caller that scans the stream
+    /// as it grows without rescanning what it has seen.
+    #[must_use]
+    pub fn recent(&self) -> &[u8] {
+        &self.recent
     }
 }
 
@@ -385,6 +425,27 @@ mod tests {
         assert_eq!(uart.read(2), 0x01);
         // The prototype never received anything: offset 0 reads back the stored register, zero.
         assert_eq!(uart.read(0), 0);
+    }
+
+    #[test]
+    fn the_uart_keeps_the_first_max_output_bytes_counts_the_rest_and_keeps_a_recent_window() {
+        let mut uart = Uart16550::new();
+        for i in 0..Uart16550::MAX_OUTPUT + 1000 {
+            uart.write(0, u8::try_from(i % 251).unwrap());
+        }
+        assert_eq!(uart.output().len(), Uart16550::MAX_OUTPUT);
+        assert_eq!(uart.dropped(), 1000);
+        assert_eq!(uart.total_written(), (Uart16550::MAX_OUTPUT + 1000) as u64);
+        assert!(uart.recent().len() >= Uart16550::RECENT);
+        assert!(uart.recent().len() < 2 * Uart16550::RECENT);
+        let last = Uart16550::MAX_OUTPUT + 999;
+        assert_eq!(
+            *uart.recent().last().unwrap(),
+            u8::try_from(last % 251).unwrap()
+        );
+        // The first bytes are the ones kept.
+        assert_eq!(uart.output()[250], 250);
+        assert_eq!(uart.output()[251], 0);
     }
 
     #[test]

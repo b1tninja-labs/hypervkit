@@ -403,23 +403,40 @@ impl Probe {
             return 0;
         }
         let mut at = read;
-        let raw = send.read_limited(memory, MAX_PROBE_PACKETS_PER_POLL, MAX_PROBE_BYTES);
-        let taken = raw.len();
-        for bytes in raw {
-            let next = (at + bytes.len() + 8) % size;
-            let Some(packet) = Packet::from_bytes(at, bytes) else {
-                break;
+        let mut taken = 0;
+        loop {
+            // The indices before and after one attempt to read: the guest runs while the host reads, so a ring that
+            // looks unreadable is a stall only if the attempt took nothing and the indices did not move meanwhile (a
+            // packet that was still being written, or arrived in between, is not one).
+            let before = send.indices(memory);
+            let room = MAX_PROBE_PACKETS_PER_POLL - taken;
+            let raw = if room == 0 {
+                Vec::new()
+            } else {
+                send.read_limited(memory, room, MAX_PROBE_BYTES)
             };
-            at = next;
-            self.on_packet(packet, recv, memory);
-        }
-        if taken < MAX_PROBE_PACKETS_PER_POLL {
-            if let Some((write, read)) = send.indices(memory) {
-                let size_ok = write < size && read < size;
-                if !size_ok || write != read {
-                    self.stall(send, memory, write, read, size_ok);
+            let got = raw.len();
+            for bytes in raw {
+                let next = (at + bytes.len() + 8) % size;
+                let Some(packet) = Packet::from_bytes(at, bytes) else {
+                    break;
+                };
+                at = next;
+                self.on_packet(packet, recv, memory);
+            }
+            taken += got;
+            if got > 0 && taken < MAX_PROBE_PACKETS_PER_POLL {
+                continue;
+            }
+            if got == 0 && taken < MAX_PROBE_PACKETS_PER_POLL {
+                if let (Some(first), Some((write, read))) = (before, send.indices(memory)) {
+                    let size_ok = write < size && read < size;
+                    if first == (write, read) && (!size_ok || write != read) {
+                        self.stall(send, memory, write, read, size_ok);
+                    }
                 }
             }
+            break;
         }
         taken
     }

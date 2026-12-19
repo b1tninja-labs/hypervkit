@@ -217,7 +217,7 @@ pub fn plan_with_chipset(
     plan_inner(kernel, initrd, command_line, ram, cpus, pci, pm, chipset)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn plan_inner(
     kernel: &[u8],
     initrd: &[u8],
@@ -268,8 +268,11 @@ fn plan_inner(
     let mut zero = vec![0u8; PAGE as usize];
     zero[0x1f1..header_end].copy_from_slice(&kernel[0x1f1..header_end]);
     zero[0x210] = 0xFF; // type_of_loader: undefined
-    put(&mut zero, 0x218, &(initrd_at as u32).to_le_bytes());
-    put(&mut zero, 0x21c, &(initrd.len() as u32).to_le_bytes());
+    // The setup header has 32-bit fields for both; a value that does not fit is a refusal, not a truncation.
+    let initrd_at_32 = u32::try_from(initrd_at).map_err(|_| BootError::OutOfMemory)?;
+    let initrd_len_32 = u32::try_from(initrd.len()).map_err(|_| BootError::OutOfMemory)?;
+    put(&mut zero, 0x218, &initrd_at_32.to_le_bytes());
+    put(&mut zero, 0x21c, &initrd_len_32.to_le_bytes());
     put(&mut zero, 0x228, &(COMMAND_LINE as u32).to_le_bytes());
     put(&mut zero, 0x70, &tables.rsdp.to_le_bytes());
     let map = [
@@ -391,6 +394,17 @@ mod tests {
             0x500,
             "long mode enabled and active"
         );
+    }
+
+    #[test]
+    fn an_initramfs_address_that_does_not_fit_32_bits_is_refused_not_truncated() {
+        // A kernel whose init area ends at 4 GiB puts an empty initramfs at 4 GiB, which `initrd_end <= ram` accepts and
+        // which `as u32` would write to the zero page as 0.
+        let mut image = kernel();
+        image[0x258..0x260].copy_from_slice(&0xFFE0_0000u64.to_le_bytes());
+        image[0x260..0x264].copy_from_slice(&0x1000u32.to_le_bytes());
+        let error = plan(&image, &[], "", 4 << 30, 1).unwrap_err();
+        assert_eq!(error, BootError::OutOfMemory);
     }
 
     #[test]

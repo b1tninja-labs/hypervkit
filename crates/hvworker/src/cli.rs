@@ -12,6 +12,8 @@
 
 use std::path::{Path, PathBuf};
 
+use hvworker_vm::vm::{HEARTBEAT_INSTANCE, KVP_INSTANCE, SHUTDOWN_INSTANCE, TIMESYNC_INSTANCE};
+
 /// Success.
 pub const EXIT_OK: u8 = 0;
 /// Usage error.
@@ -51,6 +53,9 @@ pub const MAX_PROBES: usize = 4;
 pub const MAX_PROBE_NAME: usize = 32;
 /// Longest `--kvp-daemon-seconds` (the initrd's own limit is 127; this leaves room inside the default 60 s run).
 pub const MAX_KVP_DAEMON_SECONDS: u8 = 50;
+/// Seconds the guest is given to boot before the built-in KVP daemon's clock starts counting: `--kvp-daemon-seconds` plus
+/// this must fit in `--timeout-secs`, or the run ends before the daemon does. The host's choice, not an observed value.
+pub const KVP_DAEMON_MARGIN_SECS: u64 = 10;
 /// What the `builtin-hvc-writer` initrd writes to the console.
 pub const HVC_WRITER_MESSAGE: &[u8] = b"hello from hvworker\n";
 
@@ -546,6 +551,32 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             Some(number("--shutdown-after", v, 1, timeout_secs - 1)?)
         }
     };
+    if let Some(seconds) = kvp_daemon_seconds
+        && u64::from(seconds) + KVP_DAEMON_MARGIN_SECS > timeout_secs
+    {
+        return usage(format!(
+            "--kvp-daemon-seconds {seconds} plus {KVP_DAEMON_MARGIN_SECS} s for the guest to boot is more than --timeout-secs {timeout_secs}: the run would end before the daemon does"
+        ));
+    }
+    let shutdown_wanted = shutdown || shutdown_after_secs.is_some();
+    for probe in &probes {
+        let builtin = [
+            Some(("heartbeat", HEARTBEAT_INSTANCE)),
+            Some(("time sync", TIMESYNC_INSTANCE)),
+            shutdown_wanted.then_some(("shutdown", SHUTDOWN_INSTANCE)),
+            kvp.then_some(("KVP", KVP_INSTANCE)),
+        ];
+        if let Some((name, _)) = builtin
+            .into_iter()
+            .flatten()
+            .find(|(_, instance)| *instance == probe.instance)
+        {
+            return usage(format!(
+                "--probe {:?}: its instance GUID is the {name} service's, which this run offers",
+                probe.name
+            ));
+        }
+    }
     Ok(RunOptions {
         kernel,
         initrd,
@@ -558,7 +589,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         net,
         balloon,
         balloon_target_pages,
-        shutdown: shutdown || shutdown_after_secs.is_some(),
+        shutdown: shutdown_wanted,
         shutdown_after_secs,
         kvp,
         kvp_daemon_seconds,
@@ -842,6 +873,64 @@ mod tests {
             .contains("twice")
         );
         assert!(check_initrd(&InitrdSource::BuiltinKvpDaemon, |_| false).is_ok());
+    }
+
+    #[test]
+    fn a_probe_cannot_take_the_instance_of_a_service_this_run_offers() {
+        // A GUID of one repeated byte is that byte sixteen times in either endianness.
+        let inst = |b: u8| {
+            let h = format!("{b:02x}");
+            format!(
+                "{SHUTDOWN},{}-{}-{}-{}-{}",
+                h.repeat(4),
+                h.repeat(2),
+                h.repeat(2),
+                h.repeat(2),
+                h.repeat(6)
+            )
+        };
+        let base = ["--kernel", "k"];
+        let with = |extra: &[&str], probe: &str| {
+            let mut args = base.to_vec();
+            args.extend_from_slice(extra);
+            args.extend(["--probe", probe]);
+            run(&args)
+        };
+        // Heartbeat (0x11) and time sync (0x22) are always offered.
+        for b in [0x11u8, 0x22] {
+            let e = with(&[], &inst(b)).unwrap_err().to_string();
+            assert!(e.contains("instance GUID is the"), "{e}");
+        }
+        // Shutdown (0x33) and KVP (0x44) only when asked for.
+        assert!(with(&[], &inst(0x33)).is_ok());
+        assert!(with(&[], &inst(0x44)).is_ok());
+        assert!(with(&["--shutdown"], &inst(0x33)).is_err());
+        assert!(with(&["--shutdown-after", "5"], &inst(0x33)).is_err());
+        assert!(with(&["--kvp"], &inst(0x44)).is_err());
+        assert!(with(&["--initrd", "builtin-kvp-daemon"], &inst(0x44)).is_err());
+        // The default instance of a probe is none of them.
+        assert!(with(&["--shutdown", "--kvp"], SHUTDOWN).is_ok());
+    }
+
+    #[test]
+    fn the_kvp_daemon_must_finish_inside_the_timeout_with_room_to_boot() {
+        let daemon = |secs: &str, timeout: &str| {
+            run(&[
+                "--kernel",
+                "k",
+                "--initrd",
+                "builtin-kvp-daemon",
+                "--kvp-daemon-seconds",
+                secs,
+                "--timeout-secs",
+                timeout,
+            ])
+        };
+        assert!(daemon("12", "22").is_ok());
+        let e = daemon("12", "21").unwrap_err().to_string();
+        assert!(e.contains("--timeout-secs 21"), "{e}");
+        assert!(daemon("50", "30").is_err());
+        assert!(daemon("50", "60").is_ok());
     }
 
     #[test]

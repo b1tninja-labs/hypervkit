@@ -223,6 +223,14 @@ impl Host {
                 }
             }
             GuestMessage::Open(open) => {
+                // An OPEN names an offered channel and a ring GPADL of its own that is complete and splits at the
+                // downstream offset. Anything else is refused before it touches the channels the host tracks.
+                if !self.open_is_valid(&open) {
+                    return vec![message::open_result(open.relid, open.open_id, OPEN_REFUSED)]
+                        .into_iter()
+                        .filter_map(HvMessage::channel)
+                        .collect();
+                }
                 self.channels.retain(|c| c.open.relid != open.relid);
                 if self.channels.len() >= MAX_CHANNELS {
                     vec![message::open_result(open.relid, open.open_id, OPEN_REFUSED)]
@@ -262,6 +270,18 @@ impl Host {
             GuestMessage::RelIdReleased { .. } | GuestMessage::Other(_) => Vec::new(),
         };
         replies.into_iter().filter_map(HvMessage::channel).collect()
+    }
+
+    /// Whether `open` names an offered relid and a completed GPADL whose pages split at the downstream offset into two
+    /// rings. Which relid the GPADL was created for is not checked: it is the guest's own memory either way.
+    fn open_is_valid(&self, open: &Open) -> bool {
+        self.offers.iter().any(|o| o.relid == open.relid)
+            && self
+                .gpadls
+                .get(&open.ring_gpadl)
+                .and_then(|g| g.pfns.as_deref())
+                .and_then(|pfns| split_gpadl(pfns, open.downstream_offset))
+                .is_some()
     }
 
     fn note_probe_gpadl(&mut self, gpadl: u32) {
@@ -443,6 +463,58 @@ mod tests {
         h.handle(&message::close(1));
         assert!(h.channels().is_empty());
         assert!(h.rings(1).is_none());
+    }
+
+    fn open_message(relid: u32, ring_gpadl: u32, downstream_offset: u32) -> Vec<u8> {
+        Open {
+            relid,
+            open_id: 0x77,
+            ring_gpadl,
+            target_vcpu: 0,
+            downstream_offset,
+            user_data: Vec::new(),
+        }
+        .to_message()
+    }
+
+    #[test]
+    fn an_open_of_an_unoffered_relid_or_without_a_usable_ring_gpadl_is_refused_and_changes_nothing()
+    {
+        let mut h = host();
+        let pfns: Vec<u64> = (0x3000..0x3008).collect();
+        for m in gpadl_messages(1, 0xe0003, &pfns).unwrap() {
+            h.handle(&m);
+        }
+        let refused = |relid| message::open_result(relid, 0x77, OPEN_REFUSED);
+        // A relid that was never offered, though its GPADL is fine.
+        let out = h.handle(&open_message(9, 0xe0003, 4));
+        assert_eq!(out[0].payload, refused(9));
+        // An offered relid whose GPADL does not exist.
+        let out = h.handle(&open_message(1, 0xdead, 4));
+        assert_eq!(out[0].payload, refused(1));
+        // An offered relid whose GPADL is incomplete.
+        let long: Vec<u64> = (0x4000..0x4000 + 60).collect();
+        let parts = gpadl_messages(1, 0xe0004, &long).unwrap();
+        h.handle(&parts[0]);
+        assert!(h.gpadl_pfns(0xe0004).is_none());
+        let out = h.handle(&open_message(1, 0xe0004, 4));
+        assert_eq!(out[0].payload, refused(1));
+        // A complete GPADL that does not split at the offset into two rings of at least two pages.
+        for offset in [0, 1, 7, 8, 9, u32::MAX] {
+            let out = h.handle(&open_message(1, 0xe0003, offset));
+            assert_eq!(out[0].payload, refused(1), "offset {offset}");
+        }
+        assert!(h.channels().is_empty());
+        // The same GPADL with a good offset is accepted, and a refused re-open leaves that channel as it was.
+        assert_eq!(
+            h.handle(&open_message(1, 0xe0003, 4))[0].payload,
+            message::open_result(1, 0x77, 0)
+        );
+        assert_eq!(h.channels().len(), 1);
+        let out = h.handle(&open_message(1, 0xdead, 4));
+        assert_eq!(out[0].payload, refused(1));
+        assert_eq!(h.channels().len(), 1, "the earlier open is still there");
+        assert!(h.rings(1).is_some());
     }
 
     #[test]

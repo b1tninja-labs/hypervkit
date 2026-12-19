@@ -230,7 +230,10 @@ fn out_of_order_and_repeated_messages_are_harmless() {
     assert_eq!(msgs.len(), 3);
 
     // Bodies before the header, then the header, then the same body twice more.
-    let mut h = host();
+    let mut h = Host::new(vec![
+        message::Offer::new(CLASS, [0x11; 16], 1),
+        message::Offer::new(CLASS, [0x55; 16], 5),
+    ]);
     assert!(h.handle(&msgs[2]).is_empty());
     assert!(h.handle(&msgs[1]).is_empty());
     assert!(h.handle(&msgs[0]).is_empty());
@@ -262,23 +265,24 @@ fn out_of_order_and_repeated_messages_are_harmless() {
         check_replies(&h.handle(&open.to_message()));
         assert!(h.rings(3).is_none());
     }
-    // OPEN twice, CLOSE twice, CLOSE of a relid never opened, UNLOAD with channels open, then everything again.
-    let one = gpadl_messages(5, 7, &[0x10, 0x11]).unwrap();
+    // OPEN twice, CLOSE twice, CLOSE of a relid never opened, UNLOAD with channels open, then everything again. (Relid 5
+    // is offered by this host; relid 3 is not, and none of the three OPENs above named a usable GPADL.)
+    let one = gpadl_messages(5, 7, &[0x10, 0x11, 0x12, 0x13]).unwrap();
     h.handle(&one[0]);
     let open = Open {
         relid: 5,
         open_id: 2,
         ring_gpadl: 7,
         target_vcpu: 0,
-        downstream_offset: 1,
+        downstream_offset: 2,
         user_data: vec![0xaa; 500],
     };
     h.handle(&open.to_message());
     h.handle(&open.to_message());
     assert_eq!(
         h.channels().len(),
-        2 - 1 + 1,
-        "relid 3 and relid 5 each once"
+        1,
+        "relid 5 once; the OPENs of relid 3 were refused"
     );
     h.handle(&message::close(5));
     h.handle(&message::close(5));
@@ -321,7 +325,11 @@ fn initiate_contact_with_every_version_and_a_short_body() {
 
 #[test]
 fn a_guest_cannot_make_the_host_track_unbounded_gpadls_or_channels() {
-    let mut h = host();
+    // An OPEN must name an offered relid, so the host offers more channels than it will track open at once.
+    let offers = (1..=MAX_CHANNELS as u32 * 4)
+        .map(|relid| message::Offer::new(CLASS, [0x11; 16], relid))
+        .collect();
+    let mut h = Host::new(offers);
     let total = MAX_GPADLS as u32 * 4;
     for id in 0..total {
         // Largest header the wire allows: range_len 0xffff but only one SynIC slot of it sent, so it stays pending
@@ -338,7 +346,7 @@ fn a_guest_cannot_make_the_host_track_unbounded_gpadls_or_channels() {
         }
     }
     // A complete GPADL for the same handle as an existing one is still accepted (replacement does not grow it).
-    let done = gpadl_messages(1, 0, &[0x10, 0x11]).unwrap();
+    let done = gpadl_messages(1, 0, &[0x10, 0x11, 0x12, 0x13]).unwrap();
     assert_eq!(
         h.handle(&done[0])[0].payload,
         message::gpadl_created(1, 0, 0)
@@ -352,19 +360,19 @@ fn a_guest_cannot_make_the_host_track_unbounded_gpadls_or_channels() {
         message::gpadl_created(1, 0x7777_7777, 0)
     );
 
-    for relid in 0..MAX_CHANNELS as u32 * 4 {
+    for relid in 1..=MAX_CHANNELS as u32 * 4 {
         let open = Open {
             relid,
             open_id: relid,
             ring_gpadl: 0,
             target_vcpu: 0,
-            downstream_offset: 1,
+            downstream_offset: 2,
             user_data: vec![0; 120],
         };
         let out = h.handle(&open.to_message());
         assert_eq!(out.len(), 1);
         assert!(h.channels().len() <= MAX_CHANNELS);
-        if relid as usize >= MAX_CHANNELS {
+        if relid as usize > MAX_CHANNELS {
             assert_eq!(
                 out[0].payload,
                 message::open_result(relid, relid, OPEN_REFUSED)
@@ -373,18 +381,18 @@ fn a_guest_cannot_make_the_host_track_unbounded_gpadls_or_channels() {
     }
     // Re-opening an open relid and closing one still work at the cap.
     let again = Open {
-        relid: 0,
+        relid: 1,
         open_id: 77,
         ring_gpadl: 0,
         target_vcpu: 0,
-        downstream_offset: 1,
+        downstream_offset: 2,
         user_data: vec![],
     };
     assert_eq!(
         h.handle(&again.to_message())[0].payload,
-        message::open_result(0, 77, 0)
+        message::open_result(1, 77, 0)
     );
-    h.handle(&message::close(1));
+    h.handle(&message::close(2));
     assert_eq!(h.channels().len(), MAX_CHANNELS - 1);
 }
 

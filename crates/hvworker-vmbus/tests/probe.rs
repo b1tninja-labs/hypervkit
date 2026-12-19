@@ -361,3 +361,60 @@ fn hostile_ring_contents_stall_without_a_panic_and_are_recorded_once() {
     ));
     assert_eq!(g.host.probe_stats(g.id).unwrap().stalls, 2);
 }
+
+/// A memory whose contents become `future` at the `switch_at`-th read of the send ring's header page: the guest writing
+/// while the host reads.
+struct Racy {
+    now: std::cell::RefCell<hvworker_vmbus::SparseMemory>,
+    future: std::cell::RefCell<Option<hvworker_vmbus::SparseMemory>>,
+    head: u64,
+    head_reads: std::cell::Cell<u32>,
+    switch_at: u32,
+}
+
+impl hvworker_vmbus::PageMemory for Racy {
+    fn read(&self, gpa: u64, len: usize) -> Option<Vec<u8>> {
+        if gpa == self.head {
+            self.head_reads.set(self.head_reads.get() + 1);
+            if self.head_reads.get() == self.switch_at {
+                if let Some(next) = self.future.borrow_mut().take() {
+                    *self.now.borrow_mut() = next;
+                }
+            }
+        }
+        hvworker_vmbus::PageMemory::read(&*self.now.borrow(), gpa, len)
+    }
+
+    fn write(&mut self, gpa: u64, bytes: &[u8]) -> bool {
+        hvworker_vmbus::PageMemory::write(&mut *self.now.borrow_mut(), gpa, bytes)
+    }
+}
+
+#[test]
+fn a_packet_the_guest_writes_while_the_host_reads_is_not_recorded_as_a_stall() {
+    // `switch_at` 4 lands the write inside the read, 5 between the read and the check that follows it.
+    for switch_at in [4, 5] {
+        let mut g = guest(16);
+        g.host.drain_probe(g.id);
+        let mut future = g.mem.clone();
+        assert!(g.send.write_packet(&mut future, 6, 9, 0, b"late"));
+        let mut racy = Racy {
+            now: std::cell::RefCell::new(g.mem.clone()),
+            future: std::cell::RefCell::new(Some(future)),
+            head: g.send.pages()[0] << 12,
+            head_reads: std::cell::Cell::new(0),
+            switch_at,
+        };
+        g.host.poll_probes(&mut racy);
+        // Whatever this poll took, the next one takes the rest; and nothing was ever a stall.
+        g.host.poll_probes(&mut racy);
+        let recs = g.host.drain_probe(g.id);
+        assert!(
+            recs.iter()
+                .all(|r| !matches!(r.event, ProbeEvent::Stalled { .. })),
+            "switch_at {switch_at}: {recs:?}"
+        );
+        assert_eq!(packets(&recs).len(), 1, "switch_at {switch_at}");
+        assert_eq!(g.host.probe_stats(g.id).unwrap().stalls, 0);
+    }
+}

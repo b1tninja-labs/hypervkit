@@ -867,7 +867,7 @@ fn an_apic_eoi_exit_reaches_the_chipset_when_there_is_one_and_ends_the_run_when_
 
 // ---- VMBus probe channels (VmConfig::probe) ----
 
-use hvworker_vmbus::probe::{MAX_PROBE_BYTES, MAX_PROBE_PACKETS};
+use hvworker_vmbus::probe::{MAX_PROBE_BYTES, MAX_PROBE_EVENTS, MAX_PROBE_PACKETS};
 use hvworker_vmbus::ring::{Ring, split_gpadl};
 use hvworker_vmbus::{Packet, Reply};
 
@@ -897,6 +897,18 @@ fn probe_monitor() -> (Monitor, Arc<ManualClock>) {
 /// The guest opens relid `relid` on processor 0 with `pages` ring pages from `first`, half for each direction. Returns the
 /// guest's send ring (the host reads it) and receive ring (the host writes it).
 fn open_probe(m: &mut Monitor, hv: &Fake, relid: u32, first: u64, pages: u64) -> (Ring, Ring) {
+    open_probe_on(m, hv, relid, first, pages, 0)
+}
+
+/// As [`open_probe`], naming processor `target` in the OPEN.
+fn open_probe_on(
+    m: &mut Monitor,
+    hv: &Fake,
+    relid: u32,
+    first: u64,
+    pages: u64,
+    target: u32,
+) -> (Ring, Ring) {
     if m.host.version().is_none() {
         guest_posts(m, hv, 0, &contact(0));
     }
@@ -908,7 +920,7 @@ fn open_probe(m: &mut Monitor, hv: &Fake, relid: u32, first: u64, pages: u64) ->
         relid,
         open_id: 0x66,
         ring_gpadl: 0xf1,
-        target_vcpu: 0,
+        target_vcpu: target,
         downstream_offset: u32::try_from(pages / 2).unwrap(),
         user_data: Vec::new(),
     }
@@ -1140,4 +1152,285 @@ fn a_configured_probe_leaves_integration_components_as_they_were() {
     // The probe's own GPADL-created and open-result messages come after the heartbeat's, which are unchanged.
     assert_eq!(opened.3[..plain.3.len()], plain.3[..]);
     assert_eq!(opened.3.len(), plain.3.len() + 2);
+}
+
+// ---- Bounds on guest-driven state ----
+
+fn log_count(m: &Monitor, needle: &str) -> usize {
+    m.vmbus_log.iter().filter(|l| l.contains(needle)).count()
+}
+
+#[test]
+fn an_outbox_the_guest_never_frees_holds_at_most_the_cap_drops_the_newest_and_says_so_once() {
+    let hv = Fake::new(1);
+    *hv.refuse_posts_to.lock().unwrap() = Some(0);
+    let (mut m, _) = monitor(1);
+    guest_posts(&mut m, &hv, 0, &contact(0));
+    let requests = 2 * MAX_OUTBOX;
+    for _ in 0..requests {
+        guest_posts(&mut m, &hv, 0, &message::request_offers());
+    }
+    // The version response, then two offers and ALL_OFFERS_DELIVERED per request.
+    let queued = 1 + 3 * requests;
+    assert_eq!(m.outboxes[0].len(), MAX_OUTBOX);
+    assert_eq!(m.outbox_dropped, (queued - MAX_OUTBOX) as u64);
+    assert_eq!(
+        slot_kind(m.outboxes[0].front().unwrap()),
+        VERSION_RESPONSE,
+        "the oldest message is still first"
+    );
+    assert_eq!(log_count(&m, "outbox of vp 0"), 1, "said once");
+    let report = m.report(Ending::Deadline, Duration::ZERO);
+    assert_eq!(report.outbox_dropped, (queued - MAX_OUTBOX) as u64);
+    // Once the guest takes messages the queue drains and keeps its order.
+    *hv.refuse_posts_to.lock().unwrap() = None;
+    while m.post_next(&hv, 0, "") {}
+    assert!(m.outboxes[0].is_empty());
+    assert_eq!(hv.posted_to(0).len(), MAX_OUTBOX);
+}
+
+#[test]
+fn refused_posts_are_counted_in_the_report_and_only_the_first_few_are_logged() {
+    let hv = Fake::new(1);
+    *hv.refuse_posts_to.lock().unwrap() = Some(0);
+    let (mut m, _) = monitor(1);
+    guest_posts(&mut m, &hv, 0, &contact(0));
+    for _ in 0..50 {
+        // The retry path (`(wake)`) used to be silent and the exit path capped by the log's length, not by refusals.
+        m.post_next(&hv, 0, "(wake)");
+        m.post_next(&hv, 0, "");
+    }
+    let report = m.report(Ending::Deadline, Duration::ZERO);
+    assert!(report.post_refusals >= 100, "{}", report.post_refusals);
+    assert_eq!(report.post_refusals, m.post_refusals);
+    assert_eq!(
+        log_count(&m, "post to vp 0 failed") as u64,
+        MAX_REFUSAL_LINES
+    );
+    // A log that is otherwise long does not hide the refusals' own lines or decide when they stop.
+    assert!(
+        report
+            .vmbus_log
+            .iter()
+            .filter(|l| l.contains("failed"))
+            .count()
+            <= 8
+    );
+}
+
+#[test]
+fn the_vmbus_log_is_capped_with_a_note_and_a_count_of_what_did_not_fit() {
+    let hv = Fake::new(1);
+    let (mut m, _) = monitor(1);
+    guest_posts(&mut m, &hv, 0, &contact(0));
+    // Each request logs a line for the guest message and one for each of the three host messages posted.
+    for _ in 0..(MAX_VMBUS_LOG_LINES / 4 + 100) {
+        guest_posts(&mut m, &hv, 0, &message::request_offers());
+    }
+    let report = m.report(Ending::Deadline, Duration::ZERO);
+    assert_eq!(report.vmbus_log.len(), MAX_VMBUS_LOG_LINES);
+    assert!(report.vmbus_log.last().unwrap().contains("log full"));
+    assert!(report.vmbus_log_dropped >= 100 * 4 - 1);
+    assert_eq!(log_count(&m, "log full"), 1);
+}
+
+#[test]
+fn an_open_channel_with_no_service_is_said_once_however_often_the_guest_posts_again() {
+    let hv = Fake::new(1);
+    let (mut m, _) = monitor(1);
+    // An offer the monitor has neither a service nor a probe for.
+    let id = m.host.offer_probe(PROBE_CLASS, [0x99; 16], "orphan");
+    guest_posts(&mut m, &hv, 0, &contact(0));
+    let pfns: Vec<u64> = (0x40..0x48).collect();
+    for payload in message::gpadl_messages(id.0, 0xf1, &pfns).unwrap() {
+        guest_posts(&mut m, &hv, 0, &payload);
+    }
+    guest_posts(&mut m, &hv, 0, &open(id.0, 0xf1, 0));
+    for _ in 0..50 {
+        guest_posts(&mut m, &hv, 0, &message::request_offers());
+    }
+    assert_eq!(log_count(&m, "opened; no service for it"), 1);
+}
+
+/// Runs the processors until the run ends and checks how it ended.
+fn run_that_ends_with(ending: &Ending, m: &mut Monitor, hv: &Fake, deadline: Duration) -> Ending {
+    let end = run_vps(hv, m, Instant::now(), deadline);
+    assert_eq!(&end, ending);
+    end
+}
+
+#[test]
+fn what_the_guest_wrote_just_before_the_run_ended_is_in_the_report_whatever_ended_it() {
+    for halt in [true, false] {
+        let hv = if halt {
+            Fake::new(1).script(0, vec![Ok(Run::Exited(exit(EXIT_HALT, 0x40)))])
+        } else {
+            Fake::new(1)
+        };
+        let (mut m, _) = probe_monitor();
+        let (send, _) = open_probe(&mut m, &hv, 3, 0x40, 8);
+        guest_writes(&mut m, &send, 0x31, &[5; 8]);
+        // Nothing has serviced the ring since the guest wrote: the run ends first.
+        assert!(packets(&m.report(Ending::Deadline, Duration::ZERO)).is_empty());
+        if halt {
+            run_that_ends_with(
+                &Ending::Halt { rip: 0x40 },
+                &mut m,
+                &hv,
+                Duration::from_secs(30),
+            );
+        } else {
+            run_that_ends_with(&Ending::Deadline, &mut m, &hv, Duration::from_millis(20));
+        }
+        let report = m.report(Ending::Deadline, Duration::ZERO);
+        let seen = packets(&report);
+        assert_eq!(seen.len(), 1, "halt: {halt}");
+        assert_eq!(seen[0].transaction_id, 0x31);
+    }
+}
+
+#[test]
+fn the_integration_component_rings_are_drained_once_more_when_the_run_ends() {
+    let hv = Fake::new(1).script(0, vec![Ok(Run::Exited(exit(EXIT_HALT, 0x40)))]);
+    let (mut m, clock) = monitor(1);
+    open_heartbeat(&mut m, &hv);
+    let (send, _) = m.host.rings(1).unwrap();
+    // The negotiation is sent, and then the guest writes something, with no pass in between. (The clock is manual, so
+    // nothing falls due again while the run is short.)
+    clock.advance(Duration::from_millis(400));
+    m.service_channels(&hv);
+    m.last_service = clock.now();
+    assert_eq!(m.channels[0].stage, 1);
+    assert!(send.write(&mut Mem(&mut m.memory), &[0; 8]));
+    assert_eq!(m.channels[0].packets_read(), 0);
+    let ending = run_vps(&hv, &mut m, Instant::now(), Duration::from_secs(30));
+    assert_eq!(ending, Ending::Halt { rip: 0x40 });
+    assert_eq!(m.channels[0].packets_read(), 1);
+}
+
+#[test]
+fn a_power_off_line_is_found_across_scans_and_each_byte_is_scanned_about_once() {
+    let (mut m, _) = monitor(1);
+    m.results.shutdown_reply = Some(0);
+    let line = "reboot: System halted";
+    // A long stretch of noise first, scanned after every byte: the work done grows with the output, not with its square.
+    let noise = 200_000usize;
+    for _ in 0..noise {
+        print_line(&mut m, "x");
+        assert!(!m.guest_powered_off());
+    }
+    let longest = POWER_OFF_LINES.iter().map(|l| l.len()).max().unwrap();
+    assert!(
+        m.power_scan_work <= (noise * longest) as u64,
+        "{}",
+        m.power_scan_work
+    );
+    // The line itself arrives one byte at a time and is seen when its last byte lands, not before.
+    for (at, byte) in line.bytes().enumerate() {
+        assert!(!m.guest_powered_off(), "before byte {at}");
+        m.bus.handle(
+            0x3f8,
+            IoAccess {
+                write: true,
+                size: 1,
+            },
+            u64::from(byte),
+        );
+    }
+    assert!(m.guest_powered_off());
+}
+
+#[test]
+fn serial_output_is_capped_and_a_power_off_line_after_the_cap_is_still_seen() {
+    let (mut m, _) = monitor(1);
+    m.results.shutdown_reply = Some(0);
+    let noise = vec![b'.'; 64 << 10];
+    let mut written = 0;
+    let write = |m: &mut Monitor, bytes: &[u8]| {
+        for &byte in bytes {
+            m.bus.handle(
+                0x3f8,
+                IoAccess {
+                    write: true,
+                    size: 1,
+                },
+                u64::from(byte),
+            );
+        }
+    };
+    while written < crate::devices::Uart16550::MAX_OUTPUT + 1000 {
+        write(&mut m, &noise);
+        written += noise.len();
+    }
+    assert!(!m.guest_powered_off());
+    write(&mut m, b"\n[   9.1] reboot: Power down\n");
+    let report = m.report(Ending::Deadline, Duration::ZERO);
+    assert_eq!(report.serial.len(), crate::devices::Uart16550::MAX_OUTPUT);
+    assert!(report.serial_dropped > 1000);
+    assert!(m.guest_powered_off(), "the line came after the cap");
+}
+
+#[test]
+fn a_probe_that_is_reopened_on_another_processor_signals_that_one_and_a_closed_probe_is_not_polled()
+{
+    let hv = Fake::new(2);
+    let (mut m, _) = monitor(2);
+    let spec = ProbeSpec::new(PROBE_CLASS, [0x77; 16], "scsi")
+        .with_responder(ProbeResponderFactory::new(|| Box::new(Echo)));
+    m.configure_services(&probe_config(vec![spec]));
+    let (send, _) = open_probe_on(&mut m, &hv, 3, 0x40, 8, 1);
+    assert_eq!(m.channel_vp.get(&3), Some(&1));
+    guest_writes(&mut m, &send, 1, &[1; 8]);
+    m.service(&hv, WakeReason::Poll);
+    assert_eq!(*hv.signals.lock().unwrap(), [(1, 2, 3)]);
+    // The guest closes the channel: nothing polls it now.
+    guest_posts(&mut m, &hv, 0, &message::close(3));
+    assert!(m.probes_open.is_empty());
+    assert_eq!(m.next_due(), None);
+    // And opens it again, naming processor 0.
+    hv.signals.lock().unwrap().clear();
+    let pfns: Vec<u64> = (0x40..0x48).collect();
+    guest_posts(&mut m, &hv, 0, &open(3, 0xf1, 0));
+    assert_eq!(
+        m.channel_vp.get(&3),
+        Some(&0),
+        "the stale processor is gone"
+    );
+    assert!(m.probes_open.contains(&3));
+    let (send, _) = split_gpadl(&pfns, 4).unwrap();
+    guest_writes(&mut m, &send, 2, &[2; 8]);
+    m.service(&hv, WakeReason::Poll);
+    assert_eq!(*hv.signals.lock().unwrap(), [(0, 2, 3)]);
+}
+
+#[test]
+fn records_a_probe_dropped_on_its_own_caps_count_in_the_report() {
+    let hv = Fake::new(1);
+    let (mut m, _) = probe_monitor();
+    guest_posts(&mut m, &hv, 0, &contact(0));
+    // Before the open nothing drains the probe, and a guest can complete a GPADL for its relid as often as it likes.
+    let pfns: Vec<u64> = (0x40..0x48).collect();
+    let extra = 100;
+    for _ in 0..MAX_PROBE_EVENTS + extra {
+        for payload in message::gpadl_messages(3, 0xf1, &pfns).unwrap() {
+            guest_posts(&mut m, &hv, 0, &payload);
+        }
+    }
+    let overflowed = m.host.probe_stats(m.probes[0]).unwrap().events_overflowed;
+    assert_eq!(overflowed, extra as u64);
+    let report = m.report(Ending::Deadline, Duration::ZERO);
+    assert_eq!(report.probe_dropped, overflowed);
+    assert_eq!(report.probe_log.len(), 0, "nothing has drained them yet");
+}
+
+#[test]
+fn the_report_prints_the_probe_records_once() {
+    let hv = Fake::new(1);
+    let (mut m, _) = probe_monitor();
+    let (send, _) = open_probe(&mut m, &hv, 3, 0x40, 8);
+    guest_writes(&mut m, &send, 0x77, &[7; 8]);
+    m.service(&hv, WakeReason::Poll);
+    let text = m.report(Ending::Deadline, Duration::ZERO).diagnostics();
+    assert_eq!(text.matches("----- vmbus probe").count(), 1, "{text}");
+    assert_eq!(text.matches("txid=0x77").count(), 1, "{text}");
 }

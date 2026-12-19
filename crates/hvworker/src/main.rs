@@ -9,7 +9,7 @@ use hvworker::cli::{self, Command, InitrdSource, RunOptions};
 use hvworker_vm::initrd::{
     KVP_DAEMON_SECONDS, hvc_writer_initrd, kvp_daemon_initrd_for, sleeper_initrd,
 };
-use hvworker_vm::{Ending, ProbeSpec, Vm, VmConfig, probe_report_text};
+use hvworker_vm::{Ending, ProbeSpec, Vm, VmConfig};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -129,12 +129,8 @@ fn run(options: &RunOptions) -> ExitCode {
     }
     println!("--- serial ---");
     println!("{}", report.serial_text());
+    // `print` writes the probe records too, once: they are not printed again here.
     report.print();
-    let probe_text = probe_report_text(&report);
-    if !probe_text.is_empty() {
-        println!("--- probe ---");
-        print!("{probe_text}");
-    }
     if report.ending == Ending::GuestPoweredOff {
         println!("guest powered off");
     }

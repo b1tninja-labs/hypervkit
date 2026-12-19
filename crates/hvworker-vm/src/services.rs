@@ -48,6 +48,18 @@ pub const NEGOTIATE_DELAY: Duration = Duration::from_millis(300);
 /// How long a negotiation request may go unanswered before the channel logs the state of its ring, once.
 const UNANSWERED_AFTER: Duration = Duration::from_secs(3);
 
+/// Most packets one [`IcChannel::service`] pass takes from the guest's ring; the rest wait for the next pass. The guest
+/// chooses how many it writes, so without a bound a pass could be made to read a whole ring. The host's choice.
+pub const MAX_PACKETS_PER_PASS: usize = 64;
+
+/// Longest packet, in bytes with its descriptor, a pass reads; a longer one stays in the ring and so does everything
+/// behind it (an IC message is a few dozen bytes). The host's choice.
+pub const MAX_PACKET_BYTES: usize = 4096;
+
+/// Most guest packets one channel writes log lines for over its life (two lines each); later packets are still
+/// handled. The host's choice.
+pub const MAX_LOGGED_PACKETS: u32 = 32;
+
 /// Bytes before the IC header in a ring packet: the 16-byte packet descriptor and the 8-byte pipe header.
 const IC_AT: usize = 16 + 8;
 
@@ -139,6 +151,10 @@ pub struct IcChannel {
     probe: bool,
     /// The unanswered-negotiation note has been logged.
     diagnosed: bool,
+    /// Guest packets whose log lines were written, up to [`MAX_LOGGED_PACKETS`].
+    logged_packets: u32,
+    /// Guest packets this channel took from its ring over its life.
+    packets_read: u64,
 }
 
 /// A pipe header (flags 1 and the message size) followed by `message`; IC messages on a ring carry it
@@ -193,7 +209,15 @@ impl IcChannel {
             request_at: None,
             probe: false,
             diagnosed: false,
+            logged_packets: 0,
+            packets_read: 0,
         }
+    }
+
+    /// Guest packets this channel has taken from its ring.
+    #[must_use]
+    pub fn packets_read(&self) -> u64 {
+        self.packets_read
     }
 
     /// Asks for a shutdown request to be sent once the channel is negotiated (a shutdown channel only).
@@ -308,20 +332,36 @@ impl IcChannel {
         if self.stage < 1 {
             return;
         }
-        for packet in self.send.read(memory) {
-            log.push(format!(
-                "guest ring packet {:02x?}",
-                &packet[..packet.len().min(64)]
-            ));
+        for packet in self
+            .send
+            .read_limited(memory, MAX_PACKETS_PER_PASS, MAX_PACKET_BYTES)
+        {
+            self.packets_read += 1;
+            let log_it = self.logged_packets < MAX_LOGGED_PACKETS;
+            if log_it {
+                self.logged_packets += 1;
+                log.push(format!(
+                    "guest ring packet {:02x?}",
+                    &packet[..packet.len().min(64)]
+                ));
+                if self.logged_packets == MAX_LOGGED_PACKETS {
+                    log.push(format!(
+                        "ic {:?}: {MAX_LOGGED_PACKETS} guest packets logged; later ones are handled without a line",
+                        self.kind
+                    ));
+                }
+            }
             let Some(body) = packet.get(IC_AT..) else {
                 continue;
             };
             let Ok(header) = IcHeader::parse_prefix(body) else {
                 continue;
             };
-            log.push(format!("ic reply header {header:?}"));
+            if log_it {
+                log.push(format!("ic reply header {header:?}"));
+            }
             if self.kind.waits_for_the_host() {
-                self.on_host_driven_packet(&header, body, results, log);
+                self.on_host_driven_packet(&header, body, results, log, log_it);
                 continue;
             }
             let timesync = self.kind == IcKind::TimeSync;
@@ -368,6 +408,7 @@ impl IcChannel {
         body: &[u8],
         results: &mut IcResults,
         log: &mut Vec<String>,
+        log_it: bool,
     ) {
         let shutdown = self.kind == IcKind::Shutdown;
         let expected = if shutdown {
@@ -380,10 +421,12 @@ impl IcChannel {
             let chosen = ic::negotiate::parse(payload)
                 .ok()
                 .and_then(|(frame, message)| Some((*frame.first()?, *message.first()?)));
-            log.push(format!(
-                "ic {:?} negotiation reply status {:#x} chose {chosen:?}",
-                self.kind, header.status
-            ));
+            if log_it || (header.status == 0 && chosen.is_some()) {
+                log.push(format!(
+                    "ic {:?} negotiation reply status {:#x} chose {chosen:?}",
+                    self.kind, header.status
+                ));
+            }
             if header.status == 0
                 && let Some(chosen) = chosen
             {
@@ -865,6 +908,41 @@ mod tests {
         assert_eq!(channel.stage, 1);
         assert_eq!(results, IcResults::default());
         assert!(recv.read(&mut memory).is_empty());
+    }
+
+    #[test]
+    fn a_pass_takes_at_most_the_packet_cap_from_the_ring_and_logs_a_bounded_number_of_lines() {
+        let (mut channel, mut memory, send, _) = channel(IcKind::Heartbeat);
+        let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+        let later = Duration::from_secs(2);
+        step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        // 300 packets of 32 bytes with the trailer fill most of the 12 KiB data area.
+        for _ in 0..300 {
+            assert!(send.write(&mut memory, &[0; 8]));
+        }
+        let mut lines = 0;
+        lines += step(&mut channel, &mut memory, later, &mut results, &mut signals).len();
+        assert_eq!(channel.packets_read(), MAX_PACKETS_PER_PASS as u64);
+        let mut passes = 1;
+        while channel.packets_read() < 300 {
+            lines += step(&mut channel, &mut memory, later, &mut results, &mut signals).len();
+            passes += 1;
+            assert!(passes < 10, "the ring is drained a pass at a time");
+        }
+        assert_eq!(passes, 300_usize.div_ceil(MAX_PACKETS_PER_PASS));
+        // A packet too short for an IC header logs only its own line: 32 of those, then one note.
+        assert_eq!(lines, MAX_LOGGED_PACKETS as usize + 1);
+    }
+
+    #[test]
+    fn a_packet_over_the_byte_cap_is_left_in_the_ring_not_read() {
+        let (mut channel, mut memory, send, _) = channel(IcKind::Heartbeat);
+        let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+        let later = Duration::from_secs(2);
+        step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        assert!(send.write(&mut memory, &[0; MAX_PACKET_BYTES]));
+        step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        assert_eq!(channel.packets_read(), 0);
     }
 
     #[test]
