@@ -5,8 +5,10 @@
 //! +0xC and the payload from +0x10, at most 0xF0 bytes (`docs/vmbus-observed.md`). HvSignalEvent (0x5D) is issued in
 //! its fast form, with the connection id in RDX.
 
-use hvworker_hv::hypercall::{HV_POST_MESSAGE, HV_SIGNAL_EVENT, call_code, is_fast};
-use hvworker_vmbus::message::message_kind;
+use hvworker_hv::hypercall::{
+    HV_POST_MESSAGE, HV_SIGNAL_EVENT, STATUS_INVALID_HYPERCALL_CODE, call_code, is_fast,
+};
+use hvworker_vmbus::message::{kind, message_kind};
 use hvworker_vmbus::synic::MAX_PAYLOAD;
 use hvworker_vmbus::{Host, HvMessage, PageMemory};
 use std::collections::BTreeMap;
@@ -29,6 +31,9 @@ pub enum Effect {
         size: u32,
         /// The channel message type at the front of the payload, if the payload has one.
         kind: Option<u32>,
+        /// For an INITIATE_CONTACT, the target vCPU the guest named at +0xC of the message: the processor whose `SynIC`
+        /// receives the host's messages for this connection. `None` for every other message.
+        target_vcpu: Option<u32>,
         /// Messages to post to the guest, in order.
         replies: Vec<HvMessage>,
     },
@@ -42,7 +47,8 @@ pub enum Effect {
 /// The answer to a hypercall.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HypercallOutcome {
-    /// The value for RAX. Every call is answered with zero, as the prototype did.
+    /// The value for RAX: zero for the two calls this monitor implements (0x5c and 0x5d, whatever their form), and
+    /// `STATUS_INVALID_HYPERCALL_CODE` (0x0002) for any other call code.
     pub status: u64,
     /// What else to do.
     pub effect: Effect,
@@ -53,6 +59,7 @@ pub struct HypercallOutcome {
 pub struct HypercallHandler {
     counts: BTreeMap<u16, u32>,
     log: Vec<String>,
+    unknown_logged: usize,
 }
 
 impl HypercallHandler {
@@ -97,7 +104,9 @@ impl HypercallHandler {
             ));
         }
         let effect = match code {
-            HV_POST_MESSAGE if !fast => post_message(input_gpa, memory, host),
+            // The fast form is implemented as nothing: answered with success, as before.
+            HV_POST_MESSAGE if fast => Effect::None,
+            HV_POST_MESSAGE => post_message(input_gpa, memory, host),
             HV_SIGNAL_EVENT => Effect::SignalEvent {
                 connection_id: if fast {
                     u32::try_from(input_gpa & 0xffff_ffff).ok()
@@ -107,7 +116,19 @@ impl HypercallHandler {
                         .and_then(|b| Some(u32::from_le_bytes(b.try_into().ok()?)))
                 },
             },
-            _ => Effect::None,
+            _ => {
+                // Always logged (up to the limit), whatever the general log holds: an unknown call is the thing to see.
+                if self.unknown_logged < LOG_LIMIT {
+                    self.unknown_logged += 1;
+                    self.log.push(format!(
+                        "unknown hypercall code {code:#x}: answered {STATUS_INVALID_HYPERCALL_CODE:#x} (control {control:#x} rdx {input_gpa:#x})"
+                    ));
+                }
+                return HypercallOutcome {
+                    status: u64::from(STATUS_INVALID_HYPERCALL_CODE),
+                    effect: Effect::None,
+                };
+            }
         };
         HypercallOutcome { status: 0, effect }
     }
@@ -125,12 +146,19 @@ fn post_message(input_gpa: u64, memory: &impl PageMemory, host: &mut Host) -> Ef
     let Some(payload) = memory.read(input_gpa + 16, take) else {
         return Effect::None;
     };
+    let payload_kind = message_kind(&payload);
+    // INITIATE_CONTACT carries the target vCPU at +0xC of the channel message, which is where `payload` starts.
+    let target_vcpu = (payload_kind == Some(kind::INITIATE_CONTACT))
+        .then(|| payload.get(0xc..0x10))
+        .flatten()
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     let replies = host.handle(&payload);
     Effect::PostMessage {
         connection_id: word(0),
         message_type: word(8),
         size,
-        kind: message_kind(&payload),
+        kind: payload_kind,
+        target_vcpu,
         replies,
     }
 }
@@ -183,6 +211,7 @@ mod tests {
             message_type,
             size,
             kind,
+            target_vcpu,
             replies,
         } = outcome.effect
         else {
@@ -191,6 +220,7 @@ mod tests {
         assert_eq!((connection_id, message_type), (4, 1));
         assert_eq!(size as usize, payload.len());
         assert_eq!(kind, message_kind(&payload));
+        assert_eq!(target_vcpu, Some(0), "the default contact targets vCPU 0");
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].payload, VersionResponse::new(true).to_message());
         assert_eq!(host.version(), Some(0x0005_0003));
@@ -280,7 +310,31 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_call_is_counted_by_its_code_and_answered_with_success() {
+    fn the_target_vcpu_of_an_initiate_contact_is_read_from_the_message() {
+        let payload = InitiateContact {
+            version: 5 << 16 | 3,
+            target_vcpu: 3,
+            ..InitiateContact::default()
+        }
+        .to_message();
+        let memory = memory_with_post(&payload, u32::try_from(payload.len()).unwrap());
+        let outcome = HypercallHandler::new().handle(SLOW_POST, 0x10 << 12, &memory, &mut host());
+        let Effect::PostMessage { target_vcpu, .. } = outcome.effect else {
+            panic!("expected a posted message");
+        };
+        assert_eq!(target_vcpu, Some(3));
+        // Any other channel message names no target.
+        let payload = message::request_offers();
+        let memory = memory_with_post(&payload, u32::try_from(payload.len()).unwrap());
+        let outcome = HypercallHandler::new().handle(SLOW_POST, 0x10 << 12, &memory, &mut host());
+        let Effect::PostMessage { target_vcpu, .. } = outcome.effect else {
+            panic!("expected a posted message");
+        };
+        assert_eq!(target_vcpu, None);
+    }
+
+    #[test]
+    fn an_unknown_call_is_answered_invalid_hypercall_code_and_logged() {
         let memory = SparseMemory::new();
         let mut handler = HypercallHandler::new();
         let mut host = host();
@@ -289,11 +343,29 @@ mod tests {
         assert_eq!(
             outcome,
             HypercallOutcome {
-                status: 0,
+                status: u64::from(STATUS_INVALID_HYPERCALL_CODE),
                 effect: Effect::None
             }
         );
+        assert_eq!(outcome.status, 2);
         assert_eq!(handler.counts().get(&0x99), Some(&1));
+        assert!(
+            handler
+                .log()
+                .iter()
+                .any(|l| l.contains("unknown hypercall code 0x99")),
+            "{:?}",
+            handler.log()
+        );
+        // The two implemented calls, in any form, are still answered with success.
+        for control in [
+            SLOW_POST,
+            SLOW_POST | 1 << 16,
+            FAST_SIGNAL,
+            HV_SIGNAL_EVENT.into(),
+        ] {
+            assert_eq!(handler.handle(control, 0, &memory, &mut host).status, 0);
+        }
     }
 
     #[test]

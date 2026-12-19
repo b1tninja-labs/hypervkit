@@ -1,10 +1,11 @@
 //! A host-time source, so that the timer model can be tested without waiting.
 
-use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-/// A monotonic clock: the time since some fixed origin.
-pub trait Clock {
+/// A monotonic clock: the time since some fixed origin. It is `Send + Sync`: the monitor's state, and with it the clock,
+/// may be reached from the thread that runs a processor.
+pub trait Clock: Send + Sync {
     /// Time elapsed since the clock's origin; never decreases.
     fn now(&self) -> Duration;
 }
@@ -40,7 +41,7 @@ impl Clock for SystemClock {
 /// A clock that moves only when told to; for tests.
 #[derive(Debug, Default)]
 pub struct ManualClock {
-    now: Cell<Duration>,
+    nanos: AtomicU64,
 }
 
 impl ManualClock {
@@ -52,13 +53,14 @@ impl ManualClock {
 
     /// Moves the clock forward by `by`.
     pub fn advance(&self, by: Duration) {
-        self.now.set(self.now.get() + by);
+        let by = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
+        self.nanos.fetch_add(by, Ordering::AcqRel);
     }
 }
 
 impl Clock for ManualClock {
     fn now(&self) -> Duration {
-        self.now.get()
+        Duration::from_nanos(self.nanos.load(Ordering::Acquire))
     }
 }
 

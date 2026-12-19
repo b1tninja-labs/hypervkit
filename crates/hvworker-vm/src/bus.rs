@@ -3,7 +3,7 @@
 use crate::clock::Clock;
 use crate::devices::{CmosStub, Pit, Uart16550};
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// What an I/O port exit says about the access.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +65,7 @@ pub struct PortBus {
 impl PortBus {
     /// A bus with a 16550 on 0x3F8, a PIT channel 2 with port 0x61 (reading `clock`) and a CMOS stub.
     #[must_use]
-    pub fn new(clock: Rc<dyn Clock>) -> Self {
+    pub fn new(clock: Arc<dyn Clock>) -> Self {
         Self {
             uart: Uart16550::new(),
             pit: Pit::new(clock),
@@ -132,7 +132,7 @@ mod tests {
     use crate::clock::ManualClock;
 
     fn bus() -> PortBus {
-        PortBus::new(Rc::new(ManualClock::new()))
+        PortBus::new(Arc::new(ManualClock::new()))
     }
 
     const IN8: IoAccess = IoAccess {
@@ -240,7 +240,7 @@ mod tests {
 
     #[test]
     fn the_pit_ports_reach_the_timer() {
-        let clock = Rc::new(ManualClock::new());
+        let clock = Arc::new(ManualClock::new());
         let mut bus = PortBus::new(clock.clone());
         for (port, value) in [(0x43, 0xb0), (0x42, 0x00), (0x42, 0x10)] {
             bus.handle(port, OUT8, value);

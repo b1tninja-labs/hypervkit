@@ -1,7 +1,7 @@
 //! Models of the port-I/O devices the prototype's Linux guest probes. Each is a plain struct: no partition, no threads.
 
 use crate::clock::Clock;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// A 16550 UART on the legacy COM1 window. Transmitted bytes are collected; nothing is ever received, no interrupt is
@@ -63,7 +63,7 @@ impl Uart16550 {
 /// An 8254-style timer for channel 2 (the only one the kernel's TSC calibration uses), counting down at 1.193182 MHz of
 /// host time from the moment the count is loaded, and port 0x61 with its gate, speaker and OUT2 bits.
 pub struct Pit {
-    clock: Rc<dyn Clock>,
+    clock: Arc<dyn Clock>,
     reload: u16,
     loaded: Option<Duration>,
     write_high: bool,
@@ -79,7 +79,7 @@ impl Pit {
 
     /// A timer that reads host time from `clock`.
     #[must_use]
-    pub fn new(clock: Rc<dyn Clock>) -> Self {
+    pub fn new(clock: Arc<dyn Clock>) -> Self {
         Self {
             clock,
             reload: 0,
@@ -189,8 +189,8 @@ mod tests {
     use super::*;
     use crate::clock::ManualClock;
 
-    fn pit() -> (Pit, Rc<ManualClock>) {
-        let clock = Rc::new(ManualClock::new());
+    fn pit() -> (Pit, Arc<ManualClock>) {
+        let clock = Arc::new(ManualClock::new());
         (Pit::new(clock.clone()), clock)
     }
 

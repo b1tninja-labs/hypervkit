@@ -4,8 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "hvworker-virtio: transport-independent virtio-mmio v2 device model, split virtqueues over a GuestMemory trait and an entropy device; pure Rust, no I/O"
+description = "hvworker-virtio: transport-independent virtio-mmio v2 device model, split virtqueues over a GuestMemory trait, an entropy and a console device, and the virtio-pci modern transport over hvworker-pci; pure Rust, no I/O"
 publish = false
+
+[dependencies]
+hvworker-pci = { path = "../hvworker-pci" }
 
 [lints]
 workspace = true

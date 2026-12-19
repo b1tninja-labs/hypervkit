@@ -1,4 +1,14 @@
-//! The runner: owns a partition, its memory, the devices and the VMBus host, and runs one processor.
+//! The runner: owns a partition, its memory, the devices and the VMBus host, and runs its processors, one host thread each.
+//!
+//! # Threads and the shared state
+//!
+//! [`Vm::run`] starts one thread per virtual processor. Each loops on `Partition::run_once` and, on an exit, sends the
+//! exit to the *monitor* (the thread that called [`Vm::run`]) and waits for its answer. The monitor alone owns everything
+//! the exits touch: the port devices, the hypercall handler, the VMBus host, the integration-component channels, the
+//! per-processor outboxes and guest memory. It is a single owner behind a request channel rather than a `Mutex`, because
+//! `hvworker_sys::GuestMemory` is not `Send` and this crate contains no `unsafe` to make it so. The effect is the one a
+//! mutex that is never held across `run_once` gives: a processor inside `run_once` holds nothing, and exits are handled
+//! one at a time, in the order they arrive.
 
 use crate::bus::{IoAccess, PortBus};
 use crate::clock::{Clock, SystemClock};
@@ -12,10 +22,11 @@ use hvworker_sys::{
 use hvworker_vmbus::message::Offer;
 use hvworker_vmbus::{Host, HvMessage, PageMemory};
 use std::collections::{BTreeMap, VecDeque};
-use std::fmt;
-use std::rc::Rc;
+use std::fmt::{self, Write as _};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 /// `WHvPartitionPropertyCodeExtendedVmExits`.
 const EXTENDED_VM_EXITS: u32 = 0x0000_0001;
@@ -31,6 +42,9 @@ const EXITS: u64 = (1 << 5) | (1 << 10);
 const SYNTHETIC_MASK: u64 = 0x0040_05ff;
 /// The SINT the host's messages and event flags go to.
 const SINT: u32 = 2;
+/// The most virtual processors a [`Vm`] runs. Each has a host thread and an outbox; the limit is a sanity bound, not a
+/// measured one: only 1 and 2 have been run (`docs/smp-plan.md`).
+pub const MAX_CPUS: u8 = 8;
 /// How often the run loop cancels the processor so that it can poll the rings and the deadline.
 const TICK: Duration = Duration::from_millis(50);
 
@@ -41,8 +55,8 @@ pub enum VmError {
     NoHypervisor,
     /// The boot plan could not be made.
     Boot(BootError),
-    /// Only one processor is supported: the other processors are not created or run.
-    UnsupportedProcessorCount(u8),
+    /// The processor count is 0 or more than [`MAX_CPUS`].
+    InvalidProcessorCount(u8),
     /// The amount of guest memory does not fit this host's address space, or the host could not allocate it.
     Memory(u64),
     /// A segment of the boot plan did not fit the guest memory.
@@ -56,8 +70,8 @@ impl fmt::Display for VmError {
         match self {
             Self::NoHypervisor => write!(f, "the hypervisor is not present"),
             Self::Boot(error) => write!(f, "boot plan: {error:?}"),
-            Self::UnsupportedProcessorCount(n) => {
-                write!(f, "{n} processors requested; only 1 is supported")
+            Self::InvalidProcessorCount(n) => {
+                write!(f, "{n} processors requested; 1 to {MAX_CPUS} are supported")
             }
             Self::Memory(bytes) => write!(f, "could not allocate {bytes} bytes of guest memory"),
             Self::Segment(gpa) => write!(f, "boot segment at {gpa:#x} does not fit the memory"),
@@ -111,9 +125,11 @@ pub struct ChannelSummary {
 pub struct RunReport {
     /// How the last run ended.
     pub ending: Ending,
-    /// Exits handled.
+    /// Exits handled, over all processors (the sum of [`RunReport::vp_exits`]).
     pub exits: u32,
-    /// Cancellation ticks (the processor was interrupted by the 50 ms canceller).
+    /// Exits handled per virtual processor, indexed by processor number.
+    pub vp_exits: Vec<u32>,
+    /// Cancellation ticks, over all processors (a processor was interrupted by the 50 ms canceller).
     pub ticks: u32,
     /// Wall-clock time of the last run.
     pub elapsed: Duration,
@@ -152,6 +168,7 @@ impl RunReport {
             "ended: {} after {} exits, {:?}",
             self.ending, self.exits, self.elapsed
         );
+        eprintln!("exits per vp: {:?}", self.vp_exits);
         eprintln!("channels: {:?} ticks {}", self.channels, self.ticks);
         eprintln!("io ports (port: count): {:x?}", self.port_counts);
         eprintln!(
@@ -209,34 +226,489 @@ fn default_services() -> Vec<(IcKind, Offer)> {
     ]
 }
 
-/// A partition, one virtual processor and everything the monitor keeps for it.
-pub struct Vm {
-    // The partition is declared first so that it is dropped, and its mapping with it, before the memory it maps.
-    partition: Partition,
+/// What the monitor needs from the hypervisor. [`Partition`] is the real one; the tests use a scripted fake, which is
+/// how the threading and the routing are tested without a partition.
+trait Hypervisor: Sync {
+    /// Runs processor `vp` until it exits or is cancelled.
+    fn run_once(&self, vp: u32) -> Result<Run, HResult>;
+    /// Cancels the run of processor `vp`.
+    fn cancel(&self, vp: u32);
+    fn set_registers(&self, vp: u32, registers: &[(u32, RegisterValue)]) -> Result<(), HResult>;
+    fn post_synic_message(&self, vp: u32, sint: u32, message: &[u8]) -> Result<(), HResult>;
+    fn signal_synic_event(&self, vp: u32, sint: u8, flag: u16) -> Result<bool, HResult>;
+}
+
+impl Hypervisor for Partition {
+    fn run_once(&self, vp: u32) -> Result<Run, HResult> {
+        Partition::run_once(self, vp)
+    }
+
+    fn cancel(&self, vp: u32) {
+        self.canceller().cancel(vp);
+    }
+
+    fn set_registers(&self, vp: u32, registers: &[(u32, RegisterValue)]) -> Result<(), HResult> {
+        Partition::set_registers(self, vp, registers)
+    }
+
+    fn post_synic_message(&self, vp: u32, sint: u32, message: &[u8]) -> Result<(), HResult> {
+        Partition::post_synic_message(self, vp, sint, message)
+    }
+
+    fn signal_synic_event(&self, vp: u32, sint: u8, flag: u16) -> Result<bool, HResult> {
+        Partition::signal_synic_event(self, vp, sint, flag)
+    }
+}
+
+/// What the monitor decided about an exit.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    Continue,
+    End(Ending),
+}
+
+/// Everything the exits touch. Owned by the thread that runs [`run_vps`]; the processor threads never see it.
+struct Monitor {
     memory: GuestMemory,
-    clock: Rc<dyn Clock>,
+    clock: Arc<dyn Clock>,
+    cpus: u32,
     bus: PortBus,
     hypercalls: HypercallHandler,
     host: Host,
     services: Vec<(IcKind, Offer)>,
     channels: Vec<IcChannel>,
-    outbox: VecDeque<Vec<u8>>,
+    /// The processor each opened channel's event flag goes to: the OPEN message's target vCPU.
+    channel_vp: BTreeMap<u32, u32>,
+    /// The processor the host's messages go to: the INITIATE_CONTACT message's target vCPU (0 until the guest names one).
+    contact_vp: u32,
+    /// Host messages waiting for the `SynIC` slot of each processor, indexed by processor.
+    outboxes: Vec<VecDeque<Vec<u8>>>,
     results: IcResults,
     vmbus_log: Vec<String>,
-    exits: u32,
+    vp_exits: Vec<u32>,
     ticks: u32,
+}
+
+impl Monitor {
+    fn new(memory: GuestMemory, clock: Arc<dyn Clock>, cpus: u32) -> Self {
+        let services = default_services();
+        let host = Host::new(services.iter().map(|(_, offer)| offer.clone()).collect());
+        let count = usize::try_from(cpus).unwrap_or(1);
+        Self {
+            memory,
+            bus: PortBus::new(clock.clone()),
+            clock,
+            cpus,
+            hypercalls: HypercallHandler::new(),
+            host,
+            services,
+            channels: Vec::new(),
+            channel_vp: BTreeMap::new(),
+            contact_vp: 0,
+            outboxes: vec![VecDeque::new(); count],
+            results: IcResults::default(),
+            vmbus_log: Vec::new(),
+            vp_exits: vec![0; count],
+            ticks: 0,
+        }
+    }
+
+    fn report(&self, ending: Ending, elapsed: Duration) -> RunReport {
+        let now = self.clock.now();
+        RunReport {
+            ending,
+            exits: self.vp_exits.iter().sum(),
+            vp_exits: self.vp_exits.clone(),
+            ticks: self.ticks,
+            elapsed,
+            port_counts: self.bus.counts().clone(),
+            hypercall_counts: self.hypercalls.counts().clone(),
+            hypercall_log: self.hypercalls.log().to_vec(),
+            vmbus_log: self.vmbus_log.clone(),
+            serial: self.bus.uart().output().to_vec(),
+            channels: self
+                .channels
+                .iter()
+                .map(|c| ChannelSummary {
+                    relid: c.relid,
+                    stage: c.stage,
+                    age: c.age(now),
+                })
+                .collect(),
+            ic: self.results,
+        }
+    }
+
+    /// A processor's run was cancelled by the canceller: service the channels and post what is queued.
+    fn tick(&mut self, hv: &impl Hypervisor) {
+        self.ticks += 1;
+        self.housekeep(hv);
+    }
+
+    /// What the prototype did before every run: step the channel exchanges and, once a channel is open, offer each
+    /// processor the message at the front of its outbox.
+    fn housekeep(&mut self, hv: &impl Hypervisor) {
+        self.service_channels(hv);
+        if !self.channels.is_empty() {
+            for vp in 0..self.cpus {
+                self.post_next(hv, vp, "(tick)");
+            }
+        }
+    }
+
+    /// Handles an exit of processor `vp`: answers it (the registers are set before this returns) or says why the run ends.
+    fn handle_exit(&mut self, hv: &impl Hypervisor, vp: u32, exit: &ExitContext) -> Step {
+        if let Some(count) = usize::try_from(vp)
+            .ok()
+            .and_then(|at| self.vp_exits.get_mut(at))
+        {
+            *count += 1;
+        }
+        self.post_next(hv, vp, "");
+        let answered = match exit.reason {
+            EXIT_IO_PORT => self.io_exit(hv, vp, exit),
+            EXIT_HYPERCALL => self.hypercall_exit(hv, vp, exit),
+            EXIT_HALT => return Step::End(Ending::Halt { rip: exit.rip }),
+            _ => return Step::End(Ending::Unhandled(format!("{exit:x?}"))),
+        };
+        if let Err(error) = answered {
+            return Step::End(Ending::Failed(format!(
+                "answering exit at {:#x}: {error:?}",
+                exit.rip
+            )));
+        }
+        self.housekeep(hv);
+        Step::Continue
+    }
+
+    /// Posts the message at the front of processor `vp`'s outbox to its SINT 2, if there is one. A refused post (the guest
+    /// still holds the previous message in the slot) keeps it queued. `suffix` is added to the log line of a success.
+    fn post_next(&mut self, hv: &impl Hypervisor, vp: u32, suffix: &str) -> bool {
+        let Some(outbox) = usize::try_from(vp)
+            .ok()
+            .and_then(|at| self.outboxes.get_mut(at))
+        else {
+            return false;
+        };
+        let Some(message) = outbox.front() else {
+            return false;
+        };
+        match hv.post_synic_message(vp, SINT, message) {
+            Ok(()) => {
+                let mut line = format!("host channel message {}", slot_kind(message));
+                if !suffix.is_empty() {
+                    line.push(' ');
+                    line.push_str(suffix);
+                }
+                if vp != 0 {
+                    let _ = write!(line, " to vp {vp}");
+                }
+                self.vmbus_log.push(line);
+                outbox.pop_front();
+                true
+            }
+            Err(error) => {
+                // The prototype logged refusals only in the exit paths; a tick that fails every 50 ms would flood the log.
+                if suffix.is_empty() && self.vmbus_log.len() < 60 {
+                    self.vmbus_log
+                        .push(format!("post to vp {vp} failed: {error:?}"));
+                }
+                false
+            }
+        }
+    }
+
+    fn service_channels(&mut self, hv: &impl Hypervisor) {
+        let now = self.clock.now();
+        let mut memory = Mem(&mut self.memory);
+        for channel in &mut self.channels {
+            let vp = self.channel_vp.get(&channel.relid).copied().unwrap_or(0);
+            let mut signal = |relid: u32| {
+                let result = hv.signal_synic_event(vp, 2, u16::try_from(relid).unwrap_or(u16::MAX));
+                if vp == 0 {
+                    format!("signal event flag {relid}: {result:?}")
+                } else {
+                    format!("signal event flag {relid} on vp {vp}: {result:?}")
+                }
+            };
+            channel.service(
+                &mut memory,
+                now,
+                &mut self.results,
+                &mut self.vmbus_log,
+                &mut signal,
+            );
+        }
+    }
+
+    fn io_exit(
+        &mut self,
+        hv: &impl Hypervisor,
+        vp: u32,
+        exit: &ExitContext,
+    ) -> Result<(), HResult> {
+        let access = IoAccess::decode(exit.union_words[2]);
+        let rax = self.bus.handle(exit.port, access, exit.union_words[4]);
+        hv.set_registers(
+            vp,
+            &[
+                (reg::RAX, RegisterValue::from_u64(rax)),
+                (reg::RIP, RegisterValue::from_u64(next_rip(exit))),
+            ],
+        )
+    }
+
+    fn hypercall_exit(
+        &mut self,
+        hv: &impl Hypervisor,
+        vp: u32,
+        exit: &ExitContext,
+    ) -> Result<(), HResult> {
+        let (control, input) = (exit.union_words[2], exit.union_words[3]);
+        let outcome =
+            self.hypercalls
+                .handle(control, input, &Mem(&mut self.memory), &mut self.host);
+        if let Effect::PostMessage {
+            size,
+            kind,
+            target_vcpu,
+            replies,
+            ..
+        } = outcome.effect
+        {
+            self.vmbus_log
+                .push(format!("guest channel message {kind:?} ({size} bytes)"));
+            if let Some(target) = target_vcpu {
+                self.contact_vp = self.in_range(target, "contact target vcpu");
+                self.vmbus_log.push(format!(
+                    "connection target vcpu {target}: host messages go to vp {}",
+                    self.contact_vp
+                ));
+            }
+            self.queue(&replies);
+            self.discover_channels();
+        }
+        hv.set_registers(
+            vp,
+            &[
+                (reg::RAX, RegisterValue::from_u64(outcome.status)),
+                (reg::RIP, RegisterValue::from_u64(next_rip(exit))),
+            ],
+        )?;
+        for target in 0..self.cpus {
+            while self.post_next(hv, target, "") {}
+        }
+        Ok(())
+    }
+
+    /// `target` if it names a processor of this VM; otherwise processor 0, with a line in the log.
+    fn in_range(&mut self, target: u32, what: &str) -> u32 {
+        if target < self.cpus {
+            target
+        } else {
+            self.vmbus_log.push(format!(
+                "{what} {target} is not a processor of this VM ({}); using vp 0",
+                self.cpus
+            ));
+            0
+        }
+    }
+
+    /// Queues host messages for the processor that took the connection (INITIATE_CONTACT's target vCPU).
+    fn queue(&mut self, replies: &[HvMessage]) {
+        let at = usize::try_from(self.contact_vp).unwrap_or(0);
+        if let Some(outbox) = self.outboxes.get_mut(at) {
+            outbox.extend(replies.iter().map(|m| m.to_bytes().to_vec()));
+        }
+    }
+
+    /// Starts an exchange on every channel the guest has opened since the last call, and notes the processor named by
+    /// its OPEN message for the channel's event flag.
+    fn discover_channels(&mut self) {
+        let opened: Vec<(u32, u32)> = self
+            .host
+            .channels()
+            .iter()
+            .map(|c| (c.open.relid, c.open.target_vcpu))
+            .collect();
+        for (relid, target) in opened {
+            if self.channels.iter().any(|c| c.relid == relid) {
+                continue;
+            }
+            let Some(kind) = self
+                .services
+                .iter()
+                .find_map(|(kind, offer)| (offer.relid == relid).then_some(*kind))
+            else {
+                self.vmbus_log
+                    .push(format!("channel {relid} opened; no service for it"));
+                continue;
+            };
+            if let Some((send, recv)) = self.host.rings(relid) {
+                let vp = self.in_range(target, "channel target vcpu");
+                self.channel_vp.insert(relid, vp);
+                self.vmbus_log
+                    .push(format!("channel {relid} opened; event flags go to vp {vp}"));
+                self.channels
+                    .push(IcChannel::new(relid, kind, send, recv, self.clock.now()));
+            }
+        }
+    }
+}
+
+fn next_rip(exit: &ExitContext) -> u64 {
+    exit.rip + u64::from(exit.instruction_length)
+}
+
+/// A processor thread's message to the monitor.
+enum Request {
+    /// The processor exited; the monitor answers with a [`Reply`].
+    Exit(u32, ExitContext),
+    /// The processor's run was cancelled and the deadline has not passed; the monitor answers with a [`Reply`].
+    Tick(u32),
+    /// The processor stops for this reason and needs no answer.
+    Finished(Ending),
+}
+
+/// The monitor's answer to a processor thread.
+enum Reply {
+    Go,
+    Stop,
+}
+
+/// One processor's thread: run, hand every exit to the monitor, wait for its answer. Holds no lock while in `run_once`.
+fn vp_loop(
+    hv: &impl Hypervisor,
+    vp: u32,
+    requests: &mpsc::Sender<Request>,
+    replies: &mpsc::Receiver<Reply>,
+    stop: &AtomicBool,
+    started: Instant,
+    deadline: Duration,
+) {
+    let ask = |request: Request| {
+        requests.send(request).is_ok() && matches!(replies.recv(), Ok(Reply::Go))
+    };
+    while !stop.load(Ordering::Acquire) {
+        let carry_on = match hv.run_once(vp) {
+            Ok(Run::Exited(exit)) => ask(Request::Exit(vp, exit)),
+            Ok(Run::TimedOut(_)) => {
+                if started.elapsed() >= deadline {
+                    let _ = requests.send(Request::Finished(Ending::Deadline));
+                    return;
+                }
+                ask(Request::Tick(vp))
+            }
+            Err(error) => {
+                let _ = requests.send(Request::Finished(Ending::Failed(format!("{error:?}"))));
+                return;
+            }
+        };
+        if !carry_on {
+            return;
+        }
+    }
+}
+
+/// Runs `cpus` processors, one thread each, with this thread as the monitor, until one of them ends the run or `deadline`
+/// passes. A canceller thread interrupts every processor every 50 ms (a tick).
+fn run_vps(
+    hv: &impl Hypervisor,
+    monitor: &mut Monitor,
+    started: Instant,
+    deadline: Duration,
+) -> Ending {
+    let stop = AtomicBool::new(false);
+    let cpus = monitor.cpus;
+    let (requests, inbox) = mpsc::channel::<Request>();
+    let mut answers = Vec::new();
+    let mut ending: Option<Ending> = None;
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while started.elapsed() < deadline && !stop.load(Ordering::Acquire) {
+                std::thread::sleep(TICK);
+                for vp in 0..cpus {
+                    hv.cancel(vp);
+                }
+            }
+            for vp in 0..cpus {
+                hv.cancel(vp);
+            }
+        });
+        for vp in 0..cpus {
+            let (answer, replies) = mpsc::channel();
+            answers.push(answer);
+            let requests = requests.clone();
+            let stop = &stop;
+            scope.spawn(move || vp_loop(hv, vp, &requests, &replies, stop, started, deadline));
+        }
+        drop(requests);
+        let finish = |reason: Ending, ending: &mut Option<Ending>| {
+            // A real reason outranks the deadline, whichever processor reported first.
+            if ending.is_none() || (*ending == Some(Ending::Deadline) && reason != Ending::Deadline)
+            {
+                *ending = Some(reason);
+            }
+            stop.store(true, Ordering::Release);
+            for vp in 0..cpus {
+                hv.cancel(vp);
+            }
+        };
+        for request in inbox {
+            let (from, outcome) = match request {
+                Request::Finished(reason) => {
+                    finish(reason, &mut ending);
+                    continue;
+                }
+                Request::Exit(from, _) | Request::Tick(from) if stop.load(Ordering::Acquire) => {
+                    send_reply(&answers, from, Reply::Stop);
+                    continue;
+                }
+                Request::Exit(from, exit) => (from, monitor.handle_exit(hv, from, &exit)),
+                Request::Tick(from) => {
+                    monitor.tick(hv);
+                    (from, Step::Continue)
+                }
+            };
+            match outcome {
+                Step::Continue => send_reply(&answers, from, Reply::Go),
+                Step::End(reason) => {
+                    finish(reason, &mut ending);
+                    send_reply(&answers, from, Reply::Stop);
+                }
+            }
+        }
+        stop.store(true, Ordering::Release);
+    });
+    ending.unwrap_or(Ending::Deadline)
+}
+
+fn send_reply(answers: &[mpsc::Sender<Reply>], vp: u32, reply: Reply) {
+    if let Some(answer) = usize::try_from(vp).ok().and_then(|at| answers.get(at)) {
+        let _ = answer.send(reply);
+    }
+}
+
+/// A partition, its virtual processors and everything the monitor keeps for them.
+pub struct Vm {
+    // The partition is declared first so that it is dropped, and its mapping with it, before the memory it maps (the
+    // memory is inside the monitor).
+    partition: Partition,
+    monitor: Monitor,
 }
 
 impl Vm {
     /// Boots a Linux bzImage: builds the boot plan, allocates `ram` bytes of guest memory at guest-physical 0, creates
-    /// the partition with a local APIC, the synthetic interface and hypercall and unknown-SynIC exits, and sets the
-    /// 64-bit entry registers. Nothing runs until [`Vm::run`].
+    /// the partition with a local APIC, the synthetic interface and hypercall and unknown-SynIC exits, creates `cpus`
+    /// virtual processors and sets the 64-bit entry registers of processor 0. Nothing runs until [`Vm::run`]. The
+    /// application processors are started by the guest through the hypervisor's local APIC emulation (INIT and SIPI),
+    /// as the first two-processor run showed (`docs/smp-plan.md`).
     ///
-    /// Only `cpus == 1` is supported.
+    /// `cpus` is 1 to [`MAX_CPUS`] (8).
     ///
     /// # Errors
     ///
-    /// [`VmError`] for a missing hypervisor, an unsupported processor count, a kernel the loader rejects, memory that
+    /// [`VmError`] for a missing hypervisor, a processor count outside 1 to 8, a kernel the loader rejects, memory that
     /// cannot be allocated or a failed platform call.
     pub fn boot_linux(
         kernel: &[u8],
@@ -251,7 +723,7 @@ impl Vm {
             cmdline,
             ram,
             cpus,
-            Rc::new(SystemClock::new()),
+            Arc::new(SystemClock::new()),
         )
     }
 
@@ -266,10 +738,10 @@ impl Vm {
         cmdline: &str,
         ram: u64,
         cpus: u8,
-        clock: Rc<dyn Clock>,
+        clock: Arc<dyn Clock>,
     ) -> Result<Self, VmError> {
-        if cpus != 1 {
-            return Err(VmError::UnsupportedProcessorCount(cpus));
+        if cpus == 0 || cpus > MAX_CPUS {
+            return Err(VmError::InvalidProcessorCount(cpus));
         }
         if hypervisor_present() != Ok(true) {
             return Err(VmError::NoHypervisor);
@@ -302,9 +774,11 @@ impl Vm {
         partition
             .map_gpa(&mut memory, 0)
             .map_err(platform("WHvMapGpaRange"))?;
-        partition
-            .create_vp(0)
-            .map_err(platform("WHvCreateVirtualProcessor"))?;
+        for vp in 0..u32::from(cpus) {
+            partition
+                .create_vp(vp)
+                .map_err(platform("WHvCreateVirtualProcessor"))?;
+        }
         let e = plan.entry;
         let flat =
             |selector, attributes| RegisterValue::segment(0, 0xffff_ffff, selector, attributes);
@@ -328,228 +802,29 @@ impl Vm {
             )
             .map_err(platform("WHvSetVirtualProcessorRegisters"))?;
 
-        let services = default_services();
-        let host = Host::new(services.iter().map(|(_, offer)| offer.clone()).collect());
         Ok(Self {
             partition,
-            memory,
-            bus: PortBus::new(clock.clone()),
-            clock,
-            hypercalls: HypercallHandler::new(),
-            host,
-            services,
-            channels: Vec::new(),
-            outbox: VecDeque::new(),
-            results: IcResults::default(),
-            vmbus_log: Vec::new(),
-            exits: 0,
-            ticks: 0,
+            monitor: Monitor::new(memory, clock, u32::from(cpus)),
         })
     }
 
     /// What the VM has seen so far, ending as `ending`.
     #[must_use]
     pub fn report(&self, ending: Ending, elapsed: Duration) -> RunReport {
-        let now = self.clock.now();
-        RunReport {
-            ending,
-            exits: self.exits,
-            ticks: self.ticks,
-            elapsed,
-            port_counts: self.bus.counts().clone(),
-            hypercall_counts: self.hypercalls.counts().clone(),
-            hypercall_log: self.hypercalls.log().to_vec(),
-            vmbus_log: self.vmbus_log.clone(),
-            serial: self.bus.uart().output().to_vec(),
-            channels: self
-                .channels
-                .iter()
-                .map(|c| ChannelSummary {
-                    relid: c.relid,
-                    stage: c.stage,
-                    age: c.age(now),
-                })
-                .collect(),
-            ic: self.results,
-        }
+        self.monitor.report(ending, elapsed)
     }
 
-    /// Runs the processor until the guest halts, an exit cannot be handled, a call fails or `deadline` has passed.
+    /// Runs the processors until the guest halts, an exit cannot be handled, a call fails or `deadline` has passed.
     ///
-    /// A second thread cancels the run every 50 ms (a "tick"); on each tick, and after each exit, the loop services the
-    /// opened channels, posts at most one queued message to the guest and checks the deadline.
+    /// One host thread runs each processor; this thread handles their exits one at a time. A canceller thread interrupts
+    /// every processor every 50 ms (a "tick"); on each tick, and after each exit, the monitor services the opened channels,
+    /// posts at most one queued message per processor and the deadline is checked. A halt, an unhandled exit or a failure
+    /// on any processor ends the run for all of them.
     pub fn run(&mut self, deadline: Duration) -> RunReport {
-        let started = std::time::Instant::now();
-        let canceller = self.partition.canceller();
-        let finished = AtomicBool::new(false);
-        let ending = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                while started.elapsed() < deadline && !finished.load(Ordering::Acquire) {
-                    std::thread::sleep(TICK);
-                    canceller.cancel(0);
-                }
-                canceller.cancel(0);
-            });
-            let ending = self.run_loop(started, deadline);
-            finished.store(true, Ordering::Release);
-            ending
-        });
+        let started = Instant::now();
+        let ending = run_vps(&self.partition, &mut self.monitor, started, deadline);
         self.report(ending, started.elapsed())
     }
-
-    fn run_loop(&mut self, started: std::time::Instant, deadline: Duration) -> Ending {
-        loop {
-            self.service_channels();
-            if !self.channels.is_empty() {
-                self.post_next("(tick)");
-            }
-            let exit = match self.partition.run_once(0) {
-                Ok(Run::Exited(exit)) => exit,
-                Ok(Run::TimedOut(_)) => {
-                    if started.elapsed() >= deadline {
-                        return Ending::Deadline;
-                    }
-                    self.ticks += 1;
-                    continue;
-                }
-                Err(error) => return Ending::Failed(format!("{error:?}")),
-            };
-            self.exits += 1;
-            self.post_next("");
-            let answered = match exit.reason {
-                EXIT_IO_PORT => self.io_exit(&exit),
-                EXIT_HYPERCALL => self.hypercall_exit(&exit),
-                EXIT_HALT => return Ending::Halt { rip: exit.rip },
-                _ => return Ending::Unhandled(format!("{exit:x?}")),
-            };
-            if let Err(error) = answered {
-                return Ending::Failed(format!("answering exit at {:#x}: {error:?}", exit.rip));
-            }
-        }
-    }
-
-    /// Posts the message at the front of the outbox to SINT 2, if there is one. A refused post (the guest still holds the
-    /// previous message in the slot) keeps it queued. `suffix` is added to the log line of a success.
-    fn post_next(&mut self, suffix: &str) -> bool {
-        let Some(message) = self.outbox.front() else {
-            return false;
-        };
-        match self.partition.post_synic_message(0, SINT, message) {
-            Ok(()) => {
-                let line = if suffix.is_empty() {
-                    format!("host channel message {}", slot_kind(message))
-                } else {
-                    format!("host channel message {} {suffix}", slot_kind(message))
-                };
-                self.vmbus_log.push(line);
-                self.outbox.pop_front();
-                true
-            }
-            Err(error) => {
-                // The prototype logged refusals only in the exit paths; a tick that fails every 50 ms would flood the log.
-                if suffix.is_empty() && self.vmbus_log.len() < 60 {
-                    self.vmbus_log.push(format!("post failed: {error:?}"));
-                }
-                false
-            }
-        }
-    }
-
-    fn service_channels(&mut self) {
-        let now = self.clock.now();
-        let partition = &self.partition;
-        let mut memory = Mem(&mut self.memory);
-        let mut signal = |relid: u32| {
-            let result =
-                partition.signal_synic_event(0, 2, u16::try_from(relid).unwrap_or(u16::MAX));
-            format!("signal event flag {relid}: {result:?}")
-        };
-        for channel in &mut self.channels {
-            channel.service(
-                &mut memory,
-                now,
-                &mut self.results,
-                &mut self.vmbus_log,
-                &mut signal,
-            );
-        }
-    }
-
-    fn io_exit(&mut self, exit: &ExitContext) -> Result<(), HResult> {
-        let access = IoAccess::decode(exit.union_words[2]);
-        let rax = self.bus.handle(exit.port, access, exit.union_words[4]);
-        self.partition.set_registers(
-            0,
-            &[
-                (reg::RAX, RegisterValue::from_u64(rax)),
-                (reg::RIP, RegisterValue::from_u64(next_rip(exit))),
-            ],
-        )
-    }
-
-    fn hypercall_exit(&mut self, exit: &ExitContext) -> Result<(), HResult> {
-        let (control, input) = (exit.union_words[2], exit.union_words[3]);
-        let outcome =
-            self.hypercalls
-                .handle(control, input, &Mem(&mut self.memory), &mut self.host);
-        if let Effect::PostMessage {
-            size,
-            kind,
-            replies,
-            ..
-        } = outcome.effect
-        {
-            self.vmbus_log
-                .push(format!("guest channel message {kind:?} ({size} bytes)"));
-            self.queue(&replies);
-            self.discover_channels();
-        }
-        self.partition.set_registers(
-            0,
-            &[
-                (reg::RAX, RegisterValue::from_u64(outcome.status)),
-                (reg::RIP, RegisterValue::from_u64(next_rip(exit))),
-            ],
-        )?;
-        while self.outbox.front().is_some() {
-            if !self.post_next("") {
-                break;
-            }
-        }
-        Ok(())
-    }
-
-    fn queue(&mut self, replies: &[HvMessage]) {
-        self.outbox
-            .extend(replies.iter().map(|m| m.to_bytes().to_vec()));
-    }
-
-    /// Starts an exchange on every channel the guest has opened since the last call.
-    fn discover_channels(&mut self) {
-        let relids: Vec<u32> = self.host.channels().iter().map(|c| c.open.relid).collect();
-        for relid in relids {
-            if self.channels.iter().any(|c| c.relid == relid) {
-                continue;
-            }
-            let Some(kind) = self
-                .services
-                .iter()
-                .find_map(|(kind, offer)| (offer.relid == relid).then_some(*kind))
-            else {
-                self.vmbus_log
-                    .push(format!("channel {relid} opened; no service for it"));
-                continue;
-            };
-            if let Some((send, recv)) = self.host.rings(relid) {
-                self.channels
-                    .push(IcChannel::new(relid, kind, send, recv, self.clock.now()));
-            }
-        }
-    }
-}
-
-fn next_rip(exit: &ExitContext) -> u64 {
-    exit.rip + u64::from(exit.instruction_length)
 }
 
 #[cfg(test)]
@@ -585,13 +860,21 @@ mod tests {
     }
 
     #[test]
-    fn more_than_one_processor_is_refused_before_anything_is_created() {
-        let error =
-            Vm::boot_linux_with_clock(&[], &[], "", 1 << 20, 2, Rc::new(SystemClock::new()))
-                .err()
-                .unwrap();
-        assert_eq!(error, VmError::UnsupportedProcessorCount(2));
-        assert!(error.to_string().contains("only 1"));
+    fn a_processor_count_outside_one_to_eight_is_refused_before_anything_is_created() {
+        for cpus in [0, MAX_CPUS + 1, 200] {
+            let error = Vm::boot_linux_with_clock(
+                &[],
+                &[],
+                "",
+                1 << 20,
+                cpus,
+                Arc::new(SystemClock::new()),
+            )
+            .err()
+            .unwrap();
+            assert_eq!(error, VmError::InvalidProcessorCount(cpus));
+            assert!(error.to_string().contains("1 to 8"), "{error}");
+        }
     }
 
     #[test]
@@ -614,6 +897,7 @@ mod tests {
         let report = RunReport {
             ending: Ending::Deadline,
             exits: 0,
+            vp_exits: vec![0, 0],
             ticks: 0,
             elapsed: Duration::ZERO,
             port_counts: BTreeMap::new(),
@@ -629,3 +913,6 @@ mod tests {
         assert_eq!(report.serial_text(), "login:");
     }
 }
+
+#[cfg(test)]
+mod monitor_tests;

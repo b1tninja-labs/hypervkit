@@ -12,12 +12,17 @@ const QSIZE: u16 = 8;
 
 type Rng = RngDevice<fn(&mut [u8])>;
 
-/// A counting "random" source: byte n of the stream is n modulo 251.
+/// A counting "random" source: byte n of the stream is n modulo 251. The counter is per test thread, so tests
+/// running in parallel do not interleave their runs.
 fn counter(buf: &mut [u8]) {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static NEXT: AtomicU32 = AtomicU32::new(0);
+    use std::cell::Cell;
+    thread_local!(static NEXT: Cell<u32> = const { Cell::new(0) });
     for b in buf {
-        *b = u8::try_from(NEXT.fetch_add(1, Ordering::Relaxed) % 251).unwrap();
+        *b = NEXT.with(|n| {
+            let v = n.get();
+            n.set(v.wrapping_add(1));
+            u8::try_from(v % 251).unwrap()
+        });
     }
 }
 

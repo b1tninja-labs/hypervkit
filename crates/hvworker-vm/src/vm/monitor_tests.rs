@@ -1,0 +1,397 @@
+//! Tests of the monitor and of the thread layout of [`run_vps`] against a scripted [`Hypervisor`]: no partition is created.
+
+use super::*;
+use crate::clock::ManualClock;
+use hvworker_vmbus::message::{self, InitiateContact, Open};
+use std::sync::Mutex;
+
+const RAM: usize = 1 << 20;
+/// A guest page the tests put HvPostMessage inputs in.
+const INPUT_GPA: u64 = 0x1000;
+
+/// A hypervisor whose processors run a script of results and then block in `run_once` until cancelled.
+struct Fake {
+    script: Mutex<Vec<VecDeque<Result<Run, HResult>>>>,
+    cancelled: Vec<AtomicBool>,
+    /// Whether processor `n` is inside `run_once` right now.
+    inside: Vec<AtomicBool>,
+    /// Processor 1 does not start its script until processor 0 is inside `run_once`.
+    wait_for_vp0: bool,
+    posts: Mutex<Vec<(u32, u32, Vec<u8>)>>,
+    refuse_posts_to: Mutex<Option<u32>>,
+    signals: Mutex<Vec<(u32, u8, u16)>>,
+    /// (processor, RAX, RIP, whether processor 0 was inside `run_once` at that moment).
+    answers: Mutex<Vec<(u32, u64, u64, bool)>>,
+}
+
+impl Fake {
+    fn new(cpus: usize) -> Self {
+        Self {
+            script: Mutex::new(vec![VecDeque::new(); cpus]),
+            cancelled: (0..cpus).map(|_| AtomicBool::new(false)).collect(),
+            inside: (0..cpus).map(|_| AtomicBool::new(false)).collect(),
+            wait_for_vp0: false,
+            posts: Mutex::new(Vec::new()),
+            refuse_posts_to: Mutex::new(None),
+            signals: Mutex::new(Vec::new()),
+            answers: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn script(self, vp: usize, runs: Vec<Result<Run, HResult>>) -> Self {
+        self.script.lock().unwrap()[vp] = runs.into();
+        self
+    }
+
+    fn posted_to(&self, vp: u32) -> Vec<u32> {
+        let posts = self.posts.lock().unwrap();
+        posts
+            .iter()
+            .filter(|p| p.0 == vp)
+            .map(|p| slot_kind(&p.2))
+            .collect()
+    }
+}
+
+fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    let limit = Instant::now() + Duration::from_secs(10);
+    while !condition() {
+        assert!(Instant::now() < limit, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+impl Hypervisor for Fake {
+    fn run_once(&self, vp: u32) -> Result<Run, HResult> {
+        let at = vp as usize;
+        if self.wait_for_vp0 && vp == 1 {
+            wait_until("vp 0 to be inside run_once", || {
+                self.inside[0].load(Ordering::Acquire)
+            });
+        }
+        if let Some(next) = self.script.lock().unwrap()[at].pop_front() {
+            return next;
+        }
+        self.inside[at].store(true, Ordering::Release);
+        let limit = Instant::now() + Duration::from_secs(10);
+        let result = loop {
+            if self.cancelled[at].swap(false, Ordering::AcqRel) {
+                break Ok(Run::TimedOut(0));
+            }
+            if Instant::now() > limit {
+                break Err(HResult(-1));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        self.inside[at].store(false, Ordering::Release);
+        result
+    }
+
+    fn cancel(&self, vp: u32) {
+        self.cancelled[vp as usize].store(true, Ordering::Release);
+    }
+
+    fn set_registers(&self, vp: u32, registers: &[(u32, RegisterValue)]) -> Result<(), HResult> {
+        let value = |name| {
+            registers
+                .iter()
+                .find(|r| r.0 == name)
+                .map_or(0, |r| u64::from_le_bytes(r.1.0[..8].try_into().unwrap()))
+        };
+        self.answers.lock().unwrap().push((
+            vp,
+            value(reg::RAX),
+            value(reg::RIP),
+            self.inside[0].load(Ordering::Acquire),
+        ));
+        Ok(())
+    }
+
+    fn post_synic_message(&self, vp: u32, sint: u32, message: &[u8]) -> Result<(), HResult> {
+        if *self.refuse_posts_to.lock().unwrap() == Some(vp) {
+            return Err(HResult(-2));
+        }
+        self.posts
+            .lock()
+            .unwrap()
+            .push((vp, sint, message.to_vec()));
+        Ok(())
+    }
+
+    fn signal_synic_event(&self, vp: u32, sint: u8, flag: u16) -> Result<bool, HResult> {
+        self.signals.lock().unwrap().push((vp, sint, flag));
+        Ok(true)
+    }
+}
+
+fn monitor(cpus: u32) -> (Monitor, Arc<ManualClock>) {
+    let clock = Arc::new(ManualClock::new());
+    let memory = GuestMemory::new(RAM).expect("guest memory");
+    (Monitor::new(memory, clock.clone(), cpus), clock)
+}
+
+fn exit(reason: u32, rip: u64) -> ExitContext {
+    // `WHV_RUN_VP_EXIT_CONTEXT` as the platform writes it: reason at word 0, the instruction length in bits 16 to 19 of
+    // word 1, `Rip` at word 4 and the exit union from word 6.
+    let mut words = [0u64; 28];
+    words[0] = u64::from(reason);
+    words[1] = 1 << 16;
+    words[4] = rip;
+    let mut bytes = [0u8; 224];
+    for (chunk, word) in bytes.chunks_exact_mut(8).zip(words) {
+        chunk.copy_from_slice(&word.to_le_bytes());
+    }
+    ExitContext::from_bytes(&bytes)
+}
+
+/// Sets exit-union word `at` (the exit's `union_words[at]`).
+fn with_word(mut exit: ExitContext, at: usize, value: u64) -> ExitContext {
+    exit.union_words[at] = value;
+    exit
+}
+
+/// `out dx, al` of `byte` to `port`: width 1, direction write.
+fn out_byte(port: u16, byte: u8, rip: u64) -> ExitContext {
+    let mut e = with_word(exit(EXIT_IO_PORT, rip), 2, 3 << 32);
+    e.port = port;
+    with_word(e, 4, u64::from(byte))
+}
+
+/// The guest posts `payload` with a slow HvPostMessage from processor `vp`.
+fn guest_posts(monitor: &mut Monitor, hv: &Fake, vp: u32, payload: &[u8]) {
+    let mut input = Vec::new();
+    input.extend_from_slice(&4u32.to_le_bytes());
+    input.extend_from_slice(&[0; 4]);
+    input.extend_from_slice(&1u32.to_le_bytes());
+    input.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
+    input.extend_from_slice(payload);
+    assert!(
+        monitor
+            .memory
+            .write(usize::try_from(INPUT_GPA).unwrap(), &input)
+    );
+    let mut e = with_word(exit(EXIT_HYPERCALL, 0x500), 2, 0x5c);
+    e = with_word(e, 3, INPUT_GPA);
+    e.instruction_length = 3;
+    assert_eq!(monitor.handle_exit(hv, vp, &e), Step::Continue);
+}
+
+fn contact(target_vcpu: u32) -> Vec<u8> {
+    InitiateContact {
+        version: 5 << 16 | 3,
+        target_vcpu,
+        ..InitiateContact::default()
+    }
+    .to_message()
+}
+
+fn open(relid: u32, ring_gpadl: u32, target_vcpu: u32) -> Vec<u8> {
+    Open {
+        relid,
+        open_id: 0x55,
+        ring_gpadl,
+        target_vcpu,
+        downstream_offset: 4,
+        user_data: Vec::new(),
+    }
+    .to_message()
+}
+
+const VERSION_RESPONSE: u32 = message::kind::VERSION_RESPONSE;
+
+#[test]
+fn host_messages_go_to_the_processor_the_guest_named_in_initiate_contact() {
+    let hv = Fake::new(2);
+    let (mut m, _) = monitor(2);
+    guest_posts(&mut m, &hv, 0, &contact(1));
+    assert_eq!(hv.posted_to(1), [VERSION_RESPONSE]);
+    assert!(hv.posted_to(0).is_empty());
+    // Everything after it follows the connection, whichever processor the guest posts from.
+    guest_posts(&mut m, &hv, 0, &message::request_offers());
+    guest_posts(&mut m, &hv, 1, &message::request_offers());
+    // Two offers and ALL_OFFERS_DELIVERED, twice, after the version response.
+    assert_eq!(hv.posted_to(1).len(), 1 + 2 * 3);
+    assert!(hv.posted_to(0).is_empty());
+    assert!(hv.posts.lock().unwrap().iter().all(|p| p.1 == SINT));
+    // Each exit is counted for the processor that made it, and answered on that processor.
+    assert_eq!(m.vp_exits, [2, 1]);
+    let answers = hv.answers.lock().unwrap();
+    assert_eq!(
+        answers.iter().map(|a| (a.0, a.1, a.2)).collect::<Vec<_>>(),
+        [(0, 0, 0x503), (0, 0, 0x503), (1, 0, 0x503)]
+    );
+}
+
+#[test]
+fn a_contact_target_that_is_not_a_processor_falls_back_to_zero_and_says_so() {
+    let hv = Fake::new(2);
+    let (mut m, _) = monitor(2);
+    guest_posts(&mut m, &hv, 0, &contact(5));
+    assert_eq!(hv.posted_to(0), [VERSION_RESPONSE]);
+    assert!(hv.posted_to(1).is_empty());
+    assert!(
+        m.vmbus_log
+            .iter()
+            .any(|l| l.contains("contact target vcpu 5 is not a processor"))
+    );
+}
+
+#[test]
+fn each_channels_event_flag_goes_to_the_processor_its_open_names() {
+    let hv = Fake::new(2);
+    let (mut m, clock) = monitor(2);
+    guest_posts(&mut m, &hv, 0, &contact(0));
+    // Heartbeat (relid 1) on vp 0 with rings at frames 0x20.., time sync (relid 2) on vp 1 with rings at 0x10...
+    for (relid, gpadl, first, target) in [(1, 0xe1, 0x20u64, 0), (2, 0xe2, 0x10, 1)] {
+        let pfns: Vec<u64> = (first..first + 8).collect();
+        for payload in message::gpadl_messages(relid, gpadl, &pfns).unwrap() {
+            guest_posts(&mut m, &hv, 0, &payload);
+        }
+        guest_posts(&mut m, &hv, 0, &open(relid, gpadl, target));
+    }
+    assert_eq!(m.channel_vp.get(&1), Some(&0));
+    assert_eq!(m.channel_vp.get(&2), Some(&1));
+    assert_eq!(m.channels.len(), 2);
+    assert!(hv.signals.lock().unwrap().is_empty());
+    clock.advance(Duration::from_millis(400)); // past the negotiation delay of both
+    m.tick(&hv);
+    let mut signals = hv.signals.lock().unwrap().clone();
+    signals.sort_unstable();
+    assert_eq!(signals, [(0, 2, 1), (1, 2, 2)]);
+    assert_eq!(m.ticks, 1);
+}
+
+#[test]
+fn an_open_that_names_no_processor_of_the_vm_signals_processor_zero() {
+    let hv = Fake::new(2);
+    let (mut m, clock) = monitor(2);
+    guest_posts(&mut m, &hv, 0, &contact(0));
+    let pfns: Vec<u64> = (0x10..0x18).collect();
+    for payload in message::gpadl_messages(2, 0xe2, &pfns).unwrap() {
+        guest_posts(&mut m, &hv, 0, &payload);
+    }
+    guest_posts(&mut m, &hv, 0, &open(2, 0xe2, 7));
+    clock.advance(Duration::from_millis(400));
+    m.tick(&hv);
+    assert_eq!(*hv.signals.lock().unwrap(), [(0, 2, 2)]);
+}
+
+#[test]
+fn a_refused_post_keeps_the_message_queued_for_that_processor_only() {
+    let hv = Fake::new(2);
+    let (mut m, _) = monitor(2);
+    let slot = |n: u32| {
+        HvMessage::channel(message::channel_message(n, &[0; 8]))
+            .unwrap()
+            .to_bytes()
+            .to_vec()
+    };
+    m.outboxes[0].push_back(slot(20));
+    m.outboxes[1].push_back(slot(21));
+    *hv.refuse_posts_to.lock().unwrap() = Some(1);
+    assert!(m.post_next(&hv, 0, ""));
+    assert!(!m.post_next(&hv, 1, ""));
+    assert_eq!(m.outboxes[1].len(), 1, "still queued for vp 1");
+    assert!(m.outboxes[0].is_empty());
+    *hv.refuse_posts_to.lock().unwrap() = None;
+    assert!(m.post_next(&hv, 1, ""));
+    assert_eq!((hv.posted_to(0), hv.posted_to(1)), (vec![20], vec![21]));
+    // A processor that does not exist has no outbox.
+    assert!(!m.post_next(&hv, 9, ""));
+}
+
+#[test]
+fn an_unknown_hypercall_is_answered_with_the_invalid_code_status_on_the_calling_processor() {
+    let hv = Fake::new(2);
+    let (mut m, _) = monitor(2);
+    let e = with_word(exit(EXIT_HYPERCALL, 0x700), 2, 0x1234);
+    assert_eq!(m.handle_exit(&hv, 1, &e), Step::Continue);
+    assert_eq!(*hv.answers.lock().unwrap(), [(1, 2, 0x701, false)]);
+    assert_eq!(m.hypercalls.counts().get(&0x1234), Some(&1));
+}
+
+#[test]
+fn an_exit_the_monitor_does_not_handle_ends_the_run() {
+    let hv = Fake::new(1);
+    let (mut m, _) = monitor(1);
+    assert!(matches!(
+        m.handle_exit(&hv, 0, &exit(0x1234, 0x10)),
+        Step::End(Ending::Unhandled(_))
+    ));
+    assert_eq!(
+        m.handle_exit(&hv, 0, &exit(EXIT_HALT, 0x10)),
+        Step::End(Ending::Halt { rip: 0x10 })
+    );
+    assert_eq!(m.vp_exits, [2]);
+}
+
+#[test]
+fn a_processor_inside_run_once_does_not_keep_another_from_being_served() {
+    // Processor 0 never exits: it is inside `run_once` for the whole run. Processor 1 makes four serial-port exits and
+    // then halts. If handling an exit needed something processor 0 holds across `run_once`, this would time out.
+    let mut hv = Fake::new(2).script(
+        1,
+        vec![
+            Ok(Run::Exited(out_byte(0x3f8, b'o', 0x100))),
+            Ok(Run::Exited(out_byte(0x3f8, b'k', 0x101))),
+            Ok(Run::Exited(out_byte(0x3f8, b'!', 0x102))),
+            Ok(Run::Exited(exit(EXIT_HALT, 0x103))),
+        ],
+    );
+    hv.wait_for_vp0 = true;
+    let (mut m, _) = monitor(2);
+    let ending = run_vps(&hv, &mut m, Instant::now(), Duration::from_secs(30));
+    assert_eq!(ending, Ending::Halt { rip: 0x103 });
+    let report = m.report(ending, Duration::ZERO);
+    assert_eq!(report.serial, b"ok!");
+    assert_eq!(report.vp_exits, [0, 4]);
+    assert_eq!(report.exits, 4);
+    let answers = hv.answers.lock().unwrap();
+    assert_eq!(answers.len(), 3);
+    assert!(
+        answers.iter().all(|a| a.0 == 1 && a.3),
+        "every answer was made while vp 0 was inside run_once: {answers:?}"
+    );
+    // The halt cancelled processor 0, which came out of `run_once`.
+    assert!(!hv.inside[0].load(Ordering::Acquire));
+}
+
+#[test]
+fn the_deadline_ends_a_run_in_which_no_processor_exits() {
+    let hv = Fake::new(2);
+    let (mut m, _) = monitor(2);
+    let started = Instant::now();
+    let ending = run_vps(&hv, &mut m, started, Duration::from_millis(180));
+    assert_eq!(ending, Ending::Deadline);
+    assert!(started.elapsed() >= Duration::from_millis(180));
+    assert!(m.ticks >= 2, "ticks: {}", m.ticks);
+    assert_eq!(m.vp_exits, [0, 0]);
+}
+
+#[test]
+fn a_failed_run_on_one_processor_ends_the_run_for_all() {
+    let hv = Fake::new(3).script(2, vec![Err(HResult(-5))]);
+    let (mut m, _) = monitor(3);
+    let ending = run_vps(&hv, &mut m, Instant::now(), Duration::from_secs(30));
+    assert!(
+        matches!(&ending, Ending::Failed(why) if why.contains("HResult")),
+        "{ending:?}"
+    );
+}
+
+#[test]
+fn one_processor_behaves_as_before() {
+    let hv = Fake::new(1).script(
+        0,
+        vec![
+            Ok(Run::Exited(out_byte(0x3f8, b'a', 0x100))),
+            Ok(Run::TimedOut(0)),
+            Ok(Run::Exited(exit(EXIT_HALT, 0x200))),
+        ],
+    );
+    let (mut m, _) = monitor(1);
+    let ending = run_vps(&hv, &mut m, Instant::now(), Duration::from_secs(30));
+    assert_eq!(ending, Ending::Halt { rip: 0x200 });
+    assert_eq!((m.vp_exits.clone(), m.ticks), (vec![2], 1));
+    assert_eq!(m.report(ending, Duration::ZERO).serial, b"a");
+}

@@ -1,6 +1,7 @@
 //! The entropy device, the simplest virtio device (`virtio:virtio-1.4§5.4`): device ID 4, one queue
 //! (`requestq`, queue 0), no feature bits and no configuration space of its own.
 
+use crate::device::{Served, VirtioDevice};
 use crate::memory::GuestMemory;
 use crate::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, MmioDevice, MmioEvent};
 use crate::queue::Queue;
@@ -23,11 +24,90 @@ impl<F: FnMut(&mut [u8])> EntropySource for F {
     }
 }
 
+/// The entropy device without a transport: serves `requestq` from an [`EntropySource`]. [`RngDevice`] puts it
+/// behind virtio-mmio and [`crate::pci::VirtioPciDevice`] behind virtio-pci.
+#[derive(Debug)]
+pub struct EntropyDevice<S> {
+    source: S,
+    queue_size_max: u16,
+}
+
+impl<S: EntropySource> EntropyDevice<S> {
+    /// A device whose request queue holds at most `queue_size_max` entries (a power of two, at most 32768).
+    pub fn new(source: S, queue_size_max: u16) -> Self {
+        Self {
+            source,
+            queue_size_max,
+        }
+    }
+
+    fn serve<M: GuestMemory + ?Sized>(&mut self, queue: &mut Queue, mem: &mut M) -> Served {
+        let mut out = Served::default();
+        loop {
+            let chain = match queue.pop(&*mem) {
+                Ok(Some(c)) => c,
+                Ok(None) => break,
+                Err(_) => {
+                    out.needs_reset = true;
+                    break;
+                }
+            };
+            if chain.buffers.iter().any(|b| !b.write) {
+                // Hand the buffer back empty so the driver gets it, then stop serving.
+                out.notify |= queue.push_used(mem, chain.head, 0).unwrap_or(false);
+                out.needs_reset = true;
+                break;
+            }
+            let want = usize::try_from(chain.writable_len())
+                .unwrap_or(usize::MAX)
+                .min(MAX_BYTES_PER_REQUEST);
+            let mut data = vec![0u8; want];
+            self.source.fill(&mut data);
+            let result = chain
+                .write_all(mem, &data)
+                .and_then(|n| queue.push_used(mem, chain.head, n));
+            if let Ok(n) = result {
+                out.notify |= n;
+            } else {
+                out.needs_reset = true;
+                break;
+            }
+        }
+        out
+    }
+}
+
+impl<S: EntropySource> VirtioDevice for EntropyDevice<S> {
+    fn device_id(&self) -> u32 {
+        DEVICE_ID
+    }
+
+    fn device_features(&self) -> u64 {
+        F_INDIRECT_DESC | F_EVENT_IDX
+    }
+
+    fn queue_max(&self) -> Vec<u16> {
+        vec![self.queue_size_max]
+    }
+
+    fn config(&self, _negotiated: u64) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn service(&mut self, queue: u16, q: &mut Queue, mem: &mut dyn GuestMemory) -> Served {
+        if queue == 0 {
+            self.serve(q, mem)
+        } else {
+            Served::default()
+        }
+    }
+}
+
 /// A virtio-mmio entropy device: an [`MmioDevice`] with one request queue served from an [`EntropySource`].
 #[derive(Debug)]
 pub struct RngDevice<S> {
     mmio: MmioDevice,
-    source: S,
+    backend: EntropyDevice<S>,
     queue: Option<Queue>,
 }
 
@@ -44,7 +124,7 @@ impl<S: EntropySource> RngDevice<S> {
                 &[queue_size_max],
                 &[],
             ),
-            source,
+            backend: EntropyDevice::new(source, queue_size_max),
             queue: None,
         }
     }
@@ -101,38 +181,11 @@ impl<S: EntropySource> RngDevice<S> {
         let Some(queue) = self.queue.as_mut() else {
             return;
         };
-        let mut notify = false;
-        loop {
-            let chain = match queue.pop(&*mem) {
-                Ok(Some(c)) => c,
-                Ok(None) => break,
-                Err(_) => {
-                    self.mmio.set_needs_reset();
-                    break;
-                }
-            };
-            if chain.buffers.iter().any(|b| !b.write) {
-                // Hand the buffer back empty so the driver gets it, then stop serving.
-                notify |= queue.push_used(mem, chain.head, 0).unwrap_or(false);
-                self.mmio.set_needs_reset();
-                break;
-            }
-            let want = usize::try_from(chain.writable_len())
-                .unwrap_or(usize::MAX)
-                .min(MAX_BYTES_PER_REQUEST);
-            let mut data = vec![0u8; want];
-            self.source.fill(&mut data);
-            let result = chain
-                .write_all(mem, &data)
-                .and_then(|n| queue.push_used(mem, chain.head, n));
-            if let Ok(n) = result {
-                notify |= n;
-            } else {
-                self.mmio.set_needs_reset();
-                break;
-            }
+        let served = self.backend.serve(queue, mem);
+        if served.needs_reset {
+            self.mmio.set_needs_reset();
         }
-        if notify {
+        if served.notify {
             self.mmio.raise_used_buffer();
         }
     }

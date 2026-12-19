@@ -30,6 +30,9 @@ dependencies = [
 [[package]]
 name = "hvworker-virtio"
 version = "0.1.0"
+dependencies = [
+ "hvworker-pci",
+]
 
 [[package]]
 name = "hvworker-vm"
