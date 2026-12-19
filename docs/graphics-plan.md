@@ -443,3 +443,74 @@ Nothing here is a display for a person yet: there is no window and no stream; th
 - The e820 type `RAM` for the region (the guest would then own and might hand the pages to the allocator): not tried.
 - That a second `Vm::run` after a deadline is safe in general: it worked for three resumptions in run 4 and nothing else was
   checked.
+
+## Milestone 2 device model: virtio-gpu 2D (2026-12-19)
+
+Built: `hvworker_virtio::gpu::GpuDevice` (`crates/hvworker-virtio/src/gpu.rs`), a host-side device model only, with unit
+tests in the module and a test driver, `crates/hvworker-virtio/tests/gpu_driver.rs` (34 tests, the PCI harness of
+`net_driver.rs` copied and adapted, nothing shared). It is **not** wired into `PciHost`, the slot table, `VmConfig` or the
+command line, and no guest has ever driven it: the installed kernel has no virtio-gpu driver (`CONFIG_DRM_VIRTIO_GPU` is not
+set, section 5), so there is no real-guest check. No partition was started.
+
+What the specification gave `[src: virtio:virtio-1.4§5.7.1 to §5.7.7]` (the tools answered in this session): device ID 16;
+controlq 0 and cursorq 1; six feature bits, none offered here (so no VIRGL, EDID, UUID, BLOB, CONTEXT_INIT or
+BLOB_ALIGNMENT, and the capset, EDID, UUID, blob and 3D commands answer `ERR_UNSPEC` and are counted); the configuration space
+`events_read`, `events_clear` (write-to-clear), `num_scanouts` (1), `num_capsets` (0), 16 bytes (`blob_alignment` is only valid
+with its feature); the 24-byte control header (`type`, `flags`, `fence_id`, `ctx_id`, `ring_idx`); the eight formats of
+`enum virtio_gpu_formats`; the commands and structures of `§5.7.6.8` and the cursor structure of `§5.7.6.10`; and the fence rule
+of `§5.7.6.7` (set the flag, copy `fence_id`, answer after processing; processing here is synchronous).
+
+### Caps (chosen, not observed)
+
+| Cap | Value | Counter in `GpuStats` |
+|---|---|---|
+| Width x height of a resource | 1920 x 1200 (a zero is refused) | `bad_size` |
+| Bytes of one resource | 16 MiB (checked in 64 bits) | `bad_size` |
+| Bytes of all live resources | 16 MiB (a scanout frame, a sub-rectangle of one resource, comes on top: 32 MiB worst case) | `over_memory_cap` |
+| Live resources | 8 | `too_many_resources` |
+| Backing entries per attach | 4096 (request at most 65,568 bytes) | `bad_entry_count`, `oversize_requests` |
+| Commands per `service` call | 64 | `calls_command_limited` |
+| Pixel bytes copied per call | 16 MiB (the command that crosses it finishes: at most 16 MiB + one 9.2 MB transfer) | `calls_byte_limited` |
+| Damage rectangles held | 64, the rest merged into the last | `damage_merged` |
+| Buffers in one chain | 64 | `chain_too_long` |
+| Scanouts | 1 | `bad_scanout_id` |
+
+Every other refusal has its own counter (`bad_resource_id`, `resource_exists`, `bad_format`, `bad_backing_entry`,
+`already_attached`, `no_backing`, `bad_rect`, `transfer_out_of_backing`, `backing_fault`, `short_requests`, `unsupported`,
+`no_response_buffer`, `response_too_small`, `request_unreadable`, `queue_errors`); the counters survive a device reset.
+
+### API
+
+`GpuDevice::new(queue_size_max, width, height) -> Result<_, GpuError>` (the preferred mode `GET_DISPLAY_INFO` reports; 64 to the
+caps), `set_display_size` (raises `VIRTIO_GPU_EVENT_DISPLAY`; the caller then calls `VirtioPciDevice::config_changed`),
+`scanout_frame() -> Option<(w, h, Vec<u8>)>` (a BGRA copy, dimensions from the host-validated scanout rectangle, black until the
+first flush), `scanout_info`, `take_damage`, `frame_serial`, `stats`, `resource_count`, `total_bytes`, `has_resource`, `events_read`.
+It implements `VirtioDevice` (PCI class base 0x03, sub class 0x80, **unconfirmed**; PCI device ID 0x1050 follows from device ID
+16). A later viewer or `fb.rs` can write a PPM from `scanout_frame`.
+
+### Security properties, each with a test
+
+Resource id 0 and unknown ids refused; sizes, byte products and rectangle sums done in 64 bits or by checked arithmetic;
+nothing allocated before the caps pass (no allocation by `nr_entries` or by a claimed size); each backing entry must be
+non-empty, must not wrap, and its first and last byte must be guest memory (a hole in the middle is found when a transfer reads
+it, counted as `backing_fault`); rectangles outside the resource refused, never clipped; transfer `offset` plus rows checked
+against the backing total; double attach refused; use after unref refused; unref of a displayed resource disables the scanout;
+a request chain is read from its readable buffers and the response written to its writable ones, in any split; a response
+always goes out when a writable buffer exists (an error header when the full response does not fit, nothing when even that does
+not); a chain with no writable buffer, an unreadable request or a faulty queue sets `needs_reset`; a reset frees everything.
+The fixed-seed random streams (3 seeds x 20,000 commands) check the invariants after every command, including that the device
+never wrote guest memory outside the ring and the response buffers. One mutation was made and reverted (the flush rectangle
+check removed): `transfer_flush_and_detach_refuse_every_bad_value` failed.
+
+### Unconfirmed (the specification text read does not say)
+
+1. Whether a format name is component order in memory (assumed, matching `DRM_FORMAT_XRGB8888` = `B8G8R8X8` on a little-endian
+   host) or a word order; only the guess decides the BGRA swizzle of the formats other than 1 and 2.
+2. What `offset` of `TRANSFER_TO_HOST_2D` is relative to: assumed the backing offset of the rectangle's first pixel, rows
+   `width * 4` bytes apart (the Linux driver and QEMU convention, from general knowledge); the text says only "a destination
+   offset into the resource".
+3. Which error a malformed request, a double attach, a transfer without backing, a second detach or an unref of a displayed
+   resource gets: the codes here are the author's choice (the text lists the codes but no assignment).
+4. That `GET_CAPSET_INFO` with `num_capsets` 0 and cursor commands on the wrong queue should be `ERR_UNSPEC`.
+5. The numeric PCI class (base 0x03, sub class 0x80).
+6. Everything about a real driver: the model has met only its own test driver.
