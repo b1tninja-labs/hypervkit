@@ -64,7 +64,7 @@ word in chat (`AGENTS.md`). The program's `run` path has not been exercised on a
 | `--initrd <path\|builtin-sleeper\|builtin-hvc-writer\|builtin-kvp-daemon>` | initial ramdisk | default none (an empty initrd) |
 | `--cmdline <str>` | kernel command line | default is the one of `hvworker-vm/tests/linux.rs` (`DEFAULT_CMDLINE`) |
 | `--cpus <N>` | virtual processors | 1 to 8, default 1 |
-| `--mem-mib <N>` | guest memory in MiB | 64 to 16384, default 256 |
+| `--mem-mib <N>` | guest memory in MiB | 64 to 16384, default 256; since f3c4f8d `Vm::boot_linux_with_config` refuses a size that would put RAM over the device windows (`VmError::RamOverlapsMmio`): above 3072 MiB (`0xC000_0000`) when a PCI device is configured, above 4076 MiB (`0xFEC0_0000`) otherwise. The argument parser itself still accepts up to 16384 **(not verified: that the program turns this into a boot error and exit code 3 was read from the code path, not run)** |
 | `--console` | attach the virtio console; its output is printed to stdout after the run | off |
 | `--stdin-console` | push lines of stdin to the console; needs `--console` | off |
 | `--timeout-secs <N>` | stop the guest after N seconds | 1 to 86400, default 60 |
@@ -80,7 +80,7 @@ word in chat (`AGENTS.md`). The program's `run` path has not been exercised on a
 | `--probe <class-guid>[,<instance-guid>][:<name>]` | offer a silent VMBus channel of any device class; what the guest wrote is printed after the run (a `--- probe ---` section on stdout). GUIDs are 8-4-4-4-12 hex; the instance defaults to a fixed pattern, the name to `probeN` | repeatable, at most 4; name of letters, digits, `_`, `.` and `-`, at most 32 bytes; no two probes with the same instance or name; since 29c1d00 the instance may not equal that of a service the run offers (heartbeat `11..11` and time sync `22..22` always; shutdown `33..33` with `--shutdown` or `--shutdown-after`; KVP `44..44` with `--kvp` or the built-in daemon initrd) |
 
 **`--probe` offers a silent channel only.** The storvsc and netvsc responders (`hvworker_vm::storvsc`, `hvworker_vm::netvsc`, which
-answer the init handshake of the guest's SCSI and network drivers and give it no disk and no NIC) are **library-only**: they are
+answer the init handshake of the guest's SCSI and network drivers and, since f45322f, an absent SCSI target and the RNDIS control sequence; they give it no disk and no NIC) are **library-only**: they are
 installed through `ProbeSpec` (`storvsc::probe_spec`, `netvsc::probe_spec`) in `VmConfig::probe`, and no `hvworker run` flag selects
 one. Also since 29c1d00, `--kvp-daemon-seconds` plus 10 (`KVP_DAEMON_MARGIN_SECS`, for the guest to boot) must not exceed `--timeout-secs`.
 
@@ -136,6 +136,16 @@ separate streams; redirect them separately.
   queue notifications, MSI-X messages, counters), `balloon_inflated`, `net_frames`.
 - `probe_log` and `probe_dropped`: what the `--probe` channels recorded (guest-chosen bytes, capped) and how many records were kept
   out, both by the run-wide caps and, since 29c1d00, by a probe's own caps.
+- `probe_stats` (a `ProbeStats`, f3c4f8d; the counters of all probes added, zero without one): `packets_seen`, `bytes_seen`,
+  `packets_overflowed`, `bytes_overflowed`, `events_overflowed`, `replies_sent`, `replies_dropped` (a reply the ring refused or
+  that exceeded 16 per packet), `stalls`, and the memory counters of a probe responder: `memory_failures` (every refused
+  `ProbeMemory` operation) with `memory_failure_reasons` (`too_large`, `out_of_range`, `unbacked`, `too_many_ops`, `poll_budget`),
+  `replies_deferred` (a reply the guest's receive ring had no room for, kept and retried at a later poll), `backpressure_polls` (polls
+  that read no packet because replies were waiting) and `budget_limited_polls` (polls that stopped reading because the per-poll
+  budget of 1024 operations or 16 MiB could not cover another responder call). `probe_report_text` prints a `probe: memory
+  operations refused ...` line after the records when any of the memory, drop, deferral or back-pressure counters is non-zero. A
+  silent `--probe` leaves all of them at zero; they move only with a responder (library use).
+- `chipset`: what the I/O APIC, HPET and RTC did, `None` unless `VmConfig::chipset` was set.
 - Bounds and what they dropped (29c1d00, all counted, none silent): `vmbus_log_dropped` (VMBus and IC log lines past
   `MAX_VMBUS_LOG_LINES` = 2000), `post_refusals` (refused `WHvPostVirtualProcessorSynicMessage` calls, of which the first 8 are
   logged; status `0xC0350019` is the occupied-slot retry and benign, `docs/vmbus-observed.md`), `outbox_dropped` (host messages
@@ -143,7 +153,7 @@ separate streams; redirect them separately.
   `RunReport::print` writes a `limits:` line (`diagnostics()`) only when one of them is non-zero. The IC channels read at most 64
   packets per pass and 4096 bytes per packet.
 - `pm1a_powered_off`: true when the ACPI sleep-control write was seen; false when the run ended by the console-text fallback or not at
-  all. The report struct has further fields beyond line 252 of `vm.rs` that this page did not read **(not verified)**.
+  all. The field list above was compared with `RunReport` at f3c4f8d; the exact text of every `print()` line was not re-read **(not verified)**.
 
 ## Where logs go
 
@@ -157,9 +167,9 @@ separate streams; redirect them separately.
 
 Tests that create a partition are marked `#[ignore]`, so `cargo test` and the gate skip them. They live in
 `crates/hvworker-vm/tests/linux.rs` (11), `crates/hvworker-vm/tests/kvp_linux.rs` (2), `crates/hvworker-vm/tests/probe_linux.rs` (3),
-`crates/hvworker-vm/tests/storvsc_linux.rs` (1), `crates/hvworker-vm/tests/netvsc_linux.rs` (1) and
-`crates/hvworker-sys/tests/*.rs` (15): 18 ignored tests in `hvworker-vm` and 15 in `hvworker-sys` (33), from `cargo test -p <crate> -- --ignored --list`
-on 2026-12-19 at 29c1d00. `scripts\run-guest-tests.ps1 -List` prints only 26 of them (as counted at 7567e11, not re-run at 29c1d00): the script scans `hvworker-vm/tests/linux.rs` and
+`crates/hvworker-vm/tests/storvsc_linux.rs` (2), `crates/hvworker-vm/tests/netvsc_linux.rs` (1) and
+`crates/hvworker-sys/tests/*.rs` (15): 19 ignored tests in `hvworker-vm` and 15 in `hvworker-sys` (34), from `cargo test -p <crate> -- --ignored --list`
+on 2026-12-19 at f3c4f8d. `scripts\run-guest-tests.ps1 -List` prints only 26 of them (11 + 15 from the script's file list; `-List` itself was last run at 7567e11): the script scans `hvworker-vm/tests/linux.rs` and
 `hvworker-sys/tests/*.rs` and **does not list or run the tests of `kvp_linux.rs`, `probe_linux.rs`, `storvsc_linux.rs` and `netvsc_linux.rs`**; those are run by hand with
 `cargo test -p hvworker-vm --test kvp_linux -- --ignored` (or `--test probe_linux`, `--test storvsc_linux`, `--test netvsc_linux`). **Do not run any of them without the owner's word in chat in this session** (`AGENTS.md`).
 
@@ -203,7 +213,8 @@ From `docs/layout.md` (dependencies point downwards; `unsafe` is allowed only in
 - `hvworker-sys`: the WHP bindings (partition, VPs, run loop and exits, SynIC, interrupts, topology CPUID, XSAVE, dirty pages); the only
   crate with `unsafe`.
 - `hvworker-vm`: the monitor: port-I/O device models, hypercall decoder, integration-component channels, clock, initramfs builders, PCI
-  host, `VmConfig` and the event-driven `Vm` runner on 1 to 8 vCPUs; the library-only stage-1 responders `storvsc` and `netvsc`.
+  host, `VmConfig` and the event-driven `Vm` runner on 1 to 8 vCPUs; the library-only probe responders `storvsc` (init handshake, and an
+  absent SCSI target) and `netvsc` (NVSP init and the RNDIS control sequence).
 
 ## Doc index
 
@@ -221,10 +232,12 @@ Every file in `docs/`, one line each (from its first paragraph), plus the root d
 - `docs/sources.md`: what was read, how, and what it supports; a fact enters `ROADMAP.md` only with a source here.
 - `docs/virtio-transport-plan.md`: research note comparing three ways to attach `hvworker-virtio` devices to the Linux guest.
 - `docs/vmbus-observed.md`: VMBus as observed in Microsoft's binaries and on a live Linux guest (including the probe observation of the SCSI and network classes and what the `post to vp 0 failed: HResult(-1070268391)` lines are); not catalogue-backed.
-- `docs/vmbus-storage-plan.md`: design note for VMBus synthetic SCSI (storvsc) and network (netvsc) devices, with the observed probe packets and the results of stage 1 of each (init handshake answered; no disk, no NIC).
+- `docs/vmbus-storage-plan.md`: design note for VMBus synthetic SCSI (storvsc) and network (netvsc) devices, with the observed probe packets and the results of stages 1 and 2 of each (storvsc: init handshake and an absent-target scan of 16 targets answered, no disk; netvsc: init and RNDIS control sequence answered and 52 data packets completed, no NIC claimed).
 - `docs/storvsc-from-kernel-image.md`: the storage channel's wire layouts, read in memory from the WSL2 kernel image's type information and code (sections 1 to 9), and what a host must answer for the first EXECUTE_SRB and the SCSI scan (section 10).
-- `docs/netvsc-from-kernel-image.md`: the same for the network channel (NVSP messages, handshake order, the RNDIS layer, timeouts).- `docs/vsock-hyperward.md`: design note on reaching hyperward's guest agents through virtio-vsock.
+- `docs/netvsc-from-kernel-image.md`: the same for the network channel (NVSP messages, handshake order, the RNDIS layer, timeouts).
+- `docs/vsock-hyperward.md`: design note on reaching hyperward's guest agents through virtio-vsock.
 - `docs/windows-guest-plan.md`: research note on what a UEFI, and eventually Windows, guest would need; mostly from memory.
+- `docs/windows-vmbus-needs.md`: research note (b770633) on what a Windows guest would need from hvworker (hypervisor interface, platform, VMBus devices) and how much of it is sourced: the `primarysource` catalogue as served here has no TLFS or VMBus pages, so most items are tagged unconfirmed; nothing was run for it.
 - Root: `README.md` (status), `PLAN.md` (scope and owner decisions D1 onwards), `ROADMAP.md` (the obligation matrix),
   `CONTRIBUTING.md`, `AGENTS.md` (commands and invariants), `scripts/README.md`.
 
@@ -235,7 +248,7 @@ From the `[open]` rows of `ROADMAP.md` (revised 2026-12-19), plus the `[part]` r
 - `boot.linux`: a Linux guest booted to a shell on the console (the guest boots, but there is no shell or userland of ours).
 - `dev.chipset.attach`: the chipset is attached only as an opt-in `VmConfig::chipset` (no CLI flag); the HPET cannot be discovered by the guest (no ACPI table layout in a source available here) and no interrupt delivery through the I/O APIC has been observed.
 - `dev.vsock.attach`: virtio-vsock and `hvworker-guestlink` are not attached to a guest; no connection to a guest agent yet.
-- `dev.storvsc`, `dev.netvsc`: stage 1 of each is built and observed (`vmbus.storvsc.stage1`, `vmbus.netvsc.stage1`): the guest completes the storvsc init handshake and registers `scsi host0`, then sends an EXECUTE_SRB INQUIRY that nothing answers (no disk); the guest's NVSP init and buffer replies are accepted, then it sends its first RNDIS request, unanswered (no NIC). Both responders are library-only.
+- `dev.storvsc`, `dev.netvsc`: stages 1 and 2 of each are built and observed (`vmbus.storvsc.stage1`, `vmbus.storvsc.stage2`, `vmbus.netvsc.stage1`, `vmbus.netvsc.stage2`): the guest completes the storvsc init handshake and registers `scsi host0`; with the absent-target answers it scanned all 16 targets (an INQUIRY and a REPORT LUNS each, 32 commands, all answered) and printed no device line, so there is no disk and no LUN (that each target was found absent is inferred); the guest's NVSP init, buffers and RNDIS probe sequence are answered and accepted and, with the interface opened, it sent 52 data packets that were completed: an interface it could send on, not a NIC (nothing was received by the guest, the frames were not read). Both responders are library-only.
 - `dev.blk.file`: no file backend for virtio-block (an owner decision, because the guest controls the offsets).
 - `ic.kvp-daemonless`, `ic.kvp.e1`: experiments E1 and E2 are done (the cause was a driver waiting for a daemon; a registering daemon gets the negotiation, and an unanswered enumerate is failed by the driver with `0x80004005`), but no real daemon has replied to an enumerate, get or set, so no KVP data has crossed.
 - `vmbus.probe.attach`: the probe channel is attached, and on 2026-12-19 a real guest's first packets on the SCSI and network classes were recorded (`docs/vmbus-observed.md`); a probe the guest does not answer ends its driver's probe (storvsc, -110) or leaves it waiting (netvsc).

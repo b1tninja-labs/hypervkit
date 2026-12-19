@@ -23,11 +23,19 @@ records what a guest writes to a channel of any class (`hvworker-vmbus`; attache
 with `RunReport::probe_log`, and reachable from the program as `--probe` since 7567e11). On 2026-12-19 a real guest was observed
 through it: offered the SCSI and the network class GUIDs, the unmodified Linux `hv_storvsc` and `hv_netvsc` each opened the channel
 and sent one packet (`docs/vmbus-observed.md`). The wire layouts of those two drivers were then read from the WSL2 kernel image
-(`docs/storvsc-from-kernel-image.md`, `docs/netvsc-from-kernel-image.md`) and two stage-1 responders were built on the probe
-(library-only: the program's `--probe` has no responder option). **Storage:** the guest completes the storvsc init handshake,
-registers `scsi host0`, then sends an EXECUTE_SRB INQUIRY that nothing answers: no disk. **Network:** the guest's NVSP init and its
-receive and send buffer setups are answered and accepted (a 4096-page GPADL included), then it sends the first RNDIS request,
-which nothing answers: no NIC. A design note, `docs/vmbus-storage-plan.md`, holds the stages. The review fixes of 29c1d00 bound the
+(`docs/storvsc-from-kernel-image.md`, `docs/netvsc-from-kernel-image.md`) and two responders were built on the probe
+(library-only: the program's `--probe` has no responder option). Since f45322f a responder may read and write guest memory through
+a bounded `ProbeMemory` (64 KiB per operation, 64 operations per call; f3c4f8d added a per-poll budget of 16 MiB and 1024
+operations, counters by reason in `RunReport::probe_stats`, ring fences, reply back-pressure and a refusal of RAM that would overlap
+the device windows, `VmError::RamOverlapsMmio`). **Storage:** the guest completes the storvsc init handshake and registers
+`scsi host0`; with the absent-target answers (stage 2, an option of the responder) it scanned all 16 targets (port 0, path 0 to 7,
+target 0 and 1), sending an INQUIRY and a REPORT LUNS to each, 32 commands, every one answered, and printed no device line (two
+runs, 2026-12-19): no disk, no LUN, and that every target was found absent is inferred from the missing device line. With the stage 1
+default the first INQUIRY goes unanswered. **Network:** the guest's NVSP init, buffer setups and its whole probe-time RNDIS sequence (nine
+requests) are answered and accepted; in a run that opens the interface the guest sent a tenth request and then 52 data packets, each completed (2026-12-19).
+That is an interface the guest could open and send on, not a NIC: no console line says a device registered, the frames were not read,
+nothing was delivered to the guest and the MAC and link state were not read back. A design note, `docs/vmbus-storage-plan.md`, holds
+the stages; `docs/windows-vmbus-needs.md` (b770633) records what a Windows guest would need and how little of it is sourced here. The review fixes of 29c1d00 bound the
 monitor's outbox, VMBus log, integration-component ring reads and serial buffer, count what they drop in `RunReport`, and make
 the VMBus host answer an OPEN of an unoffered relid or without a usable ring GPADL with `OPEN_REFUSED`. The chipset models (`hvworker-chipset`: I/O APIC, HPET,
 RTC, 8259 PIC) are unit-tested, and an opt-in `VmConfig::chipset` attaches the I/O APIC, HPET and RTC to the monitor: the Linux
@@ -38,7 +46,8 @@ arithmetic and size-bound bugs. There is no disk or network a guest can use (vir
 `run`, with flags for the console, net, balloon, shutdown, KVP, a built-in KVP daemon initramfs, VMBus probe channels and an `hvc0`
 console preset) parses its arguments under test;
 `run` has not been exercised on a guest from the binary. The workspace builds and its non-ignored tests passed on 2026-12-19 at
-29c1d00 (767 passed, 0 failed, 33 ignored; counts in `docs/layout.md`). `docs/quickstart.md` walks a new clone through the build and the gates. Every crate is
+f3c4f8d (817 passed, 0 failed, 34 ignored; counts in `docs/layout.md`). The ignored real-guest tests that backed the storage and network
+results above were run on 2026-12-19 by the coordinating agent and passed (the logs are kept outside the repository); nothing was run for this file. `docs/quickstart.md` walks a new clone through the build and the gates. Every crate is
 `publish = false`.
 
 Nothing in this repository starts a partition unless an ignored test is run on purpose (`PLAN.md` D3). Other people's VMs run on the

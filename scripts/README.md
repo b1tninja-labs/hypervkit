@@ -24,10 +24,11 @@ The approved envelope is 1 partition at a time, at most 2 vCPUs, 256 MiB, 60 s, 
 no parameter to change it (the limits live in the tests).
 
 It scans only those two places, so the ignored tests of `crates/hvworker-vm/tests/kvp_linux.rs` (2),
-`crates/hvworker-vm/tests/probe_linux.rs` (3), `crates/hvworker-vm/tests/storvsc_linux.rs` (1) and
+`crates/hvworker-vm/tests/probe_linux.rs` (3), `crates/hvworker-vm/tests/storvsc_linux.rs` (2) and
 `crates/hvworker-vm/tests/netvsc_linux.rs` (1) are not listed by `-List` and are not run by it: `-List` printed 26
-ignored tests (11 + 15) at 7567e11, and the workspace held 33 at 29c1d00 (`--ignored --list`; `-List` was not re-run at 29c1d00).
-The script was not edited for the seven it omits, so the storvsc, netvsc, KVP and probe real-guest tests are run by hand,
+ignored tests (11 + 15) at 7567e11, and the workspace held 34 at f3c4f8d (`--ignored --list`; `-List` was not re-run since 7567e11,
+but the script's file list, `crates/hvworker-vm/tests/linux.rs` and `crates/hvworker-sys/tests/*.rs`, is unchanged, so 26 is 11 + 15).
+The script was not edited for the eight it omits, so the storvsc (including the stage 2 absent-target test), netvsc, KVP and probe real-guest tests are run by hand,
 with the owner's word in chat, as `cargo test -p hvworker-vm --test <name> -- --ignored --nocapture`.
 
     scripts\run-guest-tests.ps1 -List                         # names only; runs nothing, needs no switch
