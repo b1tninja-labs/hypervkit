@@ -18,6 +18,7 @@ pub mod hypercall;
 pub mod initrd;
 pub mod pci_host;
 pub mod services;
+pub mod storvsc;
 pub mod vm;
 
 pub use bus::{IoAccess, PortBus};

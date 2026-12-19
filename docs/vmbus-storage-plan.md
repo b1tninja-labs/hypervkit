@@ -324,3 +324,28 @@ Principles: pure tests first, one guest run per question, break the code once an
 - **Inferred (not read from a source):** the first is a version/init request of storvsc and the second an NVSP init with min and max version 0x00060001, because of how they look beside my memory of the Linux drivers. The class names (SCSI, network) follow from the guest binding the two named drivers, which section 2 had only inferred from table position.
 - **Unconfirmed:** every field meaning, the reply layouts, the effect of a reply, why netvsc did not time out, and whether the guest ever sends more than one packet before a reply. No responder was written.
 - **Consequence for stage S0/N0:** both candidates are the classes of those drivers and a first packet is recorded; any reply needs a source for the layouts, which this page still lacks.
+
+## Stage 1 result (2026-12-19)
+
+`hvworker_vm::storvsc::StorvscResponder` answers only the init handshake of `docs/storvsc-from-kernel-image.md` (operation 1,
+status 0, txid echoed, descriptor type 6 flags 0; `QUERY_PROPERTIES` with `max_channel_cnt` 0, `flags` 0 and a **chosen**
+`max_transfer_bytes` 0x10000). There is no disk, no LUN and no data path. Test:
+`cargo test -p hvworker-vm --test storvsc_linux -- --ignored --nocapture` (one partition, 1 vCPU, 256 MiB, 45 s, WSL2 kernel).
+
+- **The handshake works.** In 3 consecutive passing runs (a fourth, the first, failed only on an assertion of mine that the
+  responder saw no non-inband packet; see below) the host log shows the four txid -3 requests (operations 7, 9 with 0x0602, 10,
+  8) each answered with a reply that the ring took, and the guest printed no `probe of ... failed with error -110`. The guest
+  printed `scsi host0: storvsc_host_t`: the SCSI host was registered.
+- **What the guest did next.** Right after END_INITIALIZATION it sent a type-9 (GPA direct) packet, txid 0xc1,
+  length 13 (104 bytes), data offset 5. At payload offset 0 it is `03 00 00 00 01 00 00 00` (EXECUTE_SRB, flags 1), `vm_srb`
+  length 0x34, port/path/target/lun 0, cdb_length 6, sense_info_length 0x14, data_in 1, data_transfer_length 0x24, and a CDB
+  starting `12 00 00 00 24 00`: an INQUIRY of 36 bytes for target 0 lun 0. The header words between the descriptor and the
+  payload (`00000000 01000000 24000000 000e0000 ee48000000000000` in run 1) look like a GPA range list of one range, byte
+  count 0x24, offset 0xe00, page frame 0x48ee; that reading is inferred, not confirmed. The responder does not answer it
+  (the note gives no failure `srb_status`), so nothing came back.
+- **Then, nothing visible.** No further packet, no `hv_storvsc` message, no `sd` line, no hang report and no console line later
+  than about 2 s of guest time appeared in the 45 s of the run (the run ends by its deadline, `Ending` not failed). Whether the
+  guest's scan would give up on its own (the command carries `time_out_value` 60 in the driver) was not waited for.
+- **Not claimed:** no disk exists, no INQUIRY was answered, and the PF_PACKET/other lines are unrelated. Next stage would be
+  answering that INQUIRY, which needs the SCSI INQUIRY layout (T10, not in the catalogue) and the SRB failure/success status
+  values and the GPA-direct range layout, none of which is confirmed.
