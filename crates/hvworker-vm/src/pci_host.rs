@@ -118,6 +118,10 @@ impl GuestMemory for VirtioMem<'_> {
 
 type Net = NetDevice<EchoBackend>;
 
+/// How many times one [`PciHost::pump`] serves a device whose queues stopped at their work budget with work
+/// left. The host's choice: it bounds what one pump costs however full the guest keeps its rings.
+pub const MAX_PUMP_ROUNDS: usize = 4;
+
 /// One of the devices behind the transport.
 enum Kind {
     Console(VirtioPciDevice<ConsoleDevice>),
@@ -189,8 +193,15 @@ impl Device {
         event
     }
 
+    /// Serves every queue, and again (up to [`MAX_PUMP_ROUNDS`] times in all) while a queue stopped at its
+    /// per-call work budget with work waiting. What is still left after that waits for the next pump.
     fn pump(&mut self, mem: &mut dyn GuestMemory) {
-        each!(&mut self.kind, d => d.pump(mem));
+        for _ in 0..MAX_PUMP_ROUNDS {
+            each!(&mut self.kind, d => d.pump(mem));
+            if !each!(&self.kind, d => d.more_work()) {
+                break;
+            }
+        }
     }
 
     fn take_interrupts(&mut self, function: &mut Function) -> hvworker_virtio::pci::Interrupts {
@@ -604,6 +615,11 @@ impl PciHost {
                         ("transmitted", d.device().transmitted()),
                         ("received", d.device().received()),
                         ("dropped_rx", d.device().dropped_rx()),
+                        ("dropped_tx_backend", d.device().dropped_tx_backend()),
+                        ("rejected_tx", d.device().rejected_tx()),
+                        ("resets_requested", d.resets_requested()),
+                        ("work_left_over", d.device().work_left_over()),
+                        ("queue_enable_zero_ignored", d.queue_enable_zero_ignored()),
                     ],
                     Kind::Balloon(d) => vec![
                         ("target_pages", u64::from(d.device().target_pages())),
@@ -821,5 +837,220 @@ mod tests {
         assert!(reports.iter().all(|r| !r.driver_ok_seen && r.status == 0));
         assert!(host.balloon_inflated().is_empty());
         assert!(host.net_frames().is_empty());
+    }
+
+    // ---- the network device through the PCI host: counters, the capped record, rings at the end of RAM -----------------
+
+    const RAM: usize = 1 << 20;
+
+    /// A net-only host with its BAR at [`MEM64_BASE`] and a driver that writes the registers through the BAR.
+    struct NetRig {
+        host: PciHost,
+        memory: hvworker_sys::GuestMemory,
+    }
+
+    impl NetRig {
+        fn new() -> Self {
+            let mut host = PciHost::with_devices(&PciDevices {
+                net: true,
+                ..PciDevices::default()
+            })
+            .unwrap();
+            place(&mut host, 3, MEM64_BASE);
+            Self {
+                host,
+                memory: hvworker_sys::GuestMemory::new(RAM).unwrap(),
+            }
+        }
+
+        fn w(&mut self, offset: u64, size: usize, value: u64) {
+            assert!(
+                self.host
+                    .mmio_write(MEM64_BASE + offset, size, value, &mut self.memory)
+            );
+        }
+
+        fn r(&mut self, offset: u64, size: usize) -> u64 {
+            self.host
+                .mmio_read(MEM64_BASE + offset, size, &mut self.memory)
+                .unwrap()
+        }
+
+        fn put(&mut self, at: usize, bytes: &[u8]) {
+            assert!(self.memory.write(at, bytes), "{at:#x}");
+        }
+
+        fn get(&self, at: usize, len: usize) -> Vec<u8> {
+            self.memory.read(at, len).unwrap()
+        }
+
+        /// The driver's bring-up with EVENT_IDX, the two queues at the given parts and DRIVER_OK.
+        /// `rings[q]` is `(desc, avail, used)` of queue `q`; every queue is the host's largest size, 256.
+        fn bring_up(&mut self, rings: [(u64, u64, u64); 2]) {
+            self.w(0x14, 1, 0);
+            self.w(0x14, 1, 1);
+            self.w(0x14, 1, 3);
+            self.w(0x08, 4, 0);
+            self.w(0x0c, 4, 1 << 29);
+            self.w(0x08, 4, 1);
+            self.w(0x0c, 4, 1);
+            self.w(0x14, 1, 0xb);
+            assert_eq!(self.r(0x14, 1) & 8, 8, "FEATURES_OK kept");
+            for (q, (desc, avail, used)) in rings.into_iter().enumerate() {
+                self.w(0x16, 2, q as u64);
+                self.w(0x20, 8, desc);
+                self.w(0x28, 8, avail);
+                self.w(0x30, 8, used);
+                self.w(0x1c, 2, 1);
+            }
+            self.w(0x14, 1, 0xf);
+        }
+
+        /// Publish descriptor `head` of queue 1 (transmit) as available entry number `n` and kick it.
+        fn kick_tx(&mut self, avail: u64, n: u16, head: u16) {
+            let slot = u64::from(n % 256);
+            self.put(
+                usize::try_from(avail + 4 + 2 * slot).unwrap(),
+                &head.to_le_bytes(),
+            );
+            self.put(
+                usize::try_from(avail + 2).unwrap(),
+                &n.wrapping_add(1).to_le_bytes(),
+            );
+            self.w(0x3000 + 4, 2, 1);
+        }
+
+        fn counters(&self) -> PciDeviceReport {
+            self.host.device_reports().remove(0)
+        }
+    }
+
+    /// A transmit buffer of one descriptor (header and a 14-byte frame) at `at`, as descriptor `i` of `desc`.
+    fn put_tx_desc(rig: &mut NetRig, desc: u64, i: u64, at: u64) {
+        let mut d = [0u8; 16];
+        d[..8].copy_from_slice(&at.to_le_bytes());
+        d[8..12].copy_from_slice(&26u32.to_le_bytes());
+        rig.put(usize::try_from(desc + 16 * i).unwrap(), &d);
+        rig.put(usize::try_from(at).unwrap(), &[0u8; 26]);
+    }
+
+    const NEEDS_RESET: u64 = 0x40;
+
+    #[test]
+    fn a_guest_that_sends_without_end_leaves_a_capped_record_and_counted_drops() {
+        let mut rig = NetRig::new();
+        rig.bring_up([(0x1000, 0x3000, 0x4000), (0x10000, 0x12000, 0x13000)]);
+        put_tx_desc(&mut rig, 0x10000, 0, 0x20000);
+        let sent: u16 = 300;
+        for n in 0..sent {
+            rig.kick_tx(0x12000, n, 0);
+        }
+        let report = rig.counters();
+        assert_eq!(report.counter("transmitted"), u64::from(sent));
+        assert_eq!(report.counter("dropped_tx_backend"), 300 - 256);
+        assert_eq!(report.counter("rejected_tx"), 0);
+        assert_eq!(report.counter("resets_requested"), 0);
+        assert_eq!(rig.host.net_frames().len(), 64, "only the capped record");
+        assert_eq!(rig.r(0x14, 1) & NEEDS_RESET, 0);
+    }
+
+    #[test]
+    fn a_device_reset_drops_the_echoes_queued_for_the_guest() {
+        let mut rig = NetRig::new();
+        rig.bring_up([(0x1000, 0x3000, 0x4000), (0x10000, 0x12000, 0x13000)]);
+        put_tx_desc(&mut rig, 0x10000, 0, 0x20000);
+        rig.kick_tx(0x12000, 0, 0);
+        rig.kick_tx(0x12000, 1, 0);
+        // A receive buffer is offered only after the reset: nothing of the first session may fill it.
+        rig.bring_up([(0x1000, 0x3000, 0x4000), (0x10000, 0x12000, 0x13000)]);
+        let mut d = [0u8; 16];
+        d[..8].copy_from_slice(&0x30000u64.to_le_bytes());
+        d[8..12].copy_from_slice(&2048u32.to_le_bytes());
+        d[12..14].copy_from_slice(&2u16.to_le_bytes());
+        rig.put(0x1000, &d);
+        rig.put(0x3000 + 4, &0u16.to_le_bytes());
+        rig.put(0x3000 + 2, &1u16.to_le_bytes());
+        rig.w(0x3000, 2, 0);
+        assert_eq!(
+            rig.get(0x4000 + 2, 2),
+            [0, 0],
+            "no used buffer: no stale reply"
+        );
+        assert_eq!(rig.counters().counter("received"), 0);
+    }
+
+    #[test]
+    fn a_zero_written_to_queue_enable_is_counted_in_the_report() {
+        let mut rig = NetRig::new();
+        rig.bring_up([(0x1000, 0x3000, 0x4000), (0x10000, 0x12000, 0x13000)]);
+        rig.w(0x16, 2, 1);
+        rig.w(0x1c, 2, 0);
+        assert_eq!(rig.r(0x1c, 2), 1);
+        assert_eq!(rig.counters().counter("queue_enable_zero_ignored"), 1);
+    }
+
+    /// Reads the ISR byte after the host resolved the interrupts: bit 0 queue, bit 1 configuration.
+    fn isr_after(rig: &mut NetRig) -> u64 {
+        let _ = rig.host.take_messages();
+        rig.r(0x1000, 1)
+    }
+
+    #[test]
+    fn a_used_ring_that_ends_the_ram_before_avail_event_still_returns_the_buffer_and_resets() {
+        let mut rig = NetRig::new();
+        // The element and the index of the used ring fit; its last word, `avail_event`, would be at RAM's end.
+        let used = (RAM - (4 + 8 * 256)) as u64;
+        rig.bring_up([(0x1000, 0x3000, 0x4000), (0x10000, 0x12000, used)]);
+        put_tx_desc(&mut rig, 0x10000, 0, 0x20000);
+        rig.kick_tx(0x12000, 0, 0);
+        assert_eq!(
+            rig.get(usize::try_from(used).unwrap() + 2, 2),
+            [1, 0],
+            "the buffer was returned"
+        );
+        let report = rig.counters();
+        assert_eq!(report.counter("transmitted"), 1);
+        assert_eq!(report.counter("resets_requested"), 1);
+        assert_ne!(rig.r(0x14, 1) & NEEDS_RESET, 0);
+        assert_eq!(
+            isr_after(&mut rig),
+            3,
+            "the used buffer notification was not lost with the failed word"
+        );
+    }
+
+    #[test]
+    fn an_available_ring_that_ends_the_ram_before_used_event_still_returns_the_buffer_and_resets() {
+        let mut rig = NetRig::new();
+        let avail = (RAM - (4 + 2 * 256)) as u64;
+        rig.bring_up([(0x1000, 0x3000, 0x4000), (0x10000, avail, 0x13000)]);
+        put_tx_desc(&mut rig, 0x10000, 0, 0x20000);
+        rig.kick_tx(avail, 0, 0);
+        assert_eq!(rig.get(0x13000 + 2, 2), [1, 0]);
+        assert_eq!(rig.counters().counter("resets_requested"), 1);
+        assert_ne!(rig.r(0x14, 1) & NEEDS_RESET, 0);
+        assert_eq!(isr_after(&mut rig), 3);
+    }
+
+    #[test]
+    fn a_descriptor_table_that_ends_the_ram_makes_the_chain_a_counted_refusal() {
+        let mut rig = NetRig::new();
+        let desc = (RAM - 16) as u64; // only descriptor 0 is backed
+        rig.bring_up([(0x1000, 0x3000, 0x4000), (desc, 0x12000, 0x13000)]);
+        rig.kick_tx(0x12000, 0, 1); // head 1 is past the end
+        let report = rig.counters();
+        assert_eq!(report.counter("transmitted"), 0);
+        assert_eq!(report.counter("rejected_tx"), 1);
+        assert_eq!(report.counter("resets_requested"), 1);
+        assert_ne!(rig.r(0x14, 1) & NEEDS_RESET, 0);
+        // A descriptor that is backed but points its buffer past the end is refused the same way.
+        let mut rig = NetRig::new();
+        rig.bring_up([(0x1000, 0x3000, 0x4000), (0x10000, 0x12000, 0x13000)]);
+        let mut d = [0u8; 16];
+        d[..8].copy_from_slice(&((RAM - 8) as u64).to_le_bytes());
+        d[8..12].copy_from_slice(&26u32.to_le_bytes());
+        rig.put(0x10000, &d);
+        rig.kick_tx(0x12000, 0, 0);
+        assert_eq!(rig.counters().counter("rejected_tx"), 1);
     }
 }

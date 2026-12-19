@@ -216,3 +216,30 @@ Decisions that differ from or refine section 5:
   `frame_is_never_echoed_to_ingress` failed, then the change was reverted.
 
 Not done: the guest-facing adapters (M2, M4), the protocol peer (M1), any locally-administered-MAC uniqueness check (M5).
+
+## 9. virtio-net review fixes
+
+A read-only review of the virtio-net path found no guest-to-host-memory escape; it found denial-of-service and
+conformance issues. What was changed, in `hvworker-virtio` and `hvworker-vm::pci_host`, each with a test that fails
+when the fix is disabled (done by hand once, 2026-12-19, and restored):
+
+| # | Change | Counter in the net device report | Tests |
+|---|---|---|---|
+| 1 | `EchoBackend::seen` keeps the most recent 64 frames (`MAX_SEEN_FRAMES`, evictions in `seen_evicted`); the echo and loopback queues hold at most 256 frames and 4 MiB of what the guest sends (`MAX_BACKEND_QUEUE_*`), the rest is dropped and counted. `PciHost::net_frames` therefore reports at most 64 frames. The host's own `LoopbackBackend::inject` is not capped. | `dropped_tx_backend` | `net::tests::echo_*`, `net::tests::loopback_queue_is_bounded_*`, `a_guest_that_sends_without_end_*` (net_driver, pci_host) |
+| 2 | Each transmit or receive service call handles at most one queue's worth of chains (receive: loop iterations, dropped frames included). `Served::more_work` is set only when work is verifiably left; the transport keeps it (`VirtioPciDevice::more_work`, cleared at the start of `pump`) and `PciHost` pumps a device again, up to `MAX_PUMP_ROUNDS` = 4 times per pump. | `work_left_over` | `net::tests::a_transmit_call_*`, `a_receive_call_*`, `a_backend_that_only_makes_runts_*`, `with_nothing_left_*`, `the_transport_remembers_*` |
+| 3 | Queues are built at DRIVER_OK from `MmioDevice::accepted_features` (the driver's bits only once FEATURES_OK is set); the configuration space is read through the same value. | | `a_queue_enabled_before_features_ok_*`, `config_does_not_show_a_feature_*`, `a_feature_set_the_device_refused_*`, `features_written_after_features_ok_or_driver_ok_*` |
+| 4 | `Queue::push_used`: once the used index is written the buffer is returned for good; a failure of the `avail_event` store or the `used_event` / flags load gives `Ok(true)` and `Queue::faulted`, which the transport turns into DEVICE_NEEDS_RESET. The old `Err` hid a returned buffer, lost the notification and left `received` and the stash inconsistent. A test that pinned the old `Err` (`a_used_ring_at_the_top_of_the_address_space_is_an_error_not_a_panic`, its second and third case) was changed to the new result; its first case (the element itself wraps) is unchanged. | `resets_requested` | `queue::tests::a_failed_*`, `net::tests::a_failed_avail_event_store_*`, `pci_host::tests::*_ends_the_ram_before_*` |
+| 5 | `NetBackend::reset` (default nothing) is called from the device reset; the echo and loopback queues are emptied, the echo record is kept. | | `net::tests::a_device_reset_drops_*`, `a_reset_drops_the_frames_*`, `an_echo_peer_forgets_*`, `pci_host::tests::a_device_reset_drops_*` |
+| 6 | Counters in the report: `rejected_tx` (a refused transmit chain), `resets_requested` (every DEVICE_NEEDS_RESET, including a faulted queue), `queue_enable_zero_ignored`. | `rejected_tx`, `resets_requested`, `queue_enable_zero_ignored` | `net::tests::every_refused_transmit_chain_is_counted`, `counters_say_how_often_*` |
+| 7 | An acquire fence after the available index is read in `Queue::pop`; a release fence between the used element and the used index in `push_used`. The order is observable only through a unit-test trace. | | `queue::tests::pop_fences_after_*` |
+| 9 | A write to `queue_enable` with bit 0 clear is ignored and counted (the driver must not write it, per the review's citation of virtio-1.4 4.1.4.3.2, not re-read here; RING_RESET is not offered). | `queue_enable_zero_ignored` | `a_write_of_zero_to_queue_enable_*`, `pci_host::tests::a_zero_written_*` |
+
+Boundary tests added: `MAX_FRAME` and `MAX_FRAME + 1`, `HDR_LEN + MIN_FRAME` and one byte less, in both directions
+(`frames_of_exactly_the_largest_and_smallest_size_*`); a header split over three descriptors in both directions; an
+indirect-only transmit chain; a zero-length first descriptor (pinned as accepted: the chain is read as one byte
+stream); a descriptor table, an available ring and a used ring ending where RAM ends, through `PciHost`.
+
+Not changed, an owner decision (finding 8): `MAX_FRAME` is still 65 589, the largest GSO packet, although no offload
+is offered; capping the transmit side near 1 518 bytes would refuse frames the specification lets a driver send, so
+it is left for the owner. The MMIO transport (`mmio.rs` users such as `rng.rs`) still builds a queue at `QueueReady`
+and is not part of this change.

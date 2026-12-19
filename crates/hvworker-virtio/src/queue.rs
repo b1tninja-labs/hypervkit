@@ -10,6 +10,7 @@
 
 use crate::memory::{GuestMemory, read_checked, write_checked};
 use std::fmt;
+use std::sync::atomic::{Ordering, fence};
 
 /// `VIRTQ_DESC_F_NEXT`: the buffer continues via `next` (`virtio:virtio-1.4§2.7.5`).
 pub const DESC_F_NEXT: u16 = 1;
@@ -215,6 +216,40 @@ impl Chain {
     }
 }
 
+/// Order what follows after what precedes, for the guest's stores that the device reads. The guest runs on
+/// other threads against the same memory, so the ring protocol needs the same barriers a hardware device gets
+/// from the bus.
+fn acquire() {
+    fence(Ordering::Acquire);
+    #[cfg(test)]
+    trace::event("acquire");
+}
+
+/// See [`acquire`]: orders the device's stores before the one that publishes them.
+fn release() {
+    fence(Ordering::Release);
+    #[cfg(test)]
+    trace::event("release");
+}
+
+/// A per-thread log of memory accesses and fences, so a unit test can see their order.
+#[cfg(test)]
+mod trace {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn event(what: &str) {
+        LOG.with(|l| l.borrow_mut().push(what.to_string()));
+    }
+
+    pub(super) fn take() -> Vec<String> {
+        LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))
+    }
+}
+
 /// `base + offset`, or [`QueueError::AddressOverflow`]: the only way the queue adds to a guest-controlled address.
 fn at(base: u64, offset: u64) -> Result<u64, QueueError> {
     base.checked_add(offset)
@@ -269,6 +304,7 @@ pub struct Queue {
     event_idx: bool,
     next_avail: u16,
     next_used: u16,
+    fault: bool,
 }
 
 impl Queue {
@@ -283,6 +319,7 @@ impl Queue {
             event_idx,
             next_avail: 0,
             next_used: 0,
+            fault: false,
         })
     }
 
@@ -311,6 +348,9 @@ impl Queue {
         if idx == self.next_avail {
             return Ok(None);
         }
+        // The driver writes the slot and the descriptors before it publishes `idx`; an acquire fence keeps the
+        // reads of them from being satisfied ahead of the read of `idx` (the barrier pairs with the driver's).
+        acquire();
         if idx.wrapping_sub(self.next_avail) > self.layout.size {
             return Err(QueueError::AvailIdxInvalid);
         }
@@ -400,6 +440,11 @@ impl Queue {
     /// (`len` is set before the index, `virtio:virtio-1.4§2.7.8.2`). Returns whether the driver should be sent a
     /// used buffer notification, per the suppression rules of `virtio:virtio-1.4§2.7.7.2`: with EVENT_IDX the
     /// `used_event` word decides, otherwise bit 0 of the available ring's flags does.
+    ///
+    /// An error means nothing was published (the element or the index could not be written). Once the index is
+    /// written the buffer is returned for good: if the notification bookkeeping after it fails (the
+    /// `avail_event` store, the `used_event` or flags load) the result is `Ok(true)`, the safe answer, and
+    /// [`Queue::faulted`] turns true.
     pub fn push_used<M: GuestMemory + ?Sized>(
         &mut self,
         mem: &mut M,
@@ -414,8 +459,40 @@ impl Queue {
         elem[4..].copy_from_slice(&len.to_le_bytes());
         write_mem(mem, at(used, 4 + 8 * slot)?, &elem)?;
         let new = old.wrapping_add(1);
-        write_mem(mem, at(used, 2)?, &new.to_le_bytes())?;
+        let idx_at = at(used, 2)?;
+        // The element must be visible to the driver before the index that announces it.
+        release();
+        write_mem(mem, idx_at, &new.to_le_bytes())?;
         self.next_used = new;
+        // From here the buffer is returned: a failure of the notification bookkeeping must neither hide it nor
+        // lose the notification. Report "notify" and mark the queue faulted so the transport asks for a reset.
+        Ok(self.notification(mem, old, new).unwrap_or_else(|_| {
+            self.fault = true;
+            true
+        }))
+    }
+
+    /// Whether the queue hit a fault after a buffer was already returned (the `avail_event` word could not be
+    /// written or `used_event` / the available flags could not be read). The transport treats it like any
+    /// other broken-queue condition.
+    pub fn faulted(&self) -> bool {
+        self.fault
+    }
+
+    /// Whether any available buffer is waiting (does not consume it). A read error counts as "no".
+    pub fn has_avail<M: GuestMemory + ?Sized>(&self, mem: &M) -> bool {
+        at(self.layout.driver, 2)
+            .and_then(|a| read_u16(mem, a))
+            .is_ok_and(|idx| idx != self.next_avail)
+    }
+
+    fn notification<M: GuestMemory + ?Sized>(
+        &self,
+        mem: &mut M,
+        old: u16,
+        new: u16,
+    ) -> Result<bool, QueueError> {
+        let used = self.layout.device;
         let avail = self.layout.driver;
         if self.event_idx {
             // `avail_event` (the u16 after the used ring) tells the driver which new available index it must notify
@@ -868,6 +945,7 @@ mod tests {
             event_idx,
             next_avail: 0,
             next_used: 0,
+            fault: false,
         }
     }
 
@@ -918,19 +996,115 @@ mod tests {
             q.push_used(&mut m, 0, 0),
             Err(QueueError::AddressOverflow(u64::MAX - 3))
         );
-        // The element and the index fit, `avail_event` (device + 4 + 8 * size) does not.
+        // The element and the index fit, `avail_event` (device + 4 + 8 * size) does not. This used to be an
+        // `Err` that hid a buffer already returned and lost its notification; now the buffer counts as returned,
+        // the answer is "notify" and the queue is marked faulted.
         let device = u64::MAX - 31;
         let mut q = unchecked(at_layout(4, DESC, AVAIL, device), false, true);
-        assert_eq!(
-            q.push_used(&mut m, 0, 0),
-            Err(QueueError::AddressOverflow(device))
-        );
-        // `used_event` (driver + 4 + 2 * size) does not.
+        assert_eq!(q.push_used(&mut m, 0, 0), Ok(true));
+        assert!(q.faulted());
+        assert_eq!(q.used_idx(), 1);
+        // `used_event` (driver + 4 + 2 * size) does not: the same.
         let driver = u64::MAX - 7;
         let mut q = unchecked(at_layout(4, DESC, driver, USED), false, true);
+        assert_eq!(q.push_used(&mut m, 0, 0), Ok(true));
+        assert!(q.faulted());
+        assert_eq!(q.used_idx(), 1);
+    }
+
+    /// Logs every access into the per-thread trace beside the fences.
+    struct Spy(VecMemory);
+
+    impl GuestMemory for Spy {
+        fn read(&self, gpa: u64, buf: &mut [u8]) -> bool {
+            trace::event(&format!("read {gpa:#x}"));
+            self.0.read(gpa, buf)
+        }
+        fn write(&mut self, gpa: u64, buf: &[u8]) -> bool {
+            trace::event(&format!("write {gpa:#x}"));
+            self.0.write(gpa, buf)
+        }
+    }
+
+    #[test]
+    fn pop_fences_after_the_available_index_and_push_used_before_the_used_index() {
+        let mut m = Spy(VecMemory::new(0x4000));
+        put_desc(&mut m.0, DESC, 0, d(0x100, 4, 0, 0));
+        avail(&mut m.0, 0, 0, 1);
+        let mut q = Queue::new(layout(4), false, false).unwrap();
+        let _ = trace::take();
+        let c = q.pop(&m).unwrap().unwrap();
         assert_eq!(
-            q.push_used(&mut m, 0, 0),
-            Err(QueueError::AddressOverflow(driver))
+            trace::take()[..3],
+            [
+                format!("read {:#x}", AVAIL + 2),
+                "acquire".to_string(),
+                format!("read {:#x}", AVAIL + 4),
+            ],
+            "the slot is read after the acquire that follows the index"
+        );
+        q.push_used(&mut m, c.head, 0).unwrap();
+        assert_eq!(
+            trace::take()[..3],
+            [
+                format!("write {:#x}", USED + 4),
+                "release".to_string(),
+                format!("write {:#x}", USED + 2),
+            ],
+            "the element is written, then the release, then the index"
+        );
+    }
+
+    #[test]
+    fn a_failed_avail_event_store_still_notifies_and_marks_the_queue_faulted() {
+        // The memory ends exactly where `avail_event` would start: the element and the index are backed.
+        let used = 0x100u64;
+        let mut m = VecMemory::new(usize::try_from(used + 4 + 8 * 4).unwrap());
+        let mut q = Queue::new(at_layout(4, 0, 0x40, used), false, true).unwrap();
+        assert!(!q.faulted());
+        assert_eq!(q.push_used(&mut m, 2, 5), Ok(true));
+        assert!(q.faulted());
+        assert_eq!(q.used_idx(), 1, "the buffer is returned");
+        let mut b = [0u8; 2];
+        assert!(m.read(used + 2, &mut b));
+        assert_eq!(u16::from_le_bytes(b), 1, "and published");
+    }
+
+    #[test]
+    fn a_failed_used_event_load_still_notifies_and_marks_the_queue_faulted() {
+        // The available ring ends where `used_event` would start.
+        let driver = 0x40u64;
+        let mut m = VecMemory::new(usize::try_from(driver + 4 + 2 * 4).unwrap());
+        // The used ring sits at 0, inside the memory; the descriptor table is never touched here.
+        let mut q = Queue::new(at_layout(4, 0x200, driver, 0), false, true).unwrap();
+        assert_eq!(q.push_used(&mut m, 0, 0), Ok(true));
+        assert!(q.faulted());
+        assert_eq!(q.used_idx(), 1);
+    }
+
+    #[test]
+    fn a_failed_flags_load_without_event_idx_notifies_and_faults_too() {
+        let mut m = VecMemory::new(0x30);
+        // The available ring starts past the end of memory: the flags cannot be read.
+        let mut q = Queue::new(at_layout(4, 0, 0x100, 0x10), false, false).unwrap();
+        assert_eq!(q.push_used(&mut m, 0, 0), Ok(true));
+        assert!(q.faulted());
+    }
+
+    #[test]
+    fn has_avail_peeks_without_consuming() {
+        let mut m = VecMemory::new(0x4000);
+        put_desc(&mut m, DESC, 0, d(0x100, 4, 0, 0));
+        let mut q = Queue::new(layout(4), false, false).unwrap();
+        assert!(!q.has_avail(&m));
+        avail(&mut m, 0, 0, 1);
+        assert!(q.has_avail(&m));
+        assert!(q.has_avail(&m), "still there");
+        q.pop(&m).unwrap().unwrap();
+        assert!(!q.has_avail(&m));
+        assert!(
+            !q.has_avail(&VecMemory::new(0)),
+            "unreadable counts as empty"
         );
     }
 

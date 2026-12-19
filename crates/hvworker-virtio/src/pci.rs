@@ -203,6 +203,9 @@ pub struct VirtioPciDevice<D> {
     isr: u8,
     pending_config: bool,
     pending_queues: Vec<bool>,
+    more_work: bool,
+    resets_requested: u64,
+    queue_enable_zero_ignored: u64,
 }
 
 impl<D: VirtioDevice> VirtioPciDevice<D> {
@@ -241,6 +244,9 @@ impl<D: VirtioDevice> VirtioPciDevice<D> {
             isr: 0,
             pending_config: false,
             pending_queues: vec![false; n],
+            more_work: false,
+            resets_requested: 0,
+            queue_enable_zero_ignored: 0,
         };
         d.init_queue_sizes();
         Ok(d)
@@ -315,6 +321,23 @@ impl<D: VirtioDevice> VirtioPciDevice<D> {
         self.isr
     }
 
+    /// Whether the last service call of any queue stopped at its work budget with work waiting; cleared at the
+    /// start of the next [`Self::pump`]. A host that sees it should pump again.
+    pub fn more_work(&self) -> bool {
+        self.more_work
+    }
+
+    /// Times the device asked for a reset (DEVICE_NEEDS_RESET) since it was created, for any reason.
+    pub fn resets_requested(&self) -> u64 {
+        self.resets_requested
+    }
+
+    /// Writes of 0 to `queue_enable` that were ignored (the driver must not disable a queue, and
+    /// VIRTIO_F_RING_RESET is not offered).
+    pub fn queue_enable_zero_ignored(&self) -> u64 {
+        self.queue_enable_zero_ignored
+    }
+
     /// Number of MSI-X vectors the capability advertises.
     pub fn vector_count(&self) -> usize {
         self.queues.len() + 1
@@ -347,6 +370,7 @@ impl<D: VirtioDevice> VirtioPciDevice<D> {
         self.isr = 0;
         self.pending_config = false;
         self.pending_queues.fill(false);
+        self.more_work = false;
         self.init_queue_sizes();
         self.dev.reset();
     }
@@ -416,7 +440,8 @@ impl<D: VirtioDevice> VirtioPciDevice<D> {
         if !matches!(size, 1 | 2 | 4 | 8) {
             return 0;
         }
-        let cfg = self.dev.config(self.mmio.driver_features());
+        // Only a feature set the device accepted (FEATURES_OK) shapes the configuration the driver reads.
+        let cfg = self.dev.config(self.mmio.accepted_features());
         (0..size).fold(0u64, |v, i| {
             let b = usize::try_from(o)
                 .ok()
@@ -497,9 +522,13 @@ impl<D: VirtioDevice> VirtioPciDevice<D> {
                 PciEvent::None
             }
             (common::DEVICE_STATUS, 1) => {
+                let was_live = self.mmio.driver_ok();
                 let event = self.mmio.write(reg::STATUS, 4, value & 0xff);
                 if event == PciEvent::Reset {
                     self.reset_state();
+                } else if !was_live && self.mmio.driver_ok() {
+                    // The feature set is frozen and validated by now: build the queues that were enabled.
+                    self.build_ready_queues();
                 }
                 event
             }
@@ -521,6 +550,13 @@ impl<D: VirtioDevice> VirtioPciDevice<D> {
                 PciEvent::None
             }
             (common::QUEUE_ENABLE, 2) => {
+                // The driver must not write 0 to queue_enable (virtio-1.4 4.1.4.3.2, as the review cites it) and
+                // VIRTIO_F_RING_RESET, the one way to disable a queue, is not offered: a zero is ignored and
+                // counted, so a driver cannot drop a queue's state under a live device.
+                if v16 & 1 == 0 {
+                    self.queue_enable_zero_ignored += 1;
+                    return PciEvent::Ignored;
+                }
                 let event = self.mmio.write(reg::QUEUE_READY, 4, u64::from(v16));
                 self.on_queue_ready(event);
                 event
@@ -568,17 +604,14 @@ impl<D: VirtioDevice> VirtioPciDevice<D> {
         }
     }
 
+    /// A queue is built from the frozen, validated feature set, so it is built at DRIVER_OK, not when
+    /// `queue_enable` is written: the driver may still change its feature bits until FEATURES_OK. An enable
+    /// after DRIVER_OK builds at once (the features have been frozen for a while).
     fn on_queue_ready(&mut self, event: PciEvent) {
         match event {
             PciEvent::QueueReady { queue, ready: true } => {
-                let indirect = self.mmio.negotiated(F_INDIRECT_DESC);
-                let event_idx = self.mmio.negotiated(F_EVENT_IDX);
-                let q = self
-                    .mmio
-                    .queue_layout(queue)
-                    .and_then(|l| Queue::new(l, indirect, event_idx).ok());
-                if let Some(slot) = self.queues.get_mut(usize::from(queue)) {
-                    *slot = q;
+                if self.mmio.driver_ok() {
+                    self.build_queue(queue);
                 }
             }
             PciEvent::QueueReady {
@@ -590,6 +623,29 @@ impl<D: VirtioDevice> VirtioPciDevice<D> {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn build_ready_queues(&mut self) {
+        for queue in 0..self.queues.len() {
+            if let Ok(queue) = u16::try_from(queue) {
+                self.build_queue(queue);
+            }
+        }
+    }
+
+    fn build_queue(&mut self, queue: u16) {
+        let features = self.mmio.accepted_features();
+        let q = self.mmio.queue_layout(queue).and_then(|l| {
+            Queue::new(
+                l,
+                features & F_INDIRECT_DESC != 0,
+                features & F_EVENT_IDX != 0,
+            )
+            .ok()
+        });
+        if let Some(slot) = self.queues.get_mut(usize::from(queue)) {
+            *slot = q;
         }
     }
 
@@ -605,7 +661,13 @@ impl<D: VirtioDevice> VirtioPciDevice<D> {
             return;
         };
         let served = self.dev.service(q as u16, queue, mem);
-        if served.needs_reset {
+        // A queue that failed after it returned a buffer (its notification words) is as broken as any other.
+        let faulted = queue.faulted();
+        if served.more_work {
+            self.more_work = true;
+        }
+        if served.needs_reset || faulted {
+            self.resets_requested += 1;
             self.mmio.set_needs_reset();
             // The register machine keeps its own interrupt status for the MMIO transport; PCI routes by vector
             // or by the ISR byte, so take the bits it set back and remember the event instead.
@@ -620,6 +682,7 @@ impl<D: VirtioDevice> VirtioPciDevice<D> {
     /// Serve every ready queue now, for work the device produced by itself (host input for the console's
     /// `receiveq`). Does nothing before DRIVER_OK or after DEVICE_NEEDS_RESET.
     pub fn pump(&mut self, mem: &mut dyn GuestMemory) {
+        self.more_work = false;
         for q in 0..self.queues.len() {
             self.service_queue(q, mem);
         }

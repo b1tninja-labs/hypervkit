@@ -15,6 +15,10 @@ pub struct Served {
     /// The driver broke a rule or a chain was malformed: the transport sets DEVICE_NEEDS_RESET
     /// (`virtio:virtio-1.4§2.1.2`).
     pub needs_reset: bool,
+    /// The device stopped at its per-call work budget with work still waiting: the host should serve the
+    /// queue again (the next [`crate::pci::VirtioPciDevice::pump`]) instead of waiting for a notification that
+    /// the driver, having already sent it, will not repeat.
+    pub more_work: bool,
 }
 
 /// A virtio device as seen by a transport.

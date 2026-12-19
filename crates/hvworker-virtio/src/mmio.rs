@@ -239,6 +239,18 @@ impl MmioDevice {
         self.driver_features
     }
 
+    /// The feature set the device accepted: the driver's bits once FEATURES_OK is set (the set is frozen then,
+    /// `virtio:virtio-1.4§3.1.1` step 5) and validated, 0 before that or after the device refused it. Anything
+    /// that depends on a negotiated feature (queue behaviour, configuration contents) reads this, not the raw
+    /// bits the driver may still be changing.
+    pub fn accepted_features(&self) -> u64 {
+        if self.status & status::FEATURES_OK != 0 {
+            self.driver_features
+        } else {
+            0
+        }
+    }
+
     /// Whether the driver activated every bit of `mask` (e.g. [`F_INDIRECT_DESC`]).
     pub fn negotiated(&self, mask: u64) -> bool {
         self.driver_features & mask == mask
