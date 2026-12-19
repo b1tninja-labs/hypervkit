@@ -554,3 +554,67 @@ Both runs ended by the deadline, not failed. No `RECV_BUF` was refused and no pa
 **No NIC is claimed.** With the sender initrd the guest wrote 52 inband `SEND_RNDIS_PKT` packets after the probe and the packet-filter
 SET, which a driver sends only after it has registered and opened a device, but the console never says so; with the sleeper the
 probe ran to its ninth answer (last query `0x10203`) and sent nothing more.
+
+## Netvsc stage 3 (2026-12-19)
+
+The frame path, bounded: `crates/hvworker-vm/src/netvsc.rs` reads the guest's data packets and delivers the frames to a sink,
+and publishes frames the host injects. Library only (the CLI installs no responder); no network, no bridge, no NIC on the host.
+Facts for the guest-side layouts are in `docs/netvsc-from-kernel-image.md` section 12.
+
+**Guest to host.** A `SEND_RNDIS_PKT` of channel type 0 is a data packet. Inband (type 6) the RNDIS `PACKET_MSG` is read from the
+send buffer GPADL: the section index must be below `pages * 4096 / 6144` (170 for the guest's 255-page buffer), the size from 44
+(a RNDIS header) to 6144, every product checked, through the new `ProbeMemory::read_gpadl` (one operation per page, bounded like
+`write_gpadl`). In a type-9 packet the message is the concatenation of the ranges (20 ranges of up to 5 pages, 16 KiB in all).
+`parse_rndis_data` takes `msg_len`, `data_offset` and `data_len` and refuses everything that does not leave a frame of 14 to 9014
+bytes wholly inside `msg_len` and after the header; per-packet information is ignored. A frame goes to every `FrameSink`: the
+link's `SharedSink` (a `CountingSink`: frames, bytes and the `FrameSummary` {dst, src, ethertype, length} of the last 16, never
+the payload) and, if given, `NetvscResponder::with_sink`. Every data packet, good or malformed, is completed with `{0x6c, 1}` if
+it asked, and counted once in an outcome counter (`rndis_data_completed`, `data_completed`, `completions_not_requested`), so
+`accounted() == packets` still holds; detail counters give the reason (`data_malformed` and `data_bad_layout`,
+`data_not_packet_msg`, `data_frame_too_short`, `data_frame_too_long`, `data_bad_section`, `data_unreadable`).
+
+**Host to guest.** `NetvscLink::inject_frame` (or `NetvscResponder::inject_frame`, the same queue) queues a frame of 14 to 1684
+bytes in a queue of 64 and refuses, counted, a shorter or longer frame or a 65th. The new additive hook
+`ProbeResponder::on_poll(&mut ProbeMemory) -> Vec<Reply>` (default: nothing) is called at the end of every
+`Host::poll_probes` pass of an open channel when no reply waits for ring room; the replies take the same path as a packet's
+(`MAX_REPLIES_PER_PACKET`, the poll's memory budget, the pending queue, the signal). The responder wraps each queued frame in a
+`PACKET_MSG`, writes it into a free section of the receive ring (the ownership bitmap of the review fixes) and publishes a
+type-7 packet. With no receive buffer or no free section the frame stays queued (`inject_no_buffer`, `inject_no_section`, once per
+poll); a failed write drops that frame and stops the poll (`inject_write_errors`). The guest's completion frees the section;
+its status is counted (`inject_completed_ok`, `inject_completed_other`, `last_inject_status`).
+
+Tests (`netvsc::tests` in `crates/hvworker-vm/src/netvsc.rs` unless noted): `a_frame_in_a_send_section_reaches_the_sink_with_its_macs_and_ethertype`,
+`a_send_section_is_checked_against_the_buffer_the_guest_registered`, `malformed_rndis_data_is_counted_by_reason_and_completed`,
+`parse_rndis_data_returns_only_a_frame_wholly_inside_the_message`, `inband_data_without_memory_or_a_send_buffer_is_completed_and_counted`,
+`an_unbacked_send_page_is_unreadable_not_a_panic`, `a_frame_in_gpa_direct_ranges_reaches_the_sink`,
+`hostile_gpa_direct_data_is_completed_and_bounded`, `data_packets_without_the_completion_flag_get_no_completion_but_are_read`,
+`the_default_sink_keeps_the_last_sixteen_frames_and_a_custom_sink_sees_every_frame`,
+`inject_frame_refuses_what_cannot_be_delivered_and_counts_each_refusal`, `the_inject_queue_holds_sixty_four_frames_and_refuses_the_sixty_fifth`,
+`an_injected_frame_is_wrapped_in_a_packet_msg_in_a_free_section_and_published`, `a_guest_completion_with_another_status_is_counted_as_such`,
+`with_every_section_in_flight_a_frame_stays_queued_and_the_poll_is_counted`, `queued_frames_are_delivered_in_order_across_polls_as_the_guest_completes_them`,
+`no_receive_buffer_keeps_the_frame_queued_and_a_revoke_stops_delivery`, `a_failed_write_drops_the_frame_without_leaking_the_section`,
+`a_new_init_forgets_in_flight_frames_but_keeps_the_queue`, `what_the_guest_sends_can_be_sent_back_as_a_received_frame`,
+`data_and_injection_garbage_never_panics_and_counters_stay_consistent` (4000 mixed operations, invariants on every step), and
+`host_scope::an_injected_frame_reaches_the_guests_ring_through_a_real_host` (a real `Host`). In `hvworker-vmbus`
+(`tests/probe_on_poll.rs`): `the_default_on_poll_originates_nothing`, `a_reply_originated_by_on_poll_reaches_the_guest_without_any_guest_packet`,
+`more_than_the_per_poll_reply_cap_is_truncated_and_counted`, `on_poll_is_not_asked_while_a_reply_waits_for_ring_room`,
+`read_gpadl_follows_the_page_list_and_refuses_what_leaves_it`, `read_gpadl_refuses_a_pfn_that_is_not_an_address_and_an_unbacked_page`,
+`read_gpadl_counts_one_operation_per_page`. Two mutations were made once and reverted to see the tests fail (the send-section bound
+`<` to `<=`, the frame cap `> 9014` to `> 9015`); each failed its test. No existing assertion was changed.
+
+Real-guest run (WSL2 kernel 6.6.87.2, `net_sender_initrd`, one partition, 1 vCPU, 256 MiB, 45 s, no disk, no network; log in the
+session scratchpad, not in the repository), `netvsc_linux::the_guests_frames_reach_the_sink_and_an_injected_frame_is_completed`:
+
+| Item | Value |
+|---|---|
+| packets | 79, `accounted()` equal |
+| frames reaching the sink | 52 (3306 bytes), 0 malformed, 0 unreadable; the same 52 inband packets as the stage-2 run |
+| last 16 frames | 15 of ethertype `0x88b5`, 60 bytes (the init's own, dst `02:00:00:00:00:02`, src `02:00:00:00:00:01`) and 1 of `0x86dd`, 70 bytes, dst `33:33:00:00:00:02`, src `02:48:57:00:00:01` (the MAC the host answered; an IPv6 router solicitation from the kernel's own stack). 3306 bytes over 52 frames leaves 186 bytes above 60 per frame, so the earlier 36 frames held more IPv6 traffic; only the last 16 are kept, so they are not itemized |
+| ARP, DHCP | none seen in the retained frames |
+| injected | an ARP request (broadcast) and one `0x88b5` frame, both queued and published (`inject_published` 2), both completed by the guest with status 1 (`inject_completed_ok` 2, `inject_completed_other` 0, `last_inject_status` 1), no section left in flight |
+
+What the guest did with the injected frames could **not** be observed: the init is a hand-built ELF with no shell, `ip`, busybox
+or `/proc/net/dev` reader, and nothing new was built. The console shows `hv_vmbus: registering driver hv_netvsc` and no line that
+names a net device. **No NIC is claimed.** What the run does show: the init's `sendto` on the interface it looked up as `eth0` delivered
+frames to the host, the kernel's own IPv6 frames carry the MAC the host answered as source, and the guest completed the injected
+frames with the success status; that is strong evidence of a registered device, not a console confirmation.

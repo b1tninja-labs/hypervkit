@@ -222,6 +222,15 @@ pub trait ProbeResponder {
         let _ = memory;
         self.on_packet(packet)
     }
+
+    /// Called once at the end of every poll of an open channel, after the guest's packets were read, whenever no
+    /// reply is still waiting for ring room, so a responder can originate packets the guest did not ask for (a frame
+    /// to receive, say). The replies are written as for a packet's, at most [`MAX_REPLIES_PER_PACKET`] are used, and
+    /// the memory access shares the poll's [`PollBudget`]. The default does nothing.
+    fn on_poll(&mut self, memory: &mut ProbeMemory<'_>) -> Vec<Reply> {
+        let _ = memory;
+        Vec::new()
+    }
 }
 
 /// The page frame numbers of the GPADLs the guest has completed, as a responder may look them up.
@@ -479,6 +488,57 @@ impl<'a> ProbeMemory<'a> {
     #[must_use]
     pub fn gpadl_pfns(&self, gpadl: u32) -> Option<&[u64]> {
         self.gpadls.pfns(gpadl)
+    }
+
+    /// Reads `len` bytes from byte `offset` of the GPADL's pages (page `i` of the GPADL is `pfns[i]`, the pages need not
+    /// be contiguous), one operation per page touched. Every refusal (a length over the cap, an unknown handle, a range
+    /// outside the GPADL, a frame number that is not an address, an unbacked page) is an error and counted; nothing
+    /// is returned for a partial read.
+    ///
+    /// # Errors
+    /// [`MemoryError::Unbacked`] for an unknown handle or an unbacked page, [`MemoryError::OutOfRange`] if the range
+    /// leaves the GPADL or a page frame number cannot be an address, otherwise as [`ProbeMemory::read_gpa`].
+    pub fn read_gpadl(
+        &mut self,
+        gpadl: u32,
+        offset: usize,
+        len: usize,
+    ) -> Result<Vec<u8>, MemoryError> {
+        if len > MAX_PROBE_MEMORY_BYTES {
+            return self.charge(len).map(|()| Vec::new());
+        }
+        let gpadls = self.gpadls;
+        let Some(pfns) = gpadls.pfns(gpadl) else {
+            return self.refuse(MemoryError::Unbacked);
+        };
+        let in_range = offset
+            .checked_add(len)
+            .and_then(|end| end.checked_next_multiple_of(4096))
+            .is_some_and(|end| end / 4096 <= pfns.len());
+        if !in_range {
+            return self.refuse(MemoryError::OutOfRange);
+        }
+        let mut plan = Vec::new();
+        let mut done = 0;
+        while done < len {
+            let at = offset + done;
+            let inside = at % 4096;
+            let n = (4096 - inside).min(len - done);
+            let Some(gpa) = pfns
+                .get(at / 4096)
+                .and_then(|p| p.checked_mul(4096))
+                .and_then(|page| page.checked_add(inside as u64))
+            else {
+                return self.refuse(MemoryError::OutOfRange);
+            };
+            plan.push((gpa, n));
+            done += n;
+        }
+        let mut out = Vec::with_capacity(len);
+        for (gpa, n) in plan {
+            out.extend_from_slice(&self.read_gpa(gpa, n)?);
+        }
+        Ok(out)
     }
 
     /// Writes `bytes` at byte `offset` of the GPADL's pages (page `i` of the GPADL is `pfns[i]`, the pages need not be
@@ -857,7 +917,45 @@ impl Probe {
             }
             break;
         }
+        if self.pending.is_empty() {
+            self.originate(recv, memory, gpadls, &mut budget);
+        }
         taken
+    }
+
+    /// Asks the responder for packets of its own ([`ProbeResponder::on_poll`]) and writes them as for a packet.
+    fn originate(
+        &mut self,
+        recv: &Ring,
+        memory: &mut impl PageMemory,
+        gpadls: &dyn GpadlLookup,
+        budget: &mut PollBudget,
+    ) {
+        let Some(r) = &self.responder else {
+            return;
+        };
+        if !budget.has_room_for_a_call() {
+            return;
+        }
+        let mut guard =
+            r.0.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut access = ProbeMemory::with_budget(&mut *memory, gpadls, budget);
+        let mut replies = guard.on_poll(&mut access);
+        let failures = access.failures;
+        drop(guard);
+        self.stats.memory_failures = self.stats.memory_failures.saturating_add(failures.total());
+        self.stats.memory_failure_reasons.add(&failures);
+        if replies.len() > MAX_REPLIES_PER_PACKET {
+            self.stats.replies_dropped += (replies.len() - MAX_REPLIES_PER_PACKET) as u64;
+            replies.truncate(MAX_REPLIES_PER_PACKET);
+        }
+        if replies.is_empty() {
+            return;
+        }
+        self.pending = replies;
+        self.pending_counted = false;
+        self.flush_pending(recv, memory);
     }
 
     /// Writes the waiting replies in order; `true` when none is left waiting.
@@ -981,6 +1079,10 @@ impl ProbeResponder for ResponderBox {
         memory: &mut ProbeMemory<'_>,
     ) -> Vec<Reply> {
         self.0.on_packet_with_memory(packet, memory)
+    }
+
+    fn on_poll(&mut self, memory: &mut ProbeMemory<'_>) -> Vec<Reply> {
+        self.0.on_poll(memory)
     }
 }
 

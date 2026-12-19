@@ -1,7 +1,8 @@
-//! Stages 1 and 2 of the network half of `docs/vmbus-storage-plan.md`: a [`ProbeResponder`] for the synthetic network
-//! class that answers the NVSP (network VSP) handshake up to the two buffer registrations (stage 1) and the RNDIS control
-//! requests of the guest's probe (stage 2). **There is no frame path and no NIC behind it; whether the guest registers a
-//! net device is recorded in the plan, not assumed.**
+//! Stages 1 to 3 of the network half of `docs/vmbus-storage-plan.md`: a [`ProbeResponder`] for the synthetic network
+//! class that answers the NVSP (network VSP) handshake up to the two buffer registrations (stage 1), the RNDIS control
+//! requests of the guest's probe (stage 2) and carries Ethernet frames both ways (stage 3, below). **There is no NIC
+//! behind it, no bridge and no network on the host; whether the guest registers a net device is recorded in the plan,
+//! not assumed.**
 //!
 //! Every wire fact is from `docs/netvsc-from-kernel-image.md` (read from the WSL2 kernel image; nothing here was
 //! checked against a real Hyper-V host):
@@ -52,8 +53,35 @@
 //! counted in its reason counter and its packet is still completed with `{0x6c, 1}` (counted in
 //! [`NetvscStats::rndis_error_completed`]) so the guest's send path does not fill up, or, if it did not ask for a
 //! completion, counted in [`NetvscStats::rndis_dropped`]. Without memory access (plain [`ProbeResponder::on_packet`])
-//! every type-9 packet is dropped as in stage 1. No data frame path exists: a `SEND_RNDIS_PKT` of channel type 0
-//! (type 9, counted in [`NetvscStats::rndis_data_completed`]) or in a send-buffer section (type 6) is only completed.
+//! every type-9 packet is dropped as in stage 1. A `SEND_RNDIS_PKT` of channel type 0 is a data packet (stage 3).
+//!
+//! # Stage 3: the frame path
+//!
+//! **Guest to host.** A `SEND_RNDIS_PKT` of channel type 0 carries one RNDIS `PACKET_MSG` ([`RNDIS_PACKET_HEADER`] = 44
+//! bytes, then per-packet information the host ignores, then the frame). Inband (type 6) the message is in a section of
+//! the send buffer the guest registered (`section index @8`, `size @0xc`; the index must be below
+//! `pages * 4096 / SEND_SECTION_SIZE`, the size from a RNDIS header up to [`SEND_SECTION_SIZE`], every product
+//! checked, and the GPADL is read through [`ProbeMemory::read_gpadl`]); in a type-9 packet it is the concatenation of
+//! the ranges ([`MAX_DATA_RANGES`] ranges of [`MAX_DATA_RANGE_PAGES`] pages and [`MAX_DATA_MESSAGE`] = 16 KiB in all).
+//! [`parse_rndis_data`] checks the type, `msg_len`, `data_offset` and `data_len` and that the frame, of [`MIN_FRAME`]
+//! to [`MAX_FRAME`] bytes, lies wholly inside `msg_len` and after the header. A frame goes to the [`FrameSink`]s
+//! (the link's [`SharedSink`], a [`CountingSink`] with the [`FrameSummary`] of the last [`RECENT_FRAMES`] frames, and
+//! the one given to [`NetvscResponder::with_sink`]); **payload bytes are never logged**. Every data packet, good or not,
+//! is completed with `{0x6c, 1}` if it asked, so the guest's send path cannot fill up; a bad one is counted by reason
+//! (`data_malformed` and one of `data_bad_layout`, `data_not_packet_msg`, `data_frame_too_short`,
+//! `data_frame_too_long`, `data_bad_section`, `data_unreadable`) and each packet still lands in exactly one outcome
+//! counter, so [`NetvscStats::accounted`] still equals `packets`.
+//!
+//! **Host to guest.** [`NetvscResponder::inject_frame`] (or [`NetvscLink::inject_frame`], the same queue, usable from
+//! outside the probe) queues a frame of [`MIN_FRAME`] to [`MAX_INJECT_FRAME`] bytes (what fits a 1728-byte receive
+//! section after the header) in a queue of [`MAX_INJECT_QUEUE`] = 64; a frame the queue has no room for is refused and
+//! counted. The responder's [`ProbeResponder::on_poll`] hook, which the probe calls at the end of every poll, wraps
+//! each queued frame in a `PACKET_MSG`, writes it into a free section of the receive ring (the ownership bitmap of
+//! "Receive-buffer sections"), and publishes a type-7 packet whose NVSP message has channel type 0; at most
+//! [`MAX_REPLIES_PER_PACKET`] frames per poll. With no receive buffer or no free section the frame stays queued
+//! (`inject_no_buffer`, `inject_no_section`); a write that fails drops that frame (`inject_write_errors`). The guest's
+//! `{0x6c, status}` completion frees the section and its status is counted (`inject_completed_ok`, `inject_completed_other`).
+//! What the guest does with the frame (whether a net device exists to receive it) is not decided here.
 //!
 //! # Receive-buffer sections
 //!
@@ -72,9 +100,13 @@
 //! packet, at most two replies are returned per packet, and every memory operation is bounded by
 //! [`hvworker_vmbus::probe::ProbeMemory`]. No input panics.
 
+use std::collections::VecDeque;
+use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use hvworker_vmbus::probe::{Packet, PacketKind, ProbeMemory, ProbeResponder, Reply};
+use hvworker_vmbus::probe::{
+    MAX_REPLIES_PER_PACKET, Packet, PacketKind, ProbeMemory, ProbeResponder, Reply,
+};
 
 use crate::vm::{ProbeResponderFactory, ProbeSpec};
 
@@ -118,6 +150,30 @@ pub const MAX_RANGE_PAGES: usize = 3;
 pub const MAX_RNDIS_REQUEST: usize = 0x2000;
 /// The first transaction id the responder gives its own type-7 packets. **Chosen.**
 pub const HOST_TXID_BASE: u64 = 0x1000;
+
+/// Bytes of the RNDIS `PACKET_MSG` header the guest sends and the host builds (`docs/netvsc-from-kernel-image.md`
+/// section 6, "PACKET"): the 8-byte message header and the 36 bytes of data-offset, data-length, OOB and
+/// per-packet-info fields, the connection handle and the reserved word.
+pub const RNDIS_PACKET_HEADER: usize = 0x2c;
+/// `MessageType` of a RNDIS `PACKET_MSG`.
+pub const RNDIS_PACKET_MSG: u32 = 1;
+/// Smallest Ethernet frame (two MACs and an EtherType) the data path hands to a sink.
+pub const MIN_FRAME: usize = 14;
+/// Largest Ethernet frame the data path hands to a sink: a 9000-byte MTU and the 14-byte header. **Chosen.**
+pub const MAX_FRAME: usize = 9014;
+/// Most bytes of one guest data message (RNDIS header, per-packet info and frame) read from guest memory. **Chosen.**
+pub const MAX_DATA_MESSAGE: usize = 16 * 1024;
+/// Most ranges read from one type-9 data packet. **Chosen.**
+pub const MAX_DATA_RANGES: usize = 20;
+/// Most pages one range of a type-9 data packet may name (`MAX_DATA_MESSAGE` and an offset, in pages). **Chosen.**
+pub const MAX_DATA_RANGE_PAGES: usize = 5;
+/// Frames the default sink keeps for inspection. **Chosen.**
+pub const RECENT_FRAMES: usize = 16;
+/// Frames waiting for a free receive section; the 65th is refused. **Chosen.**
+pub const MAX_INJECT_QUEUE: usize = 64;
+/// The longest frame [`NetvscLink::inject_frame`] takes: what fits a receive section after the RNDIS header
+/// (`1728 - 44` = 1684). **Chosen**: it is the section size the host advertised, not a limit of the guest.
+pub const MAX_INJECT_FRAME: usize = RECV_SECTION_SIZE as usize - RNDIS_PACKET_HEADER;
 
 /// NDIS `STATUS_NOT_SUPPORTED`, from memory: **unconfirmed** (the guest reads no status of the answers it gets it for).
 pub const STATUS_NOT_SUPPORTED: u32 = 0xc000_00bb;
@@ -254,6 +310,46 @@ pub struct NetvscStats {
     pub last_send_gpadl: u32,
     /// The `(min, max)` of the most recent `INIT`.
     pub last_init_range: (u32, u32),
+    // ---- Stage 3: the frame path. These detail the outcome counters above (a data packet is still counted once in
+    // `rndis_data_completed`, `data_completed` or `completions_not_requested`), so `accounted()` is unchanged. ----
+    /// Ethernet frames the guest sent that were handed to the sink.
+    pub data_frames: u64,
+    /// Bytes of those frames.
+    pub data_bytes: u64,
+    /// Data packets that were completed without a frame reaching the sink (every reason below counts here too).
+    pub data_malformed: u64,
+    /// ... the RNDIS message was not a `PACKET_MSG`.
+    pub data_not_packet_msg: u64,
+    /// ... the RNDIS lengths or offsets did not fit the message.
+    pub data_bad_layout: u64,
+    /// ... the frame was under [`MIN_FRAME`] bytes.
+    pub data_frame_too_short: u64,
+    /// ... the frame was over [`MAX_FRAME`] bytes.
+    pub data_frame_too_long: u64,
+    /// ... the send-buffer section index or size was out of range, or the message was not in channel type 0.
+    pub data_bad_section: u64,
+    /// ... there was no send buffer, or no memory access, or the guest's pages could not be read.
+    pub data_unreadable: u64,
+    /// Guest completions of a data frame (a type-7 packet from [`NetvscResponder::inject_frame`]) with status 1.
+    pub inject_completed_ok: u64,
+    /// Guest completions of such a packet with any other status, and the most recent status of either kind.
+    pub inject_completed_other: u64,
+    /// The status word of the guest's most recent completion of an injected frame, `None` before one.
+    pub last_inject_status: Option<u32>,
+    /// Frames put in the receive buffer and published to the guest.
+    pub inject_published: u64,
+    /// Polls that found a queued frame and every section of the ring with the guest (the frame stays queued).
+    pub inject_no_section: u64,
+    /// Polls that found a queued frame and no receive buffer (the frame stays queued).
+    pub inject_no_buffer: u64,
+    /// Queued frames dropped because the write into the receive buffer failed.
+    pub inject_write_errors: u64,
+    /// Frames accepted into the queue.
+    pub inject_queued: u64,
+    /// Frames refused because the queue held [`MAX_INJECT_QUEUE`] already.
+    pub inject_refused_full: u64,
+    /// Frames refused for being under [`MIN_FRAME`] or over [`MAX_INJECT_FRAME`] bytes.
+    pub inject_refused_size: u64,
 }
 
 impl NetvscStats {
@@ -294,7 +390,287 @@ impl NetvscStats {
     }
 }
 
-/// Answers the NVSP handshake and nothing else; see the module notes.
+/// What a [`FrameSink`] is told about a frame the guest sent: the two MACs, the EtherType and the length. Never the
+/// payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameSummary {
+    /// Destination MAC.
+    pub dst: [u8; 6],
+    /// Source MAC.
+    pub src: [u8; 6],
+    /// EtherType, host order (the two bytes at offset 12, big-endian on the wire).
+    pub ethertype: u16,
+    /// Length of the whole frame in bytes.
+    pub len: usize,
+}
+
+impl FrameSummary {
+    /// The summary of `frame`, `None` if it is under [`MIN_FRAME`] bytes.
+    #[must_use]
+    pub fn of(frame: &[u8]) -> Option<Self> {
+        let header = frame.get(..MIN_FRAME)?;
+        Some(Self {
+            dst: header[0..6].try_into().ok()?,
+            src: header[6..12].try_into().ok()?,
+            ethertype: u16::from_be_bytes([header[12], header[13]]),
+            len: frame.len(),
+        })
+    }
+}
+
+/// Where the frames the guest sends go. Called with a frame of [`MIN_FRAME`]..=[`MAX_FRAME`] bytes. An implementation
+/// must not log the payload; it runs while the poll's responder lock is held, so it must not block.
+pub trait FrameSink: Send + fmt::Debug {
+    /// One Ethernet frame (no FCS) the guest sent.
+    fn on_frame(&mut self, frame: &[u8]);
+}
+
+/// The default sink: counts frames and bytes and keeps the [`FrameSummary`] of the last [`RECENT_FRAMES`] frames.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CountingSink {
+    /// Frames seen.
+    pub frames: u64,
+    /// Bytes of those frames.
+    pub bytes: u64,
+    /// The last [`RECENT_FRAMES`] frames, oldest first.
+    pub recent: VecDeque<FrameSummary>,
+}
+
+impl FrameSink for CountingSink {
+    fn on_frame(&mut self, frame: &[u8]) {
+        self.frames = self.frames.saturating_add(1);
+        self.bytes = self
+            .bytes
+            .saturating_add(u64::try_from(frame.len()).unwrap_or(u64::MAX));
+        if let Some(summary) = FrameSummary::of(frame) {
+            if self.recent.len() >= RECENT_FRAMES {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(summary);
+        }
+    }
+}
+
+/// A [`CountingSink`] that can be read from outside the responder (the probe owns the responder).
+#[derive(Clone, Debug, Default)]
+pub struct SharedSink(Arc<Mutex<CountingSink>>);
+
+impl SharedSink {
+    /// A copy of the sink's state now.
+    #[must_use]
+    pub fn snapshot(&self) -> CountingSink {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl FrameSink for SharedSink {
+    fn on_frame(&mut self, frame: &[u8]) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .on_frame(frame);
+    }
+}
+
+/// Why [`NetvscLink::inject_frame`] refused a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InjectRefused {
+    /// Under [`MIN_FRAME`] bytes.
+    TooShort,
+    /// Over [`MAX_INJECT_FRAME`] bytes.
+    TooLong,
+    /// [`MAX_INJECT_QUEUE`] frames are already waiting.
+    QueueFull,
+}
+
+#[derive(Debug, Default)]
+struct Inbound {
+    frames: VecDeque<Vec<u8>>,
+    queued: u64,
+    refused_full: u64,
+    refused_size: u64,
+}
+
+/// The two ends a test or a host needs besides the responder itself: the sink the guest's frames reach and the queue
+/// of frames to deliver to the guest. Cloneable; every clone sees the same state.
+#[derive(Clone, Debug, Default)]
+pub struct NetvscLink {
+    sink: SharedSink,
+    inbound: Arc<Mutex<Inbound>>,
+}
+
+impl NetvscLink {
+    /// A link with an empty sink and queue.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The default sink, for [`SharedSink::snapshot`].
+    #[must_use]
+    pub fn sink(&self) -> &SharedSink {
+        &self.sink
+    }
+
+    /// Queues one Ethernet frame (no FCS) for delivery to the guest; the responder publishes it at the next poll that
+    /// finds a receive section free.
+    ///
+    /// # Errors
+    /// [`InjectRefused`], counted in [`NetvscStats`], if the frame is under [`MIN_FRAME`] or over [`MAX_INJECT_FRAME`]
+    /// bytes or [`MAX_INJECT_QUEUE`] frames already wait.
+    pub fn inject_frame(&self, frame: &[u8]) -> Result<(), InjectRefused> {
+        let mut q = self
+            .inbound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if frame.len() < MIN_FRAME || frame.len() > MAX_INJECT_FRAME {
+            q.refused_size = q.refused_size.saturating_add(1);
+            return Err(if frame.len() < MIN_FRAME {
+                InjectRefused::TooShort
+            } else {
+                InjectRefused::TooLong
+            });
+        }
+        if q.frames.len() >= MAX_INJECT_QUEUE {
+            q.refused_full = q.refused_full.saturating_add(1);
+            return Err(InjectRefused::QueueFull);
+        }
+        q.frames.push_back(frame.to_vec());
+        q.queued = q.queued.saturating_add(1);
+        Ok(())
+    }
+
+    /// Frames waiting for a section.
+    #[must_use]
+    pub fn queue_len(&self) -> usize {
+        self.inbound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .frames
+            .len()
+    }
+
+    fn front(&self) -> Option<Vec<u8>> {
+        self.inbound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .frames
+            .front()
+            .cloned()
+    }
+
+    fn pop(&self) {
+        self.inbound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .frames
+            .pop_front();
+    }
+
+    fn counters(&self) -> (u64, u64, u64) {
+        let q = self
+            .inbound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (q.queued, q.refused_full, q.refused_size)
+    }
+}
+
+/// Why a guest data message yielded no frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataError {
+    /// Under [`RNDIS_PACKET_HEADER`] bytes.
+    Truncated,
+    /// The message type was not [`RNDIS_PACKET_MSG`].
+    NotPacketMsg,
+    /// `msg_len` under the header or over the bytes read, or the data range outside the message or inside the header.
+    BadLayout,
+    /// The frame is under [`MIN_FRAME`] bytes.
+    FrameTooShort,
+    /// The frame is over [`MAX_FRAME`] bytes.
+    FrameTooLong,
+}
+
+/// The Ethernet frame inside a RNDIS `PACKET_MSG` (`docs/netvsc-from-kernel-image.md` section 6): `msg_len @4`,
+/// `data_offset @8` (from byte 8) and `data_len @0xc`. Per-packet information is ignored. Every offset is checked.
+///
+/// # Errors
+/// [`DataError`] for every input that is not a `PACKET_MSG` holding a frame of [`MIN_FRAME`]..=[`MAX_FRAME`] bytes
+/// wholly inside `msg_len`.
+pub fn parse_rndis_data(msg: &[u8]) -> Result<&[u8], DataError> {
+    if msg.len() < RNDIS_PACKET_HEADER {
+        return Err(DataError::Truncated);
+    }
+    if u32_at(msg, 0) != Some(RNDIS_PACKET_MSG) {
+        return Err(DataError::NotPacketMsg);
+    }
+    let field = |at| u32_at(msg, at).and_then(|v| usize::try_from(v).ok());
+    let (Some(msg_len), Some(data_offset), Some(data_len)) = (field(4), field(8), field(0xc))
+    else {
+        return Err(DataError::Truncated);
+    };
+    if msg_len < RNDIS_PACKET_HEADER || msg_len > msg.len() {
+        return Err(DataError::BadLayout);
+    }
+    // `data_offset` counts from byte 8; the data may not start inside the 44-byte header.
+    let start = data_offset.checked_add(8).ok_or(DataError::BadLayout)?;
+    let end = start.checked_add(data_len).ok_or(DataError::BadLayout)?;
+    if start < RNDIS_PACKET_HEADER || end > msg_len {
+        return Err(DataError::BadLayout);
+    }
+    if data_len < MIN_FRAME {
+        return Err(DataError::FrameTooShort);
+    }
+    if data_len > MAX_FRAME {
+        return Err(DataError::FrameTooLong);
+    }
+    Ok(&msg[start..end])
+}
+
+/// A RNDIS `PACKET_MSG` carrying `frame`, no out-of-band data and no per-packet information.
+fn rndis_packet_msg(frame: &[u8]) -> Vec<u8> {
+    let mut m = vec![0u8; RNDIS_PACKET_HEADER];
+    le32(&mut m, 0, RNDIS_PACKET_MSG);
+    le32(
+        &mut m,
+        4,
+        u32::try_from(RNDIS_PACKET_HEADER + frame.len()).unwrap_or(u32::MAX),
+    );
+    // Data starts right after the header; the offset counts from byte 8.
+    le32(
+        &mut m,
+        8,
+        u32::try_from(RNDIS_PACKET_HEADER - 8).unwrap_or(0),
+    );
+    le32(&mut m, 0xc, u32::try_from(frame.len()).unwrap_or(0));
+    m.extend_from_slice(frame);
+    m
+}
+
+/// What the type-9 reader may take from one packet.
+#[derive(Clone, Copy)]
+struct ReadLimits {
+    ranges: usize,
+    bytes: usize,
+    pages: usize,
+}
+
+const CONTROL_LIMITS: ReadLimits = ReadLimits {
+    ranges: MAX_RANGES,
+    bytes: MAX_RNDIS_REQUEST,
+    pages: MAX_RANGE_PAGES,
+};
+
+const DATA_LIMITS: ReadLimits = ReadLimits {
+    ranges: MAX_DATA_RANGES,
+    bytes: MAX_DATA_MESSAGE,
+    pages: MAX_DATA_RANGE_PAGES,
+};
+
+/// Answers the NVSP handshake, the RNDIS control requests and the data path; see the module notes.
 #[derive(Debug, Default)]
 pub struct NetvscResponder {
     stats: NetvscStats,
@@ -306,10 +682,14 @@ pub struct NetvscResponder {
     next_section: u32,
     /// Bit `n` is set while section `n` of the ring holds an answer the guest has not completed.
     in_flight: u32,
-    /// (host transaction id of a type-7 packet, section it published), at most [`RECV_SECTION_RING`] entries.
-    pending: Vec<(u64, u32)>,
+    /// (host transaction id of a type-7 packet, section it published, whether it carries a data frame), at most
+    /// [`RECV_SECTION_RING`] entries.
+    pending: Vec<(u64, u32, bool)>,
     /// Type-7 packets sent, for their transaction ids.
     host_txids: u64,
+    /// Where the guest's frames go.
+    sink: Option<Box<dyn FrameSink>>,
+    link: NetvscLink,
 }
 
 fn bump(counter: &mut u64) {
@@ -353,7 +733,63 @@ impl NetvscResponder {
     /// The counters so far.
     #[must_use]
     pub fn stats(&self) -> NetvscStats {
-        self.stats
+        let mut s = self.stats;
+        let (queued, refused_full, refused_size) = self.link.counters();
+        s.inject_queued = queued;
+        s.inject_refused_full = refused_full;
+        s.inject_refused_size = refused_size;
+        s
+    }
+
+    /// A responder whose sink and inbound queue are those of `link`.
+    #[must_use]
+    pub fn with_link(link: NetvscLink) -> Self {
+        Self {
+            link,
+            ..Self::default()
+        }
+    }
+
+    /// As [`NetvscResponder::with_link`], also publishing counters to `shared` after every packet and poll.
+    #[must_use]
+    pub fn with_link_and_stats(link: NetvscLink, shared: Arc<Mutex<NetvscStats>>) -> Self {
+        Self {
+            link,
+            shared: Some(shared),
+            ..Self::default()
+        }
+    }
+
+    /// Hands every frame the guest sends to `sink` as well as to the link's default sink.
+    #[must_use]
+    pub fn with_sink(mut self, sink: Box<dyn FrameSink>) -> Self {
+        self.sink = Some(sink);
+        self
+    }
+
+    /// The link of this responder (its default sink and its inbound queue).
+    #[must_use]
+    pub fn link(&self) -> &NetvscLink {
+        &self.link
+    }
+
+    /// Queues a frame for the guest; see [`NetvscLink::inject_frame`].
+    ///
+    /// # Errors
+    /// [`InjectRefused`] as for [`NetvscLink::inject_frame`].
+    pub fn inject_frame(&self, frame: &[u8]) -> Result<(), InjectRefused> {
+        self.link.inject_frame(frame)
+    }
+
+    /// A factory whose responders share `link` and publish their counters to `shared`.
+    #[must_use]
+    pub fn factory_with_link(
+        link: NetvscLink,
+        shared: Arc<Mutex<NetvscStats>>,
+    ) -> ProbeResponderFactory {
+        ProbeResponderFactory::new(move || {
+            Box::new(Self::with_link_and_stats(link.clone(), Arc::clone(&shared)))
+        })
     }
 
     /// The GPADL of the accepted receive buffer, `None` before one or after an INIT or revoke.
@@ -395,7 +831,7 @@ impl NetvscResponder {
     fn publish(&self) {
         if let Some(shared) = &self.shared {
             if let Ok(mut guard) = shared.lock() {
-                *guard = self.stats;
+                *guard = self.stats();
             }
         }
     }
@@ -411,9 +847,7 @@ impl NetvscResponder {
                 Vec::new()
             };
         }
-        self.handle_other(packet, memory.as_deref())
-            .into_iter()
-            .collect()
+        self.handle_other(packet, memory).into_iter().collect()
     }
 
     /// Forgets the receive buffer and every section in flight (INIT, a revoke, a refused or replaced RECV_BUF).
@@ -424,12 +858,23 @@ impl NetvscResponder {
         self.pending.clear();
     }
 
-    /// A guest completion of one of this responder's type-7 packets frees its section.
-    fn release(&mut self, txid: u64) {
-        if let Some(i) = self.pending.iter().position(|(t, _)| *t == txid) {
-            let (_, section) = self.pending.swap_remove(i);
+    /// A guest completion of one of this responder's type-7 packets frees its section. `status` is the status word of
+    /// the guest's `{0x6c, status}` message, if the completion carried one.
+    fn release(&mut self, txid: u64, status: Option<u32>) {
+        if let Some(i) = self.pending.iter().position(|(t, _, _)| *t == txid) {
+            let (_, section, data) = self.pending.swap_remove(i);
             self.in_flight &= !(1u32 << section);
             bump(&mut self.stats.completions_matched);
+            if data {
+                // The guest's own verdict on a frame we delivered: 1 is success. Which status values the guest
+                // sends for which failure is from memory of the Linux driver: unconfirmed.
+                if status == Some(1) {
+                    bump(&mut self.stats.inject_completed_ok);
+                } else {
+                    bump(&mut self.stats.inject_completed_other);
+                }
+                self.stats.last_inject_status = status;
+            }
         } else {
             bump(&mut self.stats.completions_unmatched);
         }
@@ -483,13 +928,18 @@ impl NetvscResponder {
         ))
     }
 
-    fn handle_other(&mut self, packet: &Packet, memory: Option<&ProbeMemory<'_>>) -> Option<Reply> {
+    fn handle_other(
+        &mut self,
+        packet: &Packet,
+        mut memory: Option<&mut ProbeMemory<'_>>,
+    ) -> Option<Reply> {
         match packet.kind() {
             PacketKind::Inband => {}
             PacketKind::GpaDirect => return None,
             PacketKind::Completion => {
                 bump(&mut self.stats.guest_completions);
-                self.release(packet.transaction_id);
+                let status = u32_at(packet.payload(), 4);
+                self.release(packet.transaction_id, status);
                 return None;
             }
             _ => {
@@ -529,8 +979,9 @@ impl NetvscResponder {
                 None
             }
             nvsp::SEND_RNDIS_PKT => {
-                // A frame placed in a send-buffer section: there is no frame path, so it is only completed, and only
-                // if the guest asked for a completion.
+                // A frame placed in a send-buffer section: read and handed to the sink if it is well formed; either
+                // way the packet is completed, if the guest asked for a completion.
+                self.inband_data(packet, memory.as_deref_mut());
                 if packet.completion_requested() {
                     bump(&mut self.stats.data_completed);
                     Some(completion(
@@ -546,7 +997,7 @@ impl NetvscResponder {
                 bump(&mut self.stats.ndis_ver);
                 None
             }
-            nvsp::SEND_RECV_BUF => self.on_recv_buf(packet, memory),
+            nvsp::SEND_RECV_BUF => self.on_recv_buf(packet, memory.as_deref()),
             nvsp::SEND_SEND_BUF => {
                 let Some(handle) = u32_at(payload, 4) else {
                     bump(&mut self.stats.dropped_length);
@@ -641,7 +1092,11 @@ fn init_c(req_id: u32) -> Vec<u8> {
 
 impl NetvscResponder {
     /// Reads the RNDIS request out of a type-9 packet's ranges.
-    fn read_request(packet: &Packet, memory: &mut ProbeMemory<'_>) -> Result<Vec<u8>, Reject> {
+    fn read_request(
+        packet: &Packet,
+        memory: &mut ProbeMemory<'_>,
+        limits: ReadLimits,
+    ) -> Result<Vec<u8>, Reject> {
         let b = &packet.bytes;
         let nvsp_at = usize::from(packet.data_offset) * 8;
         let nvsp = b
@@ -653,7 +1108,7 @@ impl NetvscResponder {
         }
         let count =
             usize::try_from(u32_at(b, 0x14).ok_or(Reject::Layout)?).map_err(|_| Reject::Layout)?;
-        if count == 0 || count > MAX_RANGES {
+        if count == 0 || count > limits.ranges {
             return Err(Reject::Layout);
         }
         let mut pos = 0x18usize;
@@ -663,12 +1118,12 @@ impl NetvscResponder {
             let offset = u32_at(b, pos + 4).ok_or(Reject::Layout)?;
             let len = usize::try_from(len).map_err(|_| Reject::Layout)?;
             let offset = usize::try_from(offset).map_err(|_| Reject::Layout)?;
-            if len == 0 || offset >= 4096 || request.len() + len > MAX_RNDIS_REQUEST {
+            if len == 0 || offset >= 4096 || request.len() + len > limits.bytes {
                 return Err(Reject::Layout);
             }
             let pages = (offset + len).div_ceil(4096);
             let end = pos + 8 + 8 * pages;
-            if pages > MAX_RANGE_PAGES || end > nvsp_at {
+            if pages > limits.pages || end > nvsp_at {
                 return Err(Reject::Layout);
             }
             let mut left = len;
@@ -784,8 +1239,11 @@ impl NetvscResponder {
             bump(&mut self.stats.rndis_bad_layout);
             return self.fail(ack);
         }
-        // The NVSP message: channel type @4 (1 = control), the send-buffer index @8. A data packet is only completed.
+        // The NVSP message: channel type @4 (0 = data, 1 = control), the send-buffer index @8.
         let channel_type = u32_at(nvsp, 4).unwrap_or(u32::MAX);
+        if channel_type == 0 {
+            return self.data_gpa_direct(packet, memory, ack);
+        }
         if channel_type != 1 {
             return if ack.is_some() {
                 bump(&mut self.stats.rndis_data_completed);
@@ -795,7 +1253,7 @@ impl NetvscResponder {
                 Vec::new()
             };
         }
-        let request = match Self::read_request(packet, memory) {
+        let request = match Self::read_request(packet, memory, CONTROL_LIMITS) {
             Ok(r) => r,
             Err(Reject::Layout) => {
                 bump(&mut self.stats.rndis_bad_layout);
@@ -838,32 +1296,183 @@ impl NetvscResponder {
             bump(&mut self.stats.rndis_memory_errors);
             return self.fail(ack);
         }
-        // Published: the section stays the guest's until it completes the type-7 packet.
+        let transfer = self.publish_section(section, response.len(), 1);
+        bump(&mut self.stats.rndis_answered);
+        let mut replies = vec![transfer];
+        replies.extend(ack);
+        replies
+    }
+
+    /// Marks `section` the guest's and returns the type-7 packet that publishes `len` bytes of it: set id the id of
+    /// the accepted `RECV_BUF`, one range at the section, NVSP `SEND_RNDIS_PKT` of `channel_type` (1 control, 0 data).
+    /// The section stays the guest's until it completes the packet.
+    fn publish_section(&mut self, section: u32, len: usize, channel_type: u32) -> Reply {
+        let offset = section * RECV_SECTION_SIZE;
         self.next_section = (section + 1) % RECV_SECTION_RING;
         let txid = HOST_TXID_BASE.wrapping_add(self.host_txids);
         self.host_txids = self.host_txids.wrapping_add(1);
         self.in_flight |= 1u32 << section;
-        self.pending.push((txid, section));
+        self.pending.push((txid, section, channel_type == 0));
         // Transfer-page packet payload: set id u16 @0, sender-owns u8 @2, range count u32 @4, one range
         // {byte count, byte offset} @8, then the NVSP message (data offset 4, i.e. 32 bytes into the packet).
         let mut payload = vec![0u8; 16 + NVSP_REPLY_LEN];
         payload[0..2].copy_from_slice(&self.recv_set_id.to_le_bytes());
         payload[2] = 1;
         le32(&mut payload, 4, 1);
-        le32(&mut payload, 8, u32::try_from(response.len()).unwrap_or(0));
+        le32(&mut payload, 8, u32::try_from(len).unwrap_or(0));
         le32(&mut payload, 12, offset);
         le32(&mut payload, 16, nvsp::SEND_RNDIS_PKT);
-        le32(&mut payload, 20, 1);
+        le32(&mut payload, 20, channel_type);
         le32(&mut payload, 24, u32::MAX);
-        let transfer = Reply {
+        Reply {
             packet_type: 7,
             flags: 1,
             transaction_id: txid,
             payload,
+        }
+    }
+
+    /// A data packet of any kind is done: the guest's completion, or the note that it asked for none.
+    fn data_done(&mut self, ack: Option<Reply>) -> Vec<Reply> {
+        if ack.is_some() {
+            bump(&mut self.stats.rndis_data_completed);
+        } else {
+            bump(&mut self.stats.completions_not_requested);
+        }
+        ack.into_iter().collect()
+    }
+
+    /// Counts a data message that gave no frame.
+    fn malformed(&mut self, why: DataError) {
+        bump(&mut self.stats.data_malformed);
+        bump(match why {
+            DataError::Truncated | DataError::BadLayout => &mut self.stats.data_bad_layout,
+            DataError::NotPacketMsg => &mut self.stats.data_not_packet_msg,
+            DataError::FrameTooShort => &mut self.stats.data_frame_too_short,
+            DataError::FrameTooLong => &mut self.stats.data_frame_too_long,
+        });
+    }
+
+    /// A frame reaches the sinks.
+    fn deliver(&mut self, frame: &[u8]) {
+        bump(&mut self.stats.data_frames);
+        self.stats.data_bytes = self
+            .stats
+            .data_bytes
+            .saturating_add(u64::try_from(frame.len()).unwrap_or(u64::MAX));
+        self.link.sink.clone().on_frame(frame);
+        if let Some(sink) = self.sink.as_mut() {
+            sink.on_frame(frame);
+        }
+    }
+
+    /// A type-9 packet of channel type 0: the RNDIS `PACKET_MSG` is in the ranges. Never answers with anything but the
+    /// guest's completion; every outcome is counted once here and once as a completion.
+    fn data_gpa_direct(
+        &mut self,
+        packet: &Packet,
+        memory: &mut ProbeMemory<'_>,
+        ack: Option<Reply>,
+    ) -> Vec<Reply> {
+        match Self::read_request(packet, memory, DATA_LIMITS) {
+            Ok(message) => match parse_rndis_data(&message) {
+                Ok(frame) => self.deliver(frame),
+                Err(why) => self.malformed(why),
+            },
+            Err(Reject::Layout) => {
+                bump(&mut self.stats.data_malformed);
+                bump(&mut self.stats.data_bad_layout);
+            }
+            Err(Reject::Memory) => {
+                bump(&mut self.stats.data_malformed);
+                bump(&mut self.stats.data_unreadable);
+            }
+        }
+        self.data_done(ack)
+    }
+
+    /// An inband `SEND_RNDIS_PKT`: `channel type @4`, `send-buffer section index @8`, `section size @0xc`. The message
+    /// is read from the send buffer's GPADL if the section and size are inside it. Counts its own outcome; the caller
+    /// completes the packet.
+    fn inband_data(&mut self, packet: &Packet, memory: Option<&mut ProbeMemory<'_>>) {
+        let payload = packet.payload();
+        let (Some(channel_type), Some(index), Some(size)) =
+            (u32_at(payload, 4), u32_at(payload, 8), u32_at(payload, 0xc))
+        else {
+            bump(&mut self.stats.data_malformed);
+            bump(&mut self.stats.data_bad_layout);
+            return;
         };
-        bump(&mut self.stats.rndis_answered);
-        let mut replies = vec![transfer];
-        replies.extend(ack);
+        let (Some(memory), Some(handle)) = (memory, self.send_gpadl) else {
+            bump(&mut self.stats.data_malformed);
+            bump(&mut self.stats.data_unreadable);
+            return;
+        };
+        let size = usize::try_from(size).unwrap_or(usize::MAX);
+        let sections = memory.gpadl_pfns(handle).map(|pfns| {
+            pfns.len().saturating_mul(4096)
+                / usize::try_from(SEND_SECTION_SIZE).unwrap_or(usize::MAX)
+        });
+        let section = usize::try_from(index).unwrap_or(usize::MAX);
+        let at = section.checked_mul(usize::try_from(SEND_SECTION_SIZE).unwrap_or(0));
+        // Channel type 0 only; index and size inside the section count and size the host advertised, the frame cap
+        // and no smaller than a RNDIS header; every product checked.
+        let ok = channel_type == 0
+            && sections.is_some_and(|n| section < n)
+            && at.is_some()
+            && (RNDIS_PACKET_HEADER..=MAX_DATA_MESSAGE).contains(&size)
+            && size <= usize::try_from(SEND_SECTION_SIZE).unwrap_or(0);
+        let Some(at) = at.filter(|_| ok) else {
+            bump(&mut self.stats.data_malformed);
+            // An unknown send buffer is not the guest's doing.
+            bump(if sections.is_none() {
+                &mut self.stats.data_unreadable
+            } else {
+                &mut self.stats.data_bad_section
+            });
+            return;
+        };
+        let Ok(message) = memory.read_gpadl(handle, at, size) else {
+            bump(&mut self.stats.data_malformed);
+            bump(&mut self.stats.data_unreadable);
+            return;
+        };
+        match parse_rndis_data(&message) {
+            Ok(frame) => self.deliver(frame),
+            Err(why) => self.malformed(why),
+        }
+    }
+
+    /// Writes queued frames into free receive sections and publishes each as a type-7 packet. A frame that finds no
+    /// receive buffer or no free section stays queued and the poll is counted; at most
+    /// [`MAX_REPLIES_PER_PACKET`] frames per poll.
+    fn originate(&mut self, memory: &mut ProbeMemory<'_>) -> Vec<Reply> {
+        let mut replies = Vec::new();
+        while replies.len() < MAX_REPLIES_PER_PACKET {
+            let Some(frame) = self.link.front() else {
+                break;
+            };
+            let Some(handle) = self.recv_gpadl else {
+                bump(&mut self.stats.inject_no_buffer);
+                break;
+            };
+            let Some(section) = self.free_section() else {
+                bump(&mut self.stats.inject_no_section);
+                break;
+            };
+            let message = rndis_packet_msg(&frame);
+            let offset = usize::try_from(section * RECV_SECTION_SIZE).unwrap_or(usize::MAX);
+            // The queue holds only frames `inject_frame` accepted, which fit a section; checked again here.
+            let fits = message.len() <= RECV_SECTION_SIZE as usize;
+            self.link.pop();
+            if !fits || memory.write_gpadl(handle, offset, &message).is_err() {
+                bump(&mut self.stats.inject_write_errors);
+                // A failing write (a receive buffer the guest unmapped, a spent budget) is not retried this poll.
+                break;
+            }
+            bump(&mut self.stats.inject_published);
+            replies.push(self.publish_section(section, message.len(), 0));
+        }
         replies
     }
 }
@@ -881,6 +1490,12 @@ impl ProbeResponder for NetvscResponder {
         memory: &mut ProbeMemory<'_>,
     ) -> Vec<Reply> {
         let replies = self.handle(packet, Some(memory));
+        self.publish();
+        replies
+    }
+
+    fn on_poll(&mut self, memory: &mut ProbeMemory<'_>) -> Vec<Reply> {
+        let replies = self.originate(memory);
         self.publish();
         replies
     }
@@ -1926,6 +2541,790 @@ mod tests {
         assert_eq!(s.accounted(), sent);
     }
 
+    // ---- Stage 3: the frame path ----
+
+    const SEND_HANDLE: u32 = 0x5e0d;
+    const SEND_PFN0: u64 = 0x1_0000;
+    const SEND_PAGES: u64 = 255;
+    /// Sections of a 255-page send buffer at 6144 bytes: `255 * 4096 / 6144`.
+    const SEND_SECTIONS: usize = 170;
+    const DATA_PFN: u64 = 0x200;
+
+    /// A [`World`] whose guest also registered a send buffer, with a [`NetvscLink`] to read the sink and feed the queue.
+    fn data_world() -> (World, NetvscLink) {
+        let mut w = World::new();
+        let link = NetvscLink::new();
+        w.r = NetvscResponder::with_link(link.clone());
+        let _ = w.r.on_packet(&packet(
+            6,
+            2,
+            &msg(&[(0, 0x65), (4, RECV_HANDLE), (8, 0xcafe)]),
+        ));
+        map(&mut w, SEND_PFN0, SEND_PAGES);
+        w.table
+            .insert(SEND_HANDLE, (SEND_PFN0..SEND_PFN0 + SEND_PAGES).collect());
+        map(&mut w, DATA_PFN, 16);
+        let r = w.send(&packet(6, 3, &msg(&[(0, 0x68), (4, SEND_HANDLE)])));
+        assert_eq!(r.len(), 1);
+        (w, link)
+    }
+
+    fn map(w: &mut World, first: u64, n: u64) {
+        for p in first..first + n {
+            w.mem.map_page(p);
+        }
+    }
+
+    /// An Ethernet frame of `len` bytes: destination `02:00:00:00:00:<last>`, a source, the EtherType, a payload.
+    fn eth(last: u8, ethertype: u16, len: usize) -> Vec<u8> {
+        let mut f = vec![2, 0, 0, 0, 0, last, 2, 0x48, 0x57, 0, 0, 9];
+        f.extend_from_slice(&ethertype.to_be_bytes());
+        let mut i = 0u8;
+        while f.len() < len {
+            f.push(i);
+            i = i.wrapping_add(7);
+        }
+        f.truncate(len);
+        f
+    }
+
+    /// A RNDIS `PACKET_MSG` with `ppi` bytes of per-packet information between the header and the frame.
+    fn rndis_data(frame: &[u8], ppi: usize) -> Vec<u8> {
+        let mut m = vec![0u8; 44];
+        m[0..4].copy_from_slice(&1u32.to_le_bytes());
+        m[4..8].copy_from_slice(&((44 + ppi + frame.len()) as u32).to_le_bytes());
+        m[8..12].copy_from_slice(&((36 + ppi) as u32).to_le_bytes());
+        m[12..16].copy_from_slice(&(frame.len() as u32).to_le_bytes());
+        if ppi > 0 {
+            m[0x1c..0x20].copy_from_slice(&36u32.to_le_bytes());
+            m[0x20..0x24].copy_from_slice(&(ppi as u32).to_le_bytes());
+        }
+        m.extend(std::iter::repeat_n(0xee, ppi));
+        m.extend_from_slice(frame);
+        m
+    }
+
+    /// Puts `bytes` at byte `at` of the send buffer.
+    fn put_send(w: &mut World, at: usize, bytes: &[u8]) {
+        for (i, b) in bytes.iter().enumerate() {
+            let o = at + i;
+            let gpa = (SEND_PFN0 + (o / 4096) as u64) * 4096 + (o % 4096) as u64;
+            assert!(w.mem.write(gpa, &[*b]));
+        }
+    }
+
+    fn put_section(w: &mut World, section: usize, bytes: &[u8]) {
+        put_send(w, section * 6144, bytes);
+    }
+
+    fn inband_send(txid: u64, channel: u32, section: u32, size: u32) -> Packet {
+        packet(
+            6,
+            txid,
+            &msg(&[(0, 0x6b), (4, channel), (8, section), (12, size)]),
+        )
+    }
+
+    #[test]
+    fn a_frame_in_a_send_section_reaches_the_sink_with_its_macs_and_ethertype() {
+        let (mut w, link) = data_world();
+        let frame = eth(2, 0x88b5, 60);
+        // Per-packet information between the header and the frame is ignored.
+        for (i, ppi) in [0usize, 20, 40].into_iter().enumerate() {
+            let m = rndis_data(&frame, ppi);
+            put_section(&mut w, i, &m);
+            let replies = w.send(&inband_send(0x70 + i as u64, 0, i as u32, m.len() as u32));
+            assert_completion_only(&replies, 0x70 + i as u64, "inband data");
+        }
+        let sink = link.sink().snapshot();
+        assert_eq!((sink.frames, sink.bytes), (3, 180));
+        let want = FrameSummary {
+            dst: [2, 0, 0, 0, 0, 2],
+            src: [2, 0x48, 0x57, 0, 0, 9],
+            ethertype: 0x88b5,
+            len: 60,
+        };
+        assert_eq!(sink.recent, vec![want; 3]);
+        let s = w.r.stats();
+        assert_eq!((s.data_frames, s.data_bytes, s.data_completed), (3, 180, 3));
+        assert_eq!((s.data_malformed, s.accounted()), (0, s.packets));
+    }
+
+    #[test]
+    fn a_send_section_is_checked_against_the_buffer_the_guest_registered() {
+        let (mut w, link) = data_world();
+        let m = rndis_data(&eth(1, 0x0800, 60), 0);
+        let size = m.len() as u32;
+        put_section(&mut w, SEND_SECTIONS - 1, &m);
+        // The last section is inside the buffer; the one after it, and a huge index, are not.
+        let ok = w.send(&inband_send(1, 0, SEND_SECTIONS as u32 - 1, size));
+        assert_completion_only(&ok, 1, "last section");
+        assert_eq!(link.sink().snapshot().frames, 1);
+        let mut bad = 0;
+        for (i, (channel, section, size)) in [
+            (0, SEND_SECTIONS as u32, size),
+            (0, u32::MAX, size),
+            (0, 0x8000_0000, size),
+            (1, 0, size),
+            (0xffff_ffff, 0, size),
+            (0, 0, 0),
+            (0, 0, 43),
+            (0, 0, 6145),
+            (0, 0, 0xffff),
+            (0, 0, u32::MAX),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let replies = w.send(&inband_send(100 + i as u64, channel, section, size));
+            assert_completion_only(&replies, 100 + i as u64, "bad section");
+            bad += 1;
+        }
+        let s = w.r.stats();
+        assert_eq!((s.data_frames, s.data_malformed), (1, bad));
+        assert_eq!(s.data_bad_section, bad);
+        assert_eq!(link.sink().snapshot().frames, 1);
+        assert_eq!(s.accounted(), s.packets);
+    }
+
+    #[test]
+    fn malformed_rndis_data_is_counted_by_reason_and_completed() {
+        let (mut w, link) = data_world();
+        let good = rndis_data(&eth(1, 0x0806, 42), 0);
+        let patch = |at: usize, v: u32| {
+            let mut m = good.clone();
+            m[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            m
+        };
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("not a packet message", patch(0, 2)),
+            ("msg_len under the header", patch(4, 43)),
+            ("msg_len over the bytes", patch(4, 0x1_0000)),
+            ("data offset wraps", patch(8, u32::MAX)),
+            ("data length wraps", patch(0xc, u32::MAX)),
+            ("data length past msg_len", patch(0xc, 43)),
+            ("data inside the header", patch(8, 8)),
+            (
+                "frame of 13 bytes",
+                rndis_data(&eth(1, 0x0806, 14)[..13], 0),
+            ),
+            ("frame of 0 bytes", rndis_data(&[], 0)),
+            ("header only", good[..43].to_vec()),
+        ];
+        for (i, (name, m)) in cases.iter().enumerate() {
+            put_section(&mut w, i, m);
+            let replies = w.send(&inband_send(i as u64, 0, i as u32, m.len() as u32));
+            assert_completion_only(&replies, i as u64, name);
+        }
+        assert_eq!(link.sink().snapshot().frames, 0);
+        let s = w.r.stats();
+        assert_eq!(s.data_malformed, cases.len() as u64);
+        assert_eq!(s.data_not_packet_msg, 1);
+        assert_eq!(s.data_frame_too_short, 2);
+        // The 43-byte message is refused by its size (under a RNDIS header) before it is read: a section error.
+        assert_eq!(s.data_bad_section, 1);
+        assert_eq!(s.data_bad_layout, cases.len() as u64 - 1 - 2 - 1);
+        assert_eq!(s.accounted(), s.packets);
+    }
+
+    #[test]
+    fn parse_rndis_data_returns_only_a_frame_wholly_inside_the_message() {
+        let frame = eth(1, 0x86dd, 70);
+        assert_eq!(parse_rndis_data(&rndis_data(&frame, 0)), Ok(&frame[..]));
+        assert_eq!(parse_rndis_data(&rndis_data(&frame, 30)), Ok(&frame[..]));
+        // Bytes after msg_len are not the frame's and not read.
+        let mut m = rndis_data(&frame, 0);
+        m.extend_from_slice(&[0xaa; 9]);
+        assert_eq!(parse_rndis_data(&m), Ok(&frame[..]));
+        assert_eq!(parse_rndis_data(&[]), Err(DataError::Truncated));
+        assert_eq!(parse_rndis_data(&[1; 43]), Err(DataError::Truncated));
+        assert_eq!(
+            parse_rndis_data(&rndis_data(&eth(1, 1, 14), 0)).map(<[u8]>::len),
+            Ok(14)
+        );
+        assert_eq!(
+            parse_rndis_data(&rndis_data(&vec![0; 9014], 0)).map(<[u8]>::len),
+            Ok(9014)
+        );
+        assert_eq!(
+            parse_rndis_data(&rndis_data(&vec![0; 9015], 0)),
+            Err(DataError::FrameTooLong)
+        );
+        // Over a small set of field values: no panic, and an answer is always a frame inside the message.
+        for at in [0usize, 4, 8, 0xc] {
+            for v in [
+                0u32,
+                1,
+                7,
+                8,
+                35,
+                36,
+                37,
+                43,
+                44,
+                45,
+                100,
+                0xffff,
+                u32::MAX - 7,
+                u32::MAX,
+            ] {
+                let mut m = rndis_data(&frame, 0);
+                m[at..at + 4].copy_from_slice(&v.to_le_bytes());
+                if let Ok(f) = parse_rndis_data(&m) {
+                    let lo = f.as_ptr() as usize - m.as_ptr() as usize;
+                    assert!(lo >= 44 && lo + f.len() <= m.len());
+                    assert!((14..=9014).contains(&f.len()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inband_data_without_memory_or_a_send_buffer_is_completed_and_counted() {
+        // No memory access: the packet is completed as before.
+        let mut r = NetvscResponder::new();
+        let replies = r.on_packet(&inband_send(5, 0, 0, 104));
+        assert_completion_only(&replies, 5, "no memory");
+        assert_eq!(
+            (r.stats().data_unreadable, r.stats().data_completed),
+            (1, 1)
+        );
+        // Memory, but no SEND_BUF yet.
+        let mut w = World::new();
+        let replies = w.send(&inband_send(6, 0, 0, 104));
+        assert_completion_only(&replies, 6, "no send buffer");
+        // A send buffer whose GPADL the host does not know.
+        let _ = w.send(&packet(6, 7, &msg(&[(0, 0x68), (4, 0x4444)])));
+        let replies = w.send(&inband_send(8, 0, 0, 104));
+        assert_completion_only(&replies, 8, "unknown gpadl");
+        let s = w.r.stats();
+        assert_eq!((s.data_unreadable, s.data_frames), (2, 0));
+        assert_eq!(s.accounted(), s.packets);
+        // A revoke forgets the buffer.
+        let (mut w, link) = data_world();
+        let _ = w.send(&packet(6, 9, &msg(&[(0, 0x6a)])));
+        let replies = w.send(&inband_send(10, 0, 0, 104));
+        assert_completion_only(&replies, 10, "after the revoke");
+        assert_eq!(link.sink().snapshot().frames, 0);
+    }
+
+    #[test]
+    fn an_unbacked_send_page_is_unreadable_not_a_panic() {
+        let (mut w, link) = data_world();
+        let mut pfns: Vec<u64> = (SEND_PFN0..SEND_PFN0 + SEND_PAGES).collect();
+        pfns[1] = 0x7fff_ffff; // never mapped
+        pfns[3] = u64::MAX; // not an address
+        w.table.insert(SEND_HANDLE, pfns);
+        let m = rndis_data(&eth(1, 0x0800, 60), 0);
+        // Section 0 is page 0 only; section 1 starts in page 1 (unbacked); section 2 starts at 12288, page 3.
+        put_section(&mut w, 0, &m);
+        for section in [0u32, 1, 2] {
+            let replies = w.send(&inband_send(u64::from(section), 0, section, m.len() as u32));
+            assert_completion_only(&replies, u64::from(section), "unbacked");
+        }
+        let s = w.r.stats();
+        assert_eq!((s.data_frames, s.data_unreadable), (1, 2), "{s:?}");
+        assert_eq!(link.sink().snapshot().frames, 1);
+        assert_eq!(s.accounted(), s.packets);
+    }
+
+    /// A type-9 data packet: the RNDIS message at `offset` of `pfns[0]`, spread over `pfns`.
+    fn data_gpa(txid: u64, len: usize, offset: usize, pfns: &[u64]) -> Packet {
+        gpa_direct(
+            txid,
+            &[(len as u32, offset as u32, pfns)],
+            &msg(&[(0, 0x6b), (4, 0), (8, 0xffff_ffff)]),
+        )
+    }
+
+    fn put_gpa(w: &mut World, pfns: &[u64], offset: usize, bytes: &[u8]) {
+        for (i, b) in bytes.iter().enumerate() {
+            let o = offset + i;
+            let gpa = pfns[o / 4096] * 4096 + (o % 4096) as u64;
+            assert!(w.mem.write(gpa, &[*b]));
+        }
+    }
+
+    #[test]
+    fn a_frame_in_gpa_direct_ranges_reaches_the_sink() {
+        let (mut w, link) = data_world();
+        // The netvsc form: one range for the header, one for the frame.
+        let frame = eth(3, 0x0806, 42);
+        let m = rndis_data(&frame, 0);
+        put_gpa(&mut w, &[DATA_PFN], 0x40, &m[..44]);
+        put_gpa(&mut w, &[DATA_PFN + 1], 0x10, &m[44..]);
+        let p = gpa_direct(
+            0x30,
+            &[
+                (44, 0x40, &[DATA_PFN][..]),
+                ((m.len() - 44) as u32, 0x10, &[DATA_PFN + 1][..]),
+            ],
+            &msg(&[(0, 0x6b), (4, 0), (8, 0xffff_ffff)]),
+        );
+        assert_completion_only(&w.send(&p), 0x30, "two ranges");
+        // The largest frame, over three pages in one range.
+        let big = eth(4, 0x0800, 9014);
+        let m = rndis_data(&big, 12);
+        let pfns = [DATA_PFN + 4, DATA_PFN + 5, DATA_PFN + 6, DATA_PFN + 7];
+        put_gpa(&mut w, &pfns, 0xf00, &m);
+        assert_completion_only(
+            &w.send(&data_gpa(0x31, m.len(), 0xf00, &pfns)),
+            0x31,
+            "9014",
+        );
+        let sink = link.sink().snapshot();
+        assert_eq!((sink.frames, sink.bytes), (2, 42 + 9014));
+        assert_eq!(
+            (sink.recent[0].ethertype, sink.recent[1].ethertype),
+            (0x0806, 0x0800)
+        );
+        assert_eq!(sink.recent[1].len, 9014);
+        let s = w.r.stats();
+        assert_eq!((s.data_frames, s.rndis_data_completed), (2, 2));
+        assert_eq!(s.accounted(), s.packets);
+    }
+
+    #[test]
+    fn hostile_gpa_direct_data_is_completed_and_bounded() {
+        let (mut w, link) = data_world();
+        let nvsp = msg(&[(0, 0x6b), (4, 0), (8, 0xffff_ffff)]);
+        let good = rndis_data(&eth(1, 0x0800, 100), 0);
+        put_gpa(&mut w, &[DATA_PFN], 0, &good);
+        let one = |len: u32, off: u32, pfns: &[u64]| gpa_direct(1, &[(len, off, pfns)], &nvsp);
+        let many = |n: usize| {
+            gpa_direct(
+                1,
+                &vec![(good.len() as u32, 0u32, &[DATA_PFN][..]); n],
+                &nvsp,
+            )
+        };
+        let cases: Vec<(&str, Packet)> = vec![
+            ("no ranges", gpa_direct(1, &[], &nvsp)),
+            ("too many ranges", many(MAX_DATA_RANGES + 1)),
+            ("zero length", one(0, 0, &[DATA_PFN])),
+            ("offset 4096", one(100, 4096, &[DATA_PFN, DATA_PFN + 1])),
+            ("offset wraps", one(100, u32::MAX, &[DATA_PFN])),
+            ("length wraps", one(u32::MAX, 0, &[DATA_PFN])),
+            (
+                "over the 16 KiB cap",
+                one((MAX_DATA_MESSAGE + 1) as u32, 0, &[DATA_PFN; 5]),
+            ),
+            (
+                "more pages than a range may name",
+                one(0x5001, 0, &[DATA_PFN; 6]),
+            ),
+            ("pfn array short", one(0x2000, 0xff0, &[DATA_PFN])),
+            ("pfn unbacked", one(100, 0, &[0x7fff_ffff])),
+            ("pfn not an address", one(100, 0, &[u64::MAX])),
+            ("pfn shift wraps", one(100, 0, &[1 << 52])),
+            (
+                "nvsp too short",
+                gpa_direct(1, &[(100, 0, &[DATA_PFN][..])], &[0x6b, 0, 0, 0]),
+            ),
+            ("message shorter than a header", one(20, 0, &[DATA_PFN])),
+        ];
+        for (name, p) in &cases {
+            assert_completion_only(&w.send(p), 1, name);
+        }
+        let s = w.r.stats();
+        assert_eq!(s.data_frames, 0, "{s:?}");
+        assert_eq!(link.sink().snapshot().frames, 0);
+        // The two "nvsp" cases are not data packets at all (the NVSP type decides), so they are layout errors of the
+        // control layer; every other case is a data message that failed.
+        assert_eq!(
+            s.data_malformed + s.rndis_bad_layout,
+            cases.len() as u64,
+            "{s:?}"
+        );
+        // Twenty valid ranges of the same message: more reads than one call may make or a message over the cap.
+        assert_completion_only(&w.send(&many(MAX_DATA_RANGES)), 1, "20 ranges");
+        let s = w.r.stats();
+        assert_eq!((s.rndis_dropped, s.rndis_answered), (0, 0));
+        assert_eq!(s.accounted(), s.packets);
+    }
+
+    #[test]
+    fn data_packets_without_the_completion_flag_get_no_completion_but_are_read() {
+        let (mut w, link) = data_world();
+        let m = rndis_data(&eth(1, 0x0800, 60), 0);
+        put_section(&mut w, 0, &m);
+        assert!(
+            w.send(&flags0(inband_send(1, 0, 0, m.len() as u32)))
+                .is_empty()
+        );
+        put_gpa(&mut w, &[DATA_PFN], 0, &m);
+        assert!(
+            w.send(&flags0(data_gpa(2, m.len(), 0, &[DATA_PFN])))
+                .is_empty()
+        );
+        assert_eq!(link.sink().snapshot().frames, 2);
+        let s = w.r.stats();
+        assert_eq!(s.completions_not_requested, 2);
+        assert_eq!(s.accounted(), s.packets);
+    }
+
+    #[test]
+    fn the_default_sink_keeps_the_last_sixteen_frames_and_a_custom_sink_sees_every_frame() {
+        #[derive(Debug)]
+        struct Collect(Arc<Mutex<Vec<usize>>>);
+        impl FrameSink for Collect {
+            fn on_frame(&mut self, frame: &[u8]) {
+                self.0.lock().unwrap().push(frame.len());
+            }
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (mut w, link) = data_world();
+        w.r = NetvscResponder::with_link(link.clone())
+            .with_sink(Box::new(Collect(Arc::clone(&seen))));
+        let _ =
+            w.r.on_packet(&packet(6, 2, &msg(&[(0, 0x68), (4, SEND_HANDLE)])));
+        for i in 0..40usize {
+            let m = rndis_data(&eth(i as u8, 0x88b5 + i as u16, 60 + i), 0);
+            put_section(&mut w, i, &m);
+            let _ = w.send(&inband_send(i as u64, 0, i as u32, m.len() as u32));
+        }
+        let sink = link.sink().snapshot();
+        assert_eq!(sink.frames, 40);
+        assert_eq!(sink.recent.len(), RECENT_FRAMES);
+        let lens: Vec<usize> = sink.recent.iter().map(|f| f.len).collect();
+        assert_eq!(lens, (24..40).map(|i| 60 + i).collect::<Vec<_>>());
+        assert_eq!(sink.recent[0].ethertype, 0x88b5 + 24);
+        assert_eq!(seen.lock().unwrap().len(), 40);
+    }
+
+    // ---- Stage 3: host to guest ----
+
+    fn inject(link: &NetvscLink, frame: &[u8]) {
+        link.inject_frame(frame).unwrap();
+    }
+
+    /// One poll of the responder with memory access.
+    fn poll(w: &mut World) -> Vec<Reply> {
+        let mut pm = ProbeMemory::new(&mut w.mem, &w.table);
+        w.r.on_poll(&mut pm)
+    }
+
+    fn guest_completes_with(w: &mut World, txid: u64, status: u8) {
+        let _ =
+            w.r.on_packet(&packet(0xb, txid, &[0x6c, 0, 0, 0, status, 0, 0, 0]));
+    }
+
+    /// The bytes the type-7 packet `t` names in the receive buffer.
+    fn published(w: &World, t: &Reply) -> Vec<u8> {
+        assert_eq!((t.packet_type, t.flags), (7, 1));
+        assert_eq!(&t.payload[0..2], &0xcafe_u16.to_le_bytes());
+        assert_eq!(&t.payload[4..8], &1u32.to_le_bytes(), "one range");
+        let len = w32(&t.payload, 8) as usize;
+        let off = w32(&t.payload, 12) as usize;
+        assert_eq!(w32(&t.payload, 16), 0x6b);
+        assert_eq!(w32(&t.payload, 20), 0, "channel type: data");
+        assert!(off % 1728 == 0 && len <= 1728);
+        let pfns = &w.table[&RECV_HANDLE];
+        (off..off + len)
+            .map(|i| {
+                w.mem
+                    .read(pfns[i / 4096] * 4096 + (i % 4096) as u64, 1)
+                    .unwrap()[0]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn inject_frame_refuses_what_cannot_be_delivered_and_counts_each_refusal() {
+        let link = NetvscLink::new();
+        assert_eq!(link.inject_frame(&[]), Err(InjectRefused::TooShort));
+        assert_eq!(link.inject_frame(&[0; 13]), Err(InjectRefused::TooShort));
+        assert_eq!(
+            link.inject_frame(&vec![0; MAX_INJECT_FRAME + 1]),
+            Err(InjectRefused::TooLong)
+        );
+        assert_eq!(MAX_INJECT_FRAME, 1684);
+        assert_eq!(link.inject_frame(&[0; 14]), Ok(()));
+        assert_eq!(link.inject_frame(&vec![0; MAX_INJECT_FRAME]), Ok(()));
+        let r = NetvscResponder::with_link(link.clone());
+        assert_eq!(
+            r.inject_frame(&[0; 60]),
+            Ok(()),
+            "the responder's own method"
+        );
+        let s = r.stats();
+        assert_eq!((s.inject_queued, s.inject_refused_size), (3, 3));
+        assert_eq!(link.queue_len(), 3);
+    }
+
+    #[test]
+    fn the_inject_queue_holds_sixty_four_frames_and_refuses_the_sixty_fifth() {
+        let link = NetvscLink::new();
+        for i in 0..MAX_INJECT_QUEUE {
+            link.inject_frame(&eth(i as u8, 0x0800, 60)).unwrap();
+        }
+        for _ in 0..3 {
+            assert_eq!(
+                link.inject_frame(&eth(0xff, 0x0800, 60)),
+                Err(InjectRefused::QueueFull)
+            );
+        }
+        assert_eq!(link.queue_len(), 64);
+        let r = NetvscResponder::with_link(link);
+        let s = r.stats();
+        assert_eq!((s.inject_queued, s.inject_refused_full), (64, 3));
+    }
+
+    #[test]
+    fn an_injected_frame_is_wrapped_in_a_packet_msg_in_a_free_section_and_published() {
+        let (mut w, link) = data_world();
+        let frame = eth(7, 0x0806, 42);
+        inject(&link, &frame);
+        let replies = poll(&mut w);
+        assert_eq!(replies.len(), 1);
+        let m = published(&w, &replies[0]);
+        assert_eq!(m.len(), 44 + 42);
+        assert_eq!(parse_rndis_data(&m), Ok(&frame[..]));
+        assert_eq!((w32(&m, 0x10), w32(&m, 0x1c), w32(&m, 0x20)), (0, 0, 0));
+        assert_eq!(w32(&replies[0].payload, 12), 0, "first section");
+        assert_eq!(w.r.sections_in_flight(), 1);
+        assert_eq!(link.queue_len(), 0);
+        // Nothing more to say until another frame comes.
+        assert!(poll(&mut w).is_empty());
+        let s = w.r.stats();
+        assert_eq!((s.inject_published, s.inject_no_section), (1, 0));
+        // The guest's completion frees the section and its status is recorded.
+        guest_completes_with(&mut w, replies[0].transaction_id, 1);
+        assert_eq!(w.r.sections_in_flight(), 0);
+        let s = w.r.stats();
+        assert_eq!(
+            (
+                s.inject_completed_ok,
+                s.inject_completed_other,
+                s.last_inject_status
+            ),
+            (1, 0, Some(1))
+        );
+        assert_eq!(s.accounted(), s.packets);
+    }
+
+    #[test]
+    fn a_guest_completion_with_another_status_is_counted_as_such() {
+        let (mut w, link) = data_world();
+        inject(&link, &eth(7, 0x0806, 42));
+        let t = poll(&mut w).remove(0);
+        guest_completes_with(&mut w, t.transaction_id, 2);
+        let s = w.r.stats();
+        assert_eq!(
+            (
+                s.inject_completed_ok,
+                s.inject_completed_other,
+                s.last_inject_status
+            ),
+            (0, 1, Some(2))
+        );
+        // A completion too short for a status still frees the section.
+        inject(&link, &eth(7, 0x0806, 42));
+        let t = poll(&mut w).remove(0);
+        let _ =
+            w.r.on_packet(&packet(0xb, t.transaction_id, &[0x6c, 0, 0, 0]));
+        assert_eq!(w.r.sections_in_flight(), 0);
+        // (The harness pads a short payload to eight bytes, so the missing status reads as 0: not a success.)
+        assert_eq!(w.r.stats().inject_completed_other, 2);
+    }
+
+    #[test]
+    fn with_every_section_in_flight_a_frame_stays_queued_and_the_poll_is_counted() {
+        let (mut w, link) = data_world();
+        for i in 0..20u8 {
+            inject(&link, &eth(i, 0x0800, 60 + usize::from(i)));
+        }
+        let first = poll(&mut w);
+        assert_eq!(first.len(), RECV_SECTION_RING as usize);
+        assert_eq!(w.r.sections_in_flight(), 16);
+        assert_eq!(link.queue_len(), 4);
+        let before = w.mem.read(RECV_PFN0 << 12, 64).unwrap();
+        assert!(poll(&mut w).is_empty());
+        assert_eq!(
+            w.mem.read(RECV_PFN0 << 12, 64).unwrap(),
+            before,
+            "nothing overwritten"
+        );
+        // The first poll stopped at its sixteen replies; only the second found every section with the guest.
+        assert_eq!(w.r.stats().inject_no_section, 1);
+        // The guest completes the packet of section 5: the next frame (the 17th, in order) takes that section.
+        let freed = first[5].clone();
+        guest_completes_with(&mut w, freed.transaction_id, 1);
+        let next = poll(&mut w);
+        assert_eq!(next.len(), 1);
+        assert_eq!(w32(&next[0].payload, 12), w32(&freed.payload, 12));
+        let m = published(&w, &next[0]);
+        assert_eq!(
+            parse_rndis_data(&m).unwrap(),
+            &eth(16, 0x0800, 76)[..],
+            "FIFO order"
+        );
+        assert_eq!(link.queue_len(), 3);
+        let s = w.r.stats();
+        assert_eq!((s.inject_published, s.accounted()), (17, s.packets));
+    }
+
+    #[test]
+    fn queued_frames_are_delivered_in_order_across_polls_as_the_guest_completes_them() {
+        let (mut w, link) = data_world();
+        let mut want = Vec::new();
+        let mut got = Vec::new();
+        for round in 0..12u8 {
+            for k in 0..5u8 {
+                let f = eth(round * 5 + k, 0x88b5, 60 + usize::from(k));
+                if link.inject_frame(&f).is_ok() {
+                    want.push(f);
+                }
+            }
+            for t in poll(&mut w) {
+                got.push(parse_rndis_data(&published(&w, &t)).unwrap().to_vec());
+                guest_completes_with(&mut w, t.transaction_id, 1);
+            }
+        }
+        assert_eq!(got, want);
+        assert_eq!(want.len(), 60);
+        assert_eq!(w.r.sections_in_flight(), 0);
+    }
+
+    #[test]
+    fn no_receive_buffer_keeps_the_frame_queued_and_a_revoke_stops_delivery() {
+        let (mut w, link) = data_world();
+        w.r = NetvscResponder::with_link(link.clone());
+        inject(&link, &eth(1, 0x0800, 60));
+        assert!(poll(&mut w).is_empty());
+        assert_eq!((link.queue_len(), w.r.stats().inject_no_buffer), (1, 1));
+        let r = recv_buf(&mut w, 4, RECV_HANDLE, 0xcafe);
+        assert_eq!(status_of(&r), 1);
+        assert_eq!(poll(&mut w).len(), 1);
+        // A revoke while a frame waits: it stays queued, nothing is written.
+        inject(&link, &eth(2, 0x0800, 60));
+        let _ = w.send(&packet(6, 5, &msg(&[(0, 0x67)])));
+        assert_eq!(w.r.sections_in_flight(), 0);
+        assert!(poll(&mut w).is_empty());
+        assert_eq!(link.queue_len(), 1);
+    }
+
+    #[test]
+    fn a_failed_write_drops_the_frame_without_leaking_the_section() {
+        let (mut w, link) = data_world();
+        // A receive buffer of seven pages, none mapped, replaces the real one.
+        let pfns: Vec<u64> = (0..7u64).map(|i| 0x9_0000 + i).collect();
+        w.table.insert(0x77, pfns);
+        let r = recv_buf(&mut w, 4, 0x77, 0xcafe);
+        assert_eq!(status_of(&r), 1);
+        inject(&link, &eth(1, 0x0800, 60));
+        inject(&link, &eth(2, 0x0800, 60));
+        assert!(poll(&mut w).is_empty());
+        let s = w.r.stats();
+        assert_eq!((s.inject_write_errors, s.inject_published), (1, 0));
+        assert_eq!(w.r.sections_in_flight(), 0, "no leak");
+        assert_eq!(link.queue_len(), 1, "the poll stopped after the failure");
+    }
+
+    #[test]
+    fn a_new_init_forgets_in_flight_frames_but_keeps_the_queue() {
+        let (mut w, link) = data_world();
+        inject(&link, &eth(1, 0x0800, 60));
+        let t = poll(&mut w).remove(0);
+        inject(&link, &eth(2, 0x0800, 60));
+        let _ = w.send(&packet(6, 20, &init(0x60001, 0x60001)));
+        assert_eq!(w.r.sections_in_flight(), 0);
+        assert!(poll(&mut w).is_empty(), "no receive buffer after INIT");
+        assert_eq!(link.queue_len(), 1);
+        guest_completes_with(&mut w, t.transaction_id, 1);
+        assert_eq!(w.r.stats().completions_unmatched, 1);
+    }
+
+    #[test]
+    fn what_the_guest_sends_can_be_sent_back_as_a_received_frame() {
+        let (mut w, link) = data_world();
+        let frame = eth(5, 0x86dd, 90);
+        let m = rndis_data(&frame, 20);
+        put_section(&mut w, 9, &m);
+        let _ = w.send(&inband_send(1, 0, 9, m.len() as u32));
+        assert_eq!(link.sink().snapshot().recent.len(), 1);
+        inject(&link, &frame);
+        let t = poll(&mut w).remove(0);
+        assert_eq!(parse_rndis_data(&published(&w, &t)), Ok(&frame[..]));
+    }
+
+    #[test]
+    fn data_and_injection_garbage_never_panics_and_counters_stay_consistent() {
+        let (mut w, link) = data_world();
+        let mut seed = 0x0bad_5eed_1234_5678_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        // Some real data to find now and then.
+        let m = rndis_data(&eth(1, 0x0800, 60), 0);
+        for s in 0..SEND_SECTIONS {
+            put_section(&mut w, s, &m);
+        }
+        let mut sent = 2u64; // the RECV_BUF and SEND_BUF `data_world` sent to its fresh responder
+        let mut live: Vec<u64> = Vec::new();
+        for _ in 0..4000 {
+            match next() % 6 {
+                0 | 1 => {
+                    let size =
+                        [m.len() as u32, 0, 44, 6144, 6145, next() as u32][(next() % 6) as usize];
+                    let words = [
+                        (0, 0x6b),
+                        (4, (next() % 3) as u32),
+                        (8, (next() % 400) as u32),
+                        (12, size),
+                    ];
+                    let _ = w.send(&packet(6, next(), &msg(&words)));
+                    sent += 1;
+                }
+                2 => {
+                    let n = 40 + (next() % 200) as usize;
+                    let mut bytes: Vec<u8> = (0..16 + n).map(|_| next().to_le_bytes()[0]).collect();
+                    bytes[0] = 9;
+                    bytes[1] = 0;
+                    if next() % 2 == 0 {
+                        bytes[2] = 5;
+                        bytes[3] = 0;
+                        bytes[20..24].copy_from_slice(&((next() % 24) as u32).to_le_bytes());
+                        bytes[40..44].copy_from_slice(&0x6bu32.to_le_bytes());
+                        bytes[44..48].copy_from_slice(&0u32.to_le_bytes());
+                        bytes[28..32].copy_from_slice(&((next() % 6000) as u32).to_le_bytes());
+                        bytes[24..28].copy_from_slice(&((next() % 20000) as u32).to_le_bytes());
+                        bytes[32..40].copy_from_slice(&(DATA_PFN + next() % 20).to_le_bytes());
+                    }
+                    let _ = w.send(&Packet::from_bytes(0, bytes).unwrap());
+                    sent += 1;
+                }
+                3 => {
+                    let n = (next() % 2000) as usize;
+                    let f: Vec<u8> = (0..n).map(|_| next().to_le_bytes()[0]).collect();
+                    let _ = link.inject_frame(&f);
+                }
+                4 => live.extend(poll(&mut w).into_iter().map(|t| t.transaction_id)),
+                _ => {
+                    // The guest completes a live packet, or a stranger.
+                    let txid = if live.is_empty() || next() % 4 == 0 {
+                        next()
+                    } else {
+                        let i = (next() % live.len() as u64) as usize;
+                        live.swap_remove(i)
+                    };
+                    guest_completes_with(&mut w, txid, (next() % 4) as u8);
+                    sent += 1;
+                }
+            }
+            assert!(w.r.sections_in_flight() <= RECV_SECTION_RING);
+            assert!(link.queue_len() <= MAX_INJECT_QUEUE);
+        }
+        let s = w.r.stats();
+        assert_eq!(s.packets, sent);
+        assert_eq!(s.accounted(), sent);
+        assert!(s.data_frames > 0 && s.inject_published > 0, "{s:?}");
+        assert_eq!(link.sink().snapshot().frames, s.data_frames);
+    }
+
     // ---- Through a real `Host`: the GPADL scope ----
 
     mod host_scope {
@@ -1988,6 +3387,72 @@ mod tests {
                 results.push(w32(&got[0], 20));
             }
             assert_eq!(results, [NVSP_STATUS_FAIL, NVSP_STATUS_FAIL, 1]);
+        }
+
+        /// An injected frame goes through a real `Host`: no guest packet asks for it, `poll_probes` runs the
+        /// responder's `on_poll`, and the type-7 packet lands in the guest's receive ring with the frame in the buffer.
+        #[test]
+        fn an_injected_frame_reaches_the_guests_ring_through_a_real_host() {
+            let mut host = Host::new(vec![Offer::new([0x39; 16], [0x11; 16], 1)]);
+            let id = host.offer_probe(NETWORK_CLASS, [0x42; 16], "net");
+            let link = NetvscLink::new();
+            host.set_probe_responder(id, Box::new(NetvscResponder::with_link(link.clone())));
+            let mut mem = SparseMemory::new();
+            let make = |host: &mut Host, mem: &mut SparseMemory, handle, first: u64, n: u64| {
+                let pfns: Vec<u64> = (first..first + n).collect();
+                for p in &pfns {
+                    mem.map_page(*p);
+                }
+                for m in gpadl_messages(id.0, handle, &pfns).unwrap() {
+                    host.handle(&m);
+                }
+            };
+            host.handle(
+                &InitiateContact {
+                    version: 5 << 16 | 3,
+                    ..InitiateContact::default()
+                }
+                .to_message(),
+            );
+            host.handle(&message::request_offers());
+            make(&mut host, &mut mem, RING_HANDLE, 0x8000, 16);
+            make(&mut host, &mut mem, OWN_HANDLE, 0x9000, 8);
+            host.handle(
+                &Open {
+                    relid: id.0,
+                    open_id: 7,
+                    ring_gpadl: RING_HANDLE,
+                    target_vcpu: 0,
+                    downstream_offset: 8,
+                    user_data: vec![0xab; 8],
+                }
+                .to_message(),
+            );
+            let (send, recv) = host.rings(id.0).unwrap();
+            let frame = eth(9, 0x0806, 42);
+            link.inject_frame(&frame).unwrap();
+            // No receive buffer yet: nothing is written and the frame waits.
+            assert_eq!(host.poll_probes(&mut mem), 0);
+            assert!(recv.read(&mut mem).is_empty());
+            assert_eq!(link.queue_len(), 1);
+            assert!(send.write_packet(&mut mem, 6, 1, 1, &recv_buf_msg(OWN_HANDLE, 0xcafe)));
+            assert_eq!(host.poll_probes(&mut mem), 1);
+            // The RECV_BUF completion, then the frame, in the same poll or the next.
+            let mut got = recv.read(&mut mem);
+            if got.len() < 2 {
+                host.poll_probes(&mut mem);
+                got.extend(recv.read(&mut mem));
+            }
+            assert_eq!(got.len(), 2, "{got:?}");
+            let t = &got[1];
+            assert_eq!(u16::from_le_bytes([t[0], t[1]]), 7, "a type-7 packet");
+            let len = w32(t, 16 + 8) as usize;
+            let off = w32(t, 16 + 12) as usize;
+            let bytes = mem.read(0x9000 * 4096 + off as u64, len).unwrap();
+            assert_eq!(parse_rndis_data(&bytes), Ok(&frame[..]));
+            assert_eq!(link.queue_len(), 0);
+            let stats = host.probe_stats(id).unwrap();
+            assert!(stats.replies_sent >= 2, "{stats:?}");
         }
     }
 }

@@ -331,3 +331,28 @@ responder (tests are named in `docs/vmbus-storage-plan.md`, "Netvsc review fixes
 
 The receive buffer the responder needs is the first 16 sections: `ceil(16 * 1728 / 4096)` = 7 pages. The guest's own buffer is 4096
 pages, so a `RECV_BUF` whose GPADL is shorter than 7 pages is not the guest's.
+
+## 12. Stage 3: the frame path (2026-12-19)
+
+Method: the responder of `crates/hvworker-vm/src/netvsc.rs` now reads the guest's data packets and delivers frames; one run of
+the WSL2 kernel (6.6.87.2, `net_sender_initrd`, 1 vCPU, 256 MiB, 45 s, no disk, no network on the host) against it. Labels as in
+the head of this note. Everything below that says "observed" was seen in that run's counters or on the sink; nothing was read
+from the kernel image again.
+
+| Fact | Label |
+|---|---|
+| The guest-to-host data message is a RNDIS `PACKET_MSG` as laid out in section 6 ("PACKET"): type 1 @0, `msg_len` @4, `data_offset` @8 (from byte 8; 36 when there is no per-packet information), `data_len` @0xc, the frame at `8 + data_offset`. The first packet's section size `0x68` is 44 + 60, and all 52 messages parsed with the offsets above | observed (52 of 52 parsed, 0 malformed) |
+| A guest data packet is an inband (type 6) `SEND_RNDIS_PKT` `{0x6b, channel type 0 @4, section index @8, section size @0xc}` with the message in section `index` of the send buffer (`index * 6144`, 6144 being the section size the host answered in `SEND_BUF_COMPLETE`) | observed (all 52; first fields `6b 00 00 00 \| 00 00 00 00 \| 00 00 00 00 \| 68 00 00 00`) |
+| The guest completes each type-7 packet the host publishes with a type-0xb `{0x6c, status}` whose status is 1 for a frame the driver accepted. The word at offset 4 is read as the status; "1 means the driver took the frame, another value means it refused it" is from memory of the Linux driver | observed that the status read as 1 for 2 of 2 injected frames; the meaning of other values **unconfirmed** |
+| The host-to-guest data message the responder builds (44-byte `PACKET_MSG` header, `data_offset` 36, `data_len` = frame length, no OOB, no per-packet information, `vc_handle` 0) inside one range of a type-7 packet whose NVSP message has channel type 0 | the guest completed it with status 1 (2 of 2); that the type-7 NVSP message carries channel type 0 for data rather than 1 is **derived**, not shown to matter |
+| The frames the guest sent in this run carry the MAC the host answered to `OID 0x01010101` (`02:48:57:00:00:01`) as source when the kernel's own stack sent them (an IPv6 router solicitation, ethertype `0x86dd`, 70 bytes, destination `33:33:00:00:00:02`) | observed |
+| The guest's frames carry no frame check sequence | derived (the smallest frame seen is 60 bytes, the minimum without one) |
+
+Guest-side limits the host chose, not observed: the data message cap (16 KiB), the frame limits (14 to 9014 bytes) and the host
+to guest frame limit (a frame must fit a 1728-byte receive section after the 44-byte header, so at most 1684 bytes). A real host
+would use larger receive sections for 9000-byte frames; the guest's 4096-page receive buffer would allow them.
+
+Still unread: the per-packet-information types (ignored on purpose), the RSC/LRO and checksum-offload paths (nothing was offered,
+so none should appear), and the guest's behaviour on a frame addressed to a MAC other than the one it was told. Whether the kernel
+registered the net device is **not** shown by its console in this run (no `eth0` or netvsc registration line; see
+`docs/vmbus-storage-plan.md`, "Netvsc stage 3").
