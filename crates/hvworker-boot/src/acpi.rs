@@ -196,7 +196,7 @@ fn vmbus_device(legacy_crs: bool) -> Vec<u8> {
     device_body.push(0x08);
     device_body.extend(b"_CRS");
     if legacy_crs {
-        device_body.extend([0x11, 0x06, 0x0A, 0x02, 0x79, 0x00]); // BufferOp, PkgLength 6, size 2 (ByteConst), EndTag
+        device_body.extend([0x11, 0x05, 0x0A, 0x02, 0x79, 0x00]); // BufferOp, PkgLength 5, size 2 (ByteConst), EndTag
     } else {
         device_body.extend(name_crs_body(&[0x79, 0x00]));
     }
@@ -597,7 +597,7 @@ mod tests {
             "_HID is the string VMBus"
         );
         assert!(aml.windows(4).any(|w| w == b"_CRS"));
-        assert_eq!(&aml[aml.len() - 6..], &[0x11, 0x06, 0x0A, 0x02, 0x79, 0x00]);
+        assert_eq!(&aml[aml.len() - 6..], &[0x11, 0x05, 0x0A, 0x02, 0x79, 0x00]);
     }
 
     #[test]
