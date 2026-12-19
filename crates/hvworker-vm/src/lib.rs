@@ -16,6 +16,7 @@ pub mod clock;
 pub mod devices;
 pub mod hypercall;
 pub mod initrd;
+pub mod netvsc;
 pub mod pci_host;
 pub mod services;
 pub mod storvsc;

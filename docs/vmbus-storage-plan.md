@@ -349,3 +349,37 @@ status 0, txid echoed, descriptor type 6 flags 0; `QUERY_PROPERTIES` with `max_c
 - **Not claimed:** no disk exists, no INQUIRY was answered, and the PF_PACKET/other lines are unrelated. Next stage would be
   answering that INQUIRY, which needs the SCSI INQUIRY layout (T10, not in the catalogue) and the SRB failure/success status
   values and the GPA-direct range layout, none of which is confirmed.
+
+## Netvsc stage 1 result (2026-12-19)
+
+`hvworker_vm::netvsc::NetvscResponder` (class `f8615163-df3e-46c5-913f-f2d2f965ed0e`) answers only the NVSP handshake of
+`docs/netvsc-from-kernel-image.md`: INIT with a type-0xb completion (INIT_COMPLETE, status 1, version `0x00060001` when the
+guest's `min..=max` contains it, else status 0 and version 0), NDIS_CONFIG and NDIS_VER silently (counted), RECV_BUF with
+RECV_BUF_COMPLETE (status 1, one section at offset 0, `sub_alloc_size` 1728, `num_sub_allocs` 9709, `end_offset` 16,777,152) and
+SEND_BUF with SEND_BUF_COMPLETE (status 1, `section_size` 6144). The section sizes are **chosen** (the guest's own defaults, which
+satisfy the note's floor of 0x43 and the 16 MiB bound), not observed on a real host. **There is no RNDIS**: the type-9 (GPA direct)
+packets that carry every RNDIS control message are counted and dropped, and no `RNDIS_PKT_COMPLETE` is sent. **No NIC exists.**
+Test: `cargo test -p hvworker-vm --test netvsc_linux -- --ignored --nocapture` (one partition, 1 vCPU, 256 MiB, 45 s, WSL2 kernel).
+
+Two runs, identical (a third was not needed):
+
+- **Every NVSP step of the note's sequence was observed in order.** INIT (txid 1, min = max = `0x00060001`) was answered; the
+  guest then sent NDIS_CONFIG (txid `0xfffffffffffffffd`, mtu 0x5ea, capabilities `0xac`) and NDIS_VER (6, 30) with no reply;
+  then **a GPADL of 4096 pages was created** (`hvworker-vmbus` accepted it, no cap change needed), then RECV_BUF (txid 2, gpadl
+  `0xe1e11`, id `0xcafe`) answered; a GPADL of 255 pages (`0xe1e12`), SEND_BUF (txid 3) answered. Reply bytes written to the ring
+  (payload from offset 0x10, run 1): INIT_COMPLETE `02 00 00 00 01 00 06 00 00 00 00 00 01 00 00 00`, RECV_BUF_COMPLETE
+  `66 00 00 00 01 00 00 00 01 00 00 00 00 00 00 00 c0 06 00 00 ed 25 00 00 c0 ff ff 00`, SEND_BUF_COMPLETE
+  `69 00 00 00 01 00 00 00 00 18 00 00`.
+- **The guest accepted all three replies**: no `unable to connect to NetVSP`, no `invalid recv_section_size`, no probe failure line.
+  The only netvsc console line is `hv_vmbus: registering driver hv_netvsc`.
+- **The next packet is the first RNDIS message.** Type 9 (GPA direct), flags 1, txid 4, data offset 5, length 10 (80 bytes): range
+  count 1, one range of byte count 0x18 at byte offset 0x88 in page frame `0x60fd` (the RNDIS INITIALIZE request, 0x18 bytes, as the
+  note says), then the NVSP message `6b 00 00 00 | 01 00 00 00 | ff ff ff ff`: SEND_RNDIS_PKT, channel type 1 (control), send-buffer
+  index `0xffffffff`. The responder counted it in `rndis_dropped` and sent nothing. The guest then wrote no further packet and
+  printed no further network line in the rest of the 45 s (the run ends by its deadline, not failed); the note predicts it waits
+  without a timeout for the RNDIS INITIALIZE_C.
+- Counters, both runs: `packets 6, init_accepted 1, ndis_config 1, ndis_ver 1, recv_buf 1, send_buf 1, rndis_dropped 1`, nothing else.
+- **Not claimed:** no NIC, no MAC, no link. The RNDIS request's bytes in the guest page were not read (the probe records only the
+  ring); a RNDIS layer would need the host to read the page at `0x60fd` (guest memory access from the responder, which the
+  `ProbeResponder` trait does not offer: `on_packet` sees ring bytes only) and to write INITIALIZE_C into the receive buffer
+  (`0xe1e11`) and announce it with a type-7 packet. That is the next blocker.
