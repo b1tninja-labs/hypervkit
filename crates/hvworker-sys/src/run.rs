@@ -47,6 +47,8 @@ pub const EXIT_IO_PORT: u32 = 0x0000_0002;
 pub const EXIT_HALT: u32 = 0x0000_0008;
 /// `WHvRunVpExitReasonHypercall`.
 pub const EXIT_HYPERCALL: u32 = 0x0000_1005;
+/// `WHvRunVpExitReasonMemoryAccess` (`WinHvPlatformDefs.h:2810`).
+pub const EXIT_MEMORY_ACCESS: u32 = 0x0000_0001;
 /// `WHvRunVpExitReasonCanceled`.
 const EXIT_CANCELED: u32 = 0x0000_2001;
 /// Size of `WHV_RUN_VP_EXIT_CONTEXT` on x64 (header: 8 + 40 + a 22-word union).
@@ -151,6 +153,14 @@ impl RegisterValue {
         Self(bytes)
     }
 
+    /// The low 64 bits of the value (the whole value of a 64-bit general register).
+    #[must_use]
+    pub fn as_u64(&self) -> u64 {
+        u64::from_le_bytes([
+            self.0[0], self.0[1], self.0[2], self.0[3], self.0[4], self.0[5], self.0[6], self.0[7],
+        ])
+    }
+
     /// A descriptor-table register (`WHV_X64_TABLE_REGISTER`: three pad words, limit u16, base u64).
     #[must_use]
     pub fn table(base: u64, limit: u16) -> Self {
@@ -188,6 +198,172 @@ pub struct ExitContext {
     pub union_words: [u64; 8],
     /// The length of the instruction that caused the exit (`WHV_VP_EXIT_CONTEXT.InstructionLength`, 4 bits).
     pub instruction_length: u8,
+    /// The memory-access detail when `reason` is [`EXIT_MEMORY_ACCESS`]; see [`ExitContext::memory_access`].
+    memory: Option<MemoryAccess>,
+}
+
+/// `WHV_MEMORY_ACCESS_TYPE` (`WinHvPlatformDefs.h:2483-2488`), from `WHV_MEMORY_ACCESS_INFO.AccessType` (2 bits).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessType {
+    /// `WHvMemoryAccessRead` = 0.
+    Read,
+    /// `WHvMemoryAccessWrite` = 1.
+    Write,
+    /// `WHvMemoryAccessExecute` = 2.
+    Execute,
+    /// A value the header does not name (the field is two bits wide, so only 3).
+    Unknown(u8),
+}
+
+/// A segment register as the exit context reports it (`WHV_X64_SEGMENT_REGISTER`, `WinHvPlatformDefs.h:924`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SegmentInfo {
+    /// `Base`.
+    pub base: u64,
+    /// `Limit`.
+    pub limit: u32,
+    /// `Selector`.
+    pub selector: u16,
+    /// The 16 attribute bits (`SegmentType`, `NonSystemSegment`, `DPL`, `Present`, ..., `Long`, `Default`, `Granularity`).
+    pub attributes: u16,
+}
+
+/// A decoded memory-access exit (`WHV_MEMORY_ACCESS_CONTEXT`, `WinHvPlatformDefs.h:2927-2939`, 40 bytes,
+/// `C_ASSERT` at `:2942`; `WHV_MEMORY_ACCESS_INFO` at `:2912-2925`).
+///
+/// Layout inside the exit union (union at byte 48 of the exit context): `InstructionByteCount` u8 at +0, three
+/// reserved bytes, `InstructionBytes[16]` at +4, `AccessInfo` u32 at +20 (`AccessType` bits 0-1, `GpaUnmapped` bit 2,
+/// `GvaValid` bit 3), `Gpa` u64 at +24, `Gva` u64 at +32. The code segment and the execution state come from the
+/// `WHV_VP_EXIT_CONTEXT` ahead of the union (`WinHvPlatformDefs.h:2884-2897`), not from the memory-access context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryAccess {
+    /// `Gpa`: the guest-physical address accessed.
+    pub gpa: u64,
+    /// `Gva`: the guest-virtual address; meaningful only if [`MemoryAccess::gva_valid`].
+    pub gva: u64,
+    /// The kind of access.
+    pub access_type: AccessType,
+    /// `AccessInfo.GpaUnmapped`.
+    pub gpa_unmapped: bool,
+    /// `AccessInfo.GvaValid`.
+    pub gva_valid: bool,
+    /// `InstructionByteCount`, as reported (the hypervisor documents at most 16).
+    pub instruction_byte_count: u8,
+    /// `InstructionBytes`; only the first `instruction_byte_count` are valid.
+    pub instruction_bytes: [u8; 16],
+    /// `VpContext.Cs`.
+    pub cs: SegmentInfo,
+    /// `VpContext.ExecutionState` (`WHV_X64_VP_EXECUTION_STATE`, `WinHvPlatformDefs.h:2863-2879`): `Cpl` bits 0-1,
+    /// `Cr0Pe` bit 2, `EferLma` bit 4.
+    pub execution_state: u16,
+}
+
+impl MemoryAccess {
+    /// `ExecutionState.Cpl`.
+    #[must_use]
+    pub fn cpl(&self) -> u8 {
+        u8::try_from(self.execution_state & 3).unwrap_or(0)
+    }
+
+    /// `ExecutionState.Cr0Pe`: protected mode is on.
+    #[must_use]
+    pub fn cr0_pe(&self) -> bool {
+        self.execution_state & 4 != 0
+    }
+
+    /// `ExecutionState.EferLma`: long mode is active.
+    #[must_use]
+    pub fn efer_lma(&self) -> bool {
+        self.execution_state & 0x10 != 0
+    }
+
+    /// The valid instruction bytes (at most 16, whatever the reported count).
+    #[must_use]
+    pub fn instruction(&self) -> &[u8] {
+        let n = usize::from(self.instruction_byte_count).min(16);
+        &self.instruction_bytes[..n]
+    }
+}
+
+impl ExitContext {
+    /// Decodes a 224-byte exit context (`WHV_RUN_VP_EXIT_CONTEXT`) as the platform wrote it.
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8; EXIT_CONTEXT_SIZE]) -> Self {
+        let mut words = [0u64; EXIT_CONTEXT_SIZE / 8];
+        for (word, chunk) in words.iter_mut().zip(bytes.chunks_exact(8)) {
+            *word = u64::from_le_bytes([
+                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+            ]);
+        }
+        Self::from_words(&words)
+    }
+
+    fn from_words(context: &[u64; EXIT_CONTEXT_SIZE / 8]) -> Self {
+        let reason = u32::try_from(context[0] & 0xffff_ffff).unwrap_or(0);
+        // Words: [0] reason+reserved, [1] ExecutionState..Reserved2, [2..4) Cs, [4] Rip (offset 32), union from word 6.
+        Self {
+            reason,
+            rip: context[4],
+            port: if reason == EXIT_IO_PORT {
+                u16::try_from(context[6 + 3] & 0xffff).unwrap_or(0)
+            } else {
+                0
+            },
+            rax: if reason == EXIT_IO_PORT {
+                context[6 + 4]
+            } else {
+                0
+            },
+            union_words: core::array::from_fn(|i| context[6 + i]),
+            instruction_length: u8::try_from((context[1] >> 16) & 0xf).unwrap_or(0),
+            memory: if reason == EXIT_MEMORY_ACCESS {
+                Some(parse_memory_access(context))
+            } else {
+                None
+            },
+        }
+    }
+
+    /// The memory-access detail, if this is a [`EXIT_MEMORY_ACCESS`] exit.
+    #[must_use]
+    pub fn memory_access(&self) -> Option<MemoryAccess> {
+        self.memory
+    }
+}
+
+fn parse_memory_access(raw: &[u64; EXIT_CONTEXT_SIZE / 8]) -> MemoryAccess {
+    let byte = |offset: usize| raw[offset / 8].to_le_bytes()[offset % 8];
+    {
+        // Byte offsets in the exit context: ExecutionState u16 at 8, Cs at 16, union at 48.
+        let state = u16::try_from(raw[1] & 0xffff).unwrap_or(0);
+        let info = u32::try_from((raw[6 + 2] >> 32) & 0xffff_ffff).unwrap_or(0);
+        let mut instruction_bytes = [0u8; 16];
+        for (i, b) in instruction_bytes.iter_mut().enumerate() {
+            *b = byte(48 + 4 + i);
+        }
+        let access_type = match info & 3 {
+            0 => AccessType::Read,
+            1 => AccessType::Write,
+            2 => AccessType::Execute,
+            n => AccessType::Unknown(u8::try_from(n).unwrap_or(3)),
+        };
+        MemoryAccess {
+            gpa: raw[6 + 3],
+            gva: raw[6 + 4],
+            access_type,
+            gpa_unmapped: info & 4 != 0,
+            gva_valid: info & 8 != 0,
+            instruction_byte_count: byte(48),
+            instruction_bytes,
+            cs: SegmentInfo {
+                base: raw[2],
+                limit: u32::try_from(raw[3] & 0xffff_ffff).unwrap_or(0),
+                selector: u16::try_from((raw[3] >> 32) & 0xffff).unwrap_or(0),
+                attributes: u16::try_from(raw[3] >> 48).unwrap_or(0),
+            },
+            execution_state: state,
+        }
+    }
 }
 
 /// How a bounded run ended.
@@ -337,6 +513,16 @@ impl Partition {
         if hr < 0 { Err(HResult(hr)) } else { Ok(values) }
     }
 
+    /// Reads one 64-bit register of virtual processor `index` (`WHvGetVirtualProcessorRegisters`).
+    ///
+    /// # Errors
+    ///
+    /// The failed `HRESULT`.
+    pub fn get_register_u64(&self, index: u32, name: u32) -> Result<u64, HResult> {
+        let values = self.get_registers(index, &[name])?;
+        Ok(values[0].as_u64())
+    }
+
     /// Runs virtual processor `index` until it exits (`WHvRunVirtualProcessor`), with no time limit of its own.
     ///
     /// Pair it with a [`Canceller`] on another thread when the guest may never exit. A cancelled run reports
@@ -418,27 +604,113 @@ impl Canceller {
 }
 
 fn decode(context: &[u64; EXIT_CONTEXT_SIZE / 8]) -> Run {
-    let reason = u32::try_from(context[0] & 0xffff_ffff).unwrap_or(0);
-    // Words: [0] reason+reserved, [1] ExecutionState..Reserved2, [2..4) Cs, [4] Rip (offset 32), union from word 6.
-    let exit = ExitContext {
-        reason,
-        rip: context[4],
-        port: if reason == EXIT_IO_PORT {
-            u16::try_from(context[6 + 3] & 0xffff).unwrap_or(0)
-        } else {
-            0
-        },
-        rax: if reason == EXIT_IO_PORT {
-            context[6 + 4]
-        } else {
-            0
-        },
-        union_words: core::array::from_fn(|i| context[6 + i]),
-        instruction_length: u8::try_from((context[1] >> 16) & 0xf).unwrap_or(0),
-    };
-    if reason == EXIT_CANCELED {
-        Run::TimedOut(reason)
+    let exit = ExitContext::from_words(context);
+    if exit.reason == EXIT_CANCELED {
+        Run::TimedOut(exit.reason)
     } else {
         Run::Exited(exit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(buf: &mut [u8; EXIT_CONTEXT_SIZE], at: usize, bytes: &[u8]) {
+        buf[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+
+    fn memory_exit(info: u32) -> [u8; EXIT_CONTEXT_SIZE] {
+        let mut b = [0u8; EXIT_CONTEXT_SIZE];
+        put(&mut b, 0, &EXIT_MEMORY_ACCESS.to_le_bytes());
+        // ExecutionState: Cpl 0, Cr0Pe, EferLma.
+        put(&mut b, 8, &0x0014u16.to_le_bytes());
+        b[10] = 3; // InstructionLength
+        // Cs: base, limit, selector, attributes.
+        put(&mut b, 16, &0x1000u64.to_le_bytes());
+        put(&mut b, 24, &0xffffu32.to_le_bytes());
+        put(&mut b, 28, &0x10u16.to_le_bytes());
+        put(&mut b, 30, &0xa09bu16.to_le_bytes());
+        put(&mut b, 32, &0xffff_8000_0000_1234u64.to_le_bytes()); // Rip
+        // WHV_MEMORY_ACCESS_CONTEXT at 48.
+        b[48] = 3;
+        put(&mut b, 52, &[0x89, 0x07, 0x90]);
+        put(&mut b, 68, &info.to_le_bytes());
+        put(&mut b, 72, &0xd000_0010u64.to_le_bytes());
+        put(&mut b, 80, &0xffff_c900_0000_0010u64.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn decodes_a_write_exit() {
+        let exit = ExitContext::from_bytes(&memory_exit(1 | 8));
+        assert_eq!(exit.rip, 0xffff_8000_0000_1234);
+        assert_eq!(exit.instruction_length, 3);
+        let m = exit.memory_access().unwrap();
+        assert_eq!(m.access_type, AccessType::Write);
+        assert_eq!(m.gpa, 0xd000_0010);
+        assert_eq!(m.gva, 0xffff_c900_0000_0010);
+        assert!(m.gva_valid);
+        assert!(!m.gpa_unmapped);
+        assert_eq!(m.instruction(), &[0x89, 0x07, 0x90]);
+        assert_eq!(m.instruction_bytes[3], 0);
+        assert_eq!(m.cs.base, 0x1000);
+        assert_eq!(m.cs.limit, 0xffff);
+        assert_eq!(m.cs.selector, 0x10);
+        assert_eq!(m.cs.attributes, 0xa09b);
+        assert_eq!(m.cpl(), 0);
+        assert!(m.cr0_pe());
+        assert!(m.efer_lma());
+    }
+
+    #[test]
+    fn decodes_read_execute_and_unmapped() {
+        let r = ExitContext::from_bytes(&memory_exit(0))
+            .memory_access()
+            .unwrap();
+        assert_eq!(r.access_type, AccessType::Read);
+        assert!(!r.gva_valid);
+        let x = ExitContext::from_bytes(&memory_exit(2 | 4))
+            .memory_access()
+            .unwrap();
+        assert_eq!(x.access_type, AccessType::Execute);
+        assert!(x.gpa_unmapped);
+        let u = ExitContext::from_bytes(&memory_exit(3))
+            .memory_access()
+            .unwrap();
+        assert_eq!(u.access_type, AccessType::Unknown(3));
+    }
+
+    #[test]
+    fn instruction_count_is_clamped_to_sixteen() {
+        let mut b = memory_exit(0);
+        b[48] = 200;
+        let m = ExitContext::from_bytes(&b).memory_access().unwrap();
+        assert_eq!(m.instruction().len(), 16);
+    }
+
+    #[test]
+    fn other_exits_have_no_memory_access() {
+        let mut b = memory_exit(0);
+        put(&mut b, 0, &EXIT_IO_PORT.to_le_bytes());
+        assert!(ExitContext::from_bytes(&b).memory_access().is_none());
+    }
+
+    #[test]
+    fn io_port_fields_still_decode() {
+        let mut b = [0u8; EXIT_CONTEXT_SIZE];
+        put(&mut b, 0, &EXIT_IO_PORT.to_le_bytes());
+        put(&mut b, 48 + 24, &0x3f8u16.to_le_bytes());
+        put(&mut b, 48 + 32, &0x41u64.to_le_bytes());
+        let e = ExitContext::from_bytes(&b);
+        assert_eq!((e.port, e.rax), (0x3f8, 0x41));
+    }
+
+    #[test]
+    fn register_value_u64_round_trips() {
+        assert_eq!(
+            RegisterValue::from_u64(0xdead_beef_0123_4567).as_u64(),
+            0xdead_beef_0123_4567
+        );
     }
 }

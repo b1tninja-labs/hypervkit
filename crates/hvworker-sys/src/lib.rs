@@ -87,6 +87,12 @@ pub(crate) mod ffi {
             index: u32,
             flags: u32,
         ) -> i32;
+        /// `HRESULT WHvRequestInterrupt(HANDLE, const WHV_INTERRUPT_CONTROL*, UINT32 size)` (`WinHvPlatform.h:247-252`).
+        pub fn WHvRequestInterrupt(
+            partition: *mut core::ffi::c_void,
+            interrupt: *const core::ffi::c_void,
+            size: u32,
+        ) -> i32;
         pub fn WHvSetPartitionProperty(
             partition: *mut core::ffi::c_void,
             code: u32,
@@ -201,8 +207,11 @@ impl Drop for Partition {
     }
 }
 
+mod interrupt;
+pub mod mmio;
 mod run;
+pub use interrupt::{DestinationMode, InterruptControl, InterruptType, TriggerMode};
 pub use run::{
-    Canceller, EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, ExitContext, GuestMemory, RegisterValue,
-    Run, reg,
+    AccessType, Canceller, EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, EXIT_MEMORY_ACCESS,
+    ExitContext, GuestMemory, MemoryAccess, RegisterValue, Run, SegmentInfo, reg,
 };
