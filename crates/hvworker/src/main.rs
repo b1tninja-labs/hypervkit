@@ -115,7 +115,9 @@ fn run(options: &RunOptions) -> ExitCode {
     println!("{}", report.serial_text());
     report.print();
     match report.ending {
-        Ending::Deadline | Ending::Halt { .. } => ExitCode::from(cli::EXIT_OK),
+        Ending::Deadline | Ending::Halt { .. } | Ending::GuestPoweredOff => {
+            ExitCode::from(cli::EXIT_OK)
+        }
         Ending::Failed(_) | Ending::Unhandled(_) => ExitCode::from(cli::EXIT_UNHANDLED),
     }
 }
