@@ -1,0 +1,944 @@
+//! A pure protocol peer for the in-process Ethernet switch (milestone M1 of `docs/ethernet-nic-plan.md`).
+//!
+//! A [`Peer`] is one more port on a [`hvworker_netport::SwitchPort`]. It answers, deterministically and with
+//! bounded work per call:
+//!
+//! * ARP requests for its own IPv4 address (RFC 826),
+//! * `ICMPv4` echo requests to its address (RFC 792), checksum verified, reply payload capped,
+//! * a minimal `DHCPv4` server (RFC 2131, RFC 2132): DISCOVER to OFFER and REQUEST to ACK or NAK, one pool of at
+//!   most 16 addresses in the peer's /24.
+//!
+//! No sockets, no threads, no clock read, no logging. The caller supplies the time (`now`, in seconds) to
+//! [`Peer::poll`]; leases expire against it. Every length the guest controls is checked before use, and every
+//! frame is either answered or counted in [`PeerCounters`] under the reason it was dropped.
+//!
+//! `ICMPv6` and neighbor discovery are not implemented (listed as future in `README.md`).
+
+use hvworker_netport::SwitchPort;
+
+/// Frames taken from the port by one [`Peer::poll`]. **Chosen**, as the plan's "64 per poll" (section 5).
+pub const MAX_POLL_FRAMES: usize = 64;
+/// Addresses in the DHCP pool (and so entries in the lease table). **Chosen.**
+pub const MAX_LEASES: usize = 16;
+/// Largest echo payload the peer answers. A larger request is dropped and counted, never truncated. **Chosen**
+/// (1500-byte MTU less the IPv4 and ICMP headers).
+pub const MAX_ECHO_PAYLOAD: usize = 1472;
+/// Seconds an offered, not yet requested, address is held. **Chosen** (RFC 2131 section 4.3.2 says only that
+/// the timeout is implementation-specific).
+pub const OFFER_HOLD_SECS: u64 = 60;
+/// Options walked in one DHCP message; more is malformed. **Chosen.**
+pub const MAX_DHCP_OPTIONS: usize = 64;
+
+const ETH_HDR: usize = 14;
+const ARP_LEN: usize = 28;
+const BCAST_MAC: [u8; 6] = [0xff; 6];
+const BCAST_IP: [u8; 4] = [255; 4];
+const ETHERTYPE_IPV4: u16 = 0x0800;
+const ETHERTYPE_ARP: u16 = 0x0806;
+const PROTO_ICMP: u8 = 1;
+const PROTO_UDP: u8 = 17;
+const DHCP_SERVER_PORT: u16 = 67;
+const DHCP_CLIENT_PORT: u16 = 68;
+/// Fixed part of a DHCP message (RFC 2131 figure 1): 236 bytes, then the 4-byte magic cookie.
+const DHCP_FIXED: usize = 236;
+const DHCP_COOKIE: [u8; 4] = [99, 130, 83, 99];
+
+const OPT_PAD: u8 = 0;
+const OPT_SUBNET_MASK: u8 = 1;
+const OPT_ROUTER: u8 = 3;
+const OPT_REQUESTED_IP: u8 = 50;
+const OPT_LEASE_TIME: u8 = 51;
+const OPT_MESSAGE_TYPE: u8 = 53;
+const OPT_SERVER_ID: u8 = 54;
+const OPT_END: u8 = 255;
+
+const DHCPDISCOVER: u8 = 1;
+const DHCPOFFER: u8 = 2;
+const DHCPREQUEST: u8 = 3;
+const DHCPACK: u8 = 5;
+const DHCPNAK: u8 = 6;
+
+/// The subnet mask the peer hands out and assumes (a /24).
+pub const NETMASK: [u8; 4] = [255, 255, 255, 0];
+
+/// DHCP service settings; the pool is `a.b.c.pool_first` onwards in the peer's /24.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DhcpConfig {
+    /// Last octet of the first pool address (1..=254).
+    pub pool_first: u8,
+    /// Number of pool addresses, 1..=[`MAX_LEASES`].
+    pub pool_size: u8,
+    /// The router option value.
+    pub router: [u8; 4],
+    /// Lease time in seconds (non-zero).
+    pub lease_secs: u32,
+}
+
+/// Peer settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerConfig {
+    /// The peer's MAC: unicast (group bit clear).
+    pub mac: [u8; 6],
+    /// The peer's IPv4 address (also the DHCP server identifier); the /24 around it is the network.
+    pub ip: [u8; 4],
+    /// DHCP service, or none.
+    pub dhcp: Option<DhcpConfig>,
+}
+
+/// Why a [`PeerConfig`] was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigError {
+    /// The MAC has the group bit set.
+    MacNotUnicast,
+    /// The address is not a usable unicast host address (first octet 0 or 224 and up, last octet 0 or 255).
+    IpUnusable,
+    /// `pool_size` is 0 or above [`MAX_LEASES`], or `pool_first` is 0.
+    PoolSize,
+    /// The pool runs past `.254`.
+    PoolRange,
+    /// The pool contains the peer's own address.
+    PoolContainsPeer,
+    /// `lease_secs` is zero.
+    LeaseZero,
+}
+
+/// Drop reasons and replies, per kind. Every frame the peer takes from its port ends in exactly one counter
+/// of [`PeerCounters::total_replies`] or [`PeerCounters::total_drops`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)] // the field names are the documentation; the README table says what each means
+pub struct PeerCounters {
+    pub rx_frames: u64,
+    // replies
+    pub arp_replies: u64,
+    pub echo_replies: u64,
+    pub dhcp_offers: u64,
+    pub dhcp_acks: u64,
+    pub dhcp_naks: u64,
+    // drops, link layer
+    pub drop_runt: u64,
+    pub drop_bad_source: u64,
+    pub drop_not_for_us: u64,
+    pub drop_ethertype: u64,
+    // drops, ARP
+    pub drop_arp_malformed: u64,
+    pub drop_arp_unsupported_op: u64,
+    pub drop_arp_not_for_us: u64,
+    pub drop_arp_sender_mismatch: u64,
+    // drops, IPv4
+    pub drop_ip_malformed: u64,
+    pub drop_ip_bad_checksum: u64,
+    pub drop_ip_fragment: u64,
+    pub drop_ip_not_for_us: u64,
+    pub drop_ip_bad_source: u64,
+    pub drop_ip_proto: u64,
+    // drops, ICMP
+    pub drop_icmp_malformed: u64,
+    pub drop_icmp_bad_checksum: u64,
+    pub drop_icmp_unsupported: u64,
+    pub drop_echo_oversize: u64,
+    // drops, UDP
+    pub drop_udp_malformed: u64,
+    pub drop_udp_bad_checksum: u64,
+    pub drop_udp_port: u64,
+    // drops, DHCP
+    pub drop_dhcp_disabled: u64,
+    pub drop_dhcp_malformed: u64,
+    pub drop_dhcp_relay: u64,
+    pub drop_dhcp_chaddr_mismatch: u64,
+    pub drop_dhcp_unsupported_type: u64,
+    pub drop_dhcp_other_server: u64,
+    pub drop_dhcp_unknown_client: u64,
+    pub drop_dhcp_pool_exhausted: u64,
+    // not frames
+    /// Replies the switch refused (counted; the peer does not retry).
+    pub tx_refused: u64,
+    /// Polls that stopped at [`MAX_POLL_FRAMES`] with frames still waiting.
+    pub polls_limited: u64,
+    /// Leases and offers removed because their time ran out.
+    pub leases_expired: u64,
+}
+
+impl PeerCounters {
+    /// Replies built.
+    #[must_use]
+    pub fn total_replies(&self) -> u64 {
+        self.arp_replies + self.echo_replies + self.dhcp_offers + self.dhcp_acks + self.dhcp_naks
+    }
+
+    /// Frames dropped, all reasons.
+    #[must_use]
+    pub fn total_drops(&self) -> u64 {
+        self.drop_runt
+            + self.drop_bad_source
+            + self.drop_not_for_us
+            + self.drop_ethertype
+            + self.drop_arp_malformed
+            + self.drop_arp_unsupported_op
+            + self.drop_arp_not_for_us
+            + self.drop_arp_sender_mismatch
+            + self.drop_ip_malformed
+            + self.drop_ip_bad_checksum
+            + self.drop_ip_fragment
+            + self.drop_ip_not_for_us
+            + self.drop_ip_bad_source
+            + self.drop_ip_proto
+            + self.drop_icmp_malformed
+            + self.drop_icmp_bad_checksum
+            + self.drop_icmp_unsupported
+            + self.drop_echo_oversize
+            + self.drop_udp_malformed
+            + self.drop_udp_bad_checksum
+            + self.drop_udp_port
+            + self.drop_dhcp_disabled
+            + self.drop_dhcp_malformed
+            + self.drop_dhcp_relay
+            + self.drop_dhcp_chaddr_mismatch
+            + self.drop_dhcp_unsupported_type
+            + self.drop_dhcp_other_server
+            + self.drop_dhcp_unknown_client
+            + self.drop_dhcp_pool_exhausted
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Drop {
+    Runt,
+    BadSource,
+    NotForUs,
+    Ethertype,
+    ArpMalformed,
+    ArpUnsupportedOp,
+    ArpNotForUs,
+    ArpSenderMismatch,
+    IpMalformed,
+    IpBadChecksum,
+    IpFragment,
+    IpNotForUs,
+    IpBadSource,
+    IpProto,
+    IcmpMalformed,
+    IcmpBadChecksum,
+    IcmpUnsupported,
+    EchoOversize,
+    UdpMalformed,
+    UdpBadChecksum,
+    UdpPort,
+    DhcpDisabled,
+    DhcpMalformed,
+    DhcpRelay,
+    DhcpChaddrMismatch,
+    DhcpUnsupportedType,
+    DhcpOtherServer,
+    DhcpUnknownClient,
+    DhcpPoolExhausted,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    Arp,
+    Echo,
+    Offer,
+    Ack,
+    Nak,
+}
+
+impl PeerCounters {
+    fn count_drop(&mut self, d: Drop) {
+        let c = match d {
+            Drop::Runt => &mut self.drop_runt,
+            Drop::BadSource => &mut self.drop_bad_source,
+            Drop::NotForUs => &mut self.drop_not_for_us,
+            Drop::Ethertype => &mut self.drop_ethertype,
+            Drop::ArpMalformed => &mut self.drop_arp_malformed,
+            Drop::ArpUnsupportedOp => &mut self.drop_arp_unsupported_op,
+            Drop::ArpNotForUs => &mut self.drop_arp_not_for_us,
+            Drop::ArpSenderMismatch => &mut self.drop_arp_sender_mismatch,
+            Drop::IpMalformed => &mut self.drop_ip_malformed,
+            Drop::IpBadChecksum => &mut self.drop_ip_bad_checksum,
+            Drop::IpFragment => &mut self.drop_ip_fragment,
+            Drop::IpNotForUs => &mut self.drop_ip_not_for_us,
+            Drop::IpBadSource => &mut self.drop_ip_bad_source,
+            Drop::IpProto => &mut self.drop_ip_proto,
+            Drop::IcmpMalformed => &mut self.drop_icmp_malformed,
+            Drop::IcmpBadChecksum => &mut self.drop_icmp_bad_checksum,
+            Drop::IcmpUnsupported => &mut self.drop_icmp_unsupported,
+            Drop::EchoOversize => &mut self.drop_echo_oversize,
+            Drop::UdpMalformed => &mut self.drop_udp_malformed,
+            Drop::UdpBadChecksum => &mut self.drop_udp_bad_checksum,
+            Drop::UdpPort => &mut self.drop_udp_port,
+            Drop::DhcpDisabled => &mut self.drop_dhcp_disabled,
+            Drop::DhcpMalformed => &mut self.drop_dhcp_malformed,
+            Drop::DhcpRelay => &mut self.drop_dhcp_relay,
+            Drop::DhcpChaddrMismatch => &mut self.drop_dhcp_chaddr_mismatch,
+            Drop::DhcpUnsupportedType => &mut self.drop_dhcp_unsupported_type,
+            Drop::DhcpOtherServer => &mut self.drop_dhcp_other_server,
+            Drop::DhcpUnknownClient => &mut self.drop_dhcp_unknown_client,
+            Drop::DhcpPoolExhausted => &mut self.drop_dhcp_pool_exhausted,
+        };
+        *c += 1;
+    }
+
+    fn count_reply(&mut self, k: Kind) {
+        match k {
+            Kind::Arp => self.arp_replies += 1,
+            Kind::Echo => self.echo_replies += 1,
+            Kind::Offer => self.dhcp_offers += 1,
+            Kind::Ack => self.dhcp_acks += 1,
+            Kind::Nak => self.dhcp_naks += 1,
+        }
+    }
+}
+
+/// What one [`Peer::poll`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PollReport {
+    /// Frames taken from the port (at most [`MAX_POLL_FRAMES`]).
+    pub frames: usize,
+    /// Replies the switch accepted.
+    pub sent: usize,
+}
+
+/// One row of the lease table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeaseInfo {
+    /// The client's hardware address (`chaddr`).
+    pub mac: [u8; 6],
+    /// The address.
+    pub ip: [u8; 4],
+    /// `false` while only offered.
+    pub bound: bool,
+    /// The second (caller's clock) at which the row is gone.
+    pub expires: u64,
+}
+
+/// The protocol peer.
+#[derive(Debug)]
+pub struct Peer {
+    cfg: PeerConfig,
+    port: SwitchPort,
+    ip_id: u16,
+    leases: Vec<LeaseInfo>,
+    counters: PeerCounters,
+}
+
+// ---- checksums (RFC 791 section 3.1, RFC 792, RFC 768) ---------------------------------------------------------
+
+fn sum16(data: &[u8], mut acc: u32) -> u32 {
+    let mut chunks = data.chunks_exact(2);
+    for c in &mut chunks {
+        acc += u32::from(u16::from_be_bytes([c[0], c[1]]));
+    }
+    if let [last] = chunks.remainder() {
+        acc += u32::from(*last) << 8;
+    }
+    acc
+}
+
+fn fold(mut acc: u32) -> u16 {
+    while acc > 0xffff {
+        acc = (acc & 0xffff) + (acc >> 16);
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        acc as u16
+    }
+}
+
+/// The Internet checksum of `data`: the one's complement of the one's complement sum, an odd tail padded with
+/// zero. Over a message that already holds its own checksum the result is zero when the checksum is right.
+#[must_use]
+pub fn checksum(data: &[u8]) -> u16 {
+    !fold(sum16(data, 0))
+}
+
+fn udp_checksum(src: [u8; 4], dst: [u8; 4], udp: &[u8]) -> u16 {
+    let mut acc = sum16(&src, 0);
+    acc = sum16(&dst, acc);
+    acc += u32::from(PROTO_UDP);
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        acc += udp.len() as u32;
+    }
+    acc = sum16(udp, acc);
+    !fold(acc)
+}
+
+fn be16(b: &[u8], o: usize) -> u16 {
+    u16::from_be_bytes([b[o], b[o + 1]])
+}
+
+fn ip4(b: &[u8], o: usize) -> [u8; 4] {
+    [b[o], b[o + 1], b[o + 2], b[o + 3]]
+}
+
+fn mac6(b: &[u8], o: usize) -> [u8; 6] {
+    [b[o], b[o + 1], b[o + 2], b[o + 3], b[o + 4], b[o + 5]]
+}
+
+fn eth_header(dst: [u8; 6], src: [u8; 6], ethertype: u16) -> Vec<u8> {
+    let mut v = Vec::with_capacity(ETH_HDR + 64);
+    v.extend_from_slice(&dst);
+    v.extend_from_slice(&src);
+    v.extend_from_slice(&ethertype.to_be_bytes());
+    v
+}
+
+// ---- DHCP message view -----------------------------------------------------------------------------------------
+
+struct DhcpMsg {
+    mtype: u8,
+    xid: [u8; 4],
+    flags: [u8; 2],
+    ciaddr: [u8; 4],
+    chaddr: [u8; 16],
+    requested: Option<[u8; 4]>,
+    server_id: Option<[u8; 4]>,
+}
+
+fn parse_dhcp(d: &[u8]) -> Result<DhcpMsg, Drop> {
+    // The fixed part and the cookie (RFC 2131 section 2 figure 1, section 3 paragraph 2).
+    if d.len() < DHCP_FIXED + 4 {
+        return Err(Drop::DhcpMalformed);
+    }
+    // op 1 = BOOTREQUEST, htype 1 = Ethernet, hlen 6.
+    if d[0] != 1 || d[1] != 1 || d[2] != 6 || d[DHCP_FIXED..DHCP_FIXED + 4] != DHCP_COOKIE {
+        return Err(Drop::DhcpMalformed);
+    }
+    if ip4(d, 24) != [0; 4] {
+        return Err(Drop::DhcpRelay);
+    }
+    let mut chaddr = [0u8; 16];
+    chaddr.copy_from_slice(&d[28..44]);
+    let mut m = DhcpMsg {
+        mtype: 0,
+        xid: ip4(d, 4),
+        flags: [d[10], d[11]],
+        ciaddr: ip4(d, 12),
+        chaddr,
+        requested: None,
+        server_id: None,
+    };
+    // Option walk (RFC 2132 section 2): tag 0 and 255 are one octet, every other option is tag, length, data.
+    // `i` only moves forward and every read is checked against `d.len()`.
+    let mut i = DHCP_FIXED + 4;
+    let mut seen = 0usize;
+    let mut ended = false;
+    while i < d.len() {
+        let tag = d[i];
+        if tag == OPT_PAD {
+            i += 1;
+            continue;
+        }
+        if tag == OPT_END {
+            ended = true;
+            break;
+        }
+        seen += 1;
+        if seen > MAX_DHCP_OPTIONS || i + 1 >= d.len() {
+            return Err(Drop::DhcpMalformed);
+        }
+        let len = usize::from(d[i + 1]);
+        let start = i + 2;
+        let end = start + len;
+        if end > d.len() {
+            return Err(Drop::DhcpMalformed);
+        }
+        let data = &d[start..end];
+        match tag {
+            OPT_MESSAGE_TYPE => {
+                if len != 1 {
+                    return Err(Drop::DhcpMalformed);
+                }
+                m.mtype = data[0];
+            }
+            OPT_REQUESTED_IP => {
+                if len != 4 {
+                    return Err(Drop::DhcpMalformed);
+                }
+                m.requested = Some(ip4(data, 0));
+            }
+            OPT_SERVER_ID => {
+                if len != 4 {
+                    return Err(Drop::DhcpMalformed);
+                }
+                m.server_id = Some(ip4(data, 0));
+            }
+            _ => {}
+        }
+        i = end;
+    }
+    if !ended || m.mtype == 0 {
+        return Err(Drop::DhcpMalformed);
+    }
+    Ok(m)
+}
+
+impl Peer {
+    /// A peer on `port` with `cfg`.
+    ///
+    /// # Errors
+    /// [`ConfigError`] when the settings are not usable.
+    pub fn new(cfg: PeerConfig, port: SwitchPort) -> Result<Self, ConfigError> {
+        if cfg.mac[0] & 1 != 0 {
+            return Err(ConfigError::MacNotUnicast);
+        }
+        if cfg.ip[0] == 0 || cfg.ip[0] >= 224 || cfg.ip[3] == 0 || cfg.ip[3] == 255 {
+            return Err(ConfigError::IpUnusable);
+        }
+        if let Some(d) = &cfg.dhcp {
+            if d.pool_first == 0 || d.pool_size == 0 || usize::from(d.pool_size) > MAX_LEASES {
+                return Err(ConfigError::PoolSize);
+            }
+            let last = u16::from(d.pool_first) + u16::from(d.pool_size) - 1;
+            if last > 254 {
+                return Err(ConfigError::PoolRange);
+            }
+            if (u16::from(d.pool_first)..=last).contains(&u16::from(cfg.ip[3])) {
+                return Err(ConfigError::PoolContainsPeer);
+            }
+            if d.lease_secs == 0 {
+                return Err(ConfigError::LeaseZero);
+            }
+        }
+        Ok(Self {
+            cfg,
+            port,
+            ip_id: 0,
+            leases: Vec::new(),
+            counters: PeerCounters::default(),
+        })
+    }
+
+    /// The counters.
+    #[must_use]
+    pub fn counters(&self) -> PeerCounters {
+        self.counters
+    }
+
+    /// The configuration.
+    #[must_use]
+    pub fn config(&self) -> &PeerConfig {
+        &self.cfg
+    }
+
+    /// The lease table (offers and bindings), at most [`MAX_LEASES`] rows.
+    #[must_use]
+    pub fn leases(&self) -> &[LeaseInfo] {
+        &self.leases
+    }
+
+    /// Take at most [`MAX_POLL_FRAMES`] frames from the port, answer them, and put the replies on the port's
+    /// ingress queue (the switch forwards them at its next pump). `now` is the caller's clock in seconds and
+    /// must not go backwards (a lower value only delays expiry).
+    pub fn poll(&mut self, now: u64) -> PollReport {
+        self.expire(now);
+        let mut rep = PollReport::default();
+        while rep.frames < MAX_POLL_FRAMES {
+            let Some(f) = self.port.take() else { break };
+            rep.frames += 1;
+            if let Some(r) = self.process_frame(&f, now) {
+                if self.port.send(&r).is_ok() {
+                    rep.sent += 1;
+                } else {
+                    self.counters.tx_refused += 1;
+                }
+            }
+        }
+        if rep.frames == MAX_POLL_FRAMES && self.port.pending() > 0 {
+            self.counters.polls_limited += 1;
+        }
+        rep
+    }
+
+    /// Answer one frame without touching the port: the reply frame, or `None` (counted as a drop or, for a
+    /// silent DHCP outcome, under its reason). This is what [`Peer::poll`] calls per frame.
+    pub fn process_frame(&mut self, frame: &[u8], now: u64) -> Option<Vec<u8>> {
+        self.counters.rx_frames += 1;
+        self.expire(now);
+        match self.handle(frame, now) {
+            Ok((k, r)) => {
+                self.counters.count_reply(k);
+                Some(r)
+            }
+            Err(d) => {
+                self.counters.count_drop(d);
+                None
+            }
+        }
+    }
+
+    fn expire(&mut self, now: u64) {
+        let before = self.leases.len();
+        self.leases.retain(|l| now < l.expires);
+        self.counters.leases_expired += (before - self.leases.len()) as u64;
+    }
+
+    fn handle(&mut self, f: &[u8], now: u64) -> Result<(Kind, Vec<u8>), Drop> {
+        if f.len() < ETH_HDR {
+            return Err(Drop::Runt);
+        }
+        let dst = mac6(f, 0);
+        let src = mac6(f, 6);
+        if src[0] & 1 != 0 {
+            return Err(Drop::BadSource);
+        }
+        if dst != self.cfg.mac && dst != BCAST_MAC {
+            return Err(Drop::NotForUs);
+        }
+        match be16(f, 12) {
+            ETHERTYPE_ARP => self.handle_arp(&f[ETH_HDR..], src),
+            ETHERTYPE_IPV4 => self.handle_ipv4(&f[ETH_HDR..], src, now),
+            _ => Err(Drop::Ethertype),
+        }
+    }
+
+    // ---- ARP (RFC 826) -------------------------------------------------------------------------------------
+
+    fn handle_arp(&self, a: &[u8], eth_src: [u8; 6]) -> Result<(Kind, Vec<u8>), Drop> {
+        if a.len() < ARP_LEN {
+            return Err(Drop::ArpMalformed);
+        }
+        // ar$hrd = 1 (Ethernet), ar$pro = IPv4, ar$hln = 6, ar$pln = 4.
+        if be16(a, 0) != 1 || be16(a, 2) != ETHERTYPE_IPV4 || a[4] != 6 || a[5] != 4 {
+            return Err(Drop::ArpMalformed);
+        }
+        if be16(a, 6) != 1 {
+            return Err(Drop::ArpUnsupportedOp);
+        }
+        let sha = mac6(a, 8);
+        let spa = ip4(a, 14);
+        let tpa = ip4(a, 24);
+        if tpa != self.cfg.ip {
+            return Err(Drop::ArpNotForUs);
+        }
+        if sha != eth_src {
+            return Err(Drop::ArpSenderMismatch);
+        }
+        let mut r = eth_header(sha, self.cfg.mac, ETHERTYPE_ARP);
+        r.extend_from_slice(&1u16.to_be_bytes());
+        r.extend_from_slice(&ETHERTYPE_IPV4.to_be_bytes());
+        r.extend_from_slice(&[6, 4]);
+        r.extend_from_slice(&2u16.to_be_bytes());
+        r.extend_from_slice(&self.cfg.mac);
+        r.extend_from_slice(&self.cfg.ip);
+        r.extend_from_slice(&sha);
+        r.extend_from_slice(&spa);
+        Ok((Kind::Arp, r))
+    }
+
+    // ---- IPv4 (RFC 791) ------------------------------------------------------------------------------------
+
+    fn handle_ipv4(
+        &mut self,
+        b: &[u8],
+        eth_src: [u8; 6],
+        now: u64,
+    ) -> Result<(Kind, Vec<u8>), Drop> {
+        if b.len() < 20 || b[0] >> 4 != 4 {
+            return Err(Drop::IpMalformed);
+        }
+        let ihl = usize::from(b[0] & 15) * 4;
+        if ihl < 20 || ihl > b.len() {
+            return Err(Drop::IpMalformed);
+        }
+        let total = usize::from(be16(b, 2));
+        if total < ihl || total > b.len() {
+            return Err(Drop::IpMalformed);
+        }
+        if checksum(&b[..ihl]) != 0 {
+            return Err(Drop::IpBadChecksum);
+        }
+        // More Fragments set, or a non-zero fragment offset: reassembly is not done.
+        if be16(b, 6) & 0x3fff != 0 {
+            return Err(Drop::IpFragment);
+        }
+        let src = ip4(b, 12);
+        let dst = ip4(b, 16);
+        let payload = &b[ihl..total];
+        match b[9] {
+            PROTO_ICMP => {
+                if dst != self.cfg.ip {
+                    return Err(Drop::IpNotForUs);
+                }
+                if src == [0; 4] || src == BCAST_IP || src[0] >= 224 {
+                    return Err(Drop::IpBadSource);
+                }
+                self.handle_icmp(payload, src, eth_src)
+            }
+            PROTO_UDP => {
+                if dst != self.cfg.ip && dst != BCAST_IP {
+                    return Err(Drop::IpNotForUs);
+                }
+                self.handle_udp(payload, src, dst, eth_src, now)
+            }
+            _ => Err(Drop::IpProto),
+        }
+    }
+
+    fn next_id(&mut self) -> u16 {
+        self.ip_id = self.ip_id.wrapping_add(1);
+        self.ip_id
+    }
+
+    /// A complete Ethernet frame carrying `payload` in an IPv4 datagram from the peer.
+    fn ip_frame(
+        &mut self,
+        eth_dst: [u8; 6],
+        ip_dst: [u8; 4],
+        proto: u8,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let mut r = eth_header(eth_dst, self.cfg.mac, ETHERTYPE_IPV4);
+        let h = r.len();
+        r.push(0x45);
+        r.push(0);
+        #[allow(clippy::cast_possible_truncation)]
+        r.extend_from_slice(&((20 + payload.len()) as u16).to_be_bytes());
+        r.extend_from_slice(&self.next_id().to_be_bytes());
+        r.extend_from_slice(&0x4000u16.to_be_bytes()); // DF, no fragment
+        r.push(64);
+        r.push(proto);
+        r.extend_from_slice(&[0, 0]);
+        r.extend_from_slice(&self.cfg.ip);
+        r.extend_from_slice(&ip_dst);
+        let c = checksum(&r[h..h + 20]);
+        r[h + 10..h + 12].copy_from_slice(&c.to_be_bytes());
+        r.extend_from_slice(payload);
+        r
+    }
+
+    // ---- ICMP echo (RFC 792) -------------------------------------------------------------------------------
+
+    fn handle_icmp(
+        &mut self,
+        m: &[u8],
+        src: [u8; 4],
+        eth_src: [u8; 6],
+    ) -> Result<(Kind, Vec<u8>), Drop> {
+        if m.len() < 8 {
+            return Err(Drop::IcmpMalformed);
+        }
+        if checksum(m) != 0 {
+            return Err(Drop::IcmpBadChecksum);
+        }
+        if m[0] != 8 || m[1] != 0 {
+            return Err(Drop::IcmpUnsupported);
+        }
+        if m.len() - 8 > MAX_ECHO_PAYLOAD {
+            return Err(Drop::EchoOversize);
+        }
+        let mut icmp = m.to_vec();
+        icmp[0] = 0;
+        icmp[2] = 0;
+        icmp[3] = 0;
+        let c = checksum(&icmp);
+        icmp[2..4].copy_from_slice(&c.to_be_bytes());
+        Ok((Kind::Echo, self.ip_frame(eth_src, src, PROTO_ICMP, &icmp)))
+    }
+
+    // ---- UDP (RFC 768) and DHCP ----------------------------------------------------------------------------
+
+    fn handle_udp(
+        &mut self,
+        p: &[u8],
+        src: [u8; 4],
+        dst: [u8; 4],
+        eth_src: [u8; 6],
+        now: u64,
+    ) -> Result<(Kind, Vec<u8>), Drop> {
+        if p.len() < 8 {
+            return Err(Drop::UdpMalformed);
+        }
+        let ulen = usize::from(be16(p, 4));
+        if ulen < 8 || ulen > p.len() {
+            return Err(Drop::UdpMalformed);
+        }
+        let udp = &p[..ulen];
+        // A zero checksum field means the sender computed none (RFC 768); anything else is verified.
+        if be16(udp, 6) != 0 && udp_checksum(src, dst, udp) != 0 {
+            return Err(Drop::UdpBadChecksum);
+        }
+        if be16(udp, 2) != DHCP_SERVER_PORT {
+            return Err(Drop::UdpPort);
+        }
+        self.handle_dhcp(&udp[8..], eth_src, now)
+    }
+
+    fn pool(&self) -> Option<&DhcpConfig> {
+        self.cfg.dhcp.as_ref()
+    }
+
+    fn in_pool(&self, ip: [u8; 4]) -> bool {
+        let Some(d) = self.pool() else { return false };
+        ip[..3] == self.cfg.ip[..3]
+            && u16::from(ip[3]) >= u16::from(d.pool_first)
+            && u16::from(ip[3]) < u16::from(d.pool_first) + u16::from(d.pool_size)
+    }
+
+    fn handle_dhcp(
+        &mut self,
+        d: &[u8],
+        eth_src: [u8; 6],
+        now: u64,
+    ) -> Result<(Kind, Vec<u8>), Drop> {
+        let Some(cfg) = self.cfg.dhcp.clone() else {
+            return Err(Drop::DhcpDisabled);
+        };
+        let m = parse_dhcp(d)?;
+        let mac = mac6(&m.chaddr, 0);
+        if mac != eth_src {
+            return Err(Drop::DhcpChaddrMismatch);
+        }
+        match m.mtype {
+            DHCPDISCOVER => {
+                // RFC 2131 section 4.3.1: the client's current address, else the one it asked for if free,
+                // else a new one from the pool.
+                let existing = self.leases.iter().position(|l| l.mac == mac);
+                let ip = if let Some(i) = existing {
+                    self.leases[i].ip
+                } else {
+                    let want = m
+                        .requested
+                        .filter(|r| self.in_pool(*r) && !self.leases.iter().any(|l| l.ip == *r));
+                    let pick = want.or_else(|| {
+                        (cfg.pool_first..=cfg.pool_first + (cfg.pool_size - 1))
+                            .map(|o| [self.cfg.ip[0], self.cfg.ip[1], self.cfg.ip[2], o])
+                            .find(|c| !self.leases.iter().any(|l| l.ip == *c))
+                    });
+                    let Some(ip) = pick else {
+                        return Err(Drop::DhcpPoolExhausted);
+                    };
+                    self.leases.push(LeaseInfo {
+                        mac,
+                        ip,
+                        bound: false,
+                        expires: now + OFFER_HOLD_SECS,
+                    });
+                    ip
+                };
+                if let Some(i) = existing {
+                    let l = &mut self.leases[i];
+                    if !l.bound {
+                        l.expires = now + OFFER_HOLD_SECS;
+                    }
+                }
+                Ok((Kind::Offer, self.dhcp_reply(&m, mac, DHCPOFFER, ip, &cfg)))
+            }
+            DHCPREQUEST => {
+                let entry = self.leases.iter().position(|l| l.mac == mac);
+                if let Some(sid) = m.server_id {
+                    // SELECTING (RFC 2131 section 4.3.2): the client answers one server's offer.
+                    if sid != self.cfg.ip {
+                        // Another server was chosen: release our offer (servers may reuse offered addresses).
+                        if let Some(i) = entry {
+                            if !self.leases[i].bound {
+                                self.leases.remove(i);
+                            }
+                        }
+                        return Err(Drop::DhcpOtherServer);
+                    }
+                    let want = m.requested.unwrap_or([0; 4]);
+                    return match entry {
+                        Some(i) if self.leases[i].ip == want => {
+                            self.bind(i, now, &cfg);
+                            Ok((Kind::Ack, self.dhcp_reply(&m, mac, DHCPACK, want, &cfg)))
+                        }
+                        _ => Ok((Kind::Nak, self.dhcp_reply(&m, mac, DHCPNAK, [0; 4], &cfg))),
+                    };
+                }
+                // INIT-REBOOT, RENEWING, REBINDING: no server identifier.
+                let addr = if m.ciaddr == [0; 4] {
+                    match m.requested {
+                        Some(r) => r,
+                        None => return Err(Drop::DhcpMalformed),
+                    }
+                } else {
+                    m.ciaddr
+                };
+                match entry {
+                    // No record of the client: stay silent (RFC 2131 section 4.3.2, INIT-REBOOT).
+                    None => Err(Drop::DhcpUnknownClient),
+                    Some(i) if self.leases[i].ip == addr => {
+                        self.bind(i, now, &cfg);
+                        Ok((Kind::Ack, self.dhcp_reply(&m, mac, DHCPACK, addr, &cfg)))
+                    }
+                    Some(_) => Ok((Kind::Nak, self.dhcp_reply(&m, mac, DHCPNAK, [0; 4], &cfg))),
+                }
+            }
+            _ => Err(Drop::DhcpUnsupportedType),
+        }
+    }
+
+    fn bind(&mut self, i: usize, now: u64, cfg: &DhcpConfig) {
+        let l = &mut self.leases[i];
+        l.bound = true;
+        l.expires = now + u64::from(cfg.lease_secs);
+    }
+
+    /// OFFER, ACK or NAK: the fields of RFC 2131 table 3, options in the order type, server identifier, lease
+    /// time, subnet mask, router (RFC 2132 section 3.3 wants the mask before the router), end.
+    fn dhcp_reply(
+        &mut self,
+        m: &DhcpMsg,
+        mac: [u8; 6],
+        mtype: u8,
+        yiaddr: [u8; 4],
+        cfg: &DhcpConfig,
+    ) -> Vec<u8> {
+        let nak = mtype == DHCPNAK;
+        let mut d = vec![0u8; DHCP_FIXED];
+        d[0] = 2; // BOOTREPLY
+        d[1] = 1;
+        d[2] = 6;
+        d[4..8].copy_from_slice(&m.xid);
+        d[10..12].copy_from_slice(&m.flags);
+        if mtype == DHCPACK {
+            d[12..16].copy_from_slice(&m.ciaddr);
+        }
+        d[16..20].copy_from_slice(&yiaddr);
+        d[28..44].copy_from_slice(&m.chaddr);
+        d.extend_from_slice(&DHCP_COOKIE);
+        d.extend_from_slice(&[OPT_MESSAGE_TYPE, 1, mtype]);
+        d.push(OPT_SERVER_ID);
+        d.push(4);
+        d.extend_from_slice(&self.cfg.ip);
+        if !nak {
+            d.push(OPT_LEASE_TIME);
+            d.push(4);
+            d.extend_from_slice(&cfg.lease_secs.to_be_bytes());
+            d.push(OPT_SUBNET_MASK);
+            d.push(4);
+            d.extend_from_slice(&NETMASK);
+            d.push(OPT_ROUTER);
+            d.push(4);
+            d.extend_from_slice(&cfg.router);
+        }
+        d.push(OPT_END);
+
+        // Addressing (RFC 2131 section 4.1 paragraph 5; giaddr is always zero here): a NAK is broadcast; else
+        // ciaddr if set, else broadcast if the client asked, else unicast to chaddr and yiaddr.
+        let (eth_dst, ip_dst) = if nak || (m.ciaddr == [0; 4] && m.flags[0] & 0x80 != 0) {
+            (BCAST_MAC, BCAST_IP)
+        } else if m.ciaddr != [0; 4] {
+            (mac, m.ciaddr)
+        } else {
+            (mac, yiaddr)
+        };
+        let mut u = Vec::with_capacity(8 + d.len());
+        u.extend_from_slice(&DHCP_SERVER_PORT.to_be_bytes());
+        u.extend_from_slice(&DHCP_CLIENT_PORT.to_be_bytes());
+        #[allow(clippy::cast_possible_truncation)]
+        u.extend_from_slice(&((8 + d.len()) as u16).to_be_bytes());
+        u.extend_from_slice(&[0, 0]);
+        u.extend_from_slice(&d);
+        let mut c = udp_checksum(self.cfg.ip, ip_dst, &u);
+        if c == 0 {
+            c = 0xffff; // a computed zero is sent as all ones (RFC 768)
+        }
+        u[6..8].copy_from_slice(&c.to_be_bytes());
+        self.ip_frame(eth_dst, ip_dst, PROTO_UDP, &u)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -307,3 +307,27 @@ failed; restored.
    two-partition run has two vCPU threads on one mutex; contention was not measured.
 5. A unique, locally administered MAC per guest (M5) is not checked by the wiring.
 6. M1 (the protocol peer) is not built; a peer would be one more port.
+
+## 11. Protocol peer
+
+Written 2026-12-19. `crates/hvworker-netpeer` is milestone M1 (section 5, option B of 3.2) as a pure library on top of the
+section 10 wiring: a `Peer` is one more `SwitchPort`. No partition, no socket, no logging; the caller supplies the time in
+seconds. API, protocol table with RFC refs, bounds and counters are in `crates/hvworker-netpeer/README.md`.
+
+What it answers: ARP requests for its address (RFC 826), ICMPv4 echo (RFC 792, checksums verified, payload cap 1472, an
+oversize request is dropped and counted, never truncated), and a minimal DHCPv4 server (RFC 2131, RFC 2132: DISCOVER to OFFER,
+REQUEST to ACK, NAK or silence, one pool of at most 16 addresses in the peer's /24, options 53, 54, 51, 1, 3). Facts were read
+through `rfc_*` on 2026-12-19; ethertypes and the ICMP protocol number through `iana_lookup`.
+
+Decisions that go beyond the plan text: 64 frames per poll (the plan's figure) with the rest left in the port's bounded queue
+(`polls_limited`); an unrequested offer is held 60 s (**chosen**; RFC 2131 4.3.2 leaves the timeout to the implementation); the
+client key is `chaddr` and it must equal the Ethernet source; the ARP sender hardware address must equal the Ethernet source;
+every frame ends in exactly one reply counter or one drop counter (tested). ICMPv6 was not built (future).
+
+Tests (2026-12-19, `cargo test -p hvworker-netpeer`): 21 unit tests and 2 end-to-end tests through `hvworker-netport` with the
+virtio-net test driver (ARP exchange; DHCP DISCOVER, OFFER, REQUEST, ACK, then a ping to the peer), including exact-byte ARP
+reply, OFFER and ACK, wrong checksums, truncated and inconsistent headers, lease reuse, the 17th client, lease expiry and offer
+expiry on the injected clock, the 64-frame limit, and three fixed-seed xorshift fuzz tests (random frames, mutated and truncated
+valid frames, random DHCP option areas under valid checksums). One mutation was tried (ICMP checksum check disabled):
+`a_wrong_icmp_or_ip_checksum_is_dropped` failed; restored. Nothing here ran a guest, so the peer has not answered a real Linux
+guest's ARP, DHCP client or ping: that is M3 and needs the owner's word.
