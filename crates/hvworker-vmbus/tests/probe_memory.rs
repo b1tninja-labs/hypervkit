@@ -111,8 +111,13 @@ impl ProbeResponder for Reader {
         memory: &mut ProbeMemory<'_>,
     ) -> Vec<Reply> {
         let got = memory.read_gpa(0x8000 << 12 | 0x20, 4);
-        let pfns = memory.gpadl_pfns(0xe100).map(<[u64]>::len);
-        self.0.lock().unwrap().push(format!("{got:?} {pfns:?}"));
+        // 0xe100 is the channel's ring GPADL, 0xe200 another GPADL of the channel, 0xe300 one made for another channel.
+        let pages = |h| memory.gpadl_pfns(h).map(<[u64]>::len);
+        let (ring, own, other) = (pages(0xe100), pages(0xe200), pages(0xe300));
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{got:?} ring={ring:?} own={own:?} other={other:?}"));
         vec![Reply::inband(packet.transaction_id, vec![0; 8])]
     }
 }
@@ -126,12 +131,81 @@ fn the_probe_gives_the_responder_memory_and_the_gpadl_table() {
             .set_probe_responder(g.id, Box::new(Reader(Arc::clone(&seen))))
     );
     assert!(g.mem.write(0x8000 << 12 | 0x20, &[9, 8, 7, 6]));
+    let own = g.id.0;
+    make_gpadl(&mut g, own, 0xe200, 0x9000);
+    make_gpadl(&mut g, 1, 0xe300, 0xa000);
     assert!(g.put(6, 5, 1, &[0; 8]));
     assert_eq!(g.poll(), 1);
+    // Changed from `Some(16)` for the ring GPADL: the responder no longer sees the channel's ring (review finding
+    // #2), nor a GPADL created for another channel; it sees its own channel's other GPADLs.
     assert_eq!(
         seen.lock().unwrap().as_slice(),
-        ["Ok([9, 8, 7, 6]) Some(16)"]
+        ["Ok([9, 8, 7, 6]) ring=None own=Some(4) other=None"]
     );
+}
+
+fn make_gpadl(g: &mut common::Guest, relid: u32, handle: u32, first_pfn: u64) {
+    let pfns: Vec<u64> = (first_pfn..first_pfn + 4).collect();
+    for p in &pfns {
+        g.mem.map_page(*p);
+    }
+    for m in hvworker_vmbus::message::gpadl_messages(relid, handle, &pfns).unwrap() {
+        g.host.handle(&m);
+    }
+    assert!(
+        g.host.gpadl_pfns(handle).is_some(),
+        "the host itself has it"
+    );
+}
+
+/// Records, for each handle asked, whether a write through the responder's memory access is accepted.
+struct Writer(Vec<u32>, Arc<Mutex<Vec<Result<(), MemoryError>>>>);
+
+impl ProbeResponder for Writer {
+    fn on_packet(&mut self, _packet: &Packet) -> Vec<Reply> {
+        Vec::new()
+    }
+
+    fn on_packet_with_memory(
+        &mut self,
+        _packet: &Packet,
+        memory: &mut ProbeMemory<'_>,
+    ) -> Vec<Reply> {
+        for h in &self.0 {
+            let r = memory.write_gpadl(*h, 0, &[0xee; 8]);
+            self.1.lock().unwrap().push(r);
+        }
+        Vec::new()
+    }
+}
+
+#[test]
+fn a_responder_cannot_write_to_its_rings_or_to_another_channels_gpadl() {
+    let mut g = guest(16);
+    let own = g.id.0;
+    make_gpadl(&mut g, own, 0xe200, 0x9000);
+    make_gpadl(&mut g, 1, 0xe300, 0xa000);
+    let results = Arc::new(Mutex::new(Vec::new()));
+    g.host.set_probe_responder(
+        g.id,
+        Box::new(Writer(vec![0xe100, 0xe300, 0xe200], Arc::clone(&results))),
+    );
+    let ring_page = |g: &common::Guest| g.mem.read(0x8003 << 12, 8).unwrap();
+    let ring_before = ring_page(&g);
+    assert!(g.put(6, 5, 1, &[0; 8]));
+    g.poll();
+    assert_eq!(
+        results.lock().unwrap().as_slice(),
+        [
+            Err(MemoryError::Unbacked),
+            Err(MemoryError::Unbacked),
+            Ok(())
+        ]
+    );
+    // The ring GPADL's page 3 and the other channel's page were not written; the channel's own GPADL was.
+    assert_eq!(ring_page(&g), ring_before);
+    assert_eq!(g.mem.read(0xa000 << 12, 8).unwrap(), vec![0; 8]);
+    assert_eq!(g.mem.read(0x9000 << 12, 8).unwrap(), vec![0xee; 8]);
 }
 
 #[test]

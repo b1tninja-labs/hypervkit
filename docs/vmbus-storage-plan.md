@@ -511,3 +511,46 @@ refactored and behaved as in "Stage 1 result" (INQUIRY counted in `dropped_kind`
   for INQUIRY and REPORT LUNS. `write_gpadl` and `answer_srb` can leave the first page written when a later page is unbacked
   (documented, tested). `answered_srb` counts completions produced, not completions the guest's ring took; read the probe's
   `replies_dropped` beside it.
+
+## Netvsc review fixes (2026-12-19)
+
+A read-only review of `netvsc.rs` found no host-memory escape; the findings were guest-side hangs and writes into guest-owned
+memory. All of the findings below were fixed in the responder and in `hvworker-vmbus` (additively) and each has a unit test. Finding
+numbers are the review's; #9, #11 and #12 were not part of this work (#9 was optional).
+
+| # | Finding | Fix | Tests (`netvsc::tests` unless noted) |
+|---|---|---|---|
+| 1 | `RECV_BUF` handle never validated | with memory access the GPADL must exist and have at least `RECV_RING_PAGES` (7) pages, else `RECV_BUF_COMPLETE` with `NVSP_STATUS_FAIL` (2, **unconfirmed**; the guest compares only with 1), the old buffer forgotten, `recv_buf_refused` counted. Without memory (`on_packet`) nothing can be checked and the handle is taken as before; `write_gpadl` still bounds every write | `a_recv_buf_whose_gpadl_is_unknown_or_too_small_is_refused_and_forgets_the_old_buffer`, `a_second_recv_buf_replaces_the_first_and_its_id_is_echoed_as_the_set_id` |
+| 2 | GPADL lookup host-wide | `Host::poll_probes` hands a probe only the GPADLs created for its own channel, minus the channel's ring GPADL (`GpadlTable` in `host.rs`; `GpadlLookup` is unchanged, so every implementor still compiles) | `hvworker-vmbus` `a_responder_cannot_write_to_its_rings_or_to_another_channels_gpadl`, `the_probe_gives_the_responder_memory_and_the_gpadl_table`; `host_scope::a_recv_buf_naming_the_channels_ring_or_another_channels_gpadl_is_refused` (a real `Host`) |
+| 3 | section ownership untracked | in-flight bitmap over the 16 sections plus a txid-to-section map; set when the type-7 packet is published, cleared by the guest's completion of that host txid (`HOST_TXID_BASE` + n); no free section means a counted refusal (`rndis_no_section`) | `a_section_stays_the_guests_until_it_completes_the_type_7_packet` (also the more-than-16-unconsumed-replies gap) |
+| 4 | error paths sent nothing | every type-9 error (layout, memory, no handle, no free section) still returns `{0x6c, 1}` (`rndis_error_completed`) if the packet asked for it, else `rndis_dropped` | `hostile_type_9_packets_are_completed_and_counted`, `without_a_receive_buffer_or_with_a_bad_one_the_answer_is_not_written_but_the_packet_is_completed`, `errors_with_a_missing_completion_flag_are_dropped_not_completed` |
+| 5 | re-INIT and revoke | `INIT` and every `RECV_BUF` reset the receive buffer, rotation, bitmap and map (`INIT` also the send handle); `REVOKE_RECV_BUF` 0x67 and `REVOKE_SEND_BUF` 0x6a clear their handle, are counted and get no reply. The numbers are confirmed in `docs/netvsc-from-kernel-image.md` section 4; their layout and completion flag are not, so no image reading was needed or done | `a_new_init_resets_the_session`, `a_send_buf_and_the_revokes_are_tracked_counted_and_unanswered` |
+| 6 | data-channel completions in `rndis_answered` | counted in `rndis_data_completed` | `halt_data_and_unknown_messages_are_only_completed` |
+| 7 | completion without the flag | the `{0x6c, 1}` is sent only if flags bit 0 is set (`completions_not_requested` otherwise); the INIT, `RECV_BUF` and `SEND_BUF` replies are the guest's wait target and are unconditional | `a_packet_without_the_completion_flag_gets_no_completion` |
+| 8 | constant set id | the `u16` at payload 8 of the accepted `RECV_BUF` is echoed | `a_second_recv_buf_replaces_the_first_and_its_id_is_echoed_as_the_set_id` |
+| 9 | distinct INIT failure status | not done: the note has no other value | none |
+| 10 | `rndis_query`/`rndis_set` before the OID is read | counted after the OID read | `a_truncated_query_or_set_is_not_counted_as_one` |
+| 13 | doc table wording about ranges | `docs/netvsc-from-kernel-image.md` section 3 now separates the one-page 16-byte form from the VMBus `(len, offset, pfn x pages)` form | none (documentation) |
+
+Existing tests changed because they pinned a defect: `halt_data_and_unknown_messages_are_only_completed` (counters `(2, 2, 0)` for
+completed-only, answered, dropped, now `(1, 1, 1, 0)` with the data-channel counter); `hostile_type_9_packets_get_no_reply_and_are_counted`
+(now `..._are_completed_and_counted`: one `{0x6c, 1}` per packet instead of none, and the reason counters sum to `rndis_error_completed`
+instead of `rndis_dropped`); `without_a_receive_buffer_or_with_a_bad_one_...` (the failing packets are completed, not silent);
+`sections_rotate_over_a_receive_buffer_of_non_adjacent_pages` (the guest now completes each type-7 packet, else the 17th is refused);
+and in `hvworker-vmbus`, `the_probe_gives_the_responder_memory_and_the_gpadl_table`, which asserted that the responder could see the
+channel's own ring GPADL (`Some(16)`) and now asserts `None` for the ring and for another channel's GPADL and `Some(4)` for one of
+its own. `netvsc_linux.rs` gained a sleeper-initrd variant and an `accounted() == packets` assertion; nothing was removed from it.
+
+Real-guest result (WSL2 kernel 6.6.87.2, one partition at a time, 1 vCPU, 256 MiB, 45 s deadline, no disk, no network; logs in the
+session scratchpad, not in the repository):
+
+| Run | packets | rndis answered | sections released by a guest completion | data_completed | errors (bad layout, memory, no section, refused) |
+|---|---|---|---|---|---|
+| `net_sender_initrd` | 77 | 10 (1 init, 7 queries, 2 sets) | 10 (unmatched 0) | 52 | 0, 0, 0, 0 |
+| `sleeper_initrd` | 23 | 9 (1 init, 7 queries, 1 set) | 9 (unmatched 0) | 0 | 0, 0, 0, 0 |
+
+Both runs ended by the deadline, not failed. No `RECV_BUF` was refused and no packet was dropped. The console shows
+`hv_vmbus: registering driver hv_netvsc` and no line that names a net device (no `eth0`, no `netvsc` registration, no link line).
+**No NIC is claimed.** With the sender initrd the guest wrote 52 inband `SEND_RNDIS_PKT` packets after the probe and the packet-filter
+SET, which a driver sends only after it has registered and opened a device, but the console never says so; with the sleeper the
+probe ran to its ninth answer (last query `0x10203`) and sent nothing more.

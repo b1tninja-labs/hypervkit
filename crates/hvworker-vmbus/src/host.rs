@@ -56,11 +56,26 @@ struct Gpadl {
     pfns: Option<Vec<u64>>,
 }
 
-struct GpadlTable<'a>(&'a BTreeMap<u32, Gpadl>);
+/// The GPADLs a probe's responder may name: those created for the probe's own channel, except that channel's ring
+/// GPADL (the host reads and writes the rings itself; a responder handed them could scribble on them). A guest chooses
+/// the handles in its messages, so without this scope it could name another channel's GPADL, or its own ring, as a
+/// buffer the responder writes to.
+struct GpadlTable<'a> {
+    gpadls: &'a BTreeMap<u32, Gpadl>,
+    relid: u32,
+    ring_gpadl: Option<u32>,
+}
 
 impl GpadlLookup for GpadlTable<'_> {
     fn pfns(&self, gpadl: u32) -> Option<&[u64]> {
-        self.0.get(&gpadl)?.pfns.as_deref()
+        if self.ring_gpadl == Some(gpadl) {
+            return None;
+        }
+        let g = self.gpadls.get(&gpadl)?;
+        if g.relid != self.relid {
+            return None;
+        }
+        g.pfns.as_deref()
     }
 }
 
@@ -154,8 +169,18 @@ impl Host {
             let Some((send, recv)) = self.rings(relid) else {
                 continue;
             };
+            let ring_gpadl = self
+                .channels
+                .iter()
+                .find(|c| c.open.relid == relid)
+                .map(|c| c.open.ring_gpadl);
+            let table = GpadlTable {
+                gpadls: &self.gpadls,
+                relid,
+                ring_gpadl,
+            };
             if let Some(p) = self.probes.get_mut(&relid) {
-                total += p.poll(&send, &recv, memory, &GpadlTable(&self.gpadls));
+                total += p.poll(&send, &recv, memory, &table);
             }
         }
         total

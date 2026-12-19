@@ -53,7 +53,7 @@ VMBus ring packet descriptor (16 bytes): `type u16 @0`, `data offset in 8-byte u
 |---|---|---|---|---|
 | guest to host | 6 (inband), flags 1 (completion requested) | NVSP INIT, RECV_BUF, SEND_BUF | one 40-byte NVSP message (every guest NVSP message is padded to 0x28 bytes) | confirmed |
 | guest to host | 6 (inband), flags 0, txid `0xfffffffffffffffd` | NDIS_CONFIG, NDIS_VER | 40-byte NVSP message; no reply expected | confirmed |
-| guest to host | 9 (GPA direct), flags 1 | every RNDIS control message (init, query, set) and, without a send-buffer section, data | `reserved u32 @0x10` (0), `range count u32 @0x14`, then per range `byte count u32, byte offset u32, pfn u64` (16 bytes each, from `@0x18`), then the 40-byte NVSP message; `data offset` points at the NVSP message. One range, or two when the RNDIS message crosses a 4 KiB page | confirmed |
+| guest to host | 9 (GPA direct), flags 1 | every RNDIS control message (init, query, set) and, without a send-buffer section, data | `reserved u32 @0x10` (0), `range count u32 @0x14`, then the ranges from `@0x18`, then the 40-byte NVSP message; `data offset` points at the NVSP message. The general VMBus range is `(byte count u32, byte offset u32, pfn u64 x pages)` with `pages = ceil((offset + count) / 4096)`; the netvsc guest sends the one-page form (one pfn, 16 bytes per range) and uses **one range, or two when the RNDIS message crosses a 4 KiB page** (the storvsc form is one range with several pfns); `netvsc.rs` reads both | confirmed (one-page form, one or two ranges); the multi-pfn form is the general VMBus layout, not observed on this channel |
 | guest to host | 0xb (completion) | acknowledges each host packet that carried data | 8-byte NVSP message `{0x6c, status}`, txid echoed | confirmed |
 | host to guest | 0xb (completion) | reply to INIT, RECV_BUF, SEND_BUF, and to guest RNDIS-packet sends | one NVSP message; see sizes below | confirmed |
 | host to guest | 7 (transfer page set) | every RNDIS message (control responses and data) | `xfer page set id u16 @0x10` (must be `0xcafe`), `sender owns set u8 @0x12`, `range count u32 @0x14`, per range `byte count u32 @0x18+8i`, `byte offset u32 @0x1c+8i` into the receive buffer, then the NVSP message | confirmed |
@@ -313,3 +313,21 @@ means seen on the wire in a run.
 | The `sender owns set` value (1), the host's NVSP channel type for a control response (1), `max_packets_per_message` 8, `max_transfer_size` 0x4000, alignment factor 0 and the status `0xc00000bb` for "not supported" are not read by the guest or not distinguished by it | unconfirmed (accepted, not shown to matter) |
 | After interface up the guest sends frames as inband (type 6, flags 1) `SEND_RNDIS_PKT` with channel type 0, a send-buffer section index and a section size, and expects a `{0x6c, 1}` completion | observed (52 packets in 45 s; first fields `6b 00 00 00 \| 00 00 00 00 \| 00 00 00 00 \| 68 00 00 00`) |
 | The contents of the send-buffer section (the RNDIS PACKET of the guest-to-host direction) | unconfirmed (not read) |
+
+## 11. Review fixes (2026-12-19)
+
+A read-only review of `crates/hvworker-vm/src/netvsc.rs` found no way for the guest to reach host memory; it found ways to hang
+or confuse the guest and to make the host write into guest memory the guest did not mean as a receive buffer. Fixed in the
+responder (tests are named in `docs/vmbus-storage-plan.md`, "Netvsc review fixes"). Facts this note supplies or lacks for them:
+
+| Item | What the note says | Label |
+|---|---|---|
+| `REVOKE_RECV_BUF` 0x67, `REVOKE_SEND_BUF` 0x6a | the numbers are in the section 4 table, read from the trace enum table; the responder handles both by forgetting the buffer and sending nothing | numbers **confirmed**; their field layout and whether the guest sets the completion-requested flag on them **unconfirmed** (not read; the revokes happen on teardown, and no run reached it) |
+| Status of a refused `RECV_BUF_COMPLETE` | the guest fails its probe with -22 for any status other than 1 (section 7). The responder sends 2 (`NVSP_STATUS_FAIL`, the Linux header's `NVSP_STAT_FAIL` from memory) | the "any other value" is **confirmed**; the value 2 is **unconfirmed**; never seen on a wire |
+| A distinct `INIT_COMPLETE` failure status | not in the note: the guest compares only with 1 and tries the next version. Status 0 stays | not done (no source for another value) |
+| Receive-buffer id (`u16 @8` of `RECV_BUF`) | the guest sends `0xcafe`; the type-7 packet must carry the same id, else "Invalid xfer page set id" (section 7). The responder now echoes the id it was sent | **confirmed** for `0xcafe`; echoing another is **derived** |
+| Buffer ownership | a receive-buffer section is the guest's until it completes the type-7 packet (section 5 step 9: "G acknowledges the type 7 packet with a type 0xb completion `{0x6c, 1}` (same txid)") | **confirmed** (ten and nine acknowledgements matched ten and nine type-7 packets in the 2026-12-19 runs) |
+| Completion only when asked | the guest's control and data packets carry flags 1 (section 3); a packet without the flag is not completed | **derived**; every packet seen had flags 1 |
+
+The receive buffer the responder needs is the first 16 sections: `ceil(16 * 1728 / 4096)` = 7 pages. The guest's own buffer is 4096
+pages, so a `RECV_BUF` whose GPADL is shorter than 7 pages is not the guest's.

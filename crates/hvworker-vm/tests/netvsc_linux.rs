@@ -11,7 +11,7 @@
 //! guest did afterwards is printed (guest lines mentioning netvsc, hv_, vmbus, rndis, gpadl, eth, and the probe log) and is
 //! recorded in the plan, not asserted.
 
-use hvworker_vm::initrd::net_sender_initrd;
+use hvworker_vm::initrd::{net_sender_initrd, sleeper_initrd};
 use hvworker_vm::netvsc::{NETWORK_CLASS, NetvscResponder, NetvscStats};
 use hvworker_vm::{Ending, ProbeSpec, Vm, VmConfig, probe_report_text};
 use hvworker_vmbus::probe::ProbeEvent;
@@ -26,10 +26,21 @@ const DEADLINE: Duration = Duration::from_secs(45);
 #[test]
 #[ignore = "boots the host's WSL2 kernel with a synthetic network responder in a hypervisor partition for up to 45 seconds; run on purpose"]
 fn the_guest_gets_nvsp_and_rndis_control_answers_from_a_responder() {
+    run_guest(net_sender_initrd(), "netvsc-rndis-control");
+}
+
+/// The same with an initrd that only sleeps: the kernel's own `hv_netvsc` probe is the only thing that talks to the
+/// responder (no `ip link set up`, no frames).
+#[test]
+#[ignore = "boots the host's WSL2 kernel with a synthetic network responder in a hypervisor partition for up to 45 seconds; run on purpose"]
+fn the_guest_probe_alone_with_a_sleeper_initrd_is_answered() {
+    run_guest(sleeper_initrd(), "netvsc-rndis-sleeper");
+}
+
+fn run_guest(initrd: Vec<u8>, name: &str) {
     let kernel = std::fs::read(KERNEL).expect("kernel");
-    let initrd = net_sender_initrd();
     let shared = Arc::new(Mutex::new(NetvscStats::default()));
-    let spec = ProbeSpec::new(NETWORK_CLASS, [0x6e; 16], "netvsc-rndis-control").with_responder(
+    let spec = ProbeSpec::new(NETWORK_CLASS, [0x6e; 16], name).with_responder(
         NetvscResponder::factory_with_shared_stats(Arc::clone(&shared)),
     );
     let config = VmConfig {
@@ -78,4 +89,5 @@ fn the_guest_gets_nvsp_and_rndis_control_answers_from_a_responder() {
         .count();
     assert!(written >= 1, "no reply reached the ring: {written}");
     assert!(stats.init_accepted >= 1, "{stats:?}");
+    assert_eq!(stats.accounted(), stats.packets, "{stats:?}");
 }

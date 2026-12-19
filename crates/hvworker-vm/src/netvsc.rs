@@ -32,8 +32,9 @@
 //! responder, given bounded guest-memory access ([`ProbeResponder::on_packet_with_memory`]), reads the request from the
 //! ranges of the packet, builds the response, writes it into section `n` of the receive buffer (the GPADL of the last
 //! `RECV_BUF`, sub-allocations of [`RECV_SECTION_SIZE`] bytes, a ring of [`RECV_SECTION_RING`] sections used in turn),
-//! and returns two packets: a type-7 transfer-page packet (set id `0xcafe`, one range at the section, NVSP `0x6b`) and a
-//! type-0xb completion `{0x6c, 1}` for the guest's transaction id. Answers (all **chosen**, none seen on a real host):
+//! and returns two packets: a type-7 transfer-page packet (set id the `id` of the accepted `RECV_BUF`, `0xcafe` from the
+//! guest observed, one range at the section, NVSP `0x6b`) and a type-0xb completion `{0x6c, 1}` for the guest's
+//! transaction id (sent only if the guest's packet asked for one, flags bit 0). Answers (all **chosen**, none seen on a real host):
 //!
 //! - `INITIALIZE` -> `INITIALIZE_C`: status 0, version 1.0, device flags 1, medium 0, max packets per message
 //!   [`RNDIS_MAX_PACKETS`], max transfer size [`RNDIS_MAX_TRANSFER`], alignment factor 0.
@@ -46,10 +47,23 @@
 //! - `HALT`, `KEEPALIVE` and anything else: no RNDIS answer; the guest's packet is still completed.
 //!
 //! A type-9 packet that does not parse (no ranges, a range count or size over a cap, an offset of 4096 or more, a page
-//! frame that is not an address, a NVSP message that is not `0x6b`, a RNDIS length over what the ranges hold) or whose
-//! pages cannot be read gets no reply and is counted in [`NetvscStats::rndis_dropped`] and the reason counter. Without
-//! memory access (plain [`ProbeResponder::on_packet`]) every type-9 packet is dropped as in stage 1. No data frame path
-//! exists: a `SEND_RNDIS_PKT` of channel type 0 (type 9) or in a send-buffer section (type 6) is only completed.
+//! frame that is not an address, a NVSP message that is not `0x6b`, a RNDIS length over what the ranges hold), whose
+//! pages cannot be read, that has no receive buffer or whose answer finds no free section gets **no RNDIS answer**; it is
+//! counted in its reason counter and its packet is still completed with `{0x6c, 1}` (counted in
+//! [`NetvscStats::rndis_error_completed`]) so the guest's send path does not fill up, or, if it did not ask for a
+//! completion, counted in [`NetvscStats::rndis_dropped`]. Without memory access (plain [`ProbeResponder::on_packet`])
+//! every type-9 packet is dropped as in stage 1. No data frame path exists: a `SEND_RNDIS_PKT` of channel type 0
+//! (type 9, counted in [`NetvscStats::rndis_data_completed`]) or in a send-buffer section (type 6) is only completed.
+//!
+//! # Receive-buffer sections
+//!
+//! A section of the ring of [`RECV_SECTION_RING`] belongs to the guest from the moment its type-7 packet is published
+//! until the guest completes that packet (type 0xb, the host's transaction id, `HOST_TXID_BASE` + n). The responder keeps
+//! a bitmap of those sections and a map from transaction id to section; with every section in flight a control request
+//! is refused (counted in [`NetvscStats::rndis_no_section`]), never overwritten. `INIT`, a revoke, and a `RECV_BUF` (any
+//! outcome) reset the map. A `RECV_BUF` is accepted only if, with memory access, its GPADL exists and has at least
+//! [`RECV_RING_PAGES`] pages; the lookup is scoped by the host to GPADLs of this channel other than its ring
+//! (`hvworker_vmbus::Host::poll_probes`). Otherwise it is answered with [`NVSP_STATUS_FAIL`].
 //!
 //! # Bounds
 //!
@@ -82,6 +96,14 @@ pub const SEND_SECTION_SIZE: u32 = 6144;
 
 /// Sections of the receive buffer the responder uses in turn for RNDIS answers. **Chosen.**
 pub const RECV_SECTION_RING: u32 = 16;
+/// Pages of the receive buffer the responder writes into (the first [`RECV_SECTION_RING`] sections); a `RECV_BUF`
+/// whose GPADL is smaller is refused. `ceil(16 * 1728 / 4096)` = 7.
+pub const RECV_RING_PAGES: usize =
+    (RECV_SECTION_RING as usize * RECV_SECTION_SIZE as usize).div_ceil(4096);
+/// The status of a refused `RECV_BUF_COMPLETE`: any value other than 1 makes the guest fail its probe with -22
+/// (`docs/netvsc-from-kernel-image.md` section 7). 2 is the Linux header's `NVSP_STAT_FAIL`, from memory:
+/// **unconfirmed** (the guest only compares with 1).
+pub const NVSP_STATUS_FAIL: u32 = 2;
 /// `max_packets_per_message` of `INITIALIZE_C`. **Chosen.**
 pub const RNDIS_MAX_PACKETS: u32 = 8;
 /// `max_transfer_size` of `INITIALIZE_C`. **Chosen.**
@@ -150,6 +172,10 @@ pub mod nvsp {
     pub const SEND_SEND_BUF_COMPLETE: u32 = 0x69;
     /// `SEND_NDIS_CONFIG`.
     pub const SEND_NDIS_CONFIG: u32 = 0x7d;
+    /// `REVOKE_RECV_BUF` (guest to host, on teardown; layout not read, **unconfirmed**).
+    pub const REVOKE_RECV_BUF: u32 = 0x67;
+    /// `REVOKE_SEND_BUF` (guest to host, on teardown; layout not read, **unconfirmed**).
+    pub const REVOKE_SEND_BUF: u32 = 0x6a;
     /// `SEND_RNDIS_PKT`.
     pub const SEND_RNDIS_PKT: u32 = 0x6b;
     /// `SEND_RNDIS_PKT_COMPLETE`.
@@ -169,14 +195,33 @@ pub struct NetvscStats {
     pub ndis_config: u64,
     /// `NDIS_VER` accepted silently.
     pub ndis_ver: u64,
-    /// `RECV_BUF` answered.
+    /// `RECV_BUF` answered with status 1.
     pub recv_buf: u64,
+    /// `RECV_BUF` refused (GPADL unknown or under [`RECV_RING_PAGES`] pages) with [`NVSP_STATUS_FAIL`].
+    pub recv_buf_refused: u64,
     /// `SEND_BUF` answered.
     pub send_buf: u64,
+    /// `REVOKE_RECV_BUF` accepted silently (the receive buffer and every section in flight were forgotten).
+    pub revoke_recv_buf: u64,
+    /// `REVOKE_SEND_BUF` accepted silently.
+    pub revoke_send_buf: u64,
     /// Type-9 (GPA direct) packets that produced no reply (see the reason counters below).
     pub rndis_dropped: u64,
-    /// Type-9 packets answered (an RNDIS response and a completion, or a completion alone).
+    /// Type-9 packets whose error (a reason counter below) was still completed with `{0x6c, 1}`.
+    pub rndis_error_completed: u64,
+    /// Type-9 packets answered on the control channel (an RNDIS response and a completion, or a completion alone).
     pub rndis_answered: u64,
+    /// Type-9 packets of NVSP channel type other than 1 (data), completed only. Not in `rndis_answered`.
+    pub rndis_data_completed: u64,
+    /// Packets that needed only a `{0x6c, 1}` completion whose guest packet did not ask for one (flags bit 0 clear),
+    /// so nothing was sent.
+    pub completions_not_requested: u64,
+    /// Guest completions of a type-7 packet of this responder (a receive-buffer section was released).
+    pub completions_matched: u64,
+    /// Guest completions of a transaction id this responder has no section in flight for.
+    pub completions_unmatched: u64,
+    /// Type-9 control packets with an answer, refused because every section of the ring was still with the guest.
+    pub rndis_no_section: u64,
     /// RNDIS `INITIALIZE` answered.
     pub rndis_init: u64,
     /// RNDIS `QUERY` answered.
@@ -218,8 +263,11 @@ impl NetvscStats {
         self.init_accepted
             .saturating_add(self.init_refused)
             .saturating_add(self.recv_buf)
+            .saturating_add(self.recv_buf_refused)
             .saturating_add(self.send_buf)
             .saturating_add(self.rndis_answered)
+            .saturating_add(self.rndis_error_completed)
+            .saturating_add(self.rndis_data_completed)
             .saturating_add(self.data_completed)
     }
 
@@ -238,6 +286,9 @@ impl NetvscStats {
         self.replies()
             .saturating_add(self.ndis_config)
             .saturating_add(self.ndis_ver)
+            .saturating_add(self.revoke_recv_buf)
+            .saturating_add(self.revoke_send_buf)
+            .saturating_add(self.completions_not_requested)
             .saturating_add(self.guest_completions)
             .saturating_add(self.dropped())
     }
@@ -249,7 +300,16 @@ pub struct NetvscResponder {
     stats: NetvscStats,
     shared: Option<Arc<Mutex<NetvscStats>>>,
     recv_gpadl: Option<u32>,
+    send_gpadl: Option<u32>,
+    /// The id (u16 at payload 8) of the last accepted `RECV_BUF`, echoed as the transfer-page set id.
+    recv_set_id: u16,
     next_section: u32,
+    /// Bit `n` is set while section `n` of the ring holds an answer the guest has not completed.
+    in_flight: u32,
+    /// (host transaction id of a type-7 packet, section it published), at most [`RECV_SECTION_RING`] entries.
+    pending: Vec<(u64, u32)>,
+    /// Type-7 packets sent, for their transaction ids.
+    host_txids: u64,
 }
 
 fn bump(counter: &mut u64) {
@@ -296,6 +356,24 @@ impl NetvscResponder {
         self.stats
     }
 
+    /// The GPADL of the accepted receive buffer, `None` before one or after an INIT or revoke.
+    #[must_use]
+    pub fn recv_gpadl(&self) -> Option<u32> {
+        self.recv_gpadl
+    }
+
+    /// The GPADL of the send buffer the guest registered, `None` before one or after an INIT or revoke.
+    #[must_use]
+    pub fn send_gpadl(&self) -> Option<u32> {
+        self.send_gpadl
+    }
+
+    /// Receive-buffer sections holding an answer the guest has not yet completed.
+    #[must_use]
+    pub fn sections_in_flight(&self) -> u32 {
+        self.in_flight.count_ones()
+    }
+
     /// A factory for [`ProbeSpec::with_responder`].
     #[must_use]
     pub fn factory() -> ProbeResponderFactory {
@@ -325,26 +403,93 @@ impl NetvscResponder {
     fn handle(&mut self, packet: &Packet, memory: Option<&mut ProbeMemory<'_>>) -> Vec<Reply> {
         bump(&mut self.stats.packets);
         if packet.kind() == PacketKind::GpaDirect {
-            let replies = match memory {
-                Some(memory) => self.rndis(packet, memory),
-                None => Vec::new(),
-            };
-            if replies.is_empty() {
-                bump(&mut self.stats.rndis_dropped);
+            // `rndis` counts its own outcome; without memory nothing can be read.
+            return if let Some(memory) = memory {
+                self.rndis(packet, memory)
             } else {
-                bump(&mut self.stats.rndis_answered);
-            }
-            return replies;
+                bump(&mut self.stats.rndis_dropped);
+                Vec::new()
+            };
         }
-        self.handle_other(packet).into_iter().collect()
+        self.handle_other(packet, memory.as_deref())
+            .into_iter()
+            .collect()
     }
 
-    fn handle_other(&mut self, packet: &Packet) -> Option<Reply> {
+    /// Forgets the receive buffer and every section in flight (INIT, a revoke, a refused or replaced RECV_BUF).
+    fn reset_sections(&mut self) {
+        self.recv_gpadl = None;
+        self.next_section = 0;
+        self.in_flight = 0;
+        self.pending.clear();
+    }
+
+    /// A guest completion of one of this responder's type-7 packets frees its section.
+    fn release(&mut self, txid: u64) {
+        if let Some(i) = self.pending.iter().position(|(t, _)| *t == txid) {
+            let (_, section) = self.pending.swap_remove(i);
+            self.in_flight &= !(1u32 << section);
+            bump(&mut self.stats.completions_matched);
+        } else {
+            bump(&mut self.stats.completions_unmatched);
+        }
+    }
+
+    /// The next section of the ring the guest does not own, in rotation order; `None` if all of them are in flight.
+    fn free_section(&self) -> Option<u32> {
+        (0..RECV_SECTION_RING)
+            .map(|i| self.next_section.wrapping_add(i) % RECV_SECTION_RING)
+            .find(|s| self.in_flight & (1u32 << s) == 0)
+    }
+
+    /// `RECV_BUF`: validates the GPADL when memory access is available, replaces any earlier buffer and answers.
+    fn on_recv_buf(&mut self, packet: &Packet, memory: Option<&ProbeMemory<'_>>) -> Option<Reply> {
+        let payload = packet.payload();
+        let txid = packet.transaction_id;
+        let (Some(handle), Some(id)) = (u32_at(payload, 4), payload.get(8..10)) else {
+            bump(&mut self.stats.dropped_length);
+            return None;
+        };
+        self.stats.last_recv_gpadl = handle;
+        self.reset_sections();
+        // With memory access the GPADL must exist (for this channel, see `Host::poll_probes`) and hold the pages
+        // the ring needs. Without it (`on_packet`) nothing can be checked here; `write_gpadl` still bounds
+        // every write by the GPADL's own length.
+        let usable = memory.is_none_or(|m| {
+            m.gpadl_pfns(handle)
+                .is_some_and(|pfns| pfns.len() >= RECV_RING_PAGES)
+        });
+        if !usable {
+            bump(&mut self.stats.recv_buf_refused);
+            return Some(completion(
+                txid,
+                &[(0, nvsp::SEND_RECV_BUF_COMPLETE), (4, NVSP_STATUS_FAIL)],
+            ));
+        }
+        bump(&mut self.stats.recv_buf);
+        self.recv_gpadl = Some(handle);
+        self.recv_set_id = u16::from_le_bytes([id[0], id[1]]);
+        Some(completion(
+            txid,
+            &[
+                (0, nvsp::SEND_RECV_BUF_COMPLETE),
+                (4, 1),
+                (8, 1),
+                (0xc, 0),
+                (0x10, RECV_SECTION_SIZE),
+                (0x14, RECV_SECTION_COUNT),
+                (0x18, RECV_SECTION_SIZE * RECV_SECTION_COUNT),
+            ],
+        ))
+    }
+
+    fn handle_other(&mut self, packet: &Packet, memory: Option<&ProbeMemory<'_>>) -> Option<Reply> {
         match packet.kind() {
             PacketKind::Inband => {}
             PacketKind::GpaDirect => return None,
             PacketKind::Completion => {
                 bump(&mut self.stats.guest_completions);
+                self.release(packet.transaction_id);
                 return None;
             }
             _ => {
@@ -365,6 +510,9 @@ impl NetvscResponder {
                     return None;
                 };
                 self.stats.last_init_range = (min, max);
+                // A new session: whatever the guest registered before is forgotten.
+                self.reset_sections();
+                self.send_gpadl = None;
                 if min <= NVSP_VERSION_6_1 && NVSP_VERSION_6_1 <= max {
                     bump(&mut self.stats.init_accepted);
                     Some(completion(
@@ -381,38 +529,24 @@ impl NetvscResponder {
                 None
             }
             nvsp::SEND_RNDIS_PKT => {
-                // A frame placed in a send-buffer section: there is no frame path, so it is only completed.
-                bump(&mut self.stats.data_completed);
-                Some(completion(
-                    txid,
-                    &[(0, nvsp::SEND_RNDIS_PKT_COMPLETE), (4, 1)],
-                ))
+                // A frame placed in a send-buffer section: there is no frame path, so it is only completed, and only
+                // if the guest asked for a completion.
+                if packet.completion_requested() {
+                    bump(&mut self.stats.data_completed);
+                    Some(completion(
+                        txid,
+                        &[(0, nvsp::SEND_RNDIS_PKT_COMPLETE), (4, 1)],
+                    ))
+                } else {
+                    bump(&mut self.stats.completions_not_requested);
+                    None
+                }
             }
             nvsp::SEND_NDIS_VER => {
                 bump(&mut self.stats.ndis_ver);
                 None
             }
-            nvsp::SEND_RECV_BUF => {
-                let Some(handle) = u32_at(payload, 4) else {
-                    bump(&mut self.stats.dropped_length);
-                    return None;
-                };
-                bump(&mut self.stats.recv_buf);
-                self.stats.last_recv_gpadl = handle;
-                self.recv_gpadl = Some(handle);
-                Some(completion(
-                    txid,
-                    &[
-                        (0, nvsp::SEND_RECV_BUF_COMPLETE),
-                        (4, 1),
-                        (8, 1),
-                        (0xc, 0),
-                        (0x10, RECV_SECTION_SIZE),
-                        (0x14, RECV_SECTION_COUNT),
-                        (0x18, RECV_SECTION_SIZE * RECV_SECTION_COUNT),
-                    ],
-                ))
-            }
+            nvsp::SEND_RECV_BUF => self.on_recv_buf(packet, memory),
             nvsp::SEND_SEND_BUF => {
                 let Some(handle) = u32_at(payload, 4) else {
                     bump(&mut self.stats.dropped_length);
@@ -420,6 +554,7 @@ impl NetvscResponder {
                 };
                 bump(&mut self.stats.send_buf);
                 self.stats.last_send_gpadl = handle;
+                self.send_gpadl = Some(handle);
                 Some(completion(
                     txid,
                     &[
@@ -428,6 +563,17 @@ impl NetvscResponder {
                         (8, SEND_SECTION_SIZE),
                     ],
                 ))
+            }
+            nvsp::REVOKE_RECV_BUF => {
+                // Whether the guest asks for a completion of a revoke is not in the note; none is sent.
+                bump(&mut self.stats.revoke_recv_buf);
+                self.reset_sections();
+                None
+            }
+            nvsp::REVOKE_SEND_BUF => {
+                bump(&mut self.stats.revoke_send_buf);
+                self.send_gpadl = None;
+                None
             }
             _ => {
                 bump(&mut self.stats.dropped_other_type);
@@ -557,14 +703,14 @@ impl NetvscResponder {
                 Some(init_c(req_id))
             }
             rndis::QUERY => {
-                bump(&mut self.stats.rndis_query);
                 let oid = u32_at(msg, 0xc)?;
+                bump(&mut self.stats.rndis_query);
                 self.stats.last_query_oid = oid;
                 Some(Self::query_answer(msg, req_id, oid))
             }
             rndis::SET => {
-                bump(&mut self.stats.rndis_set);
                 let oid = u32_at(msg, 0xc)?;
+                bump(&mut self.stats.rndis_set);
                 self.stats.last_set_oid = oid;
                 let status = match oid {
                     rndis::OID_OFFLOAD_PARAMS | rndis::OID_PACKET_FILTER => 0,
@@ -606,53 +752,83 @@ impl NetvscResponder {
         }
     }
 
+    /// The `{0x6c, 1}` completion of a guest packet, if it asked for one.
+    fn ack(packet: &Packet) -> Option<Reply> {
+        packet.completion_requested().then(|| {
+            completion(
+                packet.transaction_id,
+                &[(0, nvsp::SEND_RNDIS_PKT_COMPLETE), (4, 1)],
+            )
+        })
+    }
+
+    /// An error path: the reason counter was bumped by the caller; the guest's packet is still completed if it asked.
+    fn fail(&mut self, ack: Option<Reply>) -> Vec<Reply> {
+        if let Some(ack) = ack {
+            bump(&mut self.stats.rndis_error_completed);
+            vec![ack]
+        } else {
+            bump(&mut self.stats.rndis_dropped);
+            Vec::new()
+        }
+    }
+
     /// One type-9 packet: read the request, build the answer, write it to the receive buffer, return the type-7 packet
-    /// and the completion. Empty when nothing could be answered.
+    /// and the completion. Every outcome is counted exactly once: `rndis_answered`, `rndis_data_completed`,
+    /// `completions_not_requested`, `rndis_error_completed` or `rndis_dropped`. A failure still completes the guest's
+    /// packet (if it asked), so its send path does not fill up.
     fn rndis(&mut self, packet: &Packet, memory: &mut ProbeMemory<'_>) -> Vec<Reply> {
+        let ack = Self::ack(packet);
         let nvsp = packet.payload();
         if u32_at(nvsp, 0) != Some(nvsp::SEND_RNDIS_PKT) || nvsp.len() < 12 {
             bump(&mut self.stats.rndis_bad_layout);
-            return Vec::new();
+            return self.fail(ack);
         }
         // The NVSP message: channel type @4 (1 = control), the send-buffer index @8. A data packet is only completed.
         let channel_type = u32_at(nvsp, 4).unwrap_or(u32::MAX);
         if channel_type != 1 {
-            bump(&mut self.stats.rndis_completed_only);
-            return vec![completion(
-                packet.transaction_id,
-                &[(0, nvsp::SEND_RNDIS_PKT_COMPLETE), (4, 1)],
-            )];
+            return if ack.is_some() {
+                bump(&mut self.stats.rndis_data_completed);
+                ack.into_iter().collect()
+            } else {
+                bump(&mut self.stats.completions_not_requested);
+                Vec::new()
+            };
         }
         let request = match Self::read_request(packet, memory) {
             Ok(r) => r,
             Err(Reject::Layout) => {
                 bump(&mut self.stats.rndis_bad_layout);
-                return Vec::new();
+                return self.fail(ack);
             }
             Err(Reject::Memory) => {
                 bump(&mut self.stats.rndis_memory_errors);
-                return Vec::new();
+                return self.fail(ack);
             }
         };
-        let completion = completion(
-            packet.transaction_id,
-            &[(0, nvsp::SEND_RNDIS_PKT_COMPLETE), (4, 1)],
-        );
         let length = u32_at(&request, 4).and_then(|l| usize::try_from(l).ok());
         let Some(length) = length.filter(|l| (12..=request.len()).contains(l)) else {
             bump(&mut self.stats.rndis_bad_layout);
-            return Vec::new();
+            return self.fail(ack);
         };
         let message = &request[..length];
         let Some(response) = self.respond(message) else {
-            bump(&mut self.stats.rndis_completed_only);
-            return vec![completion];
+            if ack.is_some() {
+                bump(&mut self.stats.rndis_completed_only);
+                bump(&mut self.stats.rndis_answered);
+            } else {
+                bump(&mut self.stats.completions_not_requested);
+            }
+            return ack.into_iter().collect();
         };
         let Some(handle) = self.recv_gpadl else {
             bump(&mut self.stats.rndis_memory_errors);
-            return Vec::new();
+            return self.fail(ack);
         };
-        let section = self.next_section % RECV_SECTION_RING;
+        let Some(section) = self.free_section() else {
+            bump(&mut self.stats.rndis_no_section);
+            return self.fail(ack);
+        };
         let offset = section * RECV_SECTION_SIZE;
         if response.len() > RECV_SECTION_SIZE as usize
             || memory
@@ -660,14 +836,18 @@ impl NetvscResponder {
                 .is_err()
         {
             bump(&mut self.stats.rndis_memory_errors);
-            return Vec::new();
+            return self.fail(ack);
         }
-        self.next_section = self.next_section.wrapping_add(1);
-        let txid = HOST_TXID_BASE.wrapping_add(self.stats.rndis_answered);
+        // Published: the section stays the guest's until it completes the type-7 packet.
+        self.next_section = (section + 1) % RECV_SECTION_RING;
+        let txid = HOST_TXID_BASE.wrapping_add(self.host_txids);
+        self.host_txids = self.host_txids.wrapping_add(1);
+        self.in_flight |= 1u32 << section;
+        self.pending.push((txid, section));
         // Transfer-page packet payload: set id u16 @0, sender-owns u8 @2, range count u32 @4, one range
         // {byte count, byte offset} @8, then the NVSP message (data offset 4, i.e. 32 bytes into the packet).
         let mut payload = vec![0u8; 16 + NVSP_REPLY_LEN];
-        payload[0..2].copy_from_slice(&0xcafe_u16.to_le_bytes());
+        payload[0..2].copy_from_slice(&self.recv_set_id.to_le_bytes());
         payload[2] = 1;
         le32(&mut payload, 4, 1);
         le32(&mut payload, 8, u32::try_from(response.len()).unwrap_or(0));
@@ -681,7 +861,10 @@ impl NetvscResponder {
             transaction_id: txid,
             payload,
         };
-        vec![transfer, completion]
+        bump(&mut self.stats.rndis_answered);
+        let mut replies = vec![transfer];
+        replies.extend(ack);
+        replies
     }
 }
 
@@ -943,6 +1126,15 @@ mod tests {
             Self { mem, table, r }
         }
 
+        /// The guest's type-0xb `{0x6c, 1}` completion of a host packet.
+        fn guest_completes(&mut self, host: &Reply) {
+            let _ = self.r.on_packet(&packet(
+                0xb,
+                host.transaction_id,
+                &msg(&[(0, 0x6c), (4, 1)])[..8],
+            ));
+        }
+
         fn send(&mut self, p: &Packet) -> Vec<Reply> {
             let mut pm = ProbeMemory::new(&mut self.mem, &self.table);
             self.r.on_packet_with_memory(p, &mut pm)
@@ -1167,6 +1359,9 @@ mod tests {
             offsets.push(w32(&replies[0].payload, 12));
             let m = written(&w, &replies);
             assert_eq!(w32(&m, 8), i);
+            // The guest completes the type-7 packet, which frees its section. Changed (review finding #3): without
+            // this the 17th request is refused; the test used to rotate over sections nobody had released.
+            w.guest_completes(&replies[0]);
         }
         assert_eq!(offsets[0], 0);
         assert_eq!(offsets[1], 1728);
@@ -1242,15 +1437,30 @@ mod tests {
         let p = gpa_direct(2, &[(0x18, 0, &[REQ_PFN])], &msg(&[(0, 0x6b), (4, 0)]));
         let replies = w.send(&p);
         assert_eq!(replies.len(), 1);
+        // Changed (review finding #6): the data-channel completion is no longer counted in `rndis_completed_only` or
+        // `rndis_answered` (it was `(2, 2, 0)`); it has its own counter.
         let s = w.r.stats();
         assert_eq!(
-            (s.rndis_completed_only, s.rndis_answered, s.rndis_dropped),
-            (2, 2, 0)
+            (
+                s.rndis_completed_only,
+                s.rndis_answered,
+                s.rndis_data_completed,
+                s.rndis_dropped
+            ),
+            (1, 1, 1, 0)
         );
     }
 
+    /// Exactly one reply: the type-0xb `{0x6c, 1}` completion of guest transaction `txid`.
+    fn assert_completion_only(replies: &[Reply], txid: u64, what: &str) {
+        assert_eq!(replies.len(), 1, "{what}: {replies:?}");
+        let c = &replies[0];
+        assert_eq!((c.packet_type, c.transaction_id), (0xb, txid), "{what}");
+        assert_eq!(&c.payload[0..8], &[0x6c, 0, 0, 0, 1, 0, 0, 0], "{what}");
+    }
+
     #[test]
-    fn hostile_type_9_packets_get_no_reply_and_are_counted() {
+    fn hostile_type_9_packets_are_completed_and_counted() {
         let mut w = World::new();
         let ok_nvsp = msg(&[(0, 0x6b), (4, 1), (8, 0xffff_ffff)]);
         let init = rndis_req(2, 1, &[1, 0, 0x4000]);
@@ -1306,8 +1516,9 @@ mod tests {
                 gpa_direct(1, &[(0x18, 0, &[REQ_PFN])], &[0x6b, 0, 0, 0]),
             ),
         ];
+        // Changed (review finding #4): an error is still completed with `{0x6c, 1}` (it was "no reply").
         for (name, p) in &cases {
-            assert!(w.send(p).is_empty(), "{name}");
+            assert_completion_only(&w.send(p), 1, name);
         }
         // A RNDIS length larger than what the range holds, and one under 12.
         for bad in [0x1000u32, 11, 0] {
@@ -1315,12 +1526,15 @@ mod tests {
             m[4..8].copy_from_slice(&bad.to_le_bytes());
             assert!(w.mem.write(REQ_PFN * 4096, &m));
             let p = gpa_direct(1, &[(0x18, 0, &[REQ_PFN])], &ok_nvsp);
-            assert!(w.send(&p).is_empty(), "rndis length {bad:#x}");
+            assert_completion_only(&w.send(&p), 1, &format!("rndis length {bad:#x}"));
         }
         let s = w.r.stats();
-        assert_eq!(s.rndis_dropped, cases.len() as u64 + 3);
-        assert_eq!(s.rndis_answered, 0);
-        assert_eq!(s.rndis_bad_layout + s.rndis_memory_errors, s.rndis_dropped);
+        assert_eq!(s.rndis_error_completed, cases.len() as u64 + 3);
+        assert_eq!((s.rndis_dropped, s.rndis_answered), (0, 0));
+        assert_eq!(
+            s.rndis_bad_layout + s.rndis_memory_errors,
+            s.rndis_error_completed
+        );
         assert!(
             s.rndis_memory_errors >= 1 && s.rndis_bad_layout >= 8,
             "{s:?}"
@@ -1328,24 +1542,25 @@ mod tests {
     }
 
     #[test]
-    fn without_a_receive_buffer_or_with_a_bad_one_the_answer_is_dropped() {
+    fn without_a_receive_buffer_or_with_a_bad_one_the_answer_is_not_written_but_the_packet_is_completed()
+     {
         // No RECV_BUF seen.
         let mut w = World::new();
         w.r = NetvscResponder::new();
         let p = w.request(1, 0, &rndis_req(2, 1, &[1, 0, 0x4000]));
-        assert!(w.send(&p).is_empty());
+        assert_completion_only(&w.send(&p), 1, "no receive buffer");
         assert_eq!(w.r.stats().rndis_memory_errors, 1);
         // A RECV_BUF whose GPADL is unknown, or too small for the section.
         let mut w = World::new();
         let _ =
             w.r.on_packet(&packet(6, 2, &msg(&[(0, 0x65), (4, 0x99), (8, 0xcafe)])));
         let p = w.request(1, 0, &rndis_req(2, 1, &[1, 0, 0x4000]));
-        assert!(w.send(&p).is_empty());
+        assert_completion_only(&w.send(&p), 1, "unknown gpadl");
         w.table.insert(0x99, vec![RECV_PFN0]);
         w.r.next_section = 1; // section 1 is at 1728, inside the one page
         assert_eq!(w.send(&p).len(), 2);
         w.r.next_section = 3; // section 3 is at 5184, past the one page
-        assert!(w.send(&p).is_empty());
+        assert_completion_only(&w.send(&p), 1, "past the one page");
         assert_eq!(w.r.stats().rndis_memory_errors, 2);
     }
 
@@ -1430,5 +1645,349 @@ mod tests {
         let s = w.r.stats();
         assert_eq!(s.packets, sent);
         assert_eq!(s.accounted(), sent);
+    }
+
+    // ---- Review fixes ----
+
+    fn flags0(mut p: Packet) -> Packet {
+        p.flags = 0;
+        p.bytes[6..8].copy_from_slice(&0u16.to_le_bytes());
+        p
+    }
+
+    fn recv_buf_msg(handle: u32, id: u16) -> Vec<u8> {
+        msg(&[(0, 0x65), (4, handle), (8, u32::from(id))])
+    }
+
+    fn status_of(r: &Reply) -> u32 {
+        w32(&r.payload, 4)
+    }
+
+    /// Sends a RECV_BUF with memory access (so the GPADL is validated) and returns the reply.
+    fn recv_buf(w: &mut World, txid: u64, handle: u32, id: u16) -> Reply {
+        let p = packet(6, txid, &recv_buf_msg(handle, id));
+        let mut replies = w.send(&p);
+        assert_eq!(replies.len(), 1);
+        replies.remove(0)
+    }
+
+    #[test]
+    fn a_recv_buf_whose_gpadl_is_unknown_or_too_small_is_refused_and_forgets_the_old_buffer() {
+        // Finding #1.
+        let mut w = World::new();
+        assert_eq!(w.r.recv_gpadl(), Some(RECV_HANDLE));
+        // Unknown handle: status NVSP_STATUS_FAIL, the previous buffer is forgotten, nothing is written afterwards.
+        let r = recv_buf(&mut w, 3, 0xbad, 0xcafe);
+        assert_eq!((r.packet_type, r.transaction_id), (0xb, 3));
+        assert_eq!(&r.payload[0..4], &0x66u32.to_le_bytes());
+        assert_eq!(status_of(&r), NVSP_STATUS_FAIL);
+        assert_ne!(NVSP_STATUS_FAIL, 1);
+        assert_eq!(w32(&r.payload, 8), 0, "no sections");
+        assert_eq!(w.r.recv_gpadl(), None);
+        let p = w.request(1, 0, &rndis_req(2, 1, &[1, 0, 0x4000]));
+        assert_completion_only(&w.send(&p), 1, "no buffer after a refused RECV_BUF");
+        // One page short of the ring: refused; exactly the ring: accepted.
+        assert_eq!(RECV_RING_PAGES, 7);
+        for (handle, pages, ok) in [(0x71, 6usize, false), (0x72, 7, true), (0x73, 4096, true)] {
+            let pfns: Vec<u64> = (0..pages as u64).map(|i| 0x3_0000 + i).collect();
+            for p in &pfns {
+                w.mem.map_page(*p);
+            }
+            w.table.insert(handle, pfns);
+            let r = recv_buf(&mut w, 4, handle, 0xcafe);
+            assert_eq!(status_of(&r) == 1, ok, "{pages} pages");
+            assert_eq!(w.r.recv_gpadl(), ok.then_some(handle));
+        }
+        let s = w.r.stats();
+        assert_eq!((s.recv_buf, s.recv_buf_refused), (3, 2));
+        assert_eq!(s.accounted(), s.packets);
+    }
+
+    #[test]
+    fn a_second_recv_buf_replaces_the_first_and_its_id_is_echoed_as_the_set_id() {
+        // Findings #1 (replacement) and #8.
+        let mut w = World::new();
+        let pfns: Vec<u64> = (0..8u64).map(|i| 0x5_0000 + i).collect();
+        for p in &pfns {
+            w.mem.map_page(*p);
+        }
+        w.table.insert(0x222, pfns);
+        let r = recv_buf(&mut w, 9, 0x222, 0x1234);
+        assert_eq!(status_of(&r), 1);
+        let p = w.request(5, 0, &query(1, 0x0001_0106, &[]));
+        let replies = w.send(&p);
+        let t = &replies[0];
+        assert_eq!(&t.payload[0..2], &0x1234u16.to_le_bytes(), "echoed id");
+        // The answer went to the second buffer (page 0 at 0x5_0000), not the first (0x2000).
+        assert_eq!(
+            w.mem.read(0x5_0000 << 12, 4).unwrap()[0..4],
+            0x8000_0004u32.to_le_bytes()
+        );
+        assert_eq!(w.mem.read(RECV_PFN0 << 12, 4).unwrap(), vec![0; 4]);
+        // A different id on a later RECV_BUF is echoed from then on.
+        w.guest_completes(&replies[0]);
+        let _ = recv_buf(&mut w, 10, 0x222, 0x0042);
+        let replies = w.send(&p);
+        assert_eq!(&replies[0].payload[0..2], &0x0042u16.to_le_bytes());
+    }
+
+    #[test]
+    fn a_send_buf_and_the_revokes_are_tracked_counted_and_unanswered() {
+        // Finding #5.
+        let mut w = World::new();
+        let replies = w.send(&packet(6, 8, &msg(&[(0, 0x68), (4, 0x77)])));
+        assert_eq!(replies.len(), 1);
+        assert_eq!(w.r.send_gpadl(), Some(0x77));
+        // Fill two sections, then revoke the receive buffer mid-stream.
+        for i in 0..2 {
+            let p = w.request(i, 0, &query(1, 0x0001_0106, &[]));
+            assert_eq!(w.send(&p).len(), 2);
+        }
+        assert_eq!(w.r.sections_in_flight(), 2);
+        assert!(
+            w.send(&packet(6, 11, &msg(&[(0, 0x67), (4, 0xcafe)])))
+                .is_empty()
+        );
+        assert_eq!((w.r.recv_gpadl(), w.r.sections_in_flight()), (None, 0));
+        let p = w.request(2, 0, &query(1, 0x0001_0106, &[]));
+        assert_completion_only(&w.send(&p), 2, "after REVOKE_RECV_BUF");
+        assert!(w.send(&packet(6, 12, &msg(&[(0, 0x6a)]))).is_empty());
+        assert_eq!(w.r.send_gpadl(), None);
+        let s = w.r.stats();
+        assert_eq!((s.revoke_recv_buf, s.revoke_send_buf), (1, 1));
+        assert_eq!(s.dropped_other_type, 0, "no longer an unknown type");
+        assert_eq!(s.accounted(), s.packets);
+        // A new RECV_BUF after the revoke works again, starting at section 0.
+        let r = recv_buf(&mut w, 13, RECV_HANDLE, 0xcafe);
+        assert_eq!(status_of(&r), 1);
+        let p = w.request(3, 0, &query(1, 0x0001_0106, &[]));
+        let replies = w.send(&p);
+        assert_eq!(w32(&replies[0].payload, 12), 0);
+    }
+
+    #[test]
+    fn a_new_init_resets_the_session() {
+        // Finding #5.
+        let mut w = World::new();
+        let _ = w.r.on_packet(&packet(6, 8, &msg(&[(0, 0x68), (4, 0x77)])));
+        let p = w.request(1, 0, &query(1, 0x0001_0106, &[]));
+        assert_eq!(w.send(&p).len(), 2);
+        w.r.next_section = 5;
+        assert_eq!(w.r.sections_in_flight(), 1);
+        let replies = w.send(&packet(6, 20, &init(0x60001, 0x60001)));
+        assert_eq!(replies.len(), 1);
+        assert_eq!((w.r.recv_gpadl(), w.r.send_gpadl()), (None, None));
+        assert_eq!((w.r.sections_in_flight(), w.r.next_section), (0, 0));
+        assert_completion_only(&w.send(&p), 1, "no buffer after INIT");
+        // The completion the guest still owes for the old type-7 packet matches nothing now.
+        let before = w.r.stats().completions_unmatched;
+        let _ =
+            w.r.on_packet(&packet(0xb, HOST_TXID_BASE, &[0x6c, 0, 0, 0, 1, 0, 0, 0]));
+        assert_eq!(w.r.stats().completions_unmatched, before + 1);
+    }
+
+    #[test]
+    fn a_section_stays_the_guests_until_it_completes_the_type_7_packet() {
+        // Finding #3, and the "more than 16 unconsumed replies" gap.
+        let mut w = World::new();
+        let mut sent = Vec::new();
+        for i in 0..RECV_SECTION_RING {
+            let p = w.request(u64::from(i), 0, &query(i, 0x0001_0106, &[]));
+            let replies = w.send(&p);
+            assert_eq!(replies.len(), 2, "request {i}");
+            sent.push((replies[0].transaction_id, w32(&replies[0].payload, 12)));
+        }
+        let mut offsets: Vec<u32> = sent.iter().map(|s| s.1).collect();
+        offsets.sort_unstable();
+        offsets.dedup();
+        assert_eq!(offsets.len(), 16, "sixteen distinct sections");
+        let mut txids: Vec<u64> = sent.iter().map(|s| s.0).collect();
+        txids.dedup();
+        assert_eq!(txids.len(), 16, "distinct host transaction ids");
+        assert_eq!(w.r.sections_in_flight(), 16);
+        // The 17th is refused, counted, and its packet is completed; nothing in the buffer changes.
+        let snapshot = w.mem.read(RECV_PFN0 << 12, 16).unwrap();
+        let p = w.request(99, 0, &query(77, 0x0001_0107, &[]));
+        assert_completion_only(&w.send(&p), 99, "no free section");
+        assert_eq!(w.mem.read(RECV_PFN0 << 12, 16).unwrap(), snapshot);
+        assert_eq!(w.r.stats().rndis_no_section, 1);
+        // The guest completes the packet that holds section 5; the next answer takes exactly that section.
+        let (txid, offset) = sent[5];
+        let _ =
+            w.r.on_packet(&packet(0xb, txid, &[0x6c, 0, 0, 0, 1, 0, 0, 0]));
+        assert_eq!(w.r.sections_in_flight(), 15);
+        let replies = w.send(&p);
+        assert_eq!(replies.len(), 2);
+        assert_eq!(w32(&replies[0].payload, 12), offset);
+        assert_ne!(replies[0].transaction_id, txid, "a fresh host txid");
+        // A completion of an unknown id, or the same one twice, frees nothing.
+        let unmatched = w.r.stats().completions_unmatched;
+        for txid in [txid, 0xdead_beef, u64::MAX] {
+            let _ =
+                w.r.on_packet(&packet(0xb, txid, &[0x6c, 0, 0, 0, 1, 0, 0, 0]));
+        }
+        assert_eq!(w.r.stats().completions_unmatched, unmatched + 3);
+        assert_eq!(w.r.sections_in_flight(), 16);
+        let s = w.r.stats();
+        assert_eq!(s.accounted(), s.packets);
+        assert_eq!(s.completions_matched, 1);
+    }
+
+    #[test]
+    fn a_packet_without_the_completion_flag_gets_no_completion() {
+        // Finding #7.
+        let mut w = World::new();
+        // A control request still gets its answer (the type-7 packet), without the completion.
+        let p = flags0(w.request(1, 0, &rndis_req(2, 1, &[1, 0, 0x4000])));
+        assert!(!p.completion_requested());
+        let replies = w.send(&p);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].packet_type, 7);
+        // HALT, a data-channel packet and an unparseable packet get nothing at all.
+        let halt = flags0(w.request(2, 0, &rndis_req(3, 2, &[])));
+        assert!(w.send(&halt).is_empty());
+        assert!(
+            w.mem
+                .write(REQ_PFN * 4096, &rndis_req(2, 1, &[1, 0, 0x4000]))
+        );
+        let data = flags0(gpa_direct(
+            3,
+            &[(0x18, 0, &[REQ_PFN])],
+            &msg(&[(0, 0x6b), (4, 0)]),
+        ));
+        assert!(w.send(&data).is_empty());
+        let bad = flags0(gpa_direct(4, &[], &msg(&[(0, 0x6b), (4, 1)])));
+        assert!(w.send(&bad).is_empty());
+        // Inband data in a send-buffer section.
+        let inband = flags0(packet(6, 5, &msg(&[(0, 0x6b), (4, 0), (8, 3), (12, 60)])));
+        assert!(w.send(&inband).is_empty());
+        let s = w.r.stats();
+        assert_eq!((s.rndis_answered, s.completions_not_requested), (1, 3));
+        assert_eq!((s.rndis_dropped, s.data_completed), (1, 0));
+        assert_eq!(s.accounted(), s.packets);
+        // The INIT-family messages are answered whatever the flags: the completion is their reply.
+        let init_p = flags0(packet(6, 6, &init(0x60001, 0x60001)));
+        assert_eq!(w.send(&init_p).len(), 1);
+    }
+
+    #[test]
+    fn a_truncated_query_or_set_is_not_counted_as_one() {
+        // Finding #10: the OID is read before the counter moves.
+        let mut w = World::new();
+        for kind in [4u32, 5] {
+            let p = w.request(1, 0, &rndis_req(kind, 1, &[]));
+            assert_eq!(w.send(&p).len(), 1, "completed only");
+        }
+        let s = w.r.stats();
+        assert_eq!(
+            (s.rndis_query, s.rndis_set, s.last_query_oid, s.last_set_oid),
+            (0, 0, 0, 0)
+        );
+        assert_eq!(s.rndis_completed_only, 2);
+        let p = w.request(2, 0, &query(2, 0x0001_0106, &[]));
+        let _ = w.send(&p);
+        assert_eq!(w.r.stats().rndis_query, 1);
+    }
+
+    #[test]
+    fn errors_with_a_missing_completion_flag_are_dropped_not_completed() {
+        // Finding #4, other side: no flag, no completion.
+        let mut w = World::new();
+        let p = flags0(gpa_direct(1, &[], &msg(&[(0, 0x6b), (4, 1)])));
+        assert!(w.send(&p).is_empty());
+        let s = w.r.stats();
+        assert_eq!(
+            (s.rndis_dropped, s.rndis_error_completed, s.rndis_bad_layout),
+            (1, 0, 1)
+        );
+    }
+
+    #[test]
+    fn counters_stay_consistent_over_a_mixed_session() {
+        let mut w = World::new();
+        let mut sent = 1u64;
+        let mut go = |w: &mut World, p: &Packet| {
+            sent += 1;
+            w.send(p)
+        };
+        let p = w.request(1, 0, &query(1, 0x0001_0106, &[]));
+        let r = go(&mut w, &p);
+        let t = r[0].clone();
+        let _ = go(
+            &mut w,
+            &packet(0xb, t.transaction_id, &[0x6c, 0, 0, 0, 1, 0, 0, 0]),
+        );
+        let _ = go(&mut w, &packet(6, 2, &msg(&[(0, 0x67)])));
+        let _ = go(&mut w, &p);
+        let _ = go(&mut w, &packet(6, 3, &msg(&[(0, 0x6a)])));
+        let _ = go(&mut w, &flags0(p.clone()));
+        let s = w.r.stats();
+        assert_eq!(s.packets, sent);
+        assert_eq!(s.accounted(), sent);
+    }
+
+    // ---- Through a real `Host`: the GPADL scope ----
+
+    mod host_scope {
+        use super::*;
+        use hvworker_vmbus::message::{self, InitiateContact, Offer, Open, gpadl_messages};
+        use hvworker_vmbus::{Host, SparseMemory};
+
+        const RING_HANDLE: u32 = 0xe100;
+        const OWN_HANDLE: u32 = 0xe200;
+        const OTHER_HANDLE: u32 = 0xe300;
+
+        /// A guest that has opened the netvsc probe on a real `Host`, plus a GPADL of its own channel and one made for
+        /// the host's other offer; `RECV_BUF` is sent for each handle in turn.
+        #[test]
+        fn a_recv_buf_naming_the_channels_ring_or_another_channels_gpadl_is_refused() {
+            let mut host = Host::new(vec![Offer::new([0x39; 16], [0x11; 16], 1)]);
+            let id = host.offer_probe(NETWORK_CLASS, [0x42; 16], "net");
+            host.set_probe_responder(id, Box::new(NetvscResponder::new()));
+            let mut mem = SparseMemory::new();
+            let make =
+                |host: &mut Host, mem: &mut SparseMemory, relid, handle, first: u64, n: u64| {
+                    let pfns: Vec<u64> = (first..first + n).collect();
+                    for p in &pfns {
+                        mem.map_page(*p);
+                    }
+                    for m in gpadl_messages(relid, handle, &pfns).unwrap() {
+                        host.handle(&m);
+                    }
+                };
+            host.handle(
+                &InitiateContact {
+                    version: 5 << 16 | 3,
+                    ..InitiateContact::default()
+                }
+                .to_message(),
+            );
+            host.handle(&message::request_offers());
+            make(&mut host, &mut mem, id.0, RING_HANDLE, 0x8000, 16);
+            make(&mut host, &mut mem, id.0, OWN_HANDLE, 0x9000, 8);
+            make(&mut host, &mut mem, 1, OTHER_HANDLE, 0xa000, 8);
+            let out = host.handle(
+                &Open {
+                    relid: id.0,
+                    open_id: 7,
+                    ring_gpadl: RING_HANDLE,
+                    target_vcpu: 0,
+                    downstream_offset: 8,
+                    user_data: vec![0xab; 8],
+                }
+                .to_message(),
+            );
+            assert_eq!(out[0].payload, message::open_result(id.0, 7, 0));
+            let (send, recv) = host.rings(id.0).unwrap();
+            let mut results = Vec::new();
+            for (txid, handle) in [(1, RING_HANDLE), (2, OTHER_HANDLE), (3, OWN_HANDLE)] {
+                assert!(send.write_packet(&mut mem, 6, txid, 1, &recv_buf_msg(handle, 0xcafe)));
+                assert_eq!(host.poll_probes(&mut mem), 1);
+                let got = recv.read(&mut mem);
+                assert_eq!(got.len(), 1);
+                results.push(w32(&got[0], 20));
+            }
+            assert_eq!(results, [NVSP_STATUS_FAIL, NVSP_STATUS_FAIL, 1]);
+        }
     }
 }
