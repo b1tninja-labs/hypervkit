@@ -144,7 +144,11 @@ fn the_host_kernel_boots_far_enough_to_print() {
     let kernel = std::fs::read(r"C:\Program Files\WSL\tools\kernel").expect("kernel");
     let initrd = tiny_initrd();
     let command_line = "earlycon=uart8250,io,0x3f8,115200 console=ttyS0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000 loglevel=8 rdinit=/init";
-    let plan = boot::plan(&kernel, &initrd, command_line, RAM, 1).expect("plan");
+    let cpus: u8 = std::env::var("HVWORKER_CPUS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    let plan = boot::plan(&kernel, &initrd, command_line, RAM, cpus).expect("plan");
     let mut memory =
         GuestMemory::new(usize::try_from(RAM).unwrap()).expect("256 MiB of host memory");
     for segment in &plan.segments {
@@ -158,7 +162,9 @@ fn the_host_kernel_boots_far_enough_to_print() {
     drop(initrd);
 
     let partition = Partition::create().expect("create");
-    partition.set_processor_count(1).expect("processor count");
+    partition
+        .set_processor_count(u32::from(cpus))
+        .expect("processor count");
     partition
         .set_property_raw(LOCAL_APIC_EMULATION_MODE, &1u32.to_le_bytes())
         .expect("apic mode");
@@ -174,7 +180,9 @@ fn the_host_kernel_boots_far_enough_to_print() {
         .expect("exits");
     partition.setup().expect("setup");
     partition.map_gpa(&mut memory, 0).expect("map gpa");
-    partition.create_vp(0).expect("create vp");
+    for vp in 0..u32::from(cpus) {
+        partition.create_vp(vp).expect("create vp");
+    }
     let e = plan.entry;
     partition
         .set_registers(
@@ -210,9 +218,8 @@ fn the_host_kernel_boots_far_enough_to_print() {
 
     let started = Instant::now();
     let deadline = Duration::from_secs(60);
-    let mut uart = Uart::default();
-    let mut pit = Pit::default();
-    let mut ports: BTreeMap<u16, u32> = BTreeMap::new();
+    let devs = std::sync::Mutex::new(Devs::default());
+    let ap_log = std::sync::Mutex::new(Vec::<String>::new());
     let mut hypercalls: BTreeMap<u64, u32> = BTreeMap::new();
     let mut exits = 0u32;
     let mut ticks = 0u32;
@@ -235,10 +242,78 @@ fn the_host_kernel_boots_far_enough_to_print() {
                 && !finished.load(std::sync::atomic::Ordering::Acquire)
             {
                 std::thread::sleep(Duration::from_millis(50));
-                canceller.cancel(0);
+                for vp in 0..u32::from(cpus) {
+                    canceller.cancel(vp);
+                }
             }
-            canceller.cancel(0);
+            for vp in 0..u32::from(cpus) {
+                canceller.cancel(vp);
+            }
         });
+        for vp in 1..u32::from(cpus) {
+            let (partition, devs, ap_log, finished) = (&partition, &devs, &ap_log, &finished);
+            scope.spawn(move || {
+                let mut seen = 0u32;
+                let mut count = 0u64;
+                loop {
+                    if finished.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
+                    let exit = match partition.run_once(vp) {
+                        Ok(Run::Exited(exit)) => exit,
+                        Ok(Run::TimedOut(_)) => continue,
+                        Err(error) => {
+                            ap_log
+                                .lock()
+                                .expect("log")
+                                .push(format!("vp {vp} run failed: {error:?}"));
+                            break;
+                        }
+                    };
+                    count += 1;
+                    if seen < 12 {
+                        seen += 1;
+                        ap_log.lock().expect("log").push(format!(
+                            "vp {vp} exit {} rip {:#x} len {} words {:x?}",
+                            exit.reason, exit.rip, exit.instruction_length, exit.union_words
+                        ));
+                    }
+                    let advance = exit.rip + u64::from(exit.instruction_length);
+                    if exit.reason == EXIT_IO_PORT {
+                        let rax = io_answer(
+                            &mut devs.lock().expect("devs"),
+                            exit.port,
+                            &exit.union_words,
+                        );
+                        let _ = partition.set_registers(
+                            vp,
+                            &[
+                                (reg::RAX, RegisterValue::from_u64(rax)),
+                                (reg::RIP, RegisterValue::from_u64(advance)),
+                            ],
+                        );
+                    } else if exit.reason == EXIT_HYPERCALL {
+                        let _ = partition.set_registers(
+                            vp,
+                            &[
+                                (reg::RAX, RegisterValue::from_u64(0)),
+                                (reg::RIP, RegisterValue::from_u64(advance)),
+                            ],
+                        );
+                    } else {
+                        ap_log.lock().expect("log").push(format!(
+                            "vp {vp} stops at exit {} after {count} exits",
+                            exit.reason
+                        ));
+                        break;
+                    }
+                }
+                ap_log
+                    .lock()
+                    .expect("log")
+                    .push(format!("vp {vp} done after {count} exits"));
+            });
+        }
         loop {
             for ch in &mut channels {
                 service(
@@ -305,34 +380,7 @@ fn the_host_kernel_boots_far_enough_to_print() {
             }
             let w = exit.union_words;
             if exit.reason == EXIT_IO_PORT {
-                let info = (w[2] >> 32) as u32;
-                let write = info & 1 == 1;
-                let size = (info >> 1) & 7;
-                let port = exit.port;
-                *ports.entry(port).or_default() += 1;
-                let mut rax = w[4];
-                if (0x3f8..0x400).contains(&port) {
-                    if write {
-                        uart.write(port - 0x3f8, rax as u8);
-                    } else {
-                        rax = (rax & !0xff) | u64::from(uart.read(port - 0x3f8));
-                    }
-                } else if matches!(port, 0x42 | 0x43 | 0x61) {
-                    if write {
-                        pit.write(port, rax as u8);
-                    } else {
-                        rax = (rax & !0xff) | u64::from(pit.read(port));
-                    }
-                } else if port == 0x71 && !write {
-                    rax &= !0xff; // CMOS reads as zero, so the update-in-progress bit never sticks
-                } else if !write {
-                    let mask = match size {
-                        1 => 0xff,
-                        2 => 0xffff,
-                        _ => 0xffff_ffff,
-                    };
-                    rax |= mask; // a port nobody answers reads as all ones
-                }
+                let rax = io_answer(&mut devs.lock().expect("devs"), exit.port, &w);
                 partition
                     .set_registers(
                         0,
@@ -453,7 +501,12 @@ fn the_host_kernel_boots_far_enough_to_print() {
             .map(|c| (c.relid, c.stage, c.opened.elapsed()))
             .collect::<Vec<_>>()
     );
+    let devs = devs.into_inner().expect("devs");
+    let (uart, ports) = (&devs.uart, &devs.ports);
     eprintln!("io ports (port: count): {ports:x?}");
+    for line in ap_log.lock().expect("log").iter() {
+        eprintln!("ap: {line}");
+    }
     eprintln!("hypercall codes (code: count): {hypercalls:x?}");
     for line in &channel_log {
         eprintln!("vmbus: {line}");
@@ -662,4 +715,44 @@ fn tiny_initrd() -> Vec<u8> {
         }
     }
     cpio
+}
+
+/// The port devices, shared by every processor's thread.
+#[derive(Default)]
+struct Devs {
+    uart: Uart,
+    pit: Pit,
+    ports: BTreeMap<u16, u32>,
+}
+
+/// Answers one I/O port exit and returns the new RAX.
+fn io_answer(devs: &mut Devs, port: u16, w: &[u64; 8]) -> u64 {
+    let info = (w[2] >> 32) as u32;
+    let write = info & 1 == 1;
+    let size = (info >> 1) & 7;
+    *devs.ports.entry(port).or_default() += 1;
+    let mut rax = w[4];
+    if (0x3f8..0x400).contains(&port) {
+        if write {
+            devs.uart.write(port - 0x3f8, rax as u8);
+        } else {
+            rax = (rax & !0xff) | u64::from(devs.uart.read(port - 0x3f8));
+        }
+    } else if matches!(port, 0x42 | 0x43 | 0x61) {
+        if write {
+            devs.pit.write(port, rax as u8);
+        } else {
+            rax = (rax & !0xff) | u64::from(devs.pit.read(port));
+        }
+    } else if port == 0x71 && !write {
+        rax &= !0xff; // CMOS reads as zero, so the update-in-progress bit never sticks
+    } else if !write {
+        let mask = match size {
+            1 => 0xff,
+            2 => 0xffff,
+            _ => 0xffff_ffff,
+        };
+        rax |= mask; // a port nobody answers reads as all ones
+    }
+    rax
 }

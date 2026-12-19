@@ -303,3 +303,22 @@ One `#[ignore]` partition test, in `crates/hvworker-vm/tests/smp.rs`, **only wit
 10. That the AP trampoline and TSC synchronisation checks pass; the exact kernel SMP bring-up message text.
 11. The ICR layout and delivery-mode encodings (architecture manuals are not in the local sources).
 12. That the extended-exit bit index for the INIT/SIPI trap is 6 (counted from the bitfield order, `WinHvPlatformDefs.h:1488-1513`).
+
+## Result of the first two-processor run (2026-12-19)
+
+The owner told this session in chat to run partition tests without asking each time (2026-12-19). `crates/hvworker-sys/tests/linux.rs`
+now takes `HVWORKER_CPUS` (default 1), sets the partition's processor count, creates every VP, runs each application processor on its
+own host thread (devices behind one mutex) and cancels all VPs from the watchdog. `Partition` is now `Send + Sync` in `hvworker-sys`
+(the only crate that may use `unsafe`). With `HVWORKER_CPUS=2`, xApic emulation, feature mask 0x4005ff and extended exits 0x420 (no
+INIT/SIPI trap):
+
+- The guest printed `smpboot: x86: Booting SMP configuration: #1`, `smp: Brought up 1 node, 2 CPUs` and `Total of 2 processors
+  activated`. The application processor started with no help from the host: the hypervisor's local APIC emulation handled INIT and
+  SIPI. Open question 1 of section 8 (INIT/SIPI versus a hypercall) is answered for this kernel: no start-up hypercall appeared,
+  the hypercall codes were still `0x5c` and `0x5d` only. The 0x460 exit mask was not needed.
+- The heartbeat and time-sync exchanges still passed on the two-processor guest (the test's assertions held).
+- VP 1 made about 436 exits in 60 s, all port I/O to the serial port and nothing else logged.
+- The kernel logged `smpboot: CPU 1 Converting physical 0 to logical die 1` and `Max logical packages: 2`: CPU 1's APIC id (or the
+  topology leaves) read the same as CPU 0's, so the unconfirmed claim about per-VP APIC ids is a real problem to look at; the guest
+  ran regardless. The AMD MSR error also appears once more, on CPU 1's hotplug callback.
+- Not changed yet: `hvworker-vm` still refuses more than one processor, VMBus messages and event flags still go to VP 0.

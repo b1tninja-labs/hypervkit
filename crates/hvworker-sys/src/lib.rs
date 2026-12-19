@@ -135,6 +135,14 @@ pub struct Partition {
     pub(crate) handle: *mut core::ffi::c_void,
 }
 
+// SAFETY: the partition handle may be used from several threads; the platform serialises calls per virtual processor and
+// the callers (one thread per virtual processor) never run the same processor twice at once.
+#[allow(unsafe_code)]
+unsafe impl Send for Partition {}
+// SAFETY: as above.
+#[allow(unsafe_code)]
+unsafe impl Sync for Partition {}
+
 impl Partition {
     /// Creates a partition object (`WHvCreatePartition`). No hypervisor partition exists until [`Partition::setup`].
     ///
