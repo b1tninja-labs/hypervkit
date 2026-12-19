@@ -369,3 +369,12 @@ mutation, restored); the check was run with `cargo test` over the three net crat
 (`a_virtio_backend_reset_flushes_the_port_counts_it_and_keeps_what_the_guest_sent`). The ageing-boundary and budget-rotation tests were checked by mutation (`>` to `>=`, cursor never advancing).
 
 **Not done:** a per-port bound MAC set (finding 1, alternative); the responder-side `originate` was not driven from a second thread against `reset` (only the link primitives were); nothing here ran a guest.
+
+## 13. PciHost wiring of the switch (2026-12-19)
+
+A virtio-net device behind `hvworker_vm::PciHost` can use `hvworker_netport::SwitchBackend` instead of the echo. The dependency points one way only: `hvworker-netport` depends on `hvworker-vm`, so `hvworker-vm` cannot name `SwitchBackend`. The host therefore takes `Option<BoxedNetBackend>` (`Box<dyn NetBackend + Send>`) in `PciHost::with_extras(&PciDevices, &PciExtras, backend)`; a backend with `PciDevices::net` false is refused (`PciHostError::BackendWithoutNet`). `PciExtras::net_mac` replaces `NET_MAC`, because two ports with one MAC would confuse the switch's learning.
+
+* **Pumping.** The host starts no thread and keeps no handle. The caller keeps a clone of its `SwitchHandle` and runs `SwitchHandle::pump(tick, budget)` (or `Pump`) between guest accesses; `PciHost::pump` then lets the device pull `poll_receive` into receive buffers. virtio ports need no other move (section 10).
+* **Record.** With a supplied backend `PciHost::net_frames()` is empty: the switch's counters and the port's `PortStats` are the record. A refusal by the switch (for example a frame over 9014 bytes) shows in the device report as `dropped_tx_backend`.
+* **Tests.** `crates/hvworker-netport/tests/pci_switch.rs` runs two `PciHost` values on one switch in one thread, no partition: a broadcast one way, a learned unicast back, a frame with no receive buffer across a device reset, a frame over the switch limit. `hvworker-netport` gained a dev-dependency on `hvworker-sys` for the test's guest memory. The host-side test of a supplied backend is in `hvworker-vm` (`pci_host::tests`).
+* **Not done.** `VmConfig` and the command line cannot ask for it; `vm.rs` would need to hold the `SwitchHandle`, call `pump` on its tick and pass the backend to `PciHost::with_extras`. No guest has used it.

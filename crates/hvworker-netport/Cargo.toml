@@ -14,6 +14,7 @@ hvworker-vm = { path = "../hvworker-vm" }
 
 [dev-dependencies]
 hvworker-pci = { path = "../hvworker-pci" }
+hvworker-sys = { path = "../hvworker-sys" }
 
 [lints]
 workspace = true

@@ -45,6 +45,7 @@ version = "0.1.0"
 dependencies = [
  "hvworker-netswitch",
  "hvworker-pci",
+ "hvworker-sys",
  "hvworker-virtio",
  "hvworker-vm",
 ]
