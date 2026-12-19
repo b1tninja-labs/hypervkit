@@ -385,6 +385,287 @@ pub fn shutdown_responder_initrd() -> Vec<u8> {
     ])
 }
 
+/// How long, in seconds of the guest's monotonic clock, the KVP daemon helper waits for the driver before it powers off.
+pub const KVP_DAEMON_SECONDS: u8 = 12;
+/// What the KVP daemon helper writes to `/dev/kmsg` before each step (the line ends with a decimal result).
+pub const KVP_MARKER_PREFIX: &str = "kvpd: ";
+
+/// A tiny assembler for the KVP daemon helper: raw bytes, labels, and `rel32` fields that end an instruction.
+struct Asm {
+    code: Vec<u8>,
+    labels: Vec<(&'static str, usize)>,
+    fixups: Vec<(usize, &'static str)>,
+}
+
+impl Asm {
+    fn new() -> Self {
+        Self {
+            code: Vec::new(),
+            labels: Vec::new(),
+            fixups: Vec::new(),
+        }
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.code.extend_from_slice(bytes);
+    }
+
+    fn imm(&mut self, opcode: u8, value: u32) {
+        self.code.push(opcode);
+        self.code.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn label(&mut self, name: &'static str) {
+        self.labels.push((name, self.code.len()));
+    }
+
+    /// `prefix`, then a `rel32` to `target` (the instruction ends with the field).
+    fn to(&mut self, prefix: &[u8], target: &'static str) {
+        self.code.extend_from_slice(prefix);
+        self.fixups.push((self.code.len(), target));
+        self.code.extend_from_slice(&[0; 4]);
+    }
+
+    fn string(&mut self, name: &'static str, text: &str) {
+        self.label(name);
+        self.code.extend_from_slice(text.as_bytes());
+        self.code.push(0);
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        for (field_at, target) in &self.fixups {
+            let at = self
+                .labels
+                .iter()
+                .find(|(name, _)| name == target)
+                .map_or(0, |(_, at)| *at);
+            let rel = i32::try_from(at).unwrap_or(0) - i32::try_from(field_at + 4).unwrap_or(0);
+            self.code[*field_at..*field_at + 4].copy_from_slice(&rel.to_le_bytes());
+        }
+        self.code
+    }
+}
+
+/// The code of the KVP daemon helper (experiment E1 of `docs/kvp-investigation.md`), with raw system calls:
+///
+/// 1. `open("/dev/kmsg", O_WRONLY)` (the archive's node, opened before the mount hides it), then
+///    `mount("devtmpfs", "/dev", "devtmpfs", 0, 0)`, then `open("/dev/vmbus/hv_kvp", O_RDWR)`;
+/// 2. `write(fd, buf, 0x1d08)` with `buf[0] = 100`, the registration the driver's `kvp_on_msg` accepts (decoded in the
+///    investigation, section 2.3);
+/// 3. `poll` the device for a second at a time and `read` whatever the driver forwards, until `seconds`
+///    have passed on `CLOCK_MONOTONIC` or a read fails;
+/// 4. `reboot(POWER_OFF)`.
+///
+/// Every step writes one line to `/dev/kmsg`: the marker and the result of the call as a signed decimal (a negative
+/// number is `-errno`): `kvpd: start 0`, `kvpd: mount -> n`, `kvpd: open hv_kvp -> fd`, `kvpd: write -> n`,
+/// `kvpd: read -> n`, `kvpd: read first byte -> b`, `kvpd: exit 0`. The buffer lives on the stack, so the segment needs no
+/// writable data and the program stays position independent.
+#[allow(clippy::too_many_lines)] // one straight-line instruction listing
+fn kvp_daemon_code(seconds: u8) -> Vec<u8> {
+    const SYSCALL: [u8; 2] = [0x0f, 0x05];
+    const LEA_RDI: [u8; 3] = [0x48, 0x8d, 0x3d];
+    const LEA_RSI: [u8; 3] = [0x48, 0x8d, 0x35];
+    const LEA_RDX: [u8; 3] = [0x48, 0x8d, 0x15];
+    const CALL: [u8; 1] = [0xe8];
+    const JMP: [u8; 1] = [0xe9];
+    const JS: [u8; 2] = [0x0f, 0x88];
+    const JNS: [u8; 2] = [0x0f, 0x89];
+    const JZ: [u8; 2] = [0x0f, 0x84];
+    const JNZ: [u8; 2] = [0x0f, 0x85];
+    const JL: [u8; 2] = [0x0f, 0x8c];
+    const JLE: [u8; 2] = [0x0f, 0x8e];
+    const REGISTRATION: u32 = 0x1d08;
+    const SYS_READ: u32 = 0;
+    const SYS_WRITE: u32 = 1;
+    const SYS_OPEN: u32 = 2;
+    const SYS_POLL: u32 = 7;
+    const SYS_REBOOT: u32 = 169;
+    const SYS_MOUNT: u32 = 165;
+    const SYS_CLOCK_GETTIME: u32 = 228;
+    // Stack frame (rbx = its base): the 0x2000-byte buffer, a 0x100-byte line, a pollfd at +0x2100, a timespec at +0x2110.
+    const LINE: u32 = 0x2000;
+    const POLLFD: u32 = 0x2100;
+    const TIMESPEC: u32 = 0x2110;
+    const FRAME: u32 = 0x2200;
+    let mut a = Asm::new();
+
+    a.bytes(&[0x48, 0x81, 0xec]); // sub rsp, FRAME
+    a.bytes(&FRAME.to_le_bytes());
+    a.bytes(&[0x48, 0x89, 0xe3]); // mov rbx, rsp
+    a.bytes(&[0x4c, 0x8d, 0xb4, 0x24]); // lea r14, [rsp + LINE]
+    a.bytes(&LINE.to_le_bytes());
+    a.bytes(&[0x48, 0x89, 0xe7, 0x31, 0xc0]); // mov rdi, rsp; xor eax, eax
+    a.imm(0xb9, FRAME); // mov ecx, FRAME
+    a.bytes(&[0xf3, 0xaa]); // rep stosb
+    // r12 = open("/dev/kmsg", O_WRONLY)
+    a.imm(0xb8, SYS_OPEN);
+    a.to(&LEA_RDI, "kmsg");
+    a.imm(0xbe, 1);
+    a.bytes(&[0x31, 0xd2]);
+    a.bytes(&SYSCALL);
+    a.bytes(&[0x49, 0x89, 0xc4]); // mov r12, rax
+    a.to(&LEA_RSI, "m_start");
+    a.bytes(&[0x31, 0xc0]);
+    a.to(&CALL, "log");
+    // mount("devtmpfs", "/dev", "devtmpfs", 0, 0)
+    a.imm(0xb8, SYS_MOUNT);
+    a.to(&LEA_RDI, "s_devtmpfs");
+    a.to(&LEA_RSI, "s_dev");
+    a.to(&LEA_RDX, "s_devtmpfs");
+    a.bytes(&[0x45, 0x31, 0xd2, 0x45, 0x31, 0xc0]); // xor r10d, r10d; xor r8d, r8d
+    a.bytes(&SYSCALL);
+    a.to(&LEA_RSI, "m_mount");
+    a.to(&CALL, "log");
+    // r13 = open("/dev/vmbus/hv_kvp", O_RDWR)
+    a.imm(0xb8, SYS_OPEN);
+    a.to(&LEA_RDI, "kvp_path");
+    a.imm(0xbe, 2);
+    a.bytes(&[0x31, 0xd2]);
+    a.bytes(&SYSCALL);
+    a.bytes(&[0x49, 0x89, 0xc5]); // mov r13, rax
+    a.to(&LEA_RSI, "m_open");
+    a.to(&CALL, "log");
+    a.bytes(&[0x4d, 0x85, 0xed]); // test r13, r13
+    a.to(&JS, "exit");
+    // write(r13, buf, REGISTRATION) with buf[0] = 100
+    a.bytes(&[0xc6, 0x03, 100]); // mov byte [rbx], 100
+    a.imm(0xb8, SYS_WRITE);
+    a.bytes(&[0x4c, 0x89, 0xef, 0x48, 0x89, 0xde]); // mov rdi, r13; mov rsi, rbx
+    a.imm(0xba, REGISTRATION);
+    a.bytes(&SYSCALL);
+    a.to(&LEA_RSI, "m_write");
+    a.to(&CALL, "log");
+    // r15 = monotonic seconds now + KVP_DAEMON_SECONDS
+    a.imm(0xb8, SYS_CLOCK_GETTIME);
+    a.imm(0xbf, 1);
+    a.bytes(&[0x48, 0x8d, 0xb3]); // lea rsi, [rbx + TIMESPEC]
+    a.bytes(&TIMESPEC.to_le_bytes());
+    a.bytes(&SYSCALL);
+    a.bytes(&[0x48, 0x8b, 0x83]); // mov rax, [rbx + TIMESPEC]
+    a.bytes(&TIMESPEC.to_le_bytes());
+    a.bytes(&[0x48, 0x83, 0xc0, seconds]); // add rax, seconds
+    a.bytes(&[0x49, 0x89, 0xc7]); // mov r15, rax
+    // pollfd { fd: r13d, events: POLLIN }
+    a.bytes(&[0x44, 0x89, 0xab]); // mov [rbx + POLLFD], r13d
+    a.bytes(&POLLFD.to_le_bytes());
+    a.bytes(&[0x66, 0xc7, 0x83]); // mov word [rbx + POLLFD + 4], 1
+    a.bytes(&(POLLFD + 4).to_le_bytes());
+    a.bytes(&[1, 0]);
+    a.label("poll");
+    a.imm(0xb8, SYS_POLL);
+    a.bytes(&[0x48, 0x8d, 0xbb]); // lea rdi, [rbx + POLLFD]
+    a.bytes(&POLLFD.to_le_bytes());
+    a.imm(0xbe, 1);
+    a.imm(0xba, 1000);
+    a.bytes(&SYSCALL);
+    a.bytes(&[0x48, 0x85, 0xc0]); // test rax, rax
+    a.to(&JLE, "time");
+    a.imm(0xb8, SYS_READ);
+    a.bytes(&[0x4c, 0x89, 0xef, 0x48, 0x89, 0xde]); // mov rdi, r13; mov rsi, rbx
+    a.imm(0xba, 0x2000);
+    a.bytes(&SYSCALL);
+    a.bytes(&[0x48, 0x89, 0xc5]); // mov rbp, rax
+    a.to(&LEA_RSI, "m_read");
+    a.to(&CALL, "log");
+    a.bytes(&[0x48, 0x85, 0xed]); // test rbp, rbp
+    a.to(&JLE, "exit");
+    a.bytes(&[0x0f, 0xb6, 0x03]); // movzx eax, byte [rbx]
+    a.to(&LEA_RSI, "m_first");
+    a.to(&CALL, "log");
+    a.label("time");
+    a.imm(0xb8, SYS_CLOCK_GETTIME);
+    a.imm(0xbf, 1);
+    a.bytes(&[0x48, 0x8d, 0xb3]);
+    a.bytes(&TIMESPEC.to_le_bytes());
+    a.bytes(&SYSCALL);
+    a.bytes(&[0x48, 0x8b, 0x83]);
+    a.bytes(&TIMESPEC.to_le_bytes());
+    a.bytes(&[0x4c, 0x39, 0xf8]); // cmp rax, r15
+    a.to(&JL, "poll");
+    a.label("exit");
+    a.to(&LEA_RSI, "m_exit");
+    a.bytes(&[0x31, 0xc0]);
+    a.to(&CALL, "log");
+    a.imm(0xb8, SYS_REBOOT);
+    a.imm(0xbf, REBOOT_MAGIC1);
+    a.imm(0xbe, REBOOT_MAGIC2);
+    a.imm(0xba, REBOOT_CMD_POWER_OFF);
+    a.bytes(&[0x45, 0x31, 0xd2]);
+    a.bytes(&SYSCALL);
+    a.label("pause");
+    a.bytes(&CODE);
+    // log(rsi = text, rax = signed value): one line "text value\n" to the fd in r12, built in the buffer at r14.
+    a.label("log");
+    a.bytes(&[0x49, 0x89, 0xc1]); // mov r9, rax
+    a.bytes(&[0x4c, 0x89, 0xf7]); // mov rdi, r14
+    a.label("copy");
+    a.bytes(&[0xac, 0x84, 0xc0]); // lodsb; test al, al
+    a.to(&JZ, "number");
+    a.bytes(&[0xaa]); // stosb
+    a.to(&JMP, "copy");
+    a.label("number");
+    a.bytes(&[0x4c, 0x89, 0xc8]); // mov rax, r9
+    a.bytes(&[0x48, 0x85, 0xc0]); // test rax, rax
+    a.to(&JNS, "digits");
+    a.bytes(&[0xc6, 0x07, b'-', 0x48, 0xff, 0xc7, 0x48, 0xf7, 0xd8]); // mov byte [rdi], '-'; inc rdi; neg rax
+    a.label("digits");
+    a.bytes(&[0x31, 0xc9, 0x41, 0xb8, 10, 0, 0, 0]); // xor ecx, ecx; mov r8d, 10
+    a.label("divide");
+    a.bytes(&[0x31, 0xd2, 0x49, 0xf7, 0xf0]); // xor edx, edx; div r8
+    a.bytes(&[0x80, 0xc2, b'0', 0x52, 0xff, 0xc1]); // add dl, '0'; push rdx; inc ecx
+    a.bytes(&[0x48, 0x85, 0xc0]); // test rax, rax
+    a.to(&JNZ, "divide");
+    a.label("emit");
+    a.bytes(&[0x58, 0xaa, 0xff, 0xc9]); // pop rax; stosb; dec ecx
+    a.to(&JNZ, "emit");
+    a.bytes(&[0xb0, 10, 0xaa]); // mov al, 10; stosb
+    a.bytes(&[0x48, 0x89, 0xfa, 0x4c, 0x29, 0xf2]); // mov rdx, rdi; sub rdx, r14
+    a.bytes(&[0x4c, 0x89, 0xf6, 0x4c, 0x89, 0xe7]); // mov rsi, r14; mov rdi, r12
+    a.imm(0xb8, SYS_WRITE);
+    a.bytes(&SYSCALL);
+    a.bytes(&[0xc3]); // ret
+    a.label("kmsg");
+    a.bytes(KMSG_PATH);
+    a.string("kvp_path", "/dev/vmbus/hv_kvp");
+    a.string("s_dev", "/dev");
+    a.string("s_devtmpfs", "devtmpfs");
+    a.string("m_start", "kvpd: start ");
+    a.string("m_mount", "kvpd: mount devtmpfs -> ");
+    a.string("m_open", "kvpd: open /dev/vmbus/hv_kvp -> ");
+    a.string("m_write", "kvpd: write registration -> ");
+    a.string("m_read", "kvpd: read -> ");
+    a.string("m_first", "kvpd: read first byte -> ");
+    a.string("m_exit", "kvpd: exit ");
+    a.finish()
+}
+
+/// An initramfs for experiment E1 of `docs/kvp-investigation.md`: `/init` is [`kvp_daemon_code`], a static no-libc ELF
+/// that mounts devtmpfs, registers with the Linux `hv_kvp` driver through `/dev/vmbus/hv_kvp`, logs each step and each
+/// read to `/dev/kmsg`, and powers the machine off after [`KVP_DAEMON_SECONDS`]. `/sbin/poweroff` (what the `hv_utils`
+/// shutdown handler runs) is the same helper as in [`shutdown_responder_initrd`], so a host shutdown request also ends
+/// the run. The archive carries the `/dev/kmsg` node (1:11).
+#[must_use]
+pub fn kvp_daemon_initrd() -> Vec<u8> {
+    kvp_daemon_initrd_for(KVP_DAEMON_SECONDS)
+}
+
+/// As [`kvp_daemon_initrd`], powering off after `seconds` (at most 127) instead: experiment E2 waits past the driver's
+/// 30 s request timeout. The daemon never answers a request it reads.
+#[must_use]
+pub fn kvp_daemon_initrd_for(seconds: u8) -> Vec<u8> {
+    let poweroff = elf(&shutdown_helper_code(
+        POWEROFF_MARKER.as_bytes(),
+        REBOOT_CMD_POWER_OFF,
+    ));
+    cpio(&[
+        ("dev", 0o040_755, (0, 0), &[]),
+        ("dev/kmsg", 0o020_600, (1, 11), &[]),
+        ("sbin", 0o040_755, (0, 0), &[]),
+        ("sbin/poweroff", 0o100_755, (0, 0), &poweroff),
+        ("init", 0o100_755, (0, 0), &elf(&kvp_daemon_code(seconds))),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -562,5 +843,63 @@ mod tests {
         );
         let cpio = net_sender_initrd();
         assert_eq!(&cpio[..6], b"070701");
+    }
+
+    #[test]
+    fn the_kvp_daemon_registers_with_a_full_size_message_whose_first_byte_is_100() {
+        let code = kvp_daemon_code(KVP_DAEMON_SECONDS);
+        // mov byte [rbx], 100 ... mov edx, 0x1d08 ... syscall, in this order.
+        let first = code
+            .windows(3)
+            .position(|w| w == [0xc6, 0x03, 100])
+            .unwrap();
+        let size = code
+            .windows(5)
+            .position(|w| w == [0xba, 0x08, 0x1d, 0, 0])
+            .unwrap();
+        assert!(first < size);
+        assert_eq!(&code[size + 5..size + 7], [0x0f, 0x05]);
+        // Every `lea rip` and `call`/`jmp` field resolves inside the code, and the strings are all there.
+        for text in [
+            "/dev/vmbus/hv_kvp\0",
+            "devtmpfs\0",
+            "kvpd: start ",
+            "kvpd: read -> ",
+            "kvpd: exit ",
+        ] {
+            assert!(
+                code.windows(text.len()).any(|w| w == text.as_bytes()),
+                "{text:?} is missing"
+            );
+        }
+        assert!(code.ends_with(b"kvpd: exit \0"));
+    }
+
+    #[test]
+    fn the_kvp_daemon_archive_has_the_kmsg_node_and_both_programs() {
+        let cpio = kvp_daemon_initrd();
+        let mut at = 0;
+        let mut names = Vec::new();
+        loop {
+            let name_len = field(&cpio, at, 11);
+            let name = &cpio[at + 110..at + 110 + name_len - 1];
+            names.push(String::from_utf8(name.to_vec()).unwrap());
+            if name == b"TRAILER!!!" {
+                break;
+            }
+            let data = (at + 110 + name_len).next_multiple_of(4);
+            at = (data + field(&cpio, at, 6)).next_multiple_of(4);
+        }
+        assert_eq!(
+            names,
+            [
+                "dev",
+                "dev/kmsg",
+                "sbin",
+                "sbin/poweroff",
+                "init",
+                "TRAILER!!!"
+            ]
+        );
     }
 }

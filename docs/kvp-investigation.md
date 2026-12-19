@@ -303,3 +303,52 @@ ELF program headers (virtual address `0xffffffff81000000` at file offset `0x2000
 the text segment for the 4-byte immediate of its address minus 12 (the printer is called with a `mov rdi, imm32` that
 carries the format start including the log-level prefix and the `hv_utils: ` text), and disassemble outward from there to the
 function entry `0xffffffff81d787a0`. The instructions quoted in section 2 are at the addresses given.
+
+## 8. Outcome of E1 and E2 (run 2026-12-19, 1 vCPU, 256 MiB, no disk, no network)
+
+Run with `kvp_daemon_initrd()` (`crates/hvworker-vm/src/initrd.rs`) through
+`cargo test -p hvworker-vm --test kvp_linux -- --ignored --nocapture`, one partition at a time. Logs (outside the
+repository): `D:\temp\claude\s\783438191693\scratchpad\kvp-e1-1.log` (E1, first version of the assertions),
+`kvp-e1-2.log` (E1, 14 s, passes), `kvp-e1-3.log` (E2, 42 s, passes). The helper is about 0x205 bytes of hand-assembled
+code (checked by disassembling it with Capstone), buffer on the stack, markers to `/dev/kmsg`.
+
+**E1: confirmed.** Console of the passing run, in order:
+
+    kvpd: start 0
+    kvpd: mount devtmpfs -> 0
+    kvpd: open /dev/vmbus/hv_kvp -> 4
+    kvpd: write registration -> 7432
+    kvpd: read -> 7432
+    kvpd: read first byte -> 100
+    hv_utils: Heartbeat IC version 3.0
+    hv_utils: TimeSync IC version 4.0
+    hv_utils: KVP IC version 4.0
+    kvpd: read -> 7432
+    kvpd: read first byte -> 3
+    kvpd: exit 0
+
+- The device node `/dev/vmbus/hv_kvp` exists once devtmpfs is mounted (fd 4): the inferred row of section 4 is confirmed.
+- A write of 7,432 (`0x1d08`) bytes with byte 0 = 100 is accepted (the write returns 7,432): confirmed. The driver then
+  hands a message of the same size back to the daemon with first byte 100 (the registration reply; its remaining bytes
+  were not examined).
+- About 90 ms after the registration the console prints `hv_utils: KVP IC version 4.0`; the host log shows
+  `ic Kvp negotiation reply status 0x0 chose (3.0, 4.0)`, `report.ic.kvp_negotiated` is true, and the channel moves to
+  stage 4 (request sent). This settles the cause named in section 2.5: the unread negotiation was the driver waiting for a
+  daemon, and the driver answers the negotiation by itself once one registers. The host side needed no change.
+- **Refuted (a wrong guess in this note):** the console line `hv_utils: KVP: userspace daemon registered` did not appear
+  at `loglevel=8`, so that string is not what the registration prints (or it is a `pr_debug`). Section 2.3's mapping of
+  strings to branches was inferred from their position and was wrong for that one; the test asserts the daemon's own
+  markers and `KVP IC version 4.0` instead.
+- After the negotiation the driver forwarded the host's enumerate request to the daemon: a second 7,432-byte read whose
+  first byte is 3. That the byte is the operation code of the enumerate request (and that 3 is `KVP_OP_ENUMERATE` in this
+  driver) is **unconfirmed**; only the byte and the fact of the forward were observed.
+
+**E2: confirmed.** The helper read the forwarded request and never answered it, and ran 40 s (deadline 45 s). The host log
+records `ic Kvp request answered: status 0x80004005 flags 5 payload 2580 bytes, first 16 [03, 00, ...]`, the report has
+`kvp_reply == Some(0x80004005)` and the channel is at stage 5 (answered). So the guest driver itself fails an enumerate
+that its daemon leaves unanswered, with the status `0x80004005`, and echoes the operation byte 3 at the start of the
+payload. **Unconfirmed:** the delay (the host log carries no timestamps; the run's 40 s only bounds it above, and the
+30 s of section 2.3 is still inferred from the constant), and the reply to a get, set or delete.
+
+Still open: the layout of a real daemon's replies (section 4, last two rows) and what the driver does with a registration
+whose first byte is not 100 or 4 (not run).

@@ -864,3 +864,280 @@ fn an_apic_eoi_exit_reaches_the_chipset_when_there_is_one_and_ends_the_run_when_
         Step::End(Ending::Unhandled(_))
     ));
 }
+
+// ---- VMBus probe channels (VmConfig::probe) ----
+
+use hvworker_vmbus::probe::{MAX_PROBE_BYTES, MAX_PROBE_PACKETS};
+use hvworker_vmbus::ring::{Ring, split_gpadl};
+use hvworker_vmbus::{Packet, Reply};
+
+/// A class GUID no integration component uses (the storage candidate of `docs/vmbus-storage-plan.md`, typed as bytes).
+const PROBE_CLASS: [u8; 16] = [
+    0xd9, 0x63, 0x61, 0xba, 0xa1, 0x04, 0x29, 0x4d, 0xb6, 0x05, 0x72, 0xe2, 0xff, 0xb1, 0xdc, 0x7f,
+];
+
+fn probe_config(specs: Vec<ProbeSpec>) -> VmConfig {
+    VmConfig {
+        probe: specs,
+        ..VmConfig::default()
+    }
+}
+
+/// A monitor offering one silent probe as relid 3 (after heartbeat and time sync).
+fn probe_monitor() -> (Monitor, Arc<ManualClock>) {
+    let (mut m, clock) = monitor(1);
+    m.configure_services(&probe_config(vec![ProbeSpec::new(
+        PROBE_CLASS,
+        [0x77; 16],
+        "scsi",
+    )]));
+    (m, clock)
+}
+
+/// The guest opens relid `relid` on processor 0 with `pages` ring pages from `first`, half for each direction. Returns the
+/// guest's send ring (the host reads it) and receive ring (the host writes it).
+fn open_probe(m: &mut Monitor, hv: &Fake, relid: u32, first: u64, pages: u64) -> (Ring, Ring) {
+    if m.host.version().is_none() {
+        guest_posts(m, hv, 0, &contact(0));
+    }
+    let pfns: Vec<u64> = (first..first + pages).collect();
+    for payload in message::gpadl_messages(relid, 0xf1, &pfns).unwrap() {
+        guest_posts(m, hv, 0, &payload);
+    }
+    let mut message = Open {
+        relid,
+        open_id: 0x66,
+        ring_gpadl: 0xf1,
+        target_vcpu: 0,
+        downstream_offset: u32::try_from(pages / 2).unwrap(),
+        user_data: Vec::new(),
+    }
+    .to_message();
+    guest_posts(m, hv, 0, &std::mem::take(&mut message));
+    split_gpadl(&pfns, u32::try_from(pages / 2).unwrap()).unwrap()
+}
+
+fn guest_writes(m: &mut Monitor, send: &Ring, txid: u64, payload: &[u8]) {
+    let mut memory = Mem(&mut m.memory);
+    assert!(send.write_packet(&mut memory, 6, txid, 0, payload));
+}
+
+fn packets(report: &RunReport) -> Vec<&Packet> {
+    report
+        .probe_log
+        .iter()
+        .filter_map(|r| match &r.event {
+            ProbeEvent::Packet(p) => Some(p),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Answers every packet with one inband reply that carries the packet's transaction id.
+struct Echo;
+
+impl ProbeResponder for Echo {
+    fn on_packet(&mut self, packet: &Packet) -> Vec<Reply> {
+        vec![Reply::inband(packet.transaction_id, vec![0xee; 8])]
+    }
+}
+
+#[test]
+fn a_probe_is_offered_only_when_configured_and_after_the_integration_components() {
+    let offers = |config: &VmConfig| {
+        let (mut m, _) = monitor(1);
+        m.configure_services(config);
+        // Offers, then the all-delivered message.
+        m.host.handle(&message::request_offers()).len() - 1
+    };
+    assert_eq!(offers(&VmConfig::default()), 2);
+    assert_eq!(offers(&probe_config(Vec::new())), 2);
+    let one = probe_config(vec![ProbeSpec::new(PROBE_CLASS, [0x77; 16], "scsi")]);
+    assert_eq!(offers(&one), 3);
+    let (mut m, _) = monitor(1);
+    m.configure_services(&VmConfig {
+        shutdown: true,
+        kvp: true,
+        ..one
+    });
+    assert_eq!(m.host.handle(&message::request_offers()).len() - 1, 5);
+    assert_eq!(m.probes, [ChannelId(5)]);
+    assert_eq!(m.host.probe_name(ChannelId(5)), Some("scsi"));
+    assert_eq!(
+        m.host.probe_guids(ChannelId(5)),
+        Some((PROBE_CLASS, [0x77; 16]))
+    );
+    let report = m.report(Ending::Deadline, Duration::ZERO);
+    assert!(report.probe_log.is_empty());
+    assert_eq!(probe_report_text(&report), "");
+}
+
+#[test]
+fn a_probe_open_starts_no_integration_component_exchange() {
+    let hv = Fake::new(1);
+    let (mut m, _) = probe_monitor();
+    open_probe(&mut m, &hv, 3, 0x40, 8);
+    assert!(m.channels.is_empty());
+    assert!(m.vmbus_log.iter().all(|l| !l.contains("no service")));
+    assert_eq!(m.channel_vp.get(&3), Some(&0));
+    assert!(hv.signals.lock().unwrap().is_empty());
+}
+
+#[test]
+fn guest_packets_are_recorded_in_the_report_in_order() {
+    let hv = Fake::new(1);
+    let (mut m, _) = probe_monitor();
+    let (send, _) = open_probe(&mut m, &hv, 3, 0x40, 8);
+    for txid in [7, 5, 9] {
+        guest_writes(&mut m, &send, txid, &[u8::try_from(txid).unwrap(); 16]);
+    }
+    m.service(&hv, WakeReason::Poll);
+    let report = m.report(Ending::Deadline, Duration::ZERO);
+    let seen = packets(&report);
+    assert_eq!(
+        seen.iter().map(|p| p.transaction_id).collect::<Vec<_>>(),
+        [7, 5, 9]
+    );
+    assert_eq!(seen[1].payload(), &[5u8; 16]);
+    // The open and the GPADL come before the first packet, and sequence numbers only rise.
+    assert!(matches!(
+        report.probe_log[0].event,
+        ProbeEvent::Gpadl { .. }
+    ));
+    assert!(
+        report
+            .probe_log
+            .iter()
+            .any(|r| matches!(r.event, ProbeEvent::Opened { .. }))
+    );
+    assert!(report.probe_log.windows(2).all(|w| w[0].seq < w[1].seq));
+    // A second pass sees nothing new and records nothing twice.
+    m.service(&hv, WakeReason::Poll);
+    assert_eq!(
+        m.report(Ending::Deadline, Duration::ZERO).probe_log.len(),
+        report.probe_log.len()
+    );
+    let text = probe_report_text(&report);
+    assert!(text.contains("packet @0x0 type=0x6"), "{text}");
+    assert!(text.contains("open id=0x66"), "{text}");
+    assert!(!text.contains("past the caps"));
+    // Nothing was said to the guest.
+    assert!(hv.signals.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_report_keeps_at_most_the_packet_cap_and_counts_the_rest() {
+    let hv = Fake::new(1);
+    let (mut m, _) = probe_monitor();
+    // 64 pages: 32 each way, 31 data pages of send ring.
+    let (send, _) = open_probe(&mut m, &hv, 3, 0x40, 64);
+    let total = MAX_PROBE_PACKETS + 904;
+    for batch in 0..=(total / 100) {
+        for n in 0..100 {
+            let at = batch * 100 + n;
+            if at < total {
+                guest_writes(&mut m, &send, at as u64, &[1; 8]);
+            }
+        }
+        m.service(&hv, WakeReason::Poll);
+    }
+    let report = m.report(Ending::Deadline, Duration::ZERO);
+    let seen = packets(&report);
+    assert_eq!(seen.len(), MAX_PROBE_PACKETS);
+    assert_eq!(report.probe_dropped, 904);
+    // The first ones are the ones kept, in order.
+    assert_eq!(seen[0].transaction_id, 0);
+    assert_eq!(
+        seen[MAX_PROBE_PACKETS - 1].transaction_id,
+        (MAX_PROBE_PACKETS - 1) as u64
+    );
+    assert!(probe_report_text(&report).contains("904 records past the caps"));
+}
+
+#[test]
+fn the_report_keeps_at_most_the_byte_cap() {
+    let hv = Fake::new(1);
+    let (mut m, _) = probe_monitor();
+    let (send, _) = open_probe(&mut m, &hv, 3, 0x40, 64);
+    let payload = [3u8; 1000];
+    let count = MAX_PROBE_BYTES / 1000 + 50;
+    for batch in 0..=(count / 50) {
+        for n in 0..50 {
+            if batch * 50 + n < count {
+                guest_writes(&mut m, &send, 1, &payload);
+            }
+        }
+        m.service(&hv, WakeReason::Poll);
+    }
+    let report = m.report(Ending::Deadline, Duration::ZERO);
+    let kept: usize = packets(&report).iter().map(|p| p.bytes.len()).sum();
+    assert!(kept <= MAX_PROBE_BYTES, "{kept}");
+    assert!(kept > MAX_PROBE_BYTES - 2000, "{kept}");
+    assert!(report.probe_dropped > 0);
+}
+
+#[test]
+fn a_responders_replies_reach_the_receive_ring_and_signal_the_guest() {
+    let hv = Fake::new(1);
+    let (mut m, _) = monitor(1);
+    let spec = ProbeSpec::new(PROBE_CLASS, [0x77; 16], "scsi")
+        .with_responder(ProbeResponderFactory::new(|| Box::new(Echo)));
+    m.configure_services(&probe_config(vec![spec]));
+    let (send, recv) = open_probe(&mut m, &hv, 3, 0x40, 8);
+    guest_writes(&mut m, &send, 0x42, &[9; 8]);
+    m.service(&hv, WakeReason::Poll);
+    let replies = recv.read(&mut Mem(&mut m.memory));
+    assert_eq!(replies.len(), 1);
+    assert_eq!(&replies[0][8..16], &0x42u64.to_le_bytes());
+    assert_eq!(&*hv.signals.lock().unwrap(), &[(0, 2, 3)]);
+    let report = m.report(Ending::Deadline, Duration::ZERO);
+    assert!(
+        report
+            .probe_log
+            .iter()
+            .any(|r| matches!(&r.event, ProbeEvent::Reply { written: true, .. }))
+    );
+    // No new packet, no new reply, no new signal.
+    m.service(&hv, WakeReason::Poll);
+    assert_eq!(hv.signals.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_configured_probe_leaves_integration_components_as_they_were() {
+    let baseline = |with_probe: bool, open: bool| {
+        let hv = Fake::new(1);
+        let (mut m, clock) = monitor(1);
+        if with_probe {
+            m.configure_services(&probe_config(vec![ProbeSpec::new(
+                PROBE_CLASS,
+                [0x77; 16],
+                "scsi",
+            )]));
+        }
+        open_heartbeat(&mut m, &hv);
+        if with_probe && open {
+            let (send, _) = open_probe(&mut m, &hv, 3, 0x40, 8);
+            guest_writes(&mut m, &send, 1, &[0; 8]);
+        }
+        let due = m.next_due();
+        clock.advance(Duration::from_millis(400));
+        assert!(m.wake_if_due(&hv));
+        let signals = hv.signals.lock().unwrap().clone();
+        (
+            due.map(|(_, why)| why),
+            signals,
+            m.channels.len(),
+            hv.posted_to(0),
+        )
+    };
+    let plain = baseline(false, false);
+    // Offered but never opened by the guest: indistinguishable.
+    assert_eq!(baseline(true, false), plain);
+    // Opened: the heartbeat still negotiates and is signalled on its own flag; the probe adds only its own polling.
+    let opened = baseline(true, true);
+    assert!(opened.1.contains(&(0, 2, 1)));
+    assert_eq!(opened.2, 1);
+    // The probe's own GPADL-created and open-result messages come after the heartbeat's, which are unchanged.
+    assert_eq!(opened.3[..plain.3.len()], plain.3[..]);
+    assert_eq!(opened.3.len(), plain.3.len() + 2);
+}

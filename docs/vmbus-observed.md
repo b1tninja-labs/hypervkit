@@ -189,3 +189,31 @@ and the monitor saw the guest write SLP_EN with SLP_TYP 5 to port 0x608: `ended:
 every exit, therefore always won the first version of this change and the report said no port write was seen. The fallback
 now waits 300 ms of wall time after it first sees the line (`POWER_OFF_GRACE`); the port write ends the run first. A kernel
 that prints `System halted` (no ACPI power-off) is still recognised, 300 ms late.
+
+## 2026-12-19: the probe channel attached to the monitor (nothing observed)
+
+`VmConfig::probe` (a list of `ProbeSpec`: class bytes, instance bytes, name, optional responder factory) offers each probe
+through `Host::offer_probe` after the integration components. The monitor polls the open probes in the same servicing pass
+that steps the IC channels (every exit and every wake-up), plus a 50 ms look while any probe is open, because a probe never
+says when the guest will write. Records are drained into `RunReport::probe_log`, capped for the whole run at the probe's own
+numbers (4096 packets, 1024 other records, 1 MiB); what does not fit is counted in `RunReport::probe_dropped`. A probe whose
+responder wrote replies gets an `HvSignalEvent`-style event flag signal on the vp the channel's OPEN named. This is host
+code under fake-platform tests only: **no guest has used it yet**, and the SCSI class GUID in `tests/probe_linux.rs` is the
+unconfirmed candidate of `docs/vmbus-storage-plan.md`.
+
+## KVP negotiation once a userspace daemon registers (2026-12-19, WSL2 kernel, 1 vCPU, 256 MiB)
+
+Observed with `crates/hvworker-vm/tests/kvp_linux.rs` (`kvp_negotiates_once_a_daemon_registers`,
+`kvp_request_a_silent_daemon_leaves_unanswered_is_failed_by_the_driver`) and the initramfs of
+`hvworker_vm::initrd::kvp_daemon_initrd`, whose `/init` mounts devtmpfs, opens `/dev/vmbus/hv_kvp` and writes 7,432 bytes
+with byte 0 = 100. Reasoning in `docs/kvp-investigation.md`, section 8.
+
+- The write was accepted (7,432), the driver returned a 7,432-byte message whose first byte is 100, and 90 ms later the
+  guest printed `hv_utils: KVP IC version 4.0`: the guest answered the data-exchange negotiation with status 0, frame
+  version 3.0 and message version 4.0 (host log: `ic Kvp negotiation reply status 0x0 chose (3.0, 4.0)`). Without the
+  registration the same channel stays unread (the section above this one).
+- The host then wrote its enumerate request; the daemon read a 7,432-byte message whose first byte is 3.
+- A daemon that does not answer it: the guest wrote a reply to the host with IC header status `0x80004005`, message type 2,
+  payload size 2,580 bytes, the first byte of the payload 3 and the rest of the first 16 bytes zero. Seen within a 40 s run;
+  the delay was not measured.
+- The registration line `hv_utils: KVP: userspace daemon registered` was **not** printed at `loglevel=8`.

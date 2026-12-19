@@ -28,6 +28,6 @@ pub use hypercall::{Effect, HypercallHandler, HypercallOutcome};
 pub use pci_host::{PciDeviceReport, PciDevices, PciHost};
 pub use services::{IcChannel, IcKind, IcResults};
 pub use vm::{
-    BalloonControl, ConsoleInput, Ending, MAX_CPUS, RunReport, ShutdownControl, Vm, VmConfig,
-    VmError, WakeCounts,
+    BalloonControl, ConsoleInput, Ending, MAX_CPUS, ProbeResponderFactory, ProbeSpec, RunReport,
+    ShutdownControl, Vm, VmConfig, VmError, WakeCounts, probe_report_text,
 };

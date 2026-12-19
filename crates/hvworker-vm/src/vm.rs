@@ -26,6 +26,10 @@ use hvworker_sys::{
     InterruptControl, Partition, RegisterValue, Run, hypervisor_present, reg,
 };
 use hvworker_vmbus::message::Offer;
+use hvworker_vmbus::probe::{
+    ChannelId, MAX_PROBE_BYTES, MAX_PROBE_EVENTS, MAX_PROBE_PACKETS, ProbeEvent, ProbeRecord,
+    ProbeResponder,
+};
 use hvworker_vmbus::{Host, HvMessage, PageMemory};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::{self, Write as _};
@@ -252,6 +256,32 @@ pub struct RunReport {
     pub net_frames: Vec<Vec<u8>>,
     /// What the I/O APIC, HPET and RTC did; None unless [`VmConfig::chipset`] was set.
     pub chipset: Option<ChipsetReport>,
+    /// What the VMBus probe channels of [`VmConfig::probe`] saw and sent, oldest first over all of them (empty without
+    /// one). Capped at [`MAX_PROBE_PACKETS`] packets, [`MAX_PROBE_EVENTS`] other records and [`MAX_PROBE_BYTES`] bytes
+    /// for the whole run; what did not fit is counted in [`RunReport::probe_dropped`]. The guest chose every byte:
+    /// nothing here is interpreted.
+    pub probe_log: Vec<ProbeRecord>,
+    /// Records the probe caps kept out of [`RunReport::probe_log`].
+    pub probe_dropped: u64,
+}
+
+/// The text of a report's probe log: each record's [`Display`](fmt::Display) form (a header line and a hexdump), then
+/// a line counting the records the caps dropped, if any. Empty when no probe was configured. For a command-line
+/// program to print.
+#[must_use]
+pub fn probe_report_text(report: &RunReport) -> String {
+    let mut text = String::new();
+    for record in &report.probe_log {
+        let _ = write!(text, "{record}");
+    }
+    if report.probe_dropped > 0 {
+        let _ = writeln!(
+            text,
+            "probe: {} records past the caps were not kept",
+            report.probe_dropped
+        );
+    }
+    text
 }
 
 impl RunReport {
@@ -342,6 +372,11 @@ impl RunReport {
             for line in &chipset.log {
                 eprintln!("chipset: {line}");
             }
+        }
+        let probe = probe_report_text(self);
+        if !probe.is_empty() {
+            eprintln!("----- vmbus probe ({} records) -----", self.probe_log.len());
+            eprint!("{probe}");
         }
         eprintln!("pm1a power-off write seen: {}", self.pm1a_powered_off);
         eprintln!("----- serial output ({} bytes) -----", self.serial.len());
@@ -534,6 +569,56 @@ struct Monitor {
     kvp_probe: bool,
     /// When the console-text fallback first saw the kernel's power-off line.
     power_line_seen: Option<Instant>,
+    /// The probe channels offered ([`VmConfig::probe`]), by channel.
+    probes: Vec<ChannelId>,
+    /// Probe channels the guest has opened.
+    probes_open: std::collections::BTreeSet<u32>,
+    /// What the probes recorded, held for the report under the caps of [`RunReport::probe_log`].
+    probe_log: ProbeLog,
+}
+
+/// The probe records of a run, capped across the whole run.
+#[derive(Debug, Default)]
+struct ProbeLog {
+    records: Vec<ProbeRecord>,
+    packets: usize,
+    events: usize,
+    bytes: usize,
+    dropped: u64,
+}
+
+impl ProbeLog {
+    /// The bytes a record holds beyond its fixed fields, as the probe counts them.
+    fn cost(event: &ProbeEvent) -> usize {
+        match event {
+            ProbeEvent::Opened { user_data, .. } => user_data.len(),
+            ProbeEvent::Packet(packet) => packet.bytes.len(),
+            ProbeEvent::Stalled { bytes, .. } => bytes.len(),
+            ProbeEvent::Reply { reply, .. } => reply.payload.len(),
+            ProbeEvent::Closed | ProbeEvent::Gpadl { .. } => 0,
+        }
+    }
+
+    fn push(&mut self, record: ProbeRecord) {
+        let cost = Self::cost(&record.event);
+        let is_packet = matches!(record.event, ProbeEvent::Packet(_));
+        let room = if is_packet {
+            self.packets < MAX_PROBE_PACKETS
+        } else {
+            self.events < MAX_PROBE_EVENTS
+        } && self.bytes.saturating_add(cost) <= MAX_PROBE_BYTES;
+        if !room {
+            self.dropped += 1;
+            return;
+        }
+        self.bytes += cost;
+        if is_packet {
+            self.packets += 1;
+        } else {
+            self.events += 1;
+        }
+        self.records.push(record);
+    }
 }
 
 /// A handle for asking the guest to shut down from another thread while [`Vm::run`] is running. Cloneable; the monitor is
@@ -632,6 +717,9 @@ impl Monitor {
             shutdown_after: None,
             kvp_probe: false,
             power_line_seen: None,
+            probes: Vec::new(),
+            probes_open: std::collections::BTreeSet::new(),
+            probe_log: ProbeLog::default(),
         }
     }
 
@@ -646,6 +734,14 @@ impl Monitor {
         );
         self.shutdown_after = config.shutdown_after;
         self.kvp_probe = config.kvp_probe;
+        self.probes.clear();
+        for spec in &config.probe {
+            let id = self.host.offer_probe(spec.class, spec.instance, &spec.name);
+            if let Some(factory) = &spec.responder {
+                self.host.set_probe_responder(id, (factory.0)());
+            }
+            self.probes.push(id);
+        }
     }
 
     fn shutdown_control(&self) -> ShutdownControl {
@@ -750,6 +846,8 @@ impl Monitor {
                 .map(PciHost::net_frames)
                 .unwrap_or_default(),
             chipset: self.chipset.as_ref().map(ChipsetHost::report),
+            probe_log: self.probe_log.records.clone(),
+            probe_dropped: self.probe_log.dropped,
         }
     }
 
@@ -801,6 +899,10 @@ impl Monitor {
         }
         if let Some(at) = self.chipset.as_ref().and_then(ChipsetHost::next_due) {
             consider(at, WakeReason::Timer);
+        }
+        if !self.probes_open.is_empty() {
+            // A probe channel never says when the guest will write; look again unless an exit comes first.
+            consider(self.last_service + REPLY_POLL, WakeReason::Poll);
         }
         best
     }
@@ -1113,6 +1215,32 @@ impl Monitor {
                 &mut signal,
             );
         }
+        self.service_probes(hv);
+    }
+
+    /// Reads what the guest wrote to each open probe channel, collects the records and, for a probe whose responder
+    /// wrote replies, signals the guest as the IC path does.
+    fn service_probes(&mut self, hv: &impl Hypervisor) {
+        if self.probes_open.is_empty() {
+            return;
+        }
+        let sent = |host: &Host, id: ChannelId| host.probe_stats(id).map_or(0, |s| s.replies_sent);
+        let before: Vec<u64> = self.probes.iter().map(|&id| sent(&self.host, id)).collect();
+        let mut memory = Mem(&mut self.memory);
+        self.host.poll_probes(&mut memory);
+        for (&id, before) in self.probes.iter().zip(before) {
+            for record in self.host.drain_probe(id) {
+                self.probe_log.push(record);
+            }
+            if sent(&self.host, id) > before {
+                let vp = self.channel_vp.get(&id.0).copied().unwrap_or(0);
+                let result = hv.signal_synic_event(vp, 2, u16::try_from(id.0).unwrap_or(u16::MAX));
+                self.vmbus_log.push(format!(
+                    "probe {}: signal event flag {} on vp {vp}: {result:?}",
+                    id.0, id.0
+                ));
+            }
+        }
     }
 
     fn io_exit(
@@ -1217,6 +1345,16 @@ impl Monitor {
             .collect();
         for (relid, target) in opened {
             if self.channels.iter().any(|c| c.relid == relid) {
+                continue;
+            }
+            if self.probes.iter().any(|id| id.0 == relid) {
+                if self.probes_open.insert(relid) {
+                    let vp = self.in_range(target, "probe channel target vcpu");
+                    self.channel_vp.insert(relid, vp);
+                    self.vmbus_log.push(format!(
+                        "probe channel {relid} opened; event flags go to vp {vp}"
+                    ));
+                }
                 continue;
             }
             let Some(kind) = self
@@ -1478,6 +1616,62 @@ pub struct VmConfig {
     /// specification, which is not in the `primarysource` catalogue, so a guest does not discover the HPET (see
     /// [`crate::chipset_host`]). Off by default; with it off the ACPI bytes and every device are as before.
     pub chipset: bool,
+    /// VMBus probe channels to offer, after the integration components (relids from the next free one up, in this order).
+    /// Each is a channel the host accepts and records and, without a responder, never writes to
+    /// (`hvworker_vmbus::probe`). Empty by default; empty, the offers and every other behaviour are as before.
+    pub probe: Vec<ProbeSpec>,
+}
+
+/// Builds the [`ProbeResponder`] of one probe when the [`Vm`] is created. A factory rather than the responder itself so
+/// that [`VmConfig`] stays `Clone`: every clone of the config builds its own responder.
+#[derive(Clone)]
+pub struct ProbeResponderFactory(Arc<dyn Fn() -> Box<dyn ProbeResponder + Send> + Send + Sync>);
+
+impl ProbeResponderFactory {
+    /// A factory from a closure that makes a fresh responder each time.
+    pub fn new(make: impl Fn() -> Box<dyn ProbeResponder + Send> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(make))
+    }
+}
+
+impl fmt::Debug for ProbeResponderFactory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ProbeResponderFactory")
+    }
+}
+
+/// One probe channel to offer: any class and instance GUID (mixed-endian bytes, as in `hvworker_vmbus::message::Offer`), a
+/// name for the log, and optionally scripted replies.
+#[derive(Clone, Debug)]
+pub struct ProbeSpec {
+    /// Device class GUID bytes.
+    pub class: [u8; 16],
+    /// Device instance GUID bytes.
+    pub instance: [u8; 16],
+    /// A name for the monitor's log.
+    pub name: String,
+    /// Makes the responder; `None` means the probe says nothing to the guest.
+    pub responder: Option<ProbeResponderFactory>,
+}
+
+impl ProbeSpec {
+    /// A silent probe.
+    #[must_use]
+    pub fn new(class: [u8; 16], instance: [u8; 16], name: &str) -> Self {
+        Self {
+            class,
+            instance,
+            name: name.to_owned(),
+            responder: None,
+        }
+    }
+
+    /// The same probe with a responder made by `factory`.
+    #[must_use]
+    pub fn with_responder(mut self, factory: ProbeResponderFactory) -> Self {
+        self.responder = Some(factory);
+        self
+    }
 }
 
 impl VmConfig {
@@ -1842,6 +2036,8 @@ mod tests {
             balloon_inflated: Vec::new(),
             net_frames: Vec::new(),
             chipset: None,
+            probe_log: Vec::new(),
+            probe_dropped: 0,
         };
         assert_eq!(report.hypercalls(0x5d), 4);
         assert_eq!(report.hypercalls(0x5c), 0);
