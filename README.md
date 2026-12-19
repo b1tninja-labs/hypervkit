@@ -36,3 +36,7 @@ and the rest are pure models with unit tests (`hvworker-hv`, `hvworker-vmbus`, `
     cargo doc --no-deps
 
 Minimum supported Rust version: 1.85 (see `docs/msrv.md`). Contributing: `CONTRIBUTING.md`.
+
+## Scripts
+
+`scripts\gate.ps1` runs the four gates; `scripts\run-guest-tests.ps1` runs the ignored partition tests one at a time, only on purpose. See `scripts/README.md`.
