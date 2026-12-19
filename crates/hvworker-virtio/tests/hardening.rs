@@ -10,8 +10,8 @@
 //!
 //! Two kinds of address are generated. "Safe" ones may be unaligned, zero or far beyond memory but leave room for
 //! the device's own offset arithmetic; "extreme" ones sit within a few bytes of `u64::MAX`. The extreme ones expose
-//! overflow panics in `queue.rs` and `blk.rs` (see the `#[ignore]`d tests at the end, which state the minimal
-//! reproducing inputs); until those are fixed they are kept out of the always-run tests.
+//! overflow panics in `queue.rs` and `blk.rs` (see the doc comment on `extreme` at the end, which states the minimal
+//! reproducing inputs); both are fixed and the test runs with the others.
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 #![allow(clippy::doc_markdown, clippy::similar_names, clippy::too_many_lines)]
 #![allow(clippy::many_single_char_names)]
@@ -822,7 +822,7 @@ fn classic_malformed_chains_cost_bounded_work_on_every_device() {
 /// - `blk.rs` `region`: a request whose first readable buffer sits at `addr = u64::MAX - 5`, `len = 64`:
 ///   `b.addr + skip` overflows when the data region is skipped past the 16-byte header.
 ///
-/// Un-ignore when `queue.rs` and `blk.rs` use checked arithmetic on guest addresses.
+/// All five are fixed: the queue and `blk.rs` use checked arithmetic on guest addresses.
 fn extreme(make_seed: u64) {
     let _ = hammer(
         || BlkDevice::new(64, MemBackend::new(256)),
@@ -881,7 +881,7 @@ fn extreme(make_seed: u64) {
 }
 
 #[test]
-#[ignore = "known bug: queue.rs and blk.rs add guest addresses without checked arithmetic (see the doc comment on `extreme`)"]
+
 fn extreme_guest_addresses_do_not_overflow_the_device_arithmetic() {
     extreme(0xe77);
 }

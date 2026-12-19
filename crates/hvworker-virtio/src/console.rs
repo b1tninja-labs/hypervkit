@@ -32,6 +32,9 @@ pub const CONFIG_LEN: usize = 12;
 pub const EMERG_WR_OFFSET: usize = 8;
 /// Most host input bytes held while the driver has no receive buffer for them.
 pub const MAX_PENDING_INPUT: usize = 1 << 20;
+/// The most bytes one transmit chain may carry: 1 MiB, the same bound as [`MAX_PENDING_INPUT`]. A longer chain is a
+/// driver error (`needs_reset`) and nothing is allocated for it.
+pub const MAX_TRANSMIT_BYTES: u64 = 1 << 20;
 
 /// A virtio console with one port.
 #[derive(Debug)]
@@ -125,7 +128,7 @@ impl ConsoleDevice {
                 out.needs_reset = true;
                 break;
             }
-            let Ok(data) = chain.read_all(&*mem) else {
+            let Ok(data) = chain.read_limited(&*mem, MAX_TRANSMIT_BYTES) else {
                 out.needs_reset = true;
                 break;
             };
@@ -224,5 +227,62 @@ impl VirtioDevice for ConsoleDevice {
             TRANSMITQ => self.transmit(q, mem),
             _ => Served::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::VecMemory;
+    use crate::queue::{DESC_F_NEXT, QueueLayout};
+
+    fn queue() -> Queue {
+        let layout = QueueLayout {
+            size: 8,
+            desc: 0x1000,
+            driver: 0x2000,
+            device: 0x3000,
+        };
+        Queue::new(layout, false, false).unwrap()
+    }
+
+    fn put(m: &mut VecMemory, i: u64, addr: u64, len: u32, flags: u16, next: u16) {
+        let mut b = [0u8; 16];
+        b[0..8].copy_from_slice(&addr.to_le_bytes());
+        b[8..12].copy_from_slice(&len.to_le_bytes());
+        b[12..14].copy_from_slice(&flags.to_le_bytes());
+        b[14..16].copy_from_slice(&next.to_le_bytes());
+        assert!(m.write(0x1000 + 16 * i, &b));
+    }
+
+    fn publish(m: &mut VecMemory) {
+        assert!(m.write(0x2004, &0u16.to_le_bytes()));
+        assert!(m.write(0x2002, &1u16.to_le_bytes()));
+    }
+
+    #[test]
+    fn a_transmit_chain_above_the_cap_is_a_driver_error_and_nothing_is_taken() {
+        // Two readable buffers of 8 MiB each, both backed: only the cap keeps them out of the output.
+        let mut m = VecMemory::new(0x80_4000);
+        put(&mut m, 0, 0, 0x80_0000, DESC_F_NEXT, 1);
+        put(&mut m, 1, 0, 0x80_0000, 0, 0);
+        publish(&mut m);
+        let mut dev = ConsoleDevice::new(8);
+        let served = dev.service(TRANSMITQ, &mut queue(), &mut m);
+        assert!(served.needs_reset);
+        assert_eq!(dev.output(), []);
+    }
+
+    #[test]
+    fn a_transmit_chain_at_the_cap_is_still_accepted() {
+        let mut m = VecMemory::new(0x4000);
+        put(&mut m, 0, 0x100, 5, 0, 0);
+        assert!(m.write(0x100, b"hello"));
+        publish(&mut m);
+        let mut dev = ConsoleDevice::new(8);
+        let served = dev.service(TRANSMITQ, &mut queue(), &mut m);
+        assert!(!served.needs_reset);
+        assert_eq!(dev.output(), b"hello");
+        assert_eq!(MAX_TRANSMIT_BYTES, 1 << 20);
     }
 }

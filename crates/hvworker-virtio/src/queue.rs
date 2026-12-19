@@ -8,7 +8,7 @@
 //! | available ring | 2 | `6 + 2 * size` |
 //! | used ring | 4 | `6 + 8 * size` |
 
-use crate::memory::GuestMemory;
+use crate::memory::{GuestMemory, read_checked, write_checked};
 use std::fmt;
 
 /// `VIRTQ_DESC_F_NEXT`: the buffer continues via `next` (`virtio:virtio-1.4§2.7.5`).
@@ -25,6 +25,11 @@ pub const USED_F_NO_NOTIFY: u16 = 1;
 pub const MAX_QUEUE_SIZE: u16 = 32768;
 /// Size of one `struct virtq_desc` (`virtio:virtio-1.4§2.7.5`: le64 + le32 + le16 + le16).
 pub const DESC_SIZE: u64 = 16;
+/// The most device-readable bytes [`Chain::read_all`] collects: 1 MiB. A request that carries more is a driver
+/// error, reported before any buffer is allocated; a device with a smaller natural bound (the network's frame
+/// limit, the balloon's page list) checks that first, and one that needs another cap calls
+/// [`Chain::read_limited`].
+pub const MAX_READ_BYTES: u64 = 1 << 20;
 
 /// Why a queue operation failed. After any of these the device should treat the queue as broken
 /// (the MMIO model sets DEVICE_NEEDS_RESET, `virtio:virtio-1.4§2.1.2`).
@@ -46,6 +51,10 @@ pub enum QueueError {
     IndirectNotNegotiated,
     /// An indirect table is malformed; the text names the rule (`virtio:virtio-1.4§2.7.5.3`).
     BadIndirect(&'static str),
+    /// A guest-controlled address plus an offset the device adds to it wraps the 64-bit address space.
+    AddressOverflow(u64),
+    /// The device-readable part of a chain is longer than the caller's limit (the limit is in the variant).
+    TooLarge(u64),
 }
 
 impl fmt::Display for QueueError {
@@ -59,6 +68,8 @@ impl fmt::Display for QueueError {
             Self::ChainTooLong => f.write_str("descriptor chain longer than the queue"),
             Self::IndirectNotNegotiated => f.write_str("indirect descriptor without the feature"),
             Self::BadIndirect(why) => write!(f, "bad indirect table: {why}"),
+            Self::AddressOverflow(a) => write!(f, "address {a:#x} plus an offset wraps"),
+            Self::TooLarge(max) => write!(f, "readable length above the limit of {max} bytes"),
         }
     }
 }
@@ -146,9 +157,22 @@ impl Chain {
             .sum()
     }
 
-    /// Read all device-readable buffers, in order.
+    /// Read all device-readable buffers, in order, up to [`MAX_READ_BYTES`].
     pub fn read_all<M: GuestMemory + ?Sized>(&self, mem: &M) -> Result<Vec<u8>, QueueError> {
-        let mut out = Vec::new();
+        self.read_limited(mem, MAX_READ_BYTES)
+    }
+
+    /// Read all device-readable buffers, in order. When their total length is above `max` this fails with
+    /// [`QueueError::TooLarge`] before anything is allocated or read.
+    pub fn read_limited<M: GuestMemory + ?Sized>(
+        &self,
+        mem: &M,
+        max: u64,
+    ) -> Result<Vec<u8>, QueueError> {
+        if self.readable_len() > max {
+            return Err(QueueError::TooLarge(max));
+        }
+        let mut out = Vec::with_capacity(usize::try_from(self.readable_len()).unwrap_or(0));
         for b in self.buffers.iter().filter(|b| !b.write) {
             let at = out.len();
             out.resize(at + b.len as usize, 0);
@@ -179,8 +203,14 @@ impl Chain {
     }
 }
 
+/// `base + offset`, or [`QueueError::AddressOverflow`]: the only way the queue adds to a guest-controlled address.
+fn at(base: u64, offset: u64) -> Result<u64, QueueError> {
+    base.checked_add(offset)
+        .ok_or(QueueError::AddressOverflow(base))
+}
+
 fn read_mem<M: GuestMemory + ?Sized>(mem: &M, gpa: u64, buf: &mut [u8]) -> Result<(), QueueError> {
-    if mem.read(gpa, buf) {
+    if read_checked(mem, gpa, buf) {
         Ok(())
     } else {
         Err(QueueError::Memory(gpa))
@@ -188,7 +218,7 @@ fn read_mem<M: GuestMemory + ?Sized>(mem: &M, gpa: u64, buf: &mut [u8]) -> Resul
 }
 
 fn write_mem<M: GuestMemory + ?Sized>(mem: &mut M, gpa: u64, buf: &[u8]) -> Result<(), QueueError> {
-    if mem.write(gpa, buf) {
+    if write_checked(mem, gpa, buf) {
         Ok(())
     } else {
         Err(QueueError::Memory(gpa))
@@ -265,7 +295,7 @@ impl Queue {
     /// forever; the error is still returned.
     pub fn pop<M: GuestMemory + ?Sized>(&mut self, mem: &M) -> Result<Option<Chain>, QueueError> {
         let avail = self.layout.driver;
-        let idx = read_u16(mem, avail + 2)?;
+        let idx = read_u16(mem, at(avail, 2)?)?;
         if idx == self.next_avail {
             return Ok(None);
         }
@@ -273,7 +303,7 @@ impl Queue {
             return Err(QueueError::AvailIdxInvalid);
         }
         let slot = u64::from(self.next_avail % self.layout.size);
-        let head = read_u16(mem, avail + 4 + 2 * slot)?;
+        let head = read_u16(mem, at(avail, 4 + 2 * slot)?)?;
         self.next_avail = self.next_avail.wrapping_add(1);
         self.walk(mem, head).map(Some)
     }
@@ -289,7 +319,7 @@ impl Queue {
             if u32::try_from(buffers.len()).unwrap_or(u32::MAX) >= size {
                 return Err(QueueError::ChainTooLong);
             }
-            let d = read_descriptor(mem, self.layout.desc + u64::from(idx) * DESC_SIZE)?;
+            let d = read_descriptor(mem, at(self.layout.desc, u64::from(idx) * DESC_SIZE)?)?;
             if d.flags & DESC_F_INDIRECT != 0 {
                 if !self.indirect {
                     return Err(QueueError::IndirectNotNegotiated);
@@ -324,6 +354,9 @@ impl Queue {
         if table.len == 0 || u64::from(table.len) % DESC_SIZE != 0 {
             return Err(QueueError::BadIndirect("length is not a multiple of 16"));
         }
+        if table.addr.checked_add(u64::from(table.len)).is_none() {
+            return Err(QueueError::BadIndirect("table wraps the address space"));
+        }
         let entries = u64::from(table.len) / DESC_SIZE;
         let limit = usize::from(self.layout.size);
         let mut idx = 0u64;
@@ -331,7 +364,7 @@ impl Queue {
             if buffers.len() >= limit {
                 return Err(QueueError::ChainTooLong);
             }
-            let d = read_descriptor(mem, table.addr + idx * DESC_SIZE)?;
+            let d = read_descriptor(mem, at(table.addr, idx * DESC_SIZE)?)?;
             if d.flags & DESC_F_INDIRECT != 0 {
                 // "MUST NOT set the VIRTQ_DESC_F_INDIRECT flag within an indirect descriptor"
                 return Err(QueueError::BadIndirect("nested indirect"));
@@ -367,9 +400,9 @@ impl Queue {
         let mut elem = [0u8; 8];
         elem[..4].copy_from_slice(&u32::from(head).to_le_bytes());
         elem[4..].copy_from_slice(&len.to_le_bytes());
-        write_mem(mem, used + 4 + 8 * slot, &elem)?;
+        write_mem(mem, at(used, 4 + 8 * slot)?, &elem)?;
         let new = old.wrapping_add(1);
-        write_mem(mem, used + 2, &new.to_le_bytes())?;
+        write_mem(mem, at(used, 2)?, &new.to_le_bytes())?;
         self.next_used = new;
         let avail = self.layout.driver;
         if self.event_idx {
@@ -380,10 +413,10 @@ impl Queue {
             let avail_event = self.next_avail.to_le_bytes();
             write_mem(
                 mem,
-                used + 4 + 8 * u64::from(self.layout.size),
+                at(used, 4 + 8 * u64::from(self.layout.size))?,
                 &avail_event,
             )?;
-            let used_event = read_u16(mem, avail + 4 + 2 * u64::from(self.layout.size))?;
+            let used_event = read_u16(mem, at(avail, 4 + 2 * u64::from(self.layout.size))?)?;
             Ok(need_event(used_event, new, old))
         } else {
             let flags = read_u16(mem, avail)?;
@@ -771,5 +804,135 @@ mod tests {
         let m = VecMemory::new(0x100);
         let mut q = Queue::new(layout(4), false, false).unwrap();
         assert_eq!(q.pop(&m), Err(QueueError::Memory(AVAIL + 2)));
+    }
+
+    /// Memory that backs every address, so only the device's own arithmetic can refuse an access. Counts reads.
+    #[derive(Default)]
+    struct Anywhere {
+        reads: std::cell::Cell<u32>,
+    }
+
+    impl GuestMemory for Anywhere {
+        fn read(&self, _: u64, buf: &mut [u8]) -> bool {
+            self.reads.set(self.reads.get() + 1);
+            buf.fill(0);
+            true
+        }
+        fn write(&mut self, _: u64, _: &[u8]) -> bool {
+            true
+        }
+    }
+
+    fn at_layout(size: u16, desc: u64, driver: u64, device: u64) -> QueueLayout {
+        QueueLayout {
+            size,
+            desc,
+            driver,
+            device,
+        }
+    }
+
+    #[test]
+    fn an_available_ring_at_the_top_of_the_address_space_is_an_error_not_a_panic() {
+        let m = Anywhere::default();
+        let mut q = Queue::new(at_layout(4, DESC, u64::MAX - 1, USED), false, false).unwrap();
+        assert_eq!(q.pop(&m), Err(QueueError::AddressOverflow(u64::MAX - 1)));
+    }
+
+    #[test]
+    fn a_descriptor_table_at_the_top_of_the_address_space_is_an_error_not_a_panic() {
+        let mut m = VecMemory::new(0x4000);
+        avail(&mut m, 0, 1, 1); // head 1: table + 16 wraps
+        let desc = u64::MAX - 15;
+        let mut q = Queue::new(at_layout(4, desc, AVAIL, USED), false, false).unwrap();
+        assert_eq!(q.pop(&m), Err(QueueError::AddressOverflow(desc)));
+        assert_eq!(q.next_avail(), 1, "the bad chain is still consumed");
+    }
+
+    #[test]
+    fn an_indirect_table_that_wraps_the_address_space_is_refused() {
+        let mut m = VecMemory::new(0x4000);
+        put_desc(&mut m, DESC, 0, d(u64::MAX - 7, 32, DESC_F_INDIRECT, 0));
+        avail(&mut m, 0, 0, 1);
+        let mut q = Queue::new(layout(4), true, false).unwrap();
+        assert!(matches!(
+            q.pop(&m),
+            Err(QueueError::BadIndirect("table wraps the address space"))
+        ));
+    }
+
+    #[test]
+    fn a_used_ring_at_the_top_of_the_address_space_is_an_error_not_a_panic() {
+        let mut m = Anywhere::default();
+        // The element would be at device + 4: it wraps.
+        let mut q = Queue::new(at_layout(4, DESC, AVAIL, u64::MAX - 3), false, false).unwrap();
+        assert_eq!(
+            q.push_used(&mut m, 0, 0),
+            Err(QueueError::AddressOverflow(u64::MAX - 3))
+        );
+        // The element and the index fit, `avail_event` (device + 4 + 8 * size) does not.
+        let device = u64::MAX - 31;
+        let mut q = Queue::new(at_layout(4, DESC, AVAIL, device), false, true).unwrap();
+        assert_eq!(
+            q.push_used(&mut m, 0, 0),
+            Err(QueueError::AddressOverflow(device))
+        );
+        // `used_event` (driver + 4 + 2 * size) does not.
+        let driver = u64::MAX - 7;
+        let mut q = Queue::new(at_layout(4, DESC, driver, USED), false, true).unwrap();
+        assert_eq!(
+            q.push_used(&mut m, 0, 0),
+            Err(QueueError::AddressOverflow(driver))
+        );
+    }
+
+    #[test]
+    fn read_all_refuses_a_long_chain_before_reading_or_allocating() {
+        let m = Anywhere::default();
+        let chain = Chain {
+            head: 0,
+            buffers: vec![
+                Buffer {
+                    addr: 0,
+                    len: u32::MAX,
+                    write: false,
+                },
+                Buffer {
+                    addr: 0,
+                    len: u32::MAX,
+                    write: false,
+                },
+            ],
+        };
+        assert_eq!(
+            chain.read_all(&m),
+            Err(QueueError::TooLarge(MAX_READ_BYTES))
+        );
+        assert_eq!(chain.read_limited(&m, 7), Err(QueueError::TooLarge(7)));
+        assert_eq!(m.reads.get(), 0);
+        let ok = Chain {
+            head: 0,
+            buffers: vec![Buffer {
+                addr: 0,
+                len: 7,
+                write: false,
+            }],
+        };
+        assert_eq!(ok.read_limited(&m, 7).unwrap().len(), 7);
+    }
+
+    #[test]
+    fn read_all_never_hands_the_memory_a_wrapping_range() {
+        let m = Anywhere::default();
+        let chain = Chain {
+            head: 0,
+            buffers: vec![Buffer {
+                addr: u64::MAX - 1,
+                len: 4,
+                write: false,
+            }],
+        };
+        assert_eq!(chain.read_all(&m), Err(QueueError::Memory(u64::MAX - 1)));
+        assert_eq!(m.reads.get(), 0);
     }
 }

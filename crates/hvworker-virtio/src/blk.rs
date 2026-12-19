@@ -20,7 +20,7 @@
 //! things; choosing `DEVICE_NEEDS_RESET` follows the convention of the other models here (unconfirmed for 5.2).
 
 use crate::device::{Served, VirtioDevice};
-use crate::memory::GuestMemory;
+use crate::memory::{GuestMemory, read_checked, write_checked};
 use crate::mmio::{F_EVENT_IDX, F_INDIRECT_DESC};
 use crate::queue::{Buffer, Queue};
 
@@ -221,8 +221,15 @@ pub struct BlkDevice<B> {
 
 type Seg = (u64, u32);
 
-/// The bytes `[skip, skip + take)` of the stream formed by `bufs` (in order) as a list of segments.
-fn region(bufs: &[Buffer], skip: u64, take: u64) -> Vec<Seg> {
+/// The most data bytes one request may move: 128 MiB, a little above what the default limits allow
+/// ([`DEFAULT_SEG_MAX`] segments of [`DEFAULT_SIZE_MAX`] bytes is 126 MiB). `with_limits` can raise `size_max` and
+/// `seg_max` to `u32::MAX` each; this bound keeps the buffer a request makes the device allocate finite whatever
+/// they say. A request above it completes with `VIRTIO_BLK_S_IOERR`, like one that breaks `size_max`.
+pub const MAX_REQUEST_BYTES: u64 = 128 << 20;
+
+/// The bytes `[skip, skip + take)` of the stream formed by `bufs` (in order) as a list of segments, or `None` when
+/// a segment's start (`addr + skip`) wraps the address space.
+fn region(bufs: &[Buffer], skip: u64, take: u64) -> Option<Vec<Seg>> {
     let (mut skip, mut take) = (skip, take);
     let mut out = Vec::new();
     for b in bufs {
@@ -235,11 +242,14 @@ fn region(bufs: &[Buffer], skip: u64, take: u64) -> Vec<Seg> {
             continue;
         }
         let n = (len - skip).min(take);
-        out.push((b.addr + skip, u32::try_from(n).unwrap_or(u32::MAX)));
+        out.push((
+            b.addr.checked_add(skip)?,
+            u32::try_from(n).unwrap_or(u32::MAX),
+        ));
         take -= n;
         skip = 0;
     }
-    out
+    Some(out)
 }
 
 fn gather(mem: &dyn GuestMemory, segs: &[Seg]) -> Option<Vec<u8>> {
@@ -247,7 +257,7 @@ fn gather(mem: &dyn GuestMemory, segs: &[Seg]) -> Option<Vec<u8>> {
     for &(addr, len) in segs {
         let at = out.len();
         out.resize(at + len as usize, 0);
-        if !mem.read(addr, &mut out[at..]) {
+        if !read_checked(mem, addr, &mut out[at..]) {
             return None;
         }
     }
@@ -257,7 +267,7 @@ fn gather(mem: &dyn GuestMemory, segs: &[Seg]) -> Option<Vec<u8>> {
 fn scatter(mem: &mut dyn GuestMemory, segs: &[Seg], mut data: &[u8]) -> bool {
     for &(addr, len) in segs {
         let n = data.len().min(len as usize);
-        if !mem.write(addr, &data[..n]) {
+        if !write_checked(mem, addr, &data[..n]) {
             return false;
         }
         data = &data[n..];
@@ -356,7 +366,9 @@ impl<B: BlockBackend> BlkDevice<B> {
 
     /// Check a data region against `size_max` and `seg_max`.
     fn within_limits(&self, data: &[Seg]) -> bool {
-        data.len() as u64 <= u64::from(self.seg_max) && data.iter().all(|s| s.1 <= self.size_max)
+        data.len() as u64 <= u64::from(self.seg_max)
+            && data.iter().all(|s| s.1 <= self.size_max)
+            && data.iter().map(|s| u64::from(s.1)).sum::<u64>() <= MAX_REQUEST_BYTES
     }
 
     /// Run one request. `r` and `w` are the readable and writable buffers of the chain, in order.
@@ -364,13 +376,12 @@ impl<B: BlockBackend> BlkDevice<B> {
         let rlen: u64 = r.iter().map(|b| u64::from(b.len)).sum();
         let wlen: u64 = w.iter().map(|b| u64::from(b.len)).sum();
         let status_seg = region(w, wlen.saturating_sub(1), 1)
-            .first()
-            .copied()
+            .and_then(|r| r.first().copied())
             .unwrap_or((0, 0));
         if rlen < HDR_LEN as u64 || wlen < 1 {
             return (Outcome::Bad, status_seg);
         }
-        let Some(hdr) = gather(&*mem, &region(r, 0, HDR_LEN as u64)) else {
+        let Some(hdr) = region(r, 0, HDR_LEN as u64).and_then(|h| gather(&*mem, &h)) else {
             return (Outcome::Bad, status_seg);
         };
         let ty = u32::from_le_bytes(hdr[0..4].try_into().unwrap_or_default());
@@ -388,7 +399,9 @@ impl<B: BlockBackend> BlkDevice<B> {
                 if dlen % SECTOR as u64 != 0 {
                     return (Outcome::Bad, status_seg);
                 }
-                let data = region(w, 0, dlen);
+                let Some(data) = region(w, 0, dlen) else {
+                    return (Outcome::Bad, status_seg);
+                };
                 let Some(end) = sector.checked_add(dlen / SECTOR as u64) else {
                     return (done(S_IOERR, 0), status_seg);
                 };
@@ -413,7 +426,9 @@ impl<B: BlockBackend> BlkDevice<B> {
                 if dlen % SECTOR as u64 != 0 {
                     return (Outcome::Bad, status_seg);
                 }
-                let data = region(r, HDR_LEN as u64, dlen);
+                let Some(data) = region(r, HDR_LEN as u64, dlen) else {
+                    return (Outcome::Bad, status_seg);
+                };
                 let Some(end) = sector.checked_add(dlen / SECTOR as u64) else {
                     return (done(S_IOERR, 0), status_seg);
                 };
@@ -445,7 +460,10 @@ impl<B: BlockBackend> BlkDevice<B> {
                 if rlen != HDR_LEN as u64 || wlen - 1 != ID_LEN as u64 {
                     return (Outcome::Bad, status_seg);
                 }
-                if !scatter(mem, &region(w, 0, ID_LEN as u64), &self.id) {
+                let Some(id_segs) = region(w, 0, ID_LEN as u64) else {
+                    return (Outcome::Bad, status_seg);
+                };
+                if !scatter(mem, &id_segs, &self.id) {
                     return (Outcome::Bad, status_seg);
                 }
                 done(S_OK, ID_LEN_U32)
@@ -491,7 +509,7 @@ impl<B: BlockBackend> BlkDevice<B> {
                 }
             };
             let have_status = status_seg.1 == 1 && ordered;
-            if have_status && !mem.write(status_seg.0, &[status]) {
+            if have_status && !write_checked(mem, status_seg.0, &[status]) {
                 out.needs_reset = true;
             }
             let used = if have_status { used } else { 0 };
@@ -551,5 +569,60 @@ impl<B: BlockBackend> VirtioDevice for BlkDevice<B> {
         } else {
             Served::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::VecMemory;
+
+    fn buf(addr: u64, len: u32, write: bool) -> Buffer {
+        Buffer { addr, len, write }
+    }
+
+    #[test]
+    fn region_skips_across_buffers() {
+        let b = [buf(0x100, 16, false), buf(0x200, 32, false)];
+        assert_eq!(region(&b, 0, 16), Some(vec![(0x100, 16)]));
+        assert_eq!(region(&b, 16, 8), Some(vec![(0x200, 8)]));
+        assert_eq!(region(&b, 8, 16), Some(vec![(0x108, 8), (0x200, 8)]));
+    }
+
+    #[test]
+    fn region_refuses_a_start_that_wraps_the_address_space() {
+        // The repro: the first readable buffer at `u64::MAX - 5`, 64 bytes long, the header skipped.
+        let b = [buf(u64::MAX - 5, 64, false)];
+        assert_eq!(region(&b, 16, 48), None);
+        assert_eq!(region(&b, 0, 16), Some(vec![(u64::MAX - 5, 16)]));
+    }
+
+    #[test]
+    fn a_request_with_a_wrapping_buffer_is_malformed_not_a_panic() {
+        let mut dev = BlkDevice::new(8, MemBackend::new(8));
+        let mut mem = VecMemory::new(0x1000);
+        // Header at 0 (a zeroed header is a read of sector 0); the writable buffer sits at `u64::MAX - 5`, so the
+        // status byte (the last of its 64) is at a wrapping address.
+        let r = [buf(0, 16, false)];
+        let w = [buf(u64::MAX - 5, 64, true)];
+        let (outcome, status_seg) = dev.execute(&mut mem, &r, &w);
+        assert!(matches!(outcome, Outcome::Bad));
+        assert_eq!(status_seg, (0, 0), "no status byte can be addressed");
+        // A header that wraps the address space is unreadable.
+        let r = [buf(u64::MAX - 5, 16, false)];
+        let w = [buf(0x800, 1, true)];
+        let (outcome, _) = dev.execute(&mut mem, &r, &w);
+        assert!(matches!(outcome, Outcome::Bad));
+    }
+
+    #[test]
+    fn a_request_above_the_byte_cap_is_an_io_error_whatever_the_limits_say() {
+        let mut dev = BlkDevice::new(8, MemBackend::new(8)).with_limits(u32::MAX, u32::MAX);
+        let two = [(0u64, u32::MAX), (0, u32::MAX)];
+        assert!(!dev.within_limits(&two), "8 GiB is above MAX_REQUEST_BYTES");
+        let ok = [(0u64, 1 << 20); 100];
+        assert!(dev.within_limits(&ok));
+        dev = dev.with_limits(u32::MAX, 1);
+        assert!(dev.within_limits(&[(0, 1 << 20)]));
     }
 }
