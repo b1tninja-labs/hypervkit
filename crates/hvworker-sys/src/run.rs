@@ -101,7 +101,7 @@ impl GuestMemory {
             return None;
         }
         let mut out = vec![0u8; len];
-        // SAFETY: `offset..end` lies inside the allocation; `out` has `len` bytes. The guest is stopped when callers read.
+        // SAFETY: `offset..end` lies inside the allocation; `out` has `len` bytes. The guest is NOT necessarily stopped: the monitor reads rings, GPA-direct buffers and the like while the processors run, so these bytes may change under the copy (a torn read, never an out-of-bounds one). Callers that read shared structures must validate what they got and order their accesses (`hvworker-vmbus` fences around ring indices).
         unsafe {
             core::ptr::copy_nonoverlapping(
                 self.base.cast::<u8>().add(offset),
@@ -120,7 +120,9 @@ impl GuestMemory {
         if end > self.size {
             return false;
         }
-        // SAFETY: `offset..end` lies inside the allocation, which this value owns exclusively.
+        // SAFETY: `offset..end` lies inside the allocation, which this value owns exclusively. The guest may be running and
+        // reading or writing the same bytes (this crate treats them as plain memory, as a device model does); a concurrent
+        // guest access can tear the copy but cannot leave the allocation.
         unsafe {
             core::ptr::copy_nonoverlapping(
                 bytes.as_ptr(),

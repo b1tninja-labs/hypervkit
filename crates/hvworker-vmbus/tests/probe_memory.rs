@@ -4,9 +4,12 @@
 mod common;
 
 use common::guest;
-use hvworker_vmbus::probe::{MAX_PROBE_MEMORY_BYTES, MAX_PROBE_MEMORY_OPS, MemoryError};
+use hvworker_vmbus::probe::{
+    MAX_PROBE_MEMORY_BYTES, MAX_PROBE_MEMORY_OPS, MAX_PROBE_POLL_MEMORY_BYTES,
+    MAX_PROBE_POLL_MEMORY_OPS, MemoryError,
+};
 use hvworker_vmbus::{
-    GpadlLookup, Packet, PageMemory, ProbeMemory, ProbeResponder, Reply, SparseMemory,
+    GpadlLookup, Packet, PageMemory, PollBudget, ProbeMemory, ProbeResponder, Reply, SparseMemory,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -185,4 +188,102 @@ fn gpadl_lookup_is_object_safe() {
     let table: BTreeMap<u32, Vec<u64>> = BTreeMap::new();
     let dynamic: &dyn GpadlLookup = &table;
     assert!(dynamic.pfns(1).is_none());
+}
+
+#[test]
+fn the_poll_budget_is_charged_across_calls_and_refuses_when_spent() {
+    let (mut mem, table) = setup();
+    let mut budget = PollBudget::new();
+    // Sixteen calls of 64 operations spend the 1024 operations of the poll.
+    for _ in 0..MAX_PROBE_POLL_MEMORY_OPS / MAX_PROBE_MEMORY_OPS {
+        let mut pm = ProbeMemory::with_budget(&mut mem, &table, &mut budget);
+        for _ in 0..MAX_PROBE_MEMORY_OPS {
+            pm.read_gpa(0x10_000, 1).unwrap();
+        }
+    }
+    assert_eq!(budget.ops_used(), MAX_PROBE_POLL_MEMORY_OPS);
+    assert!(!budget.has_room_for_a_call());
+    let mut pm = ProbeMemory::with_budget(&mut mem, &table, &mut budget);
+    assert_eq!(pm.read_gpa(0x10_000, 1), Err(MemoryError::PollBudget));
+    assert_eq!(pm.write_gpa(0x10_000, &[1]), Err(MemoryError::PollBudget));
+    assert_eq!(pm.failures.poll_budget, 2);
+    assert_eq!(pm.failed, 2);
+    // Without a budget the same call is fine: the per-poll cap is the budget's, not the call's.
+    let mut alone = ProbeMemory::new(&mut mem, &table);
+    assert!(alone.read_gpa(0x10_000, 1).is_ok());
+}
+
+#[test]
+fn the_poll_budget_caps_bytes_too() {
+    let (mut mem, table) = setup();
+    let mut budget = PollBudget::new();
+    let steps = MAX_PROBE_POLL_MEMORY_BYTES / MAX_PROBE_MEMORY_BYTES;
+    for i in 0..steps {
+        // One call of one operation each, so the per-call cap is not what stops it.
+        let mut pm = ProbeMemory::with_budget(&mut mem, &table, &mut budget);
+        let r = pm.read_gpa(0x10_000, MAX_PROBE_MEMORY_BYTES);
+        // The page is a single 4 KiB page, so the read itself is refused as unbacked; the bytes are charged anyway.
+        assert_eq!(r, Err(MemoryError::Unbacked), "step {i}");
+    }
+    assert_eq!(budget.bytes_used(), MAX_PROBE_POLL_MEMORY_BYTES);
+    let mut pm = ProbeMemory::with_budget(&mut mem, &table, &mut budget);
+    assert_eq!(pm.read_gpa(0x10_000, 1), Err(MemoryError::PollBudget));
+}
+
+#[test]
+fn early_refusals_of_write_gpadl_cost_an_operation_and_are_counted() {
+    let (mut mem, table) = setup();
+    let mut pm = ProbeMemory::new(&mut mem, &table);
+    // An unknown handle, 64 times: each is an operation, so the 65th is refused for the call's cap.
+    for _ in 0..MAX_PROBE_MEMORY_OPS {
+        assert_eq!(pm.write_gpadl(99, 0, &[1]), Err(MemoryError::Unbacked));
+    }
+    assert_eq!(pm.write_gpadl(99, 0, &[1]), Err(MemoryError::TooManyOps));
+    assert_eq!(pm.write_gpadl(7, 0, &[1]), Err(MemoryError::TooManyOps));
+    assert_eq!(pm.failed, MAX_PROBE_MEMORY_OPS + 2);
+    assert_eq!(pm.failures.unbacked, MAX_PROBE_MEMORY_OPS as u64);
+    assert_eq!(pm.failures.too_many_ops, 2);
+    assert_eq!(pm.failures.total(), (MAX_PROBE_MEMORY_OPS + 2) as u64);
+    // An out-of-range write is counted by its reason.
+    let mut pm = ProbeMemory::new(&mut mem, &table);
+    assert_eq!(
+        pm.write_gpadl(7, 3 * 4096, &[1]),
+        Err(MemoryError::OutOfRange)
+    );
+    assert_eq!(pm.failures.out_of_range, 1);
+}
+
+#[test]
+fn write_gpadl_is_not_atomic_when_a_later_page_is_unbacked() {
+    // Page 0 of the GPADL is backed, page 1 (pfn 0x41) is not: the first piece stays written.
+    let (mut mem, _) = setup();
+    let mut table = BTreeMap::new();
+    table.insert(3u32, vec![0x10, 0x41]);
+    {
+        let mut pm = ProbeMemory::new(&mut mem, &table);
+        assert_eq!(
+            pm.write_gpadl(3, 4094, &[0xaa, 0xbb, 0xcc, 0xdd]),
+            Err(MemoryError::Unbacked)
+        );
+    }
+    assert_eq!(mem.read(0x10_ffe, 2).unwrap(), vec![0xaa, 0xbb]);
+}
+
+#[test]
+fn a_frame_that_is_not_an_address_writes_nothing_even_on_a_later_page() {
+    let (mut mem, _) = setup();
+    let mut table = BTreeMap::new();
+    table.insert(3u32, vec![0x10, u64::MAX]);
+    {
+        let mut pm = ProbeMemory::new(&mut mem, &table);
+        assert_eq!(
+            pm.write_gpadl(3, 4094, &[0xaa, 0xbb, 0xcc, 0xdd]),
+            Err(MemoryError::OutOfRange)
+        );
+    }
+    assert_eq!(
+        mem.read(0x10_ffe, 2).unwrap(),
+        vec![0, 0],
+        "nothing written"
+    );
 }

@@ -6,6 +6,7 @@
 //! to 8 bytes and an 8-byte trailer holding the old write index shifted left by 32.
 
 use std::collections::HashMap;
+use std::sync::atomic::{Ordering, fence};
 
 /// The guest physical memory a ring lives in. The caller decides what backs it.
 pub trait PageMemory {
@@ -89,6 +90,18 @@ pub fn split_gpadl(pfns: &[u64], downstream_offset: u32) -> Option<(Ring, Ring)>
     ))
 }
 
+/// What [`Ring::try_write_packet_at`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteOutcome {
+    /// The packet is in the ring and the write index published.
+    Written,
+    /// No room right now; the same packet may fit after the guest reads.
+    Full,
+    /// Nothing was written and retrying will not help (unreadable or inconsistent header, bad data offset, a packet
+    /// that cannot fit the ring at all, an unbacked data page).
+    Refused,
+}
+
 /// One ring: the page frame numbers of its header page followed by its data pages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ring {
@@ -96,10 +109,13 @@ pub struct Ring {
 }
 
 impl Ring {
-    /// A ring over `pages` (header page first); `None` with fewer than two pages.
+    /// A ring over `pages` (header page first); `None` with fewer than two pages or if any page frame number is
+    /// `2^52` or more (the guest chose it, and `pfn << 12` would not be an address: such a ring is refused, not
+    /// wrapped).
     #[must_use]
     pub fn new(pages: Vec<u64>) -> Option<Self> {
-        (pages.len() >= 2).then_some(Self { pages })
+        (pages.len() >= 2 && pages.iter().all(|pfn| pfn.checked_mul(4096).is_some()))
+            .then_some(Self { pages })
     }
 
     /// The page frame numbers, header first.
@@ -115,13 +131,18 @@ impl Ring {
     }
 
     fn head(&self) -> u64 {
-        self.pages[0] << 12
+        // `Ring::new` refused any frame number whose address does not fit.
+        self.pages[0].wrapping_mul(4096)
     }
 
     /// The guest physical address of byte `offset` of the data area.
     #[must_use]
     pub fn byte_gpa(&self, offset: usize) -> u64 {
-        (self.pages[1 + offset / 4096] << 12) + (offset % 4096) as u64
+        // `Ring::new` refused any frame number whose address does not fit, and the in-page offset is below 4096, so the
+        // sum cannot wrap either (the highest frame leaves exactly 4095 bytes of headroom).
+        self.pages[1 + offset / 4096]
+            .wrapping_mul(4096)
+            .wrapping_add((offset % 4096) as u64)
     }
 
     /// The (write, read) indices in the ring's header page, as the guest left them and without checking them against
@@ -129,6 +150,8 @@ impl Ring {
     #[must_use]
     pub fn indices(&self, memory: &impl PageMemory) -> Option<(usize, usize)> {
         let h = memory.read(self.head(), 8)?;
+        // The peer's index was read above; everything the peer wrote before publishing it is read after this fence.
+        fence(Ordering::Acquire);
         let write = u32::from_le_bytes([h[0], h[1], h[2], h[3]]);
         let read = u32::from_le_bytes([h[4], h[5], h[6], h[7]]);
         Some((usize::try_from(write).ok()?, usize::try_from(read).ok()?))
@@ -199,25 +222,51 @@ impl Ring {
         data_offset8: u16,
         payload: &[u8],
     ) -> bool {
+        self.try_write_packet_at(
+            memory,
+            packet_type,
+            transaction_id,
+            flags,
+            data_offset8,
+            payload,
+        ) == WriteOutcome::Written
+    }
+
+    /// As [`Ring::write_packet_at`], saying why nothing was written: [`WriteOutcome::Full`] only when the ring is
+    /// readable and well formed but has no room *now* for a packet that would fit an empty ring, so a caller may try
+    /// again after the guest has read; every other refusal is [`WriteOutcome::Refused`] and will not change.
+    pub fn try_write_packet_at(
+        &self,
+        memory: &mut impl PageMemory,
+        packet_type: u16,
+        transaction_id: u64,
+        flags: u16,
+        data_offset8: u16,
+        payload: &[u8],
+    ) -> WriteOutcome {
         if data_offset8 < 2 || usize::from(data_offset8) * 8 > 16 + payload.len().div_ceil(8) * 8 {
-            return false;
+            return WriteOutcome::Refused;
         }
         let Some((write, read)) = self.indices(memory) else {
-            return false;
+            return WriteOutcome::Refused;
         };
         let size = self.data_size();
         if write >= size || read >= size {
-            return false;
+            return WriteOutcome::Refused;
         }
         let padded = payload.len().div_ceil(8) * 8;
         let total = 16 + padded + 8;
+        let Ok(length) = u16::try_from((16 + padded) / 8) else {
+            return WriteOutcome::Refused;
+        };
+        // 8 bytes always stay free, so a packet of `size` bytes or more can never be written, however empty the ring.
+        if total >= size {
+            return WriteOutcome::Refused;
+        }
         let used = (write + size - read) % size;
         if size - used <= total {
-            return false;
+            return WriteOutcome::Full;
         }
-        let Ok(length) = u16::try_from((16 + padded) / 8) else {
-            return false;
-        };
         let mut packet = Vec::with_capacity(total);
         packet.extend_from_slice(&packet_type.to_le_bytes());
         packet.extend_from_slice(&data_offset8.to_le_bytes());
@@ -228,12 +277,18 @@ impl Ring {
         packet.resize(16 + padded, 0);
         packet.extend_from_slice(&((write as u64) << 32).to_le_bytes());
         if !self.write_wrapped(memory, write, &packet) {
-            return false;
+            return WriteOutcome::Refused;
         }
         let Ok(next) = u32::try_from((write + total) % size) else {
-            return false;
+            return WriteOutcome::Refused;
         };
-        memory.write(self.head(), &next.to_le_bytes())
+        // The packet bytes must be visible to the guest before the index that announces them.
+        fence(Ordering::Release);
+        if memory.write(self.head(), &next.to_le_bytes()) {
+            WriteOutcome::Written
+        } else {
+            WriteOutcome::Refused
+        }
     }
 
     /// Reads every packet between the read and write indices, advancing the read index past each (packet length plus
@@ -277,6 +332,8 @@ impl Ring {
             let Ok(next) = u32::try_from((read + len + 8) % size) else {
                 break;
             };
+            // The packet was copied out above; the guest may reuse its space once it sees the new read index.
+            fence(Ordering::Release);
             if !memory.write(self.head() + 4, &next.to_le_bytes()) {
                 break;
             }
@@ -425,5 +482,44 @@ mod tests {
         assert!(split_gpadl(&pfns, 8).is_none());
         assert!(split_gpadl(&pfns, 1).is_none());
         assert_eq!(send.byte_gpa(4097), (12 << 12) + 1);
+    }
+
+    #[test]
+    fn a_frame_number_that_is_not_an_address_refuses_the_ring() {
+        // pfn << 12 would wrap for 2^52 and above (the old code truncated silently).
+        assert!(Ring::new(vec![1 << 52, 2]).is_none());
+        assert!(Ring::new(vec![2, u64::MAX]).is_none());
+        assert!(Ring::new(vec![0x10, 0x11, 1 << 60]).is_none());
+        let top = (1u64 << 52) - 1;
+        // The highest frame is still an address, and its last byte is the last address there is.
+        let ring = Ring::new(vec![top - 1, top]).unwrap();
+        assert_eq!(ring.byte_gpa(4095), u64::MAX);
+        assert!(split_gpadl(&[1, 2, 3, u64::MAX], 2).is_none());
+        assert!(split_gpadl(&[1, 2, 1 << 52, 4], 2).is_none());
+        assert!(split_gpadl(&[1, 2, 3, 4], 2).is_some());
+    }
+
+    #[test]
+    fn try_write_says_full_apart_from_refused() {
+        use super::WriteOutcome::{Full, Refused, Written};
+        let (ring, mut mem) = ring(2, 0x700); // 4096 data bytes
+        let put = |ring: &Ring, mem: &mut SparseMemory, n: usize| {
+            ring.try_write_packet_at(mem, 6, 1, 0, 2, &vec![0; n])
+        };
+        // A packet that can never fit is refused, not "full".
+        assert_eq!(put(&ring, &mut mem, 4072), Refused);
+        assert_eq!(put(&ring, &mut mem, 100_000), Refused);
+        assert_eq!(
+            ring.try_write_packet_at(&mut mem, 6, 1, 0, 1, &[0; 8]),
+            Refused
+        );
+        assert_eq!(put(&ring, &mut mem, 4064), Written);
+        // The same small packet is merely full now, and fits after the reader has read.
+        assert_eq!(put(&ring, &mut mem, 8), Full);
+        assert_eq!(ring.read(&mut mem).len(), 1);
+        assert_eq!(put(&ring, &mut mem, 8), Written);
+        // An unreadable header is refused.
+        let blind = Ring::new(vec![0x900, 0x901]).unwrap();
+        assert_eq!(put(&blind, &mut mem, 8), Refused);
     }
 }

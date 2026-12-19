@@ -21,11 +21,13 @@
 //! # What is deliberately not answered
 //!
 //! Only a type-6 packet whose payload is exactly 64 bytes is looked at; anything else is counted and dropped. An
-//! operation other than 7, 8, 9 and 10 (this includes `EXECUTE_SRB`, 3) gets **no reply**: the note gives the layout of
-//! the SRB completion but not the `srb_status` value for a failure (only that success is 1, inferred), so inventing one
-//! would be a guess about the guest. The guest's scan commands therefore time out on its side. Handshake operations are
-//! answered whenever they arrive, in any order and any number of times: the responder keeps no sequence state beyond
-//! counters.
+//! operation other than 7, 8, 9 and 10 gets **no reply**. **(Stage 1 / no writer only:** `EXECUTE_SRB`, 3, is in that
+//! set only while the responder has no [`GuestWrite`], that is, without [`StorvscResponder::with_absent_target`] or
+//! [`StorvscResponder::with_guest_write`]; with one, it is answered as the stage 2 section below says. Stage 1 left it
+//! unanswered because the note gave the layout of the SRB completion but not the `srb_status` for a failure, and
+//! inventing one would have been a guess about the guest; the guest's scan commands then wait on its side.) Handshake
+//! operations are answered whenever they arrive, in any order and any number of times: the responder keeps no sequence
+//! state beyond counters.
 //!
 //! # Stage 2: an absent target (`answer_srb`)
 //!
@@ -36,6 +38,22 @@
 //! type 11, flags 0 (inferred in section 10.2; no run has shown it accepted). `srb_status` for a write that failed or a
 //! packet that cannot be parsed is **not invented**: the function returns `None` and the guest waits (its command timer
 //! never expires, section 10.3), which is preferred to an INQUIRY completion with zero data (a phantom disk).
+//!
+//! The data range of a type-9 packet is validated only for the two commands that carry data back (INQUIRY and REPORT
+//! LUNS); every other opcode is answered `0x20` whatever its range says, because that answer touches no guest page.
+//!
+//! **Not implemented, on purpose:** the "not supported" answer of section 10.7 E (`srb_status` 0x84, `scsi_status` 2, sense
+//! data). Its sense layout is SPC and unconfirmed (section 10.7 E itself), and an absent target needs only the `0x20`
+//! of section 10.7 C. [`answer_srb`] never produces 0x84.
+//!
+//! **The reply does not depend on the completion-requested flag** (bit 0 of the descriptor flags) of the request: every
+//! recognized request is answered, as the handshake replies are. The guest's EXECUTE_SRB (observed, flags 1) and its
+//! handshake requests all carry it, so the choice changes nothing for this guest; a request without it would still get
+//! a reply, which the guest matches by transaction id.
+//!
+//! **Counters.** `answered_srb` counts completions *produced*; a completion the guest's receive ring refused for good
+//! (not merely for want of room, which the probe now defers and retries) is counted only in the probe's
+//! `replies_dropped`, which the responder cannot see. Read both (`RunReport::probe_stats`) for what reached the guest.
 //!
 //! Wiring: [`StorvscResponder::with_absent_target`] makes `on_packet_with_memory` (the `hvworker-vmbus` memory access added
 //! during this work) route `EXECUTE_SRB` through `answer_srb` over `ProbeMemory::write_gpa`; [`StorvscResponder::with_guest_write`]
@@ -168,10 +186,15 @@ fn dma_plan(
 /// Answers one `EXECUTE_SRB` packet (`packet` is the whole packet from the descriptor on, as [`Packet::bytes`]) as
 /// an absent target; see the module notes. Any data is written through `memory` before the completion is returned.
 ///
-/// `None` when the packet cannot be trusted (wrong type, not operation 3, range count other than 1, `range.len` above
-/// [`MAX_DMA_BYTES`], `range.offset` of 4096 or more, a frame-number array that does not fit in the packet, address
-/// arithmetic that overflows), when a command that must carry data has no buffer, or when `memory` refuses a write.
-/// Nothing is written unless every address was computed first.
+/// `None` when the packet cannot be trusted (wrong type, not operation 3) or, for an INQUIRY or REPORT LUNS (the only
+/// commands whose data range is looked at), when the range count is not 1, `range.len` is above [`MAX_DMA_BYTES`],
+/// `range.offset` is 4096 or more, the frame-number array does not fit in the packet or address arithmetic overflows;
+/// when such a command has no buffer; or when `memory` refuses a write. Every other opcode is answered `0x20` without
+/// looking at its range.
+///
+/// All addresses are computed before the first write, so an arithmetic overflow writes nothing. A write that `memory`
+/// then refuses is not undone: when the buffer spans two pages and the second is not backed, the first page keeps its
+/// bytes (the guest's own buffer, for a command it will never see completed) and no completion is returned.
 pub fn answer_srb(packet: &[u8], memory: &mut dyn GuestWrite) -> Option<Reply> {
     let packet_type = le16(packet, 0)?;
     let data_start = usize::from(le16(packet, 2)?) * 8;
@@ -180,9 +203,31 @@ pub fn answer_srb(packet: &[u8], memory: &mut dyn GuestWrite) -> Option<Reply> {
     if le32(vstor, 0)? != op::EXECUTE_SRB {
         return None;
     }
-    // (offset, len, frame numbers) of the one range, if the packet has one.
-    let (range_offset, range_len) = match PacketKind::from_raw(packet_type) {
-        PacketKind::Inband => (0u64, 0u64),
+    let kind = PacketKind::from_raw(packet_type);
+    if !matches!(kind, PacketKind::Inband | PacketKind::GpaDirect) {
+        return None;
+    }
+    let cdb_length = usize::from(*vstor.get(20)?);
+    let opcode = if cdb_length == 0 {
+        None
+    } else {
+        vstor.get(28).copied()
+    };
+    let data: &[u8] = match opcode {
+        Some(0x12) => &ABSENT_INQUIRY,
+        Some(0xa0) => &EMPTY_REPORT_LUNS,
+        // No data goes back, so the data range (valid or not) is not looked at.
+        _ => {
+            return Some(Reply {
+                packet_type: PacketKind::Completion.raw(),
+                flags: 0,
+                transaction_id,
+                payload: completion(SRB_INVALID_LUN, 0),
+            });
+        }
+    };
+    // (offset, len) of the one range, if the packet has one.
+    let (range_offset, range_len) = match kind {
         PacketKind::GpaDirect => {
             if le32(packet, 20)? != 1 {
                 return None;
@@ -200,25 +245,7 @@ pub fn answer_srb(packet: &[u8], memory: &mut dyn GuestWrite) -> Option<Reply> {
             }
             (offset, len)
         }
-        _ => return None,
-    };
-    let cdb_length = usize::from(*vstor.get(20)?);
-    let opcode = if cdb_length == 0 {
-        None
-    } else {
-        vstor.get(28).copied()
-    };
-    let data: &[u8] = match opcode {
-        Some(0x12) => &ABSENT_INQUIRY,
-        Some(0xa0) => &EMPTY_REPORT_LUNS,
-        _ => {
-            return Some(Reply {
-                packet_type: PacketKind::Completion.raw(),
-                flags: 0,
-                transaction_id,
-                payload: completion(SRB_INVALID_LUN, 0),
-            });
-        }
+        _ => (0u64, 0u64),
     };
     let n = u64::try_from(data.len()).ok()?.min(range_len);
     if n == 0 {
@@ -799,6 +826,63 @@ mod tests {
             assert_eq!(reply.transaction_id, 9);
         }
         assert!(mem.writes.is_empty());
+    }
+
+    #[test]
+    fn a_command_that_returns_no_data_is_answered_even_if_its_range_is_malformed() {
+        // TEST UNIT READY and READ CAPACITY with a data range the INQUIRY path would refuse in every way; the answer
+        // touches no guest page, so the range is not looked at. (Before: all of these got no reply and the guest hung.)
+        let tur = srb(&[0; 6], 2);
+        let cap = srb(&[0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0], 1);
+        for vstor in [&tur, &cap] {
+            for (count, len, offset, pfns) in [
+                (0u32, 8u32, 0u32, vec![0x100u64]),
+                (2, 8, 0, vec![0x100]),
+                (1, 8, 4096, vec![0x100]),
+                (1, 0xffff_ffff, 0, vec![0x100]),
+                (1, 0x10000, 0, vec![0x100]), // array too short for 16 pages
+                (1, 8, 0, vec![u64::MAX]),
+            ] {
+                let mut p = gpa_direct(0x31, len, offset, &pfns, vstor);
+                p[20..24].copy_from_slice(&count.to_le_bytes());
+                let mut mem = Mem::default();
+                let reply = answer_srb(&p, &mut mem)
+                    .unwrap_or_else(|| panic!("count {count} len {len:#x} offset {offset}"));
+                assert_eq!(reply.payload, completion_bytes(0x20, 0));
+                assert_eq!(reply.transaction_id, 0x31);
+                assert!(mem.writes.is_empty());
+            }
+        }
+        // The same ranges for an INQUIRY are still refused: that command would write through them.
+        let inq = srb(&[0x12, 0, 0, 0, 0x24, 0], 1);
+        for (count, len, offset) in [(0u32, 0x24u32, 0u32), (2, 0x24, 0), (1, 0x24, 4096)] {
+            let mut p = gpa_direct(0x31, len, offset, &[0x100], &inq);
+            p[20..24].copy_from_slice(&count.to_le_bytes());
+            assert!(answer_srb(&p, &mut Mem::default()).is_none());
+        }
+        // A packet that is not operation 3, or of another type, is still not trusted whatever its opcode.
+        let mut p = gpa_direct(1, 8, 0, &[0x100], &tur);
+        p[0..2].copy_from_slice(&7u16.to_le_bytes());
+        assert!(answer_srb(&p, &mut Mem::default()).is_none());
+    }
+
+    #[test]
+    fn an_unbacked_second_page_leaves_the_first_pages_bytes_and_returns_no_completion() {
+        // The documented partial write: the data of page 1 is in the guest's buffer, the command is never completed.
+        let p = gpa_direct(
+            1,
+            36,
+            0xff0,
+            &[0x10, 0x20],
+            &srb(&[0x12, 0, 0, 0, 0x24, 0], 1),
+        );
+        let mut mem = Mem {
+            fail_after: Some(1),
+            ..Mem::default()
+        };
+        assert!(answer_srb(&p, &mut mem).is_none());
+        assert_eq!(mem.writes.len(), 1);
+        assert_eq!(mem.writes[0].0, 0x1_0ff0);
     }
 
     #[test]

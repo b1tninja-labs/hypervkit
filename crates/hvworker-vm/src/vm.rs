@@ -28,7 +28,7 @@ use hvworker_sys::{
 use hvworker_vmbus::message::Offer;
 use hvworker_vmbus::probe::{
     ChannelId, MAX_PROBE_BYTES, MAX_PROBE_EVENTS, MAX_PROBE_PACKETS, ProbeEvent, ProbeRecord,
-    ProbeResponder,
+    ProbeResponder, ProbeStats,
 };
 use hvworker_vmbus::{Host, HvMessage, PageMemory};
 use std::collections::{BTreeMap, VecDeque};
@@ -99,6 +99,30 @@ const POWER_OFF_GRACE: Duration = Duration::from_millis(300);
 /// observed); with a signal the reply arrives as an exit. Once every channel has answered nothing polls.
 const REPLY_POLL: Duration = Duration::from_millis(50);
 
+/// The lowest address of the I/O APIC page (`0xFEC0_0000`; the HPET at `0xFED0_0000` and the local APIC page at
+/// `0xFEE0_0000` are above it): guest memory may not reach it.
+pub const LOWEST_CHIPSET_MMIO: u64 = 0xFEC0_0000;
+
+/// The most guest memory `config` allows: up to the 32-bit PCI window at [`crate::pci_host::MEM32_BASE`] (`0xC000_0000`)
+/// when the configuration has a PCI device, else up to [`LOWEST_CHIPSET_MMIO`]. The boot plan alone accepts up to
+/// 4 GiB, which would put RAM under those windows (the e820 map would claim memory the monitor answers as MMIO).
+#[must_use]
+pub fn ram_limit(config: &VmConfig) -> u64 {
+    if config.pci_devices().any() {
+        crate::pci_host::MEM32_BASE
+    } else {
+        LOWEST_CHIPSET_MMIO
+    }
+}
+
+fn check_ram(ram: u64, config: &VmConfig) -> Result<(), VmError> {
+    let limit = ram_limit(config);
+    if ram > limit {
+        return Err(VmError::RamOverlapsMmio { ram, limit });
+    }
+    Ok(())
+}
+
 /// Why a partition could not be built or started.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VmError {
@@ -112,6 +136,14 @@ pub enum VmError {
     Memory(u64),
     /// A segment of the boot plan did not fit the guest memory.
     Segment(u64),
+    /// The guest memory would reach `limit`, the lowest address of a device window the monitor emulates (see
+    /// [`ram_limit`]); RAM and MMIO may not overlap.
+    RamOverlapsMmio {
+        /// The amount of memory asked for.
+        ram: u64,
+        /// The most that is allowed with this configuration.
+        limit: u64,
+    },
     /// The PCI host (the console and its bus) could not be built.
     Pci(String),
     /// A platform call failed; the name is the call.
@@ -128,6 +160,10 @@ impl fmt::Display for VmError {
             }
             Self::Memory(bytes) => write!(f, "could not allocate {bytes} bytes of guest memory"),
             Self::Segment(gpa) => write!(f, "boot segment at {gpa:#x} does not fit the memory"),
+            Self::RamOverlapsMmio { ram, limit } => write!(
+                f,
+                "{ram:#x} bytes of guest memory would overlap the device windows from {limit:#x}"
+            ),
             Self::Pci(why) => write!(f, "pci host: {why}"),
             Self::Platform(call, HResult(code)) => write!(f, "{call} failed: {code:#x}"),
         }
@@ -282,6 +318,9 @@ pub struct RunReport {
     /// Records kept out of [`RunReport::probe_log`]: those the run-wide caps refused plus those each probe's own caps
     /// refused before the monitor took them.
     pub probe_dropped: u64,
+    /// The counters of all the probe channels added together (zero without one): memory operations refused (by
+    /// reason), replies deferred or dropped, polls limited by the memory budget. See [`ProbeStats`].
+    pub probe_stats: ProbeStats,
 }
 
 /// The text of a report's probe log: each record's [`Display`](fmt::Display) form (a header line and a hexdump), then
@@ -298,6 +337,30 @@ pub fn probe_report_text(report: &RunReport) -> String {
             text,
             "probe: {} records past the caps were not kept",
             report.probe_dropped
+        );
+    }
+    let s = &report.probe_stats;
+    if s.memory_failures
+        + s.replies_dropped
+        + s.replies_deferred
+        + s.backpressure_polls
+        + s.budget_limited_polls
+        > 0
+    {
+        let r = &s.memory_failure_reasons;
+        let _ = writeln!(
+            text,
+            "probe: memory operations refused {} (too large {}, out of range {}, not backed {}, too many per call {}, poll budget {}); polls stopped by the memory budget {}; replies dropped {}, deferred for a full ring {}, polls held by a full ring {}",
+            s.memory_failures,
+            r.too_large,
+            r.out_of_range,
+            r.unbacked,
+            r.too_many_ops,
+            r.poll_budget,
+            s.budget_limited_polls,
+            s.replies_dropped,
+            s.replies_deferred,
+            s.backpressure_polls
         );
     }
     text
@@ -978,6 +1041,17 @@ impl Monitor {
                     .filter_map(|&id| self.host.probe_stats(id))
                     .map(|stats| stats.packets_overflowed + stats.events_overflowed)
                     .sum::<u64>(),
+            probe_stats: {
+                let mut total = ProbeStats::default();
+                for stats in self
+                    .probes
+                    .iter()
+                    .filter_map(|&id| self.host.probe_stats(id))
+                {
+                    total.merge(&stats);
+                }
+                total
+            },
         }
     }
 
@@ -1972,6 +2046,7 @@ impl Vm {
         if cpus == 0 || cpus > MAX_CPUS {
             return Err(VmError::InvalidProcessorCount(cpus));
         }
+        check_ram(ram, config)?;
         if hypervisor_present() != Ok(true) {
             return Err(VmError::NoHypervisor);
         }
@@ -2180,6 +2255,45 @@ mod tests {
     }
 
     #[test]
+    fn a_ram_size_that_overlaps_the_device_windows_is_refused_before_anything_is_created() {
+        // Without a PCI device the I/O APIC page at 0xFEC0_0000 is the lowest window; with one, the 32-bit PCI window at
+        // 0xC000_0000. The boot plan alone accepts up to 4 GiB.
+        let plain = VmConfig::default();
+        assert_eq!(ram_limit(&plain), 0xFEC0_0000);
+        let with_pci = VmConfig {
+            console: true,
+            ..VmConfig::default()
+        };
+        assert_eq!(ram_limit(&with_pci), 0xC000_0000);
+        for (config, ram) in [
+            (&plain, 0xFEC0_0001u64),
+            (&plain, 4 << 30),
+            (&with_pci, 0xC000_0001),
+            (&with_pci, 3 << 30 | 1),
+        ] {
+            let error = Vm::boot_linux_with_config(&[], &[], "", ram, 1, config)
+                .err()
+                .unwrap();
+            assert_eq!(
+                error,
+                VmError::RamOverlapsMmio {
+                    ram,
+                    limit: ram_limit(config)
+                }
+            );
+            assert!(error.to_string().contains("overlap"), "{error}");
+        }
+        // At the limit itself the request is not refused for this reason (it fails later, on the empty kernel or the
+        // missing hypervisor).
+        for (config, ram) in [(&plain, 0xFEC0_0000u64), (&with_pci, 0xC000_0000)] {
+            let error = Vm::boot_linux_with_config(&[], &[], "", ram, 1, config)
+                .err()
+                .unwrap();
+            assert!(!matches!(error, VmError::RamOverlapsMmio { .. }), "{error}");
+        }
+    }
+
+    #[test]
     fn endings_and_errors_print_readably() {
         assert_eq!(Ending::Deadline.to_string(), "deadline");
         assert_eq!(
@@ -2228,6 +2342,7 @@ mod tests {
             chipset: None,
             probe_log: Vec::new(),
             probe_dropped: 0,
+            probe_stats: ProbeStats::default(),
         };
         assert_eq!(report.hypercalls(0x5d), 4);
         assert_eq!(report.hypercalls(0x5c), 0);

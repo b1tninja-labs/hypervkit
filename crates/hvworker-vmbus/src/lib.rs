@@ -18,8 +18,8 @@ pub mod synic;
 pub use host::{Host, OpenChannel};
 pub use message::{GuestMessage, HostMessage};
 pub use probe::{
-    ChannelId, GpadlLookup, MemoryError, Packet, ProbeMemory, ProbeRecord, ProbeResponder,
-    ProbeStats, Reply,
+    ChannelId, GpadlLookup, MemoryError, MemoryFailures, Packet, PollBudget, ProbeMemory,
+    ProbeRecord, ProbeResponder, ProbeStats, Reply,
 };
-pub use ring::{PageMemory, Ring, SparseMemory};
+pub use ring::{PageMemory, Ring, SparseMemory, WriteOutcome};
 pub use synic::HvMessage;

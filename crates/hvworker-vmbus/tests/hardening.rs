@@ -539,7 +539,14 @@ fn rings_over_unmapped_duplicated_and_extreme_pages() {
                 _ => rng.next(),
             })
             .collect();
-        let ring = Ring::new(pfns.clone()).unwrap();
+        // A frame number of 2^52 or more is not an address (`pfn << 12` would wrap): the ring is refused. This test used
+        // to `unwrap` here and so pinned the silent truncation; it now pins the refusal, and goes on only with rings
+        // whose every frame is an address.
+        let Some(ring) = Ring::new(pfns.clone()) else {
+            assert!(pfns.iter().any(|p| *p >> 52 != 0), "{pfns:x?}");
+            continue;
+        };
+        assert!(pfns.iter().all(|p| *p >> 52 == 0));
         let mut mem = SparseMemory::new();
         for p in &pfns {
             if rng.below(4) != 0 {

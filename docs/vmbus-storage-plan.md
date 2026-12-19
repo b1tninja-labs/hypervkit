@@ -477,3 +477,37 @@ partition at a time, 1 vCPU, 256 MiB, 45 s, the WSL2 kernel); logs kept outside 
   the send buffer's GPADL and the RNDIS PACKET layout of the guest-to-host direction, which the note records only for host to
   guest) and write RNDIS PACKET messages into receive-buffer sections announced by type-7 packets (layout in the note, section 6).
   Reading the guest's own view of the interface needs an initramfs that prints it.
+
+## Storvsc stage 2 guest result (2026-12-19)
+
+Test: `cargo test -p hvworker-vm --test storvsc_linux storvsc_absent_target_is_answered -- --ignored --nocapture` (the
+responder is `StorvscResponder::absent_target_factory_with_shared_stats`; one partition at a time, 1 vCPU, 256 MiB, 45 s, the
+WSL2 kernel, no disk, no network). Two runs gave the same result (logs kept outside the repository); the stage 1 test
+(`the_guest_completes_the_storvsc_handshake_against_a_responder_with_no_disk`) was run once more after the test file was
+refactored and behaved as in "Stage 1 result" (INQUIRY counted in `dropped_kind`, no reply, nothing further from the guest).
+
+- **The type-11 completion worked.** The guest sent 32 `EXECUTE_SRB` packets (type 9, flags 1, txids `0xc1` to `0xe0`) and the
+  responder answered every one with a type-11, flags-0 completion that the ring took (32 of 32 `written`, `answered_srb` 32,
+  `dropped_srb` 0, probe `replies_dropped` 0, `replies_deferred` 0, `memory_failures` 0). Each next command was sent only after
+  the previous completion, so the guest accepted the completions as completions (the 10.8 item 6 question: **observed**, for
+  `srb_status` 1 on INQUIRY and REPORT LUNS; the `0x20` completion was never exercised by this guest).
+- **The scan, as sent.** For each of the **16 targets** (port 0, path 0 to 7, target 0 and 1, lun 0, in that order, path-major) the
+  guest sent exactly two commands: an INQUIRY (CDB `12 00 00 00 24 00`, 36 bytes into pfn `0x48ee` at offset `0x600` or `0x800`)
+  and then a REPORT LUNS (CDB `a0 00 00 00 00 00 00 00 10 00 00 00`, allocation length 4096, into pfn `0x47bf` at offset 0). The
+  INQUIRY completion carried `data_transfer_length` 36 and the REPORT LUNS one 8. **The guest sent REPORT LUNS although the
+  INQUIRY said "version 0, qualifier 3"** (10.7 A had left this open, 10.8 item 3), and **no INQUIRY for lun 1 followed**. No
+  other opcode (no TEST UNIT READY, no READ CAPACITY, no MODE SENSE) was ever sent.
+- **What the guest printed.** After `scsi host0: storvsc_host_t` (1.06 s of guest time) nothing about SCSI: no `scsi 0:0:t:l`
+  line, no `sd` line, no `Direct-Access`, no error, timeout, abort or hung-task line. The last console line is at 1.46 s
+  (`hv_utils: TimeSync IC version 4.0`); the run ended by its deadline, `Ending` not failed. After the last REPORT LUNS
+  completion (txid `0xe0`) the guest wrote no further packet. No command hung: every request had its completion.
+- **Not claimed:** no disk, no LUN, no device node exists. That the scan found the absent target "absent" rather than not looking
+  at the answer is inferred from the absence of any device line. A real Hyper-V host's answer was not observed.
+- **Review fixes carried by this run** (the run above is the first with them): a receive ring with no room for a reply now defers
+  it instead of dropping it (`ProbeStats::replies_deferred`, `backpressure_polls`); the memory caps are per poll as well as per
+  call (`PollBudget`, `budget_limited_polls`) and every refusal is counted (`ProbeStats::memory_failures`, by reason, in
+  `RunReport::probe_stats` and the probe report); `Ring` fences around its indices and refuses a frame number of 2^52 or more;
+  RAM that would overlap the device windows is refused (`VmError::RamOverlapsMmio`); `answer_srb` looks at the data range only
+  for INQUIRY and REPORT LUNS. `write_gpadl` and `answer_srb` can leave the first page written when a later page is unbacked
+  (documented, tested). `answered_srb` counts completions produced, not completions the guest's ring took; read the probe's
+  `replies_dropped` beside it.

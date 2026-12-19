@@ -276,12 +276,167 @@ fn replies_are_bounded_and_a_full_ring_is_counted() {
         g.poll();
     }
     let s = g.host.probe_stats(g.id).unwrap();
+    // `replies_dropped` stays above zero here because `Flood` returns more than MAX_REPLIES_PER_PACKET replies each
+    // time. This test used to pin a second thing: that a full ring turned replies into `written: false` records, i.e.
+    // that a reply the ring had no room for was silently lost (the guest then hangs on that command). That behaviour
+    // was the bug; a full ring now defers the reply instead (`a_full_receive_ring_defers_*` below), so the assertion
+    // is that the full ring was noticed and nothing was written past it.
     assert!(s.replies_dropped > 0);
+    assert!(s.replies_deferred > 0, "{s:?}");
+    assert!(s.backpressure_polls > 0, "{s:?}");
     let recs = g.host.drain_probe(g.id);
     assert!(
-        recs.iter()
-            .any(|r| matches!(r.event, ProbeEvent::Reply { written: false, .. }))
+        !recs
+            .iter()
+            .any(|r| matches!(r.event, ProbeEvent::Reply { written: false, .. })),
+        "a reply the ring merely had no room for is deferred, not recorded as lost"
     );
+}
+
+/// One 64-byte reply (88 bytes in the ring) per packet.
+struct Answer;
+impl ProbeResponder for Answer {
+    fn on_packet(&mut self, p: &Packet) -> Vec<Reply> {
+        vec![Reply::inband(p.transaction_id, vec![7; 64])]
+    }
+}
+
+#[test]
+fn a_full_receive_ring_defers_replies_until_the_guest_reads() {
+    // Two pages each way: a 4096-byte receive data area holds 46 replies of 88 bytes and keeps 8 bytes free.
+    let mut g = guest(4);
+    g.host.set_probe_responder(g.id, Box::new(Answer));
+    for txid in 0..100u64 {
+        assert!(g.put(6, txid, 1, &[0; 8]), "request {txid}");
+    }
+    let mut seen: Vec<u64> = Vec::new();
+    let first = g.poll();
+    assert_eq!(first, 47, "the 47th request was read and its reply waits");
+    let s = g.host.probe_stats(g.id).unwrap();
+    assert_eq!(
+        (s.replies_sent, s.replies_deferred, s.replies_dropped),
+        (46, 1, 0)
+    );
+    assert_eq!(s.backpressure_polls, 1);
+    // The guest has not read: nothing more is read or answered, and the wait is counted again.
+    assert_eq!(g.poll(), 0);
+    assert_eq!(g.poll(), 0);
+    let s = g.host.probe_stats(g.id).unwrap();
+    assert_eq!(s.packets_seen, 47);
+    assert_eq!(s.replies_sent, 46);
+    assert_eq!(s.replies_deferred, 1, "one reply, counted once");
+    assert_eq!(s.backpressure_polls, 3);
+    // Now the guest reads, and the host catches up round by round; no reply is lost and the order is kept.
+    for _ in 0..20 {
+        for pkt in g.recv.read(&mut g.mem) {
+            seen.push(Packet::from_bytes(0, pkt).unwrap().transaction_id);
+        }
+        g.poll();
+    }
+    for pkt in g.recv.read(&mut g.mem) {
+        seen.push(Packet::from_bytes(0, pkt).unwrap().transaction_id);
+    }
+    assert_eq!(seen, (0..100u64).collect::<Vec<_>>());
+    let s = g.host.probe_stats(g.id).unwrap();
+    assert_eq!(
+        (s.packets_seen, s.replies_sent, s.replies_dropped),
+        (100, 100, 0)
+    );
+}
+
+#[test]
+fn a_reply_larger_than_the_ring_is_dropped_not_waited_for_forever() {
+    struct Huge;
+    impl ProbeResponder for Huge {
+        fn on_packet(&mut self, p: &Packet) -> Vec<Reply> {
+            vec![Reply::inband(p.transaction_id, vec![0; 8000])]
+        }
+    }
+    let mut g = guest(4);
+    g.host.set_probe_responder(g.id, Box::new(Huge));
+    assert!(g.put(6, 1, 1, &[0; 8]));
+    assert!(g.put(6, 2, 1, &[0; 8]));
+    assert_eq!(g.poll(), 2, "never waits on a reply that cannot fit");
+    let s = g.host.probe_stats(g.id).unwrap();
+    assert_eq!(
+        (s.replies_sent, s.replies_dropped, s.replies_deferred),
+        (0, 2, 0)
+    );
+}
+
+/// Makes `ops` reads of `len` bytes at an unbacked address for every packet.
+struct Greedy {
+    ops: usize,
+    len: usize,
+}
+impl ProbeResponder for Greedy {
+    fn on_packet(&mut self, _p: &Packet) -> Vec<Reply> {
+        Vec::new()
+    }
+    fn on_packet_with_memory(
+        &mut self,
+        _p: &Packet,
+        memory: &mut hvworker_vmbus::ProbeMemory<'_>,
+    ) -> Vec<Reply> {
+        for _ in 0..self.ops {
+            let _ = memory.read_gpa(0x9000_0000, self.len);
+        }
+        Vec::new()
+    }
+}
+
+#[test]
+fn the_memory_operations_of_one_poll_are_capped_across_packets() {
+    let mut g = guest(16);
+    g.host
+        .set_probe_responder(g.id, Box::new(Greedy { ops: 60, len: 1 }));
+    for txid in 0..100u64 {
+        assert!(g.put(6, txid, 0, &[0; 8]));
+    }
+    // 60 operations per packet against 1024 per poll: the poll stops once another call could not be covered.
+    let first = g.poll();
+    assert!(
+        (16..=18).contains(&first),
+        "the first poll read {first} of 100 packets"
+    );
+    let s = g.host.probe_stats(g.id).unwrap();
+    assert_eq!(s.budget_limited_polls, 1);
+    let mut total = first;
+    while total < 100 {
+        let n = g.poll();
+        assert!(n > 0, "the rest is read by later polls");
+        total += n;
+    }
+    assert_eq!(total, 100);
+    let s = g.host.probe_stats(g.id).unwrap();
+    assert_eq!(s.packets_seen, 100);
+    // Every refused read is counted, by reason; the budget itself never refused one (the poll stopped first).
+    assert_eq!(s.memory_failures, 6000);
+    assert_eq!(s.memory_failure_reasons.unbacked, 6000);
+    assert_eq!(s.memory_failure_reasons.total(), 6000);
+    assert_eq!(s.memory_failure_reasons.poll_budget, 0);
+}
+
+#[test]
+fn the_memory_bytes_of_one_poll_are_capped_across_packets() {
+    let mut g = guest(16);
+    // 64 operations of 64 KiB: 4 MiB charged per packet against 16 MiB per poll.
+    g.host.set_probe_responder(
+        g.id,
+        Box::new(Greedy {
+            ops: 64,
+            len: 64 * 1024,
+        }),
+    );
+    for txid in 0..10u64 {
+        assert!(g.put(6, txid, 0, &[0; 8]));
+    }
+    let first = g.poll();
+    assert!(
+        (3..=5).contains(&first),
+        "the first poll read {first} of 10"
+    );
+    assert_eq!(g.host.probe_stats(g.id).unwrap().budget_limited_polls, 1);
 }
 
 #[test]
