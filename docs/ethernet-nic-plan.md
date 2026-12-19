@@ -243,3 +243,67 @@ Not changed, an owner decision (finding 8): `MAX_FRAME` is still 65 589, the lar
 is offered; capping the transmit side near 1 518 bytes would refuse frames the specification lets a driver send, so
 it is left for the owner. The MMIO transport (`mmio.rs` users such as `rng.rs`) still builds a queue at `QueueReady`
 and is not part of this change.
+
+## 10. Switch wiring
+
+Written 2026-12-19. `crates/hvworker-netport` connects the section 8 switch to both NIC models with **no partition**; nothing in
+it starts a guest, and the command line is unchanged (`--net` still means `EchoBackend`). `PciHost` does not use it yet.
+
+**Why a new crate.** `hvworker-netswitch` stays pure with no dependencies. The adapters need `hvworker_virtio::net::NetBackend`
+and `hvworker_vm::netvsc::FrameSink`; putting them in the switch crate would make it depend on the device crates, and
+putting them in `hvworker-virtio` or `hvworker-vm` would make the NIC models depend on the switch. `hvworker-netport` sits above
+all three, so no cycle can form and either device crate can drop it without touching the switch.
+
+**API (what exists).**
+
+- `SwitchHandle` (shared `Switch`): `attach() -> SwitchPort`, `pump(now, budget) -> PumpReport`, counters, `lookup`,
+  `queued_bytes`, `tick_regressions`. The tick is the caller's counter. A tick below the last one is run at the last one and
+  counted, so MAC ageing cannot be rewound.
+- `SwitchPort`: `send`, `take`, `pending`, `ingress_pending`, `switch_counters`, `stats` (`PortStats`: `tx_frames`,
+  `tx_refused`, `rx_frames`, `flushed`, `resets`, `rx_deferred`, `inject_refused`), `reset`. Dropping the last clone detaches the
+  port (queued frames and learned addresses go).
+- `SwitchBackend`: `NetBackend` for virtio-net. `transmit` is `send`; `poll_receive` is `take`, so the receive queue is the
+  port's own bounded egress queue (256 frames, 1 MiB) and nothing is copied twice; `reset` flushes it; `dropped_tx` is
+  `tx_refused`.
+- `NetvscPort` (`sink()`, `deliver(budget)`, `reset()`), `SwitchSink` (`FrameSink`): guest frames go to the switch;
+  `deliver` moves frames from the port into `NetvscLink::inject_frame`.
+- `Pump`: `pump(now, budget)` runs `Switch::poll` and then `deliver` for each registered netvsc port. virtio ports need no move.
+
+**One addition outside the new crate:** `NetvscLink::pop_injected` in `crates/hvworker-vm/src/netvsc.rs` (11 lines): takes back
+the oldest frame still waiting for the guest. It is how a reset empties the inject queue and how the tests stand in for the
+guest. It changes no existing behaviour.
+
+**Bounds.** All the switch's (**chosen**, section 5). Two interactions are new:
+
+- The switch takes 14..=9014 byte frames; virtio-net may send up to 65 589. A larger frame is refused by the switch and counted
+  (`dropped_oversize`, `PortStats::tx_refused`, `NetDevice::dropped_tx_backend`).
+- A netvsc receive section holds 1684 bytes of frame (`MAX_INJECT_FRAME`). A switched frame above that is **dropped and counted**
+  in `PortStats::inject_refused`; the guest's MTU would have to stay at 1500 (or the section size grow) for this to be rare.
+  With 64 frames already waiting (`MAX_INJECT_QUEUE`) `deliver` stops and leaves the frame on the port, where the switch
+  bounds it (`egress_full`) and `rx_deferred` counts the stop, so nothing is lost silently.
+
+**Tests (no guest, all in memory).** `tests/switch_virtio.rs` (9): broadcast reaches the others and not the sender, unicast reply
+reaches only the asker and learning shows in `lookup` and counters; a frame to one's own learned address is filtered; order of
+16 frames; refused frames counted on port, device and switch (oversize, group-bit source, the 9014-byte maximum accepted);
+a flooding port: ingress refused beyond 256 (`queue_full`), another port is served within two frames at budget 2, a port that
+never reads fills at 256 with `egress_full` counted and `queued_bytes` within `TOTAL_MEMORY_CAP`; reset flushes and counts;
+drop detaches and forgets the address; a stale entry floods, a backwards tick is counted; the pump budget. `tests/switch_netvsc.rs`
+(6): virtio and netvsc both directions with no echo and no flood after learning; the inject queue stops at 64, keeps order
+across 100 frames and drops none; an over-section frame is refused and counted and the next arrives; a session reset empties
+port and queue; detach; two netvsc ports under a flood. The virtio tests use a copy of the `net_driver.rs` harness
+(`tests/common/driver.rs`). The netvsc side is simulated at the two seams of the responder (the sink and the inject queue); the
+responder's own framing is tested in `hvworker-vm`. One mutation was tried (`SwitchBackend::reset` doing nothing): the reset test
+failed; restored.
+
+**Not done / before a real two-guest run.**
+
+1. **OWNER QUESTION:** are two partitions in one process allowed? The approved envelope is one partition at a time, no network
+   (`AGENTS.md`); M5 needs it widened. Not tested and not assumed.
+2. The monitor must own one `SwitchHandle`, attach a port per device, and call `Pump::pump` with a counter it increments (for
+   example once per poll round); it must also call `NetvscPort::reset` when the guest re-INITs. None of this is wired.
+3. `PciHost` builds its net device with `EchoBackend`; a `NetDevice<SwitchBackend>` needs an option there and a CLI flag (not
+   done on purpose).
+4. Locks: each port operation takes the switch mutex. The monitor thread that polls a device while another pumps is fine, but a
+   two-partition run has two vCPU threads on one mutex; contention was not measured.
+5. A unique, locally administered MAC per guest (M5) is not checked by the wiring.
+6. M1 (the protocol peer) is not built; a peer would be one more port.

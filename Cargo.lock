@@ -30,6 +30,16 @@ name = "hvworker-hv"
 version = "0.1.0"
 
 [[package]]
+name = "hvworker-netport"
+version = "0.1.0"
+dependencies = [
+ "hvworker-netswitch",
+ "hvworker-pci",
+ "hvworker-virtio",
+ "hvworker-vm",
+]
+
+[[package]]
 name = "hvworker-netswitch"
 version = "0.1.0"
 

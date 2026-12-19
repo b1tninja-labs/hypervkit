@@ -553,6 +553,17 @@ impl NetvscLink {
             .len()
     }
 
+    /// Takes back the oldest frame still waiting for the guest. For a host that resets a session, or a test that
+    /// stands in for the guest; the responder uses the same queue, so a frame taken here is never delivered.
+    #[must_use]
+    pub fn pop_injected(&self) -> Option<Vec<u8>> {
+        self.inbound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .frames
+            .pop_front()
+    }
+
     fn front(&self) -> Option<Vec<u8>> {
         self.inbound
             .lock()
