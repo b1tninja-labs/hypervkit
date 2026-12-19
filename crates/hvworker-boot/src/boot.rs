@@ -252,7 +252,8 @@ fn plan_inner(
         return Err(BootError::OutOfMemory);
     };
     // The memory map below starts RAM at 1 MiB, so a guest with less has no map to describe.
-    if initrd_end > ram || !(0x10_0000..=4 << 30).contains(&ram) {
+    // A kernel loaded below 1 MiB would land on the zero page, command line, GDT, page tables or ACPI tables.
+    if load < 0x10_0000 || initrd_end > ram || !(0x10_0000..=4 << 30).contains(&ram) {
         return Err(BootError::OutOfMemory);
     }
 

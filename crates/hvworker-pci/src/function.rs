@@ -673,6 +673,11 @@ impl FunctionBuilder {
             || c.pba_offset & 7 != 0
             || !fits(c.table_bir, c.table_offset, table_bytes)
             || !fits(c.pba_bir, c.pba_offset, pba_bytes)
+            // The table and the PBA are separate structures: ranges that overlap in one BAR would let one access
+            // answer as both, and the bus serves the table first.
+            || (c.table_bir == c.pba_bir
+                && u64::from(c.table_offset) < u64::from(c.pba_offset) + pba_bytes
+                && u64::from(c.pba_offset) < u64::from(c.table_offset) + table_bytes)
         {
             return Err(PciError::BadMsix);
         }

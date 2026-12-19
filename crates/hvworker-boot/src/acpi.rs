@@ -322,7 +322,7 @@ fn vmbus_aml() -> Vec<u8> {
 pub enum PciError {
     /// The 32-bit memory window is empty or ends above 4 GiB.
     Mem32,
-    /// The 64-bit memory window is empty or wraps past 2^64.
+    /// The 64-bit memory window is empty, wraps past 2^64, or overlaps the 32-bit window.
     Mem64,
     /// The first bus number is above the last.
     BusRange,
@@ -382,10 +382,15 @@ impl PciBridge {
         {
             return Err(PciError::Mem32);
         }
-        if let Some((base, len)) = self.windows.mem64
-            && (len == 0 || base.checked_add(len - 1).is_none())
-        {
-            return Err(PciError::Mem64);
+        if let Some((base64, len64)) = self.windows.mem64 {
+            let Some(end64) = len64.checked_sub(1).and_then(|n| base64.checked_add(n)) else {
+                return Err(PciError::Mem64);
+            };
+            // The two windows are declared to the guest as separate resources; a 64-bit range that covers any of the
+            // 32-bit one would hand the same addresses out twice.
+            if base64 <= base + (len - 1) && base <= end64 {
+                return Err(PciError::Mem64);
+            }
         }
         if self.bus_range.0 > self.bus_range.1 {
             return Err(PciError::BusRange);
