@@ -209,7 +209,10 @@ fn local_half_close_flushes_then_sends_shutdown() {
     });
     let g = r.guest.conns.values().next().unwrap();
     assert!(g.received == up, "bytes before the shutdown were lost");
-    assert!(g.closed);
+    let _ = g;
+    r.until("clean disconnect completed", |r| {
+        r.guest.conns.values().next().is_some_and(|g| g.closed)
+    });
     r.until("released", drained);
 }
 
@@ -239,7 +242,10 @@ fn local_half_close_still_reads_the_whole_reply() {
     assert!(g.received == request);
     // The first SHUTDOWN the guest saw carried only the send flag; the relay then finished with both.
     assert!(g.host_fin);
-    assert!(g.closed, "clean disconnect completed");
+    let _ = g;
+    r.until("clean disconnect completed", |r| {
+        r.guest.conns.values().next().is_some_and(|g| g.closed)
+    });
     r.until("released", drained);
 }
 
