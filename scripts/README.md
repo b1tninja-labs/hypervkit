@@ -15,6 +15,22 @@ and `git rev-parse --show-toplevel` agree).
 
 Exit codes: 0 all passed, 1 a step failed, 2 wrong directory.
 
+## demo-boot.ps1
+
+Boots the host's WSL2 kernel once under hvworker and shows the boot as it happens (712c29f): builds `target\release\hvworker.exe` if it is missing or older than the sources, then runs
+`hvworker run --kernel wsl --initrd builtin-sleeper --follow --timestamps --mem-mib 256 --cpus 1 --timeout-secs 60 --shutdown-after 30`.
+**This starts a hypervisor partition** (256 MiB, 1 vCPU, at most 60 s, no disk, no network), so the script refuses and exits 2 unless
+`-IUnderstand` is given, and only with the owner's word in chat (`AGENTS.md`). Everything printed is also written to
+`docs\demo\boot-<yyyyMMdd-HHmmss>.log` (git-ignored), and the end prints the kernel version line, the `ended:` line, whether the guest
+powered off and the exit code.
+
+    scripts\demo-boot.ps1                 # refuses, starts nothing
+    scripts\demo-boot.ps1 -IUnderstand    # starts a partition
+
+Recorded runs (2026-12-19, reported by the coordinating agent; the two newest local logs were read): kernel 6.6.87.2, `reboot: Power down`
+at 34.99 s and 35.29 s of guest time, `ended: guest powered off` after 43617 exits and 36.18 s and 38.88 s of host time, serial only
+(no video). The script was not run for this file, and the refusal path was not run either **(not verified)**.
+
 ## run-guest-tests.ps1
 
 Runs the `#[ignore]` partition tests of `crates/hvworker-vm/tests/linux.rs` and `crates/hvworker-sys/tests/*.rs`
@@ -25,10 +41,9 @@ no parameter to change it (the limits live in the tests).
 
 It scans only those two places, so the ignored tests of `crates/hvworker-vm/tests/kvp_linux.rs` (2),
 `crates/hvworker-vm/tests/probe_linux.rs` (3), `crates/hvworker-vm/tests/storvsc_linux.rs` (2) and
-`crates/hvworker-vm/tests/netvsc_linux.rs` (1) are not listed by `-List` and are not run by it: `-List` printed 26
-ignored tests (11 + 15) at 7567e11, and the workspace held 34 at f3c4f8d (`--ignored --list`; `-List` was not re-run since 7567e11,
-but the script's file list, `crates/hvworker-vm/tests/linux.rs` and `crates/hvworker-sys/tests/*.rs`, is unchanged, so 26 is 11 + 15).
-The script was not edited for the eight it omits, so the storvsc (including the stage 2 absent-target test), netvsc, KVP and probe real-guest tests are run by hand,
+`crates/hvworker-vm/tests/netvsc_linux.rs` (3) are not listed by `-List` and are not run by it: `-List` printed 26
+ignored tests (11 + 15) at 7567e11 and again on 2026-12-19 on a scratch copy of HEAD 712c29f (a static scan; nothing was started), and the workspace holds 36 at 712c29f (`--ignored --list`; 34 at f3c4f8d: the two new ones are in `netvsc_linux.rs`).
+The script was not edited for the ten it omits, so the storvsc (including the stage 2 absent-target test), netvsc, KVP and probe real-guest tests are run by hand,
 with the owner's word in chat, as `cargo test -p hvworker-vm --test <name> -- --ignored --nocapture`.
 
     scripts\run-guest-tests.ps1 -List                         # names only; runs nothing, needs no switch
