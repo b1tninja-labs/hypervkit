@@ -85,7 +85,18 @@ impl Shared {
             }
         }
         let pipe = Arc::new(Pipe::new(self.clone(), guest_port));
-        lock(&self.opens).push_back(pipe.clone());
+        {
+            let mut opens = lock(&self.opens);
+            // Checked again under the lock: the shutdown flag is set before the final drain of this queue, so
+            // a pipe pushed after that drain would never be finished and its slot never released.
+            if self.shutdown.load(Ordering::Acquire) {
+                drop(opens);
+                let mut st = pipe.lock();
+                pipe.finish(&mut st, CloseCause::Shutdown);
+                return Err(Error::new(ErrorKind::BrokenPipe, "relay shut down"));
+            }
+            opens.push_back(pipe.clone());
+        }
         self.wake();
         Ok(pipe)
     }
@@ -115,6 +126,8 @@ pub(crate) struct St {
     pub(crate) guest_eof: bool,
     /// The guest receives no more; `to_guest` is discarded.
     pub(crate) no_more_to_guest: bool,
+    /// The channel was dropped after `shutdown`: guest bytes are discarded, not buffered.
+    pub(crate) reader_gone: bool,
     pub(crate) end: Option<CloseCause>,
     pub(crate) peak_to: usize,
     pub(crate) peak_from: usize,
@@ -170,6 +183,7 @@ impl Pipe {
                 phase: Phase::Connecting,
                 guest_eof: false,
                 no_more_to_guest: false,
+                reader_gone: false,
                 end: None,
                 peak_to: 0,
                 peak_from: 0,
@@ -227,6 +241,17 @@ impl Pipe {
                 return;
             }
             st.local_gone = true;
+        }
+        self.notify_all();
+        self.shared.wake();
+    }
+
+    /// The channel was dropped after a shutdown. Wakes the monitor so it starts the idle clock.
+    pub(crate) fn reader_gone(&self) {
+        {
+            let mut st = self.lock();
+            st.reader_gone = true;
+            st.from_guest.clear();
         }
         self.notify_all();
         self.shared.wake();

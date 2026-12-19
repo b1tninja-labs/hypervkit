@@ -41,6 +41,8 @@ pub struct GConn {
     pub host_fin: bool,
     /// The guest has sent its own SHUTDOWN with both flags.
     pub closed_by_guest: bool,
+    /// Bytes received but not yet counted in `fwd` (see `Guest::hold_credit`).
+    pub held: u32,
 }
 
 #[derive(Default)]
@@ -59,6 +61,12 @@ pub struct Guest {
     /// application that saw end of stream and finished would.
     pub close_after_host_fin: bool,
     pub requests_seen: usize,
+    /// Never answer a REQUEST (no RESPONSE, no RST).
+    pub no_response: bool,
+    /// Right after the RESPONSE, send SHUTDOWN with only the receive flag: the guest takes no more bytes.
+    pub shutdown_receive_on_open: bool,
+    /// Received bytes advance `fwd` only through [`Guest::release`]: a guest that frees its buffer slowly.
+    pub hold_credit: bool,
     tx: Vec<(VsockHdr, Vec<u8>)>,
 }
 
@@ -107,12 +115,24 @@ impl Guest {
         c.host_fwd = h.fwd_cnt;
         match h.op {
             OP_REQUEST => {
+                if self.no_response {
+                    return;
+                }
                 let r = self.hdr(key, OP_RESPONSE, 0, 0);
                 self.tx.push((r, Vec::new()));
+                if self.shutdown_receive_on_open {
+                    let r = self.hdr(key, OP_SHUTDOWN, 0, SHUTDOWN_RECEIVE);
+                    self.tx.push((r, Vec::new()));
+                }
             }
             OP_RW => {
                 c.received.extend_from_slice(payload);
-                c.fwd = c.fwd.wrapping_add(u32::try_from(payload.len()).unwrap());
+                let n = u32::try_from(payload.len()).unwrap();
+                if self.hold_credit {
+                    c.held += n;
+                } else {
+                    c.fwd = c.fwd.wrapping_add(n);
+                }
                 if self.echo {
                     c.out.extend(payload);
                 }
@@ -155,6 +175,15 @@ impl Guest {
     pub fn produce_all(&mut self, data: &[u8]) {
         for c in self.conns.values_mut() {
             c.out.extend(data);
+        }
+    }
+
+    /// Free up to `n` held bytes of receive buffer (with `hold_credit`); the next step advertises them.
+    pub fn release(&mut self, n: u32) {
+        for c in self.conns.values_mut() {
+            let k = n.min(c.held);
+            c.held -= k;
+            c.fwd = c.fwd.wrapping_add(k);
         }
     }
 
@@ -286,6 +315,23 @@ impl Rig {
                 return;
             }
             assert!(Instant::now() < deadline, "timed out: {what}");
+            if !progress {
+                sleep(Duration::from_micros(300));
+            }
+        }
+    }
+
+    /// Like [`Rig::until`] but gives up after `limit` and returns whether `f` became true.
+    pub fn until_for(&mut self, limit: Duration, mut f: impl FnMut(&mut Self) -> bool) -> bool {
+        let deadline = Instant::now() + limit;
+        loop {
+            let progress = self.tick();
+            if f(self) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
             if !progress {
                 sleep(Duration::from_micros(300));
             }

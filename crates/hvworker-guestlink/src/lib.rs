@@ -33,7 +33,8 @@ mod waker;
 
 pub use channel::{ChannelState, CloseCause, GuestChannel, GuestLink};
 pub use relay::{
-    DEFAULT_CONN_BUFFER, DEFAULT_MAX_CONNECTIONS, LinkHandle, MAX_CONN_BUFFER,
-    MAX_RELAY_CONNECTIONS, MIN_CONN_BUFFER, PumpReport, Relay, RelayConfig, RelayStats,
+    DEFAULT_CONN_BUFFER, DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_CONNECTIONS, LinkHandle,
+    MAX_CONN_BUFFER, MAX_CONNECT_TIMEOUT, MAX_RELAY_CONNECTIONS, MIN_CONN_BUFFER,
+    MIN_CONNECT_TIMEOUT, PumpReport, Relay, RelayConfig, RelayStats,
 };
 pub use waker::{NoopWaker, Waker};

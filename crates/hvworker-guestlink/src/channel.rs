@@ -14,8 +14,9 @@ pub enum CloseCause {
     Local,
     /// The relay was shut down.
     Shutdown,
-    /// The relay asked for a clean disconnect and the guest did not answer within the configured time; the relay
-    /// sent RST.
+    /// The guest did not answer the REQUEST within `connect_timeout`, or did not end its side within
+    /// `shutdown_timeout` once the local side was finished or the relay had asked for a clean disconnect
+    /// (`RelayConfig`); the relay sent RST.
     Timeout,
 }
 

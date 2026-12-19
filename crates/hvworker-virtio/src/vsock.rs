@@ -96,6 +96,13 @@ pub const MAX_CONNECTIONS: usize = 1024;
 /// Most accepted-but-not-taken connections per listener; one more is answered with RST
 /// (`virtio:virtio-1.4§5.10.6.5`: "insufficient resources").
 pub const MAX_BACKLOG: usize = 128;
+/// Most control packets (RST, RESPONSE, credit updates, ...) the backend queues for the guest. A guest that posts
+/// no `rx` buffers while it floods packets for unknown tuples or duplicate REQUESTs cannot grow the queue past
+/// this: beyond it an RST *answering a guest packet* is dropped (the guest learns nothing about that tuple, which
+/// is what a lost RST would do anyway). RSTs for connections the host itself ends, credit updates and the replies
+/// of a live handshake are not guest-flood replies and are not dropped, so the queue can exceed this by what the
+/// connection table (at most [`MAX_CONNECTIONS`]) can legitimately queue.
+pub const MAX_PENDING_CTL: usize = 4096;
 /// First port of the range [`VsockBackend::connect`] draws its local port from.
 pub const EPHEMERAL_BASE: u32 = 0x4000_0000;
 
@@ -647,7 +654,15 @@ impl VsockBackend {
 
     // ---- guest to host --------------------------------------------------------------------------------------
 
+    /// RST answering a guest packet for a tuple we do not know (or a duplicate or a packet on a closing
+    /// connection). Dropped when [`MAX_PENDING_CTL`] packets already wait, so a flood cannot grow the queue.
     fn rst_for(&mut self, hdr: &VsockHdr) {
+        if hdr.op != OP_RST && self.ctl.len() < MAX_PENDING_CTL {
+            self.push_rst(hdr);
+        }
+    }
+
+    fn push_rst(&mut self, hdr: &VsockHdr) {
         if hdr.op != OP_RST {
             self.ctl.push_back(Ctl {
                 guest_port: hdr.src_port,
@@ -752,7 +767,8 @@ impl VsockBackend {
             c.close(CloseReason::Protocol);
         }
         self.tuples.remove(&(hdr.src_port, hdr.dst_port));
-        self.rst_for(hdr);
+        // Once per connection (it is closed now), so bounded by the table; not subject to the flood cap.
+        self.push_rst(hdr);
     }
 
     fn on_request(&mut self, hdr: &VsockHdr, key: (u32, u32)) {
@@ -1284,5 +1300,32 @@ mod tests {
         let (mut b, id) = established();
         b.guest_packet(&hdr(OP_RST, 9, 1), &[]);
         assert_eq!(b.shutdown_send(id), Err(VsockError::Shutdown));
+    }
+
+    #[test]
+    fn a_flood_for_unknown_tuples_cannot_grow_the_control_queue_without_bound() {
+        let (mut b, id) = established();
+        let live = b.info(id).unwrap();
+        // The guest posts no rx buffers: nothing drains `ctl` while it floods.
+        for i in 0..100_000u32 {
+            b.guest_packet(&hdr(OP_RW, 1000 + i % 60_000, 77), &[]);
+            // Duplicate REQUESTs on the live tuple are refused with an RST too.
+            b.guest_packet(&hdr(OP_REQUEST, live.guest_port, live.host_port), &[]);
+        }
+        // The host's own needs are not capped: closing the live connection still queues its RST.
+        b.close(id).unwrap();
+        let mut n = 0usize;
+        let mut last_rst_for_live = false;
+        while let Some((h, _)) = b.next_packet(MAX_PAYLOAD) {
+            n += 1;
+            last_rst_for_live =
+                h.op == OP_RST && h.dst_port == live.guest_port && h.src_port == live.host_port;
+        }
+        assert!(
+            n <= MAX_PENDING_CTL + 8,
+            "{n} control packets queued from a flood"
+        );
+        assert!(n >= MAX_PENDING_CTL, "the cap should have been reached");
+        assert!(last_rst_for_live, "the host's own RST was dropped");
     }
 }

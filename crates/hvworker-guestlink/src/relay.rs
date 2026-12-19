@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use hvworker_virtio::vsock::{CloseReason, ConnId, ConnState, VsockBackend, VsockError};
+use hvworker_virtio::vsock::{CloseReason, ConnId, ConnInfo, ConnState, VsockBackend, VsockError};
 
 use crate::channel::{ChannelState, CloseCause, GuestChannel, GuestLink};
 use crate::pipe::{CHUNK, Job, Phase, Pipe, Shared, lock};
@@ -22,6 +22,13 @@ pub const DEFAULT_CONN_BUFFER: usize = 256 * 1024;
 pub const MIN_CONN_BUFFER: usize = 4 * 1024;
 /// Largest per-direction buffer.
 pub const MAX_CONN_BUFFER: usize = 4 * 1024 * 1024;
+/// Seconds a connection may wait for the guest's answer to REQUEST unless [`RelayConfig::connect_timeout`] says
+/// otherwise.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Smallest connect timeout; a smaller value is raised to it.
+pub const MIN_CONNECT_TIMEOUT: Duration = Duration::from_millis(1);
+/// Largest connect timeout; a larger value is lowered to it.
+pub const MAX_CONNECT_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Limits of a relay. Out-of-range values are clamped by [`Relay::new`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,11 +40,24 @@ pub struct RelayConfig {
     /// this, one socket chunk (16 KiB) can be in a thread's hands, the backend holds its own inbox (credit
     /// window) and outbox, and the kernel holds the socket buffers.
     pub conn_buffer: usize,
-    /// How long a connection may sit in the backend's closing state, after the relay asked for a clean
-    /// disconnect, before the relay sends RST. The clock starts when the relay sends SHUTDOWN with both flags,
-    /// which it does only after its own half close and the guest's end of stream; a guest that keeps its side
-    /// open after a local FIN is not timed out here (the local client's close resets it).
+    /// How long the guest may leave a connection open once the local side is finished, before the relay sends
+    /// RST and ends the connection with [`CloseCause::Timeout`].
+    ///
+    /// The local side is finished when the client sent FIN (a half close, which cannot be told from a full
+    /// close without a write), the channel was shut down (also when it was then dropped), or the guest said it
+    /// receives no more. From then on the guest must end its side too; the clock is an *idle* clock: it
+    /// restarts whenever bytes move (guest to a local side that still reads, local to guest, or the backend's
+    /// outbox drains), so a guest that is slowly answering is not cut off, while one that stays silent is.
+    /// A connection whose local side is still open (a live client, no FIN) is never timed by this.
+    ///
+    /// Once the relay has sent its clean disconnect (SHUTDOWN with both flags, which waits for the outbox to
+    /// drain) the same time bounds the wait for the guest's RST; that clock starts only when the outbox is
+    /// empty, so a slow credit window does not eat into it.
     pub shutdown_timeout: Duration,
+    /// How long the guest may leave the REQUEST unanswered before the relay sends RST and ends the connection
+    /// with [`CloseCause::Timeout`]. Clamped to [`MIN_CONNECT_TIMEOUT`] to [`MAX_CONNECT_TIMEOUT`]. Without it a
+    /// guest that never answers would hold a connection slot for ever.
+    pub connect_timeout: Duration,
 }
 
 impl Default for RelayConfig {
@@ -46,6 +66,7 @@ impl Default for RelayConfig {
             max_connections: DEFAULT_MAX_CONNECTIONS,
             conn_buffer: DEFAULT_CONN_BUFFER,
             shutdown_timeout: Duration::from_secs(30),
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
         }
     }
 }
@@ -85,8 +106,16 @@ struct Binding {
     pipe: Arc<Pipe>,
     /// The send-only SHUTDOWN was issued after the local side's FIN; the guest's side is still open.
     half_closed: bool,
-    /// The full clean disconnect was issued (the guest has ended its side too); the timeout runs from here.
+    /// The full clean disconnect was issued and its outbox has drained; the timeout runs from here.
     shutdown_at: Option<Instant>,
+    /// The relay asked the backend for the clean disconnect (SHUTDOWN with both flags).
+    shutdown_called: bool,
+    /// When the REQUEST went out.
+    opened_at: Instant,
+    /// The local side is finished and nothing has moved since this instant (the idle clock).
+    local_done_at: Option<Instant>,
+    /// The backend's unsent bytes at the last pass, to see the outbox drain.
+    last_unsent: usize,
 }
 
 /// The monitor's end: owns the bindings between pipes and backend connections. Not `Sync`; keep it with the
@@ -112,6 +141,9 @@ impl Relay {
         let cfg = RelayConfig {
             max_connections: cfg.max_connections.clamp(1, MAX_RELAY_CONNECTIONS),
             conn_buffer: cfg.conn_buffer.clamp(MIN_CONN_BUFFER, MAX_CONN_BUFFER),
+            connect_timeout: cfg
+                .connect_timeout
+                .clamp(MIN_CONNECT_TIMEOUT, MAX_CONNECT_TIMEOUT),
             ..cfg
         };
         let shared = Arc::new(Shared::new(waker, cfg.max_connections, cfg.conn_buffer));
@@ -180,6 +212,10 @@ impl Relay {
                         pipe,
                         half_closed: false,
                         shutdown_at: None,
+                        shutdown_called: false,
+                        opened_at: Instant::now(),
+                        local_done_at: None,
+                        last_unsent: 0,
                     });
                 }
                 Err(e) => pipe.finish(&mut st, CloseCause::Connect(e)),
@@ -203,12 +239,43 @@ impl Relay {
 
 impl Drop for Relay {
     fn drop(&mut self) {
-        // Without the backend the relay cannot send RST; it can only stop its threads.
+        // Without the backend the relay cannot send RST; it can only stop its threads. The flag goes first, so an
+        // `open` that races with the drain below either is drained or sees it and refuses; the listener goes
+        // too, or its accept thread (which holds `Shared`) would keep the port bound and park every client.
+        self.shared.shutdown.store(true, Ordering::Release);
+        let listener = lock(&self.shared.listener).take();
+        if let Some(mut l) = listener {
+            l.stop();
+        }
         let opens: Vec<Arc<Pipe>> = lock(&self.shared.opens).drain(..).collect();
         for pipe in opens.iter().chain(self.bindings.iter().map(|b| &b.pipe)) {
             let mut st = pipe.lock();
             st.abort = true;
             pipe.finish(&mut st, CloseCause::Shutdown);
+        }
+    }
+}
+
+impl Binding {
+    /// Advance the two timeout clocks after a pass. `active`: bytes moved on a side someone still serves.
+    fn tick_clocks(&mut self, st: &crate::pipe::St, info: &ConnInfo, active: bool) {
+        // The shutdown clock starts when the outbox is empty, not when SHUTDOWN was requested: the bytes queued
+        // before it are held back by the guest's credit, not by a silent guest.
+        if self.shutdown_called
+            && info.state == ConnState::Closing
+            && info.unsent == 0
+            && self.shutdown_at.is_none()
+        {
+            self.shutdown_at = Some(Instant::now());
+        }
+        // The idle clock of a finished local side: it restarts whenever the outbox drains or bytes move.
+        let local_finished = st.local_eof || st.no_more_to_guest || info.peer_receive_shutdown;
+        let active = active || info.unsent < self.last_unsent;
+        self.last_unsent = info.unsent;
+        if !local_finished {
+            self.local_done_at = None;
+        } else if active || self.local_done_at.is_none() {
+            self.local_done_at = Some(Instant::now());
         }
     }
 }
@@ -243,6 +310,12 @@ fn service(
     };
     match info.state {
         ConnState::Connecting => {
+            if b.opened_at.elapsed() >= cfg.connect_timeout {
+                let _ = backend.close(b.id);
+                rep.backend_changed = true;
+                pipe.finish(&mut st, CloseCause::Timeout);
+                return true;
+            }
             rep.stalled += usize::from(!st.to_guest.is_empty());
             false
         }
@@ -265,6 +338,7 @@ fn service(
             if st.phase == Phase::Connecting {
                 st.phase = Phase::Established;
             }
+            let moved_before = rep.to_guest;
             let pulled = pull(&mut st, backend, b.id, pipe.cap);
             rep.from_guest += pulled;
             rep.backend_changed |= pulled > 0;
@@ -288,15 +362,19 @@ fn service(
                 }
                 // The guest has sent everything and said so: complete the clean disconnect (SHUTDOWN with both
                 // flags, then the guest's RST). The timeout bounds this last step only.
-                if b.half_closed && backend.eof(b.id) && b.shutdown_at.is_none() {
+                if b.half_closed && backend.eof(b.id) && !b.shutdown_called {
                     let _ = backend.shutdown(b.id);
-                    b.shutdown_at = Some(Instant::now());
+                    b.shutdown_called = true;
                     rep.backend_changed = true;
                 }
             }
-            if b.shutdown_at
-                .is_some_and(|t| t.elapsed() >= cfg.shutdown_timeout)
-            {
+            let info = backend.info(b.id).unwrap_or(info);
+            let active = (pulled > 0 && !st.reader_gone)
+                || rep.to_guest > moved_before
+                || (!st.from_guest.is_empty() && !st.reader_gone);
+            b.tick_clocks(&st, &info, active);
+            let expired = |t: Instant| t.elapsed() >= cfg.shutdown_timeout;
+            if b.shutdown_at.is_some_and(expired) || b.local_done_at.is_some_and(expired) {
                 let _ = backend.close(b.id);
                 rep.backend_changed = true;
                 pipe.finish(&mut st, CloseCause::Timeout);
@@ -314,7 +392,9 @@ fn pull(st: &mut crate::pipe::St, backend: &mut VsockBackend, id: ConnId, cap: u
         return 0;
     }
     let data = backend.recv_up_to(id, room).unwrap_or_default();
-    st.from_guest.extend(&data);
+    if !st.reader_gone {
+        st.from_guest.extend(&data);
+    }
     st.note_peaks();
     data.len()
 }
@@ -380,6 +460,11 @@ impl LinkHandle {
             return Err(Error::new(ErrorKind::BrokenPipe, "relay shut down"));
         }
         let mut slot = lock(&self.shared.listener);
+        // Checked again under the lock: `shutdown` sets the flag before it takes this lock to stop the
+        // listener, so a listener installed below is either seen by that stop or never installed.
+        if self.shared.shutdown.load(Ordering::Acquire) {
+            return Err(Error::new(ErrorKind::BrokenPipe, "relay shut down"));
+        }
         if slot.is_some() {
             return Err(Error::new(ErrorKind::AddrInUse, "listener already running"));
         }
@@ -494,7 +579,11 @@ impl GuestChannel for PipeChannel {
 
 impl Drop for PipeChannel {
     fn drop(&mut self) {
-        if !self.shut {
+        if self.shut {
+            // Nobody will read the guest's remaining bytes: the relay discards them instead of holding the slot
+            // for a reader that is gone. The guest still gets `shutdown_timeout` to end its side.
+            self.pipe.reader_gone();
+        } else {
             self.pipe.local_gone();
         }
     }
