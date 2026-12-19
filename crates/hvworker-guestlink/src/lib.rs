@@ -1,0 +1,35 @@
+//! `hvworker-guestlink`: a byte relay between the guest's virtio-vsock connections and local clients
+//! (`docs/vsock-hyperward.md` sections 2.2 to 2.5).
+//!
+//! The monitor thread is the only owner of a [`hvworker_virtio::vsock::VsockBackend`]. This crate never shares it:
+//! other threads talk to a [`Relay`] through bounded per-connection buffers, and the monitor moves bytes between
+//! those buffers and the backend by calling [`Relay::pump`], which never blocks and never does socket I/O. A
+//! [`LinkHandle`] (cloneable, like the monitor's `ConsoleInput`) wakes the monitor through a caller-supplied
+//! [`Waker`] whenever a thread leaves work for it.
+//!
+//! * [`GuestChannel`] and [`GuestLink`] are the in-process view: open a channel to a guest port, read, write,
+//!   shut down, all non-blocking.
+//! * [`LinkHandle::serve_loopback`] adds a listener on `127.0.0.1`: each local client becomes one vsock connection
+//!   to a guest port, with two threads per client moving bytes between its `TcpStream` and the buffers.
+//!
+//! The relay moves bytes and never parses frames.
+//!
+//! # Security boundary
+//!
+//! A loopback TCP port has **no access control**: any local process can connect and, through the guest agent,
+//! reach whatever the agent offers. It is a carrier for a proof on a development host. A production carrier must
+//! be access controlled (a named pipe with an ACL, for instance) and is not part of this crate. The listener
+//! binds `127.0.0.1` only, never an unspecified address; the number of relay connections and the bytes buffered
+//! per connection are capped ([`RelayConfig`]).
+
+mod channel;
+mod pipe;
+mod relay;
+mod waker;
+
+pub use channel::{ChannelState, CloseCause, GuestChannel, GuestLink};
+pub use relay::{
+    DEFAULT_CONN_BUFFER, DEFAULT_MAX_CONNECTIONS, LinkHandle, MAX_CONN_BUFFER,
+    MAX_RELAY_CONNECTIONS, MIN_CONN_BUFFER, PumpReport, Relay, RelayConfig, RelayStats,
+};
+pub use waker::{NoopWaker, Waker};
