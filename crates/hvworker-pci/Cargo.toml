@@ -1,0 +1,11 @@
+[package]
+name = "hvworker-pci"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hvworker-pci: pure model of a PCI function bus (configuration mechanism #1 and ECAM, type 0 headers, BAR sizing and decoding, vendor and MSI-X capabilities); no I/O, no unsafe"
+publish = false
+
+[lints]
+workspace = true
