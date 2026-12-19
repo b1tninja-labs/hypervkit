@@ -218,9 +218,13 @@ fn the_host_kernel_boots_far_enough_to_print() {
     let mut ticks = 0u32;
     let mut hypercall_log: Vec<String> = Vec::new();
     let mut channel_log: Vec<String> = Vec::new();
-    let mut channel: Option<Channel> = None;
-    let mut host = Host::new(vec![Offer::new(HEARTBEAT_CLASS, [0x11; 16], 1)]);
+    let mut channels: Vec<Channel> = Vec::new();
+    let mut host = Host::new(vec![
+        Offer::new(HEARTBEAT_CLASS, [0x11; 16], 1),
+        Offer::new(TIMESYNC_CLASS, [0x22; 16], 2),
+    ]);
     let mut heartbeat_reply: Option<u64> = None;
+    let mut timesync_replied = false;
     let mut outbox: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
     let mut ending = String::from("deadline");
     let canceller = partition.canceller();
@@ -236,16 +240,17 @@ fn the_host_kernel_boots_far_enough_to_print() {
             canceller.cancel(0);
         });
         loop {
-            if let Some(ch) = channel.as_mut() {
+            for ch in &mut channels {
                 service(
                     &partition,
                     &mut memory,
                     ch,
                     &mut channel_log,
                     &mut heartbeat_reply,
+                    &mut timesync_replied,
                 );
             }
-            if channel.is_some() {
+            if !channels.is_empty() {
                 if let Some(message) = outbox.front() {
                     if partition.post_synic_message(0, 2, message).is_ok() {
                         channel_log.push(format!(
@@ -375,16 +380,18 @@ fn the_host_kernel_boots_far_enough_to_print() {
                         for message in host.handle(payload) {
                             outbox.push_back(message.to_bytes().to_vec());
                         }
-                        if channel.is_none() {
-                            let relid = host.channels().first().map(|c| c.open.relid);
-                            if let Some((send, recv)) = relid.and_then(|r| host.rings(r)) {
-                                channel = Some(Channel {
-                                    relid: relid.unwrap_or(0),
-                                    send,
-                                    recv,
-                                    opened: Instant::now(),
-                                    stage: 0,
-                                });
+                        for open in host.channels() {
+                            let relid = open.open.relid;
+                            if channels.iter().all(|c| c.relid != relid) {
+                                if let Some((send, recv)) = host.rings(relid) {
+                                    channels.push(Channel {
+                                        relid,
+                                        send,
+                                        recv,
+                                        opened: Instant::now(),
+                                        stage: 0,
+                                    });
+                                }
                             }
                         }
                     }
@@ -440,8 +447,11 @@ fn the_host_kernel_boots_far_enough_to_print() {
         started.elapsed()
     );
     eprintln!(
-        "channel: {:?} ticks {ticks}",
-        channel.as_ref().map(|c| (c.stage, c.opened.elapsed()))
+        "channels: {:?} ticks {ticks}",
+        channels
+            .iter()
+            .map(|c| (c.relid, c.stage, c.opened.elapsed()))
+            .collect::<Vec<_>>()
     );
     eprintln!("io ports (port: count): {ports:x?}");
     eprintln!("hypercall codes (code: count): {hypercalls:x?}");
@@ -456,8 +466,12 @@ fn the_host_kernel_boots_far_enough_to_print() {
     eprintln!("----- end -----");
     assert_eq!(
         hypercalls.get(&0x5d).copied().unwrap_or(0),
-        2,
+        4,
         "the guest should signal the host once per reply with HvSignalEvent"
+    );
+    assert!(
+        timesync_replied,
+        "the guest never answered the time-sync message with status 0"
     );
     assert_eq!(
         heartbeat_reply,
@@ -469,6 +483,14 @@ fn the_host_kernel_boots_far_enough_to_print() {
 /// The heartbeat device class, as the mixed-endian bytes of 57164f39-9115-4e78-ab55-382f3bd5422d.
 const HEARTBEAT_CLASS: [u8; 16] = [
     0x39, 0x4f, 0x16, 0x57, 0x15, 0x91, 0x78, 0x4e, 0xab, 0x55, 0x38, 0x2f, 0x3b, 0xd5, 0x42, 0x2d,
+];
+
+/// IC message type of time synchronisation (0 negotiate, 1 heartbeat, 2 KVP, 3 shutdown, 4 time sync, 5 VSS, 7 guest service).
+const TIMESYNC_TYPE: u16 = 4;
+
+/// The time-sync device class, as the mixed-endian bytes of 9527e630-d0ae-497b-adce-e80ab0175caf.
+const TIMESYNC_CLASS: [u8; 16] = [
+    0x30, 0xe6, 0x27, 0x95, 0xae, 0xd0, 0x7b, 0x49, 0xad, 0xce, 0xe8, 0x0a, 0xb0, 0x17, 0x5c, 0xaf,
 ];
 
 /// One opened VMBus channel, from the host's side: the guest's send ring is read, its receive ring is written.
@@ -521,11 +543,12 @@ fn service(
     ch: &mut Channel,
     log: &mut Vec<String>,
     heartbeat_reply: &mut Option<u64>,
+    timesync_replied: &mut bool,
 ) {
     if ch.stage == 0 && ch.opened.elapsed() > Duration::from_millis(300) {
         let payload = ic::negotiate::build(
             &[IcVersion::new(1, 0), IcVersion::new(3, 0)],
-            &[IcVersion::new(3, 0)],
+            &[IcVersion::new(3, 0), IcVersion::new(4, 0)],
         )
         .expect("negotiate payload");
         let packet = request(ic::NEGOTIATE_TYPE, (1, 0), (0, 0), &payload);
@@ -544,7 +567,22 @@ fn service(
                 continue;
             };
             log.push(format!("ic reply header {header:?}"));
-            if ch.stage == 1 && header.msg_type == ic::NEGOTIATE_TYPE {
+            if ch.stage == 1 && header.msg_type == ic::NEGOTIATE_TYPE && ch.relid == 2 {
+                // ictimesync_ref_data: parent time u64, reference time u64, flags (1 = sync), leap, stratum, pad.
+                let mut payload = Vec::new();
+                payload.extend_from_slice(&134_100_000_000_000_000u64.to_le_bytes());
+                payload.extend_from_slice(&0u64.to_le_bytes());
+                payload.extend_from_slice(&[1, 0, 1, 0, 0, 0]);
+                let packet = request(TIMESYNC_TYPE, (3, 0), (4, 0), &payload);
+                let wrote = ch.recv.write(&mut Mem(memory), &packet);
+                log.push(format!("ic timesync written: {wrote}"));
+                signal(partition, ch.relid, log);
+                ch.stage = 2;
+            } else if ch.stage == 2 && ch.relid == 2 && header.msg_type == TIMESYNC_TYPE {
+                *timesync_replied = header.status == 0;
+                log.push(format!("timesync reply flags {}", header.flags));
+                ch.stage = 3;
+            } else if ch.stage == 1 && header.msg_type == ic::NEGOTIATE_TYPE {
                 let payload = ic::heartbeat::build_request(1);
                 let packet = request(ic::heartbeat::MESSAGE_TYPE, (3, 0), (3, 0), &payload);
                 let wrote = ch.recv.write(&mut Mem(memory), &packet);
