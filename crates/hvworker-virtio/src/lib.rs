@@ -10,6 +10,7 @@
 #![allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 
 pub mod balloon;
+pub mod blk;
 pub mod console;
 pub mod device;
 pub mod memory;
@@ -18,8 +19,10 @@ pub mod net;
 pub mod pci;
 pub mod queue;
 pub mod rng;
+pub mod vsock;
 
 pub use balloon::BalloonDevice;
+pub use blk::{BlkDevice, BlkError, BlockBackend, MemBackend, ReadOnlyMemBackend};
 pub use console::ConsoleDevice;
 pub use device::{Served, VirtioDevice};
 pub use memory::{GuestMemory, VecMemory};
@@ -28,3 +31,4 @@ pub use net::{EchoBackend, LoopbackBackend, NetBackend, NetDevice};
 pub use pci::{Interrupts, PciEvent, VirtioPciDevice};
 pub use queue::{Buffer, Chain, Queue, QueueError, QueueLayout};
 pub use rng::{EntropyDevice, EntropySource, RngDevice};
+pub use vsock::{VsockBackend, VsockDevice};
