@@ -15,6 +15,7 @@ use crate::chipset_host::{ChipsetHost, ChipsetReport};
 use crate::clock::{Clock, SystemClock};
 use crate::devices::SleepRegs;
 use crate::hypercall::{Effect, HypercallHandler};
+use crate::msr::{MsrHandler, MsrOutcome, MsrReport};
 use crate::pci_host::{PciDeviceReport, PciDevices, PciHost};
 use crate::services::{
     HEARTBEAT_CLASS, IcChannel, IcKind, IcResults, KVP_CLASS, SHUTDOWN_CLASS, TIMESYNC_CLASS,
@@ -22,8 +23,9 @@ use crate::services::{
 use hvworker_boot::boot::{self, BOOT_CS, BOOT_DS, BootError};
 use hvworker_sys::mmio::{self, MmioKind};
 use hvworker_sys::{
-    EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, EXIT_MEMORY_ACCESS, ExitContext, GuestMemory, HResult,
-    InterruptControl, Partition, RegisterValue, Run, hypervisor_present, reg,
+    EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, EXIT_MEMORY_ACCESS, EXIT_MSR_ACCESS, ExitContext,
+    GuestMemory, HResult, InterruptControl, Partition, REG_PENDING_EVENT, RegisterValue, Run,
+    hypervisor_present, reg,
 };
 use hvworker_vmbus::message::Offer;
 use hvworker_vmbus::probe::{
@@ -45,8 +47,9 @@ const SYNTHETIC_FEATURES_BANKS: u32 = 0x0000_100C;
 /// `WHvPartitionPropertyCodeLocalApicEmulationMode`; 1 is xApic.
 const LOCAL_APIC_EMULATION_MODE: u32 = 0x0000_1005;
 /// The extended exits the prototype requested: the hypercall exit (bit 5) and the unknown-SynIC-connection exit
-/// (bit 10), as `docs/linux-guest-plan.md` step 4 and `ROADMAP.md` row `feas.synic` record them.
-const EXITS: u64 = (1 << 5) | (1 << 10);
+/// (bit 10), as `docs/linux-guest-plan.md` step 4 and `ROADMAP.md` row `feas.synic` record them. Bit 1 (`X64MsrExit`) lets the
+/// MSR action list of `crate::msr` return an access as an exit; no MSR outside that list exits.
+const EXITS: u64 = (1 << 1) | (1 << 5) | (1 << 10);
 /// The synthetic feature mask the prototype settled on: present, Hv1, run time, reference counter, SynIC, timers,
 /// interrupt control, hypercall MSRs, VP index.
 const SYNTHETIC_MASK: u64 = 0x0040_05ff;
@@ -321,6 +324,8 @@ pub struct RunReport {
     /// The counters of all the probe channels added together (zero without one): memory operations refused (by
     /// reason), replies deferred or dropped, polls limited by the memory budget. See [`ProbeStats`].
     pub probe_stats: ProbeStats,
+    /// The MSR accesses the monitor answered (`crate::msr::RULES`), per entry, and the exits it could not answer.
+    pub msr: MsrReport,
 }
 
 /// The text of a report's probe log: each record's [`Display`](fmt::Display) form (a header line and a hexdump), then
@@ -693,6 +698,8 @@ struct Monitor {
     pci: Option<PciHost>,
     /// The I/O APIC, HPET and RTC, when [`VmConfig::chipset`] asked for them.
     chipset: Option<ChipsetHost>,
+    /// The MSRs the monitor answers itself (`crate::msr`).
+    msrs: MsrHandler,
     /// Where processor threads and wakers send; the monitor holds the sender so that it can hand out [`Waker`]s.
     requests: mpsc::Sender<Request>,
     inbox: mpsc::Receiver<Request>,
@@ -891,6 +898,7 @@ impl Monitor {
             last_service: Duration::ZERO,
             pci: None,
             chipset: None,
+            msrs: MsrHandler::new(count),
             requests,
             inbox,
             input_queue: Arc::new(Mutex::new(Vec::new())),
@@ -1056,6 +1064,7 @@ impl Monitor {
                 }
                 total
             },
+            msr: self.msrs.report(),
         }
     }
 
@@ -1232,6 +1241,14 @@ impl Monitor {
                 }
                 Ok(())
             }
+            EXIT_MSR_ACCESS => match self.msr_exit(hv, vp, exit) {
+                Some(done) => done,
+                None => {
+                    return Step::End(Ending::Unhandled(format!(
+                        "msr access outside the table: {exit:x?}"
+                    )));
+                }
+            },
             EXIT_HALT => return Step::End(Ending::Halt { rip: exit.rip }),
             _ => return Step::End(Ending::Unhandled(format!("{exit:x?}"))),
         };
@@ -1508,6 +1525,33 @@ impl Monitor {
                 (reg::RIP, RegisterValue::from_u64(next_rip(exit))),
             ],
         )
+    }
+
+    /// An MSR exit, answered from the table in `crate::msr`; `None` when the table does not cover the access.
+    fn msr_exit(
+        &mut self,
+        hv: &impl Hypervisor,
+        vp: u32,
+        exit: &ExitContext,
+    ) -> Option<Result<(), HResult>> {
+        let access = exit.msr_access()?;
+        let at = usize::try_from(vp).unwrap_or(usize::MAX);
+        let next = RegisterValue::from_u64(next_rip(exit));
+        match self.msrs.handle(at, access) {
+            MsrOutcome::Read(value) => Some(hv.set_registers(
+                vp,
+                &[
+                    (reg::RAX, RegisterValue::from_u64(value & 0xffff_ffff)),
+                    (reg::RDX, RegisterValue::from_u64(value >> 32)),
+                    (reg::RIP, next),
+                ],
+            )),
+            MsrOutcome::Written => Some(hv.set_registers(vp, &[(reg::RIP, next)])),
+            // Not in the table: the guest gets the `#GP` it would have had; `Rip` stays on the instruction.
+            MsrOutcome::Fault => {
+                Some(hv.set_registers(vp, &[(REG_PENDING_EVENT, hvworker_sys::pending_gp_fault())]))
+            }
+        }
     }
 
     fn hypercall_exit(
@@ -1898,6 +1942,10 @@ pub struct VmConfig {
     /// Receives the serial port's and the console's output as it arrives, while [`Vm::run`] is running. The report holds
     /// the same bytes afterwards and its caps are unchanged. `None` by default.
     pub follow: Option<crate::follow::FollowHandle>,
+    /// Reserve the top of guest RAM as a linear framebuffer and describe it to the guest through `screen_info`
+    /// (`docs/graphics-plan.md`, milestone 1); [`Vm::framebuffer`] copies what the guest drew. `None` by default: the
+    /// guest has no display and the boot plan is as before.
+    pub framebuffer: Option<crate::fb::FbConfig>,
 }
 
 /// Builds the [`ProbeResponder`] of one probe when the [`Vm`] is created. A factory rather than the responder itself so
@@ -1971,6 +2019,8 @@ pub struct Vm {
     // memory is inside the monitor).
     partition: Partition,
     monitor: Monitor,
+    /// The framebuffer's configuration and guest-physical base, when [`VmConfig::framebuffer`] was set.
+    fb: Option<(crate::fb::FbConfig, u64)>,
 }
 
 impl Vm {
@@ -2052,6 +2102,7 @@ impl Vm {
         )
     }
 
+    #[allow(clippy::too_many_lines)] // one partition property per step
     fn boot_linux_configured(
         kernel: &[u8],
         initrd: &[u8],
@@ -2075,7 +2126,7 @@ impl Vm {
             None
         };
         let madt_chipset = config.chipset.then(|| chipset_tables(cpus));
-        let plan = boot::plan_with_chipset(
+        let plan = boot::plan_with_framebuffer(
             kernel,
             initrd,
             cmdline,
@@ -2084,6 +2135,7 @@ impl Vm {
             pci.as_ref().map(|_| PciHost::bridge()),
             Some(power_management()),
             madt_chipset.as_ref(),
+            config.framebuffer,
         )
         .map_err(VmError::Boot)?;
         let size = usize::try_from(ram).map_err(|_| VmError::Memory(ram))?;
@@ -2119,6 +2171,12 @@ impl Vm {
         partition
             .set_property_raw(EXTENDED_VM_EXITS, &EXITS.to_le_bytes())
             .map_err(platform("ExtendedVmExits"))?;
+        partition
+            .set_msr_action_list(&crate::msr::action_entries())
+            .map_err(platform("MsrActionList"))?;
+        partition
+            .exit_on_unhandled_msrs()
+            .map_err(platform("X64MsrExitBitmap"))?;
         partition.setup().map_err(platform("WHvSetupPartition"))?;
         partition
             .map_gpa(&mut memory, 0)
@@ -2161,9 +2219,33 @@ impl Vm {
             SLEEP_STATUS_PORT,
             S5_SLP_TYP,
         ));
+        if pci.is_none() {
+            // No PCI device: still answer the configuration ports as an empty bus with a host bridge (`crate::empty_pci`).
+            monitor.bus.set_empty_pci();
+        }
         monitor.pci = pci;
         monitor.configure_services(config);
-        Ok(Self { partition, monitor })
+        let fb = config
+            .framebuffer
+            .and_then(|fb| fb.base_in(ram).map(|base| (fb, base)));
+        Ok(Self {
+            partition,
+            monitor,
+            fb,
+        })
+    }
+
+    /// A copy of the guest's framebuffer, or `None` without [`VmConfig::framebuffer`]. The size is the host's own (the
+    /// configured width, height and stride), never anything the guest wrote; the guest may be running, so the frame can
+    /// be torn but not mis-sized. Its pixels are guest output and untrusted.
+    #[must_use]
+    pub fn framebuffer(&self) -> Option<crate::fb::FbFrame> {
+        let (fb, base) = self.fb?;
+        let bytes = self.monitor.memory.read(
+            usize::try_from(base).ok()?,
+            usize::try_from(fb.size()).ok()?,
+        )?;
+        crate::fb::FbFrame::new(fb.width(), fb.height(), fb.stride(), bytes).ok()
     }
 
     /// What the VM has seen so far, ending as `ending`.
@@ -2361,6 +2443,7 @@ mod tests {
             probe_log: Vec::new(),
             probe_dropped: 0,
             probe_stats: ProbeStats::default(),
+            msr: MsrReport::default(),
         };
         assert_eq!(report.hypercalls(0x5d), 4);
         assert_eq!(report.hypercalls(0x5c), 0);

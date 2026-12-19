@@ -66,6 +66,135 @@ impl From<acpi::BuildError> for BootError {
     }
 }
 
+/// Widest framebuffer, in pixels (the host's choice, `docs/graphics-plan.md` section 6).
+pub const FB_MAX_WIDTH: u32 = 1920;
+/// Tallest framebuffer, in pixels (the host's choice, `docs/graphics-plan.md` section 6).
+pub const FB_MAX_HEIGHT: u32 = 1200;
+/// Narrowest and shortest framebuffer, in pixels (the host's choice: below this the console has no room for a line).
+pub const FB_MIN_DIMENSION: u32 = 64;
+/// Bytes per pixel: 32 bits per pixel only (blue in the low byte, then green, then red, then an unused byte).
+pub const FB_BYTES_PER_PIXEL: u32 = 4;
+/// Most framebuffer bytes the host reserves (the host's choice; 1920 x 1200 x 4 = 9,216,000 fits).
+pub const FB_MAX_BYTES: u64 = 16 << 20;
+/// `screen_info.orig_video_isVGA` for the EFI framebuffer (`VIDEO_TYPE_EFI`): read as `cmp al, 0x70` in the WSL kernel image's
+/// `sysfb_init` and `efifb_probe` (`docs/graphics-plan.md`, "Milestone 1 result").
+pub const VIDEO_TYPE_EFI: u8 = 0x70;
+
+/// Why a framebuffer size was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FbError {
+    /// A dimension is outside [`FB_MIN_DIMENSION`] to [`FB_MAX_WIDTH`] or [`FB_MAX_HEIGHT`].
+    Dimensions {
+        /// The width asked for.
+        width: u32,
+        /// The height asked for.
+        height: u32,
+    },
+}
+
+impl std::fmt::Display for FbError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Dimensions { width, height } => write!(
+                f,
+                "framebuffer {width}x{height} is outside {FB_MIN_DIMENSION}x{FB_MIN_DIMENSION} to {FB_MAX_WIDTH}x{FB_MAX_HEIGHT}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for FbError {}
+
+/// A host-reserved linear framebuffer the guest finds through `screen_info`: 32 bits per pixel, no padding between rows. The
+/// guest cannot change the mode, so every size here is the host's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FbConfig {
+    width: u32,
+    height: u32,
+}
+
+impl FbConfig {
+    /// A framebuffer of `width` x `height` pixels.
+    ///
+    /// # Errors
+    ///
+    /// [`FbError::Dimensions`] when either dimension is outside the caps.
+    pub const fn new(width: u32, height: u32) -> Result<Self, FbError> {
+        if width < FB_MIN_DIMENSION
+            || height < FB_MIN_DIMENSION
+            || width > FB_MAX_WIDTH
+            || height > FB_MAX_HEIGHT
+        {
+            return Err(FbError::Dimensions { width, height });
+        }
+        Ok(Self { width, height })
+    }
+
+    /// Width in pixels.
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Height in pixels.
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Bytes from one row to the next.
+    #[must_use]
+    pub const fn stride(&self) -> u32 {
+        self.width * FB_BYTES_PER_PIXEL
+    }
+
+    /// Bytes the guest may draw in (stride times height), at most [`FB_MAX_BYTES`].
+    #[must_use]
+    pub const fn size(&self) -> u64 {
+        self.stride() as u64 * self.height as u64
+    }
+
+    /// Bytes reserved in the memory map: [`FbConfig::size`] rounded up to a page.
+    #[must_use]
+    pub const fn reserved(&self) -> u64 {
+        self.size().next_multiple_of(PAGE)
+    }
+
+    /// Where the framebuffer sits in `ram` bytes of guest memory: the reserved bytes at the very top, so that the host can
+    /// read it from the one memory block. `None` when `ram` is not larger than the reservation by at least 1 MiB.
+    #[must_use]
+    pub const fn base_in(&self, ram: u64) -> Option<u64> {
+        match ram.checked_sub(self.reserved()) {
+            Some(base) if base >= 0x10_0000 => Some(base),
+            _ => None,
+        }
+    }
+
+    /// The 64 bytes of `struct screen_info` (zero page offset 0x000) that make the guest's EFI framebuffer driver bind this
+    /// framebuffer at `base`. Offsets are those of the WSL kernel image's own BTF (`docs/graphics-plan.md`, "Milestone 1
+    /// result"): `orig_video_isVGA` 0x0f, `lfb_width` 0x12, `lfb_height` 0x14, `lfb_depth` 0x16, `lfb_base` 0x18,
+    /// `lfb_size` 0x1c, `lfb_linelength` 0x24, the red, green, blue and reserved size and position bytes 0x26 to 0x2d,
+    /// `pages` 0x32, `capabilities` 0x36, `ext_lfb_base` 0x3a.
+    #[must_use]
+    pub fn screen_info(&self, base: u64) -> [u8; 64] {
+        let mut info = [0u8; 64];
+        let mut put = |at: usize, bytes: &[u8]| info[at..at + bytes.len()].copy_from_slice(bytes);
+        // The base is below 4 GiB (RAM is at most 4 GiB), so the 32-bit field is enough and the 64-bit capability stays off.
+        let base_low = u32::try_from(base).unwrap_or(0);
+        put(0x0f, &[VIDEO_TYPE_EFI]);
+        put(0x12, &(self.width as u16).to_le_bytes());
+        put(0x14, &(self.height as u16).to_le_bytes());
+        put(0x16, &32u16.to_le_bytes());
+        put(0x18, &base_low.to_le_bytes());
+        put(0x1c, &(self.size() as u32).to_le_bytes());
+        put(0x24, &(self.stride() as u16).to_le_bytes());
+        // Blue in the low byte: red 8 bits at 16, green 8 at 8, blue 8 at 0, the unused byte 8 at 24.
+        put(0x26, &[8, 16, 8, 8, 8, 0, 8, 24]);
+        put(0x32, &1u16.to_le_bytes());
+        info
+    }
+}
+
 /// A run of bytes to copy to a guest-physical address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
@@ -217,7 +346,40 @@ pub fn plan_with_chipset(
     plan_inner(kernel, initrd, command_line, ram, cpus, pci, pm, chipset)
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+/// Like [`plan_with_chipset`], and when `framebuffer` is given the top of RAM is reserved for it (a `RESERVED` e820 entry
+/// and the RAM entry ending where it starts) and `screen_info` at zero page offset 0 describes it, so that the guest's
+/// firmware-framebuffer driver draws into it. With `None` the plan equals [`plan_with_chipset`]'s.
+///
+/// # Errors
+///
+/// [`BootError`] as for [`plan_with_chipset`]; [`BootError::OutOfMemory`] also when the reservation leaves no room for the
+/// kernel and initramfs below it.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_with_framebuffer(
+    kernel: &[u8],
+    initrd: &[u8],
+    command_line: &str,
+    ram: u64,
+    cpus: u8,
+    pci: Option<acpi::PciBridge>,
+    pm: Option<acpi::PowerManagement>,
+    chipset: Option<&acpi::Chipset>,
+    framebuffer: Option<FbConfig>,
+) -> Result<BootPlan, BootError> {
+    plan_core(
+        kernel,
+        initrd,
+        command_line,
+        ram,
+        cpus,
+        pci,
+        pm,
+        chipset,
+        framebuffer,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn plan_inner(
     kernel: &[u8],
     initrd: &[u8],
@@ -227,6 +389,31 @@ fn plan_inner(
     pci: Option<acpi::PciBridge>,
     pm: Option<acpi::PowerManagement>,
     chipset: Option<&acpi::Chipset>,
+) -> Result<BootPlan, BootError> {
+    plan_core(
+        kernel,
+        initrd,
+        command_line,
+        ram,
+        cpus,
+        pci,
+        pm,
+        chipset,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn plan_core(
+    kernel: &[u8],
+    initrd: &[u8],
+    command_line: &str,
+    ram: u64,
+    cpus: u8,
+    pci: Option<acpi::PciBridge>,
+    pm: Option<acpi::PowerManagement>,
+    chipset: Option<&acpi::Chipset>,
+    framebuffer: Option<FbConfig>,
 ) -> Result<BootPlan, BootError> {
     let header = SetupHeader::parse(kernel).map_err(BootError::Setup)?;
     if header.xloadflags & 1 == 0 {
@@ -256,6 +443,14 @@ fn plan_inner(
     if load < 0x10_0000 || initrd_end > ram || !(0x10_0000..=4 << 30).contains(&ram) {
         return Err(BootError::OutOfMemory);
     }
+    // The framebuffer takes the top of RAM; the kernel and the initramfs must end below it.
+    let fb_base = match framebuffer {
+        None => None,
+        Some(fb) => match fb.base_in(ram) {
+            Some(base) if initrd_end <= base => Some((fb, base)),
+            _ => return Err(BootError::OutOfMemory),
+        },
+    };
 
     let tables = acpi::build_with_chipset(ACPI_BASE, cpus, pci, pm, chipset)?;
     let acpi_len = (tables.bytes.len() as u64).div_ceil(PAGE) * PAGE;
@@ -275,7 +470,8 @@ fn plan_inner(
     put(&mut zero, 0x21c, &initrd_len_32.to_le_bytes());
     put(&mut zero, 0x228, &(COMMAND_LINE as u32).to_le_bytes());
     put(&mut zero, 0x70, &tables.rsdp.to_le_bytes());
-    let map = [
+    let ram_top = fb_base.map_or(ram, |(_, base)| base);
+    let mut map = vec![
         (0x1000u64, 0x9F000 - 0x1000, E820_RAM),
         (0xA0000, ACPI_BASE - 0xA0000, E820_RESERVED),
         (ACPI_BASE, acpi_len, E820_ACPI),
@@ -284,8 +480,12 @@ fn plan_inner(
             0x10_0000 - ACPI_BASE - acpi_len,
             E820_RESERVED,
         ),
-        (0x10_0000, ram - 0x10_0000, E820_RAM),
+        (0x10_0000, ram_top - 0x10_0000, E820_RAM),
     ];
+    if let Some((fb, base)) = fb_base {
+        map.push((base, ram - base, E820_RESERVED));
+        put(&mut zero, 0, &fb.screen_info(base));
+    }
     zero[0x1e8] = map.len() as u8;
     for (i, (addr, size, kind)) in map.iter().enumerate() {
         let at = 0x2d0 + 20 * i;
@@ -579,5 +779,140 @@ mod tests {
             plan_with_pci(&kernel(), &[], "", RAM, 1, Some(b)),
             Err(BootError::Pci(acpi::PciError::BusRange))
         );
+    }
+    fn e820_entry(zero: &[u8], i: usize) -> (u64, u64, u32) {
+        (
+            word64(zero, 0x2d0 + 20 * i),
+            word64(zero, 0x2d0 + 20 * i + 8),
+            word32(zero, 0x2d0 + 20 * i + 16),
+        )
+    }
+
+    fn framebuffer_plan(fb: FbConfig, ram: u64) -> Result<BootPlan, BootError> {
+        plan_with_framebuffer(
+            &kernel(),
+            &[1, 2, 3],
+            "x",
+            ram,
+            1,
+            None,
+            None,
+            None,
+            Some(fb),
+        )
+    }
+
+    #[test]
+    fn framebuffer_caps_are_accepted_at_the_cap_and_refused_one_past_it() {
+        assert!(FbConfig::new(FB_MAX_WIDTH, FB_MAX_HEIGHT).is_ok());
+        assert!(FbConfig::new(FB_MIN_DIMENSION, FB_MIN_DIMENSION).is_ok());
+        for (w, h) in [
+            (FB_MAX_WIDTH + 1, 768),
+            (1024, FB_MAX_HEIGHT + 1),
+            (FB_MIN_DIMENSION - 1, 768),
+            (1024, FB_MIN_DIMENSION - 1),
+            (0, 0),
+            (u32::MAX, u32::MAX),
+        ] {
+            assert_eq!(
+                FbConfig::new(w, h),
+                Err(FbError::Dimensions {
+                    width: w,
+                    height: h
+                })
+            );
+        }
+        let biggest = FbConfig::new(FB_MAX_WIDTH, FB_MAX_HEIGHT).unwrap();
+        assert_eq!(biggest.size(), 9_216_000);
+        assert!(biggest.reserved() <= FB_MAX_BYTES);
+        assert_eq!(biggest.reserved() % PAGE, 0);
+    }
+
+    #[test]
+    fn the_screen_info_bytes_are_exactly_the_efi_framebuffer_description() {
+        let fb = FbConfig::new(1024, 768).unwrap();
+        assert_eq!(
+            (fb.stride(), fb.size(), fb.reserved()),
+            (4096, 3 << 20, 3 << 20)
+        );
+        let plan = framebuffer_plan(fb, RAM).unwrap();
+        let zero = &segment(&plan, ZERO_PAGE).bytes;
+        let base = RAM - (3 << 20);
+        let mut want = [0u8; 64];
+        want[0x0f] = 0x70;
+        want[0x12..0x14].copy_from_slice(&1024u16.to_le_bytes());
+        want[0x14..0x16].copy_from_slice(&768u16.to_le_bytes());
+        want[0x16..0x18].copy_from_slice(&32u16.to_le_bytes());
+        want[0x18..0x1c].copy_from_slice(&(base as u32).to_le_bytes());
+        want[0x1c..0x20].copy_from_slice(&(3u32 << 20).to_le_bytes());
+        want[0x24..0x26].copy_from_slice(&4096u16.to_le_bytes());
+        want[0x26..0x2e].copy_from_slice(&[8, 16, 8, 8, 8, 0, 8, 24]);
+        want[0x32..0x34].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(&zero[..64], &want[..]);
+        // The 64-bit-base capability and the high base word stay zero.
+        assert_eq!(&zero[0x36..0x3e], &[0u8; 8]);
+        // The setup header and the loader fields are still where they were.
+        assert_eq!(&zero[0x202..0x206], b"HdrS");
+        assert_eq!(word32(zero, 0x21c), 3);
+    }
+
+    #[test]
+    fn the_framebuffer_is_reserved_in_e820_and_the_ram_entry_ends_where_it_starts() {
+        let fb = FbConfig::new(1024, 768).unwrap();
+        let plan = framebuffer_plan(fb, RAM).unwrap();
+        let zero = &segment(&plan, ZERO_PAGE).bytes;
+        let without =
+            plan_with_framebuffer(&kernel(), &[1, 2, 3], "x", RAM, 1, None, None, None, None)
+                .unwrap();
+        let without_zero = &segment(&without, ZERO_PAGE).bytes;
+        assert_eq!(zero[0x1e8], 6);
+        assert_eq!(without_zero[0x1e8], 5);
+        let base = RAM - fb.reserved();
+        assert_eq!(e820_entry(zero, 4), (0x10_0000, base - 0x10_0000, 1));
+        assert_eq!(e820_entry(zero, 5), (base, fb.reserved(), 2));
+        // Entries 0 to 3 are the same as without a framebuffer, and so is every other segment.
+        for i in 0..4 {
+            assert_eq!(e820_entry(zero, i), e820_entry(without_zero, i));
+        }
+        assert_eq!(plan.segments.len(), without.segments.len());
+        // Nothing the plan loads reaches the reserved region.
+        for seg in &plan.segments {
+            assert!(seg.gpa + seg.bytes.len() as u64 <= base, "{:#x}", seg.gpa);
+        }
+        // Without a framebuffer the screen_info block is all zero, the "no video" state.
+        assert_eq!(&without_zero[..64], &[0u8; 64][..]);
+        assert_eq!(
+            without,
+            plan_with_chipset(&kernel(), &[1, 2, 3], "x", RAM, 1, None, None, None).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_framebuffer_that_leaves_no_room_for_the_guest_is_refused() {
+        let fb = FbConfig::new(1024, 768).unwrap();
+        // 3 MiB of framebuffer needs more than 4 MiB of RAM to leave the 1 MiB below it.
+        assert_eq!(fb.base_in(4 << 20), Some(0x10_0000));
+        assert_eq!(fb.base_in((4 << 20) - 1), None);
+        assert_eq!(fb.base_in(2 << 20), None);
+        assert_eq!(fb.base_in(0), None);
+        // The kernel and the initramfs end below the reservation or the plan is refused: with 36 MiB the framebuffer starts
+        // at 33 MiB and the initramfs, at 0x0200_0000 plus its length, would cross it.
+        let big = FbConfig::new(1920, 1200).unwrap();
+        assert_eq!(
+            plan_with_framebuffer(
+                &kernel(),
+                &vec![0u8; 3 << 20],
+                "",
+                36 << 20,
+                1,
+                None,
+                None,
+                None,
+                Some(fb)
+            ),
+            Err(BootError::OutOfMemory)
+        );
+        assert_eq!(framebuffer_plan(big, 40 << 20), Err(BootError::OutOfMemory));
+        assert!(framebuffer_plan(big, RAM).is_ok());
     }
 }

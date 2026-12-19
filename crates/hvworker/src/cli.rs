@@ -12,6 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
+use hvworker_vm::fb::{FbConfig, MAX_SNAPSHOT_FILES};
 use hvworker_vm::vm::{HEARTBEAT_INSTANCE, KVP_INSTANCE, SHUTDOWN_INSTANCE, TIMESYNC_INSTANCE};
 
 /// Success.
@@ -56,6 +57,9 @@ pub const MAX_KVP_DAEMON_SECONDS: u8 = 50;
 /// Seconds the guest is given to boot before the built-in KVP daemon's clock starts counting: `--kvp-daemon-seconds` plus
 /// this must fit in `--timeout-secs`, or the run ends before the daemon does. The host's choice, not an observed value.
 pub const KVP_DAEMON_MARGIN_SECS: u64 = 10;
+/// The console the kernel is asked to draw on the framebuffer. The command-line preset gets it in front of its first
+/// `console=` so that the serial port stays the console of record (the last `console=` names `/dev/console`).
+pub const FB_CONSOLE: &str = "console=tty0";
 /// What the `builtin-hvc-writer` initrd writes to the console.
 pub const HVC_WRITER_MESSAGE: &[u8] = b"hello from hvworker\n";
 
@@ -142,12 +146,21 @@ pub struct RunOptions {
     pub follow: bool,
     /// Prefix each followed line with the seconds since the run started. Needs `follow`.
     pub timestamps: bool,
+    /// Print the long end-of-run report (every dump) instead of the short one.
+    pub verbose: bool,
     /// The named command-line preset in use, if any (already reflected in `cmdline`).
     pub console_of_record: Option<ConsoleOfRecord>,
+    /// Reserve a linear framebuffer of this size (`--framebuffer WxH`, 32 bits per pixel).
+    pub framebuffer: Option<FbConfig>,
+    /// Write the framebuffer as a PPM here when the run ends (`--fb-snapshot`); needs `framebuffer`.
+    pub fb_snapshot: Option<PathBuf>,
+    /// Also write one numbered snapshot every this many seconds (`--fb-every-secs`); needs `fb_snapshot`.
+    pub fb_every_secs: Option<u64>,
 }
 
 /// A parsed command line.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // one value per process, built once
 pub enum Command {
     /// Print the usage text.
     Help,
@@ -247,6 +260,49 @@ pub fn parse_probe(value: &str, index: usize) -> Result<ProbeOption, UsageError>
     })
 }
 
+/// Parses a `--framebuffer` value, `<width>x<height>` in decimal digits.
+///
+/// # Errors
+///
+/// [`UsageError`] for any other form, or a size outside the framebuffer caps.
+pub fn parse_framebuffer(value: &str) -> Result<FbConfig, UsageError> {
+    let digits = |t: &str| !t.is_empty() && t.len() <= 5 && t.bytes().all(|b| b.is_ascii_digit());
+    let Some((w, h)) = value.split_once(['x', 'X']) else {
+        return usage(format!("--framebuffer: {value:?} is not <width>x<height>"));
+    };
+    if !digits(w) || !digits(h) {
+        return usage(format!(
+            "--framebuffer: {value:?} is not <width>x<height> in decimal digits"
+        ));
+    }
+    let (w, h) = (w.parse().unwrap_or(u32::MAX), h.parse().unwrap_or(u32::MAX));
+    FbConfig::new(w, h).map_err(|e| UsageError(format!("--framebuffer: {e}")))
+}
+
+/// The command line with the framebuffer console added: `console=tty0` in front of the first `console=` (so the last one,
+/// the serial port of the default preset, stays the console of record), or at the end when there is none. A line that
+/// already names `console=tty0` is returned unchanged.
+#[must_use]
+pub fn with_framebuffer_console(cmdline: &str) -> String {
+    if cmdline.split_whitespace().any(|w| w == FB_CONSOLE) {
+        return cmdline.to_owned();
+    }
+    let first = cmdline
+        .split(' ')
+        .scan(0usize, |at, word| {
+            let here = *at;
+            *at += word.len() + 1;
+            Some((here, word))
+        })
+        .find(|(_, word)| word.starts_with("console="))
+        .map(|(at, _)| at);
+    match first {
+        Some(at) => format!("{}{FB_CONSOLE} {}", &cmdline[..at], &cmdline[at..]),
+        None if cmdline.is_empty() => FB_CONSOLE.to_owned(),
+        None => format!("{cmdline} {FB_CONSOLE}"),
+    }
+}
+
 /// The text of `hvworker --help`.
 #[must_use]
 pub fn help_text() -> String {
@@ -271,8 +327,10 @@ RUN OPTIONS:
     --console               attach the virtio console; its output is printed to stdout after the run
                             (as it arrives with --follow)
     --follow                stream the serial output (and the console's, with --console) to stdout while the
-                            guest runs; non-printable bytes are shown as '.'. The end-of-run report is unchanged
-                            except that the serial text and console output are not printed a second time
+                            guest runs; non-printable bytes are shown as '.'. The serial text and console output
+                            are not printed a second time after the run
+    --verbose               print the long end-of-run report (I/O port and hypercall counts, the VMBus and
+                            hypercall logs, the PCI and chipset logs) instead of the short one
     --timestamps            prefix each followed line with [seconds.millis] since the run started; needs --follow
     --stdin-console         push lines of stdin to the console (needs --console)
     --timeout-secs <N>      stop the guest after N seconds, 1 to {max_timeout}; default {timeout}
@@ -299,6 +357,15 @@ RUN OPTIONS:
                             fixed pattern, the name to probeN (letters, digits, _ . -, at most {max_name} bytes).
                             Repeatable, at most {max_probes}, no duplicate instance; what the guest sent is
                             printed after the run
+    --framebuffer <W>x<H>   reserve a linear framebuffer at the top of guest RAM, 32 bits per pixel, W and H from
+                            {fb_min} up to {fb_max_w} and {fb_max_h}; the kernel binds it (efifb) and, with the
+                            default or --console-of-record command line, gets console=tty0 in front of its first
+                            console= (the serial port stays the console of record). Not added to a --cmdline
+    --fb-snapshot <path.ppm>
+                            write the framebuffer as a PPM (P6) to this file when the run ends; needs --framebuffer;
+                            the path must end in .ppm, must not be a directory and its directory must exist
+    --fb-every-secs <N>     also write <path>-1.ppm, <path>-2.ppm ... every N seconds (at most {fb_periodic} of
+                            them, so --timeout-secs / N must not exceed {fb_periodic}); needs --fb-snapshot
 
 EXIT CODES:
     0  ok (deadline reached, guest halted or guest powered off; info and --help)
@@ -319,6 +386,10 @@ EXIT CODES:
         max_kvp = MAX_KVP_DAEMON_SECONDS,
         max_probes = MAX_PROBES,
         max_name = MAX_PROBE_NAME,
+        fb_min = hvworker_vm::fb::FB_MIN_DIMENSION,
+        fb_max_w = hvworker_vm::fb::FB_MAX_WIDTH,
+        fb_max_h = hvworker_vm::fb::FB_MAX_HEIGHT,
+        fb_periodic = MAX_SNAPSHOT_FILES - 1,
     )
 }
 
@@ -376,13 +447,17 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let mut kvp = false;
     let mut follow = false;
     let mut timestamps = false;
+    let mut verbose = false;
     let mut kvp_daemon_seconds = None;
+    let mut framebuffer = None;
+    let mut fb_snapshot = None;
+    let mut fb_every = None;
     let mut probe_values: Vec<&str> = Vec::new();
     while let Some(flag) = it.next() {
         match flag {
             "--help" | "-h" => return usage("--help must be the only argument"),
             "--console" | "--stdin-console" | "--net" | "--balloon" | "--shutdown" | "--kvp"
-            | "--follow" | "--timestamps" => {
+            | "--follow" | "--timestamps" | "--verbose" => {
                 let slot = match flag {
                     "--console" => &mut console,
                     "--stdin-console" => &mut stdin_console,
@@ -391,6 +466,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--shutdown" => &mut shutdown,
                     "--follow" => &mut follow,
                     "--timestamps" => &mut timestamps,
+                    "--verbose" => &mut verbose,
                     _ => &mut kvp,
                 };
                 if *slot {
@@ -408,7 +484,10 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             | "--console-of-record"
             | "--balloon-target-pages"
             | "--shutdown-after"
-            | "--kvp-daemon-seconds" => {
+            | "--kvp-daemon-seconds"
+            | "--framebuffer"
+            | "--fb-snapshot"
+            | "--fb-every-secs" => {
                 let Some(value) = it.next() else {
                     return usage(format!("{flag} needs a value"));
                 };
@@ -423,6 +502,9 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--balloon-target-pages" => balloon_target.replace(value).is_some(),
                     "--shutdown-after" => shutdown_after.replace(value).is_some(),
                     "--kvp-daemon-seconds" => kvp_daemon_seconds.replace(value).is_some(),
+                    "--framebuffer" => framebuffer.replace(value).is_some(),
+                    "--fb-snapshot" => fb_snapshot.replace(value).is_some(),
+                    "--fb-every-secs" => fb_every.replace(value).is_some(),
                     _ => timeout_secs.replace(value).is_some(),
                 };
                 if taken {
@@ -535,12 +617,17 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             "--cmdline replaces the command line and cannot be combined with --cmdline-append or --console-of-record",
         );
     }
+    let explicit_cmdline = cmdline.is_some();
+    let framebuffer = framebuffer.map(parse_framebuffer).transpose()?;
     let mut cmdline = match (cmdline, console_of_record) {
         (Some(""), _) => return usage("--cmdline is empty"),
         (Some(c), _) => c.to_owned(),
         (None, Some(ConsoleOfRecord::Hvc0)) => CMDLINE_HVC0_RECORD.to_owned(),
         (None, None) => DEFAULT_CMDLINE.to_owned(),
     };
+    if framebuffer.is_some() && !explicit_cmdline {
+        cmdline = with_framebuffer_console(&cmdline);
+    }
     if let Some(extra) = cmdline_append {
         if extra.trim().is_empty() {
             return usage("--cmdline-append is empty");
@@ -575,6 +662,28 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             "--kvp-daemon-seconds {seconds} plus {KVP_DAEMON_MARGIN_SECS} s for the guest to boot is more than --timeout-secs {timeout_secs}: the run would end before the daemon does"
         ));
     }
+    let fb_snapshot = match fb_snapshot {
+        None => None,
+        Some(_) if framebuffer.is_none() => return usage("--fb-snapshot needs --framebuffer"),
+        Some("") => return usage("--fb-snapshot is empty"),
+        Some(path) => Some(PathBuf::from(path)),
+    };
+    let fb_every_secs = match fb_every {
+        None => None,
+        Some(_) if fb_snapshot.is_none() => return usage("--fb-every-secs needs --fb-snapshot"),
+        Some(v) => {
+            let n = number("--fb-every-secs", v, 1, timeout_secs)?;
+            let periodic = timeout_secs / n;
+            if periodic >= u64::from(MAX_SNAPSHOT_FILES) {
+                return usage(format!(
+                    "--fb-every-secs {n} with --timeout-secs {timeout_secs} would write {periodic} periodic snapshots; at most {} (use at least {} seconds)",
+                    MAX_SNAPSHOT_FILES - 1,
+                    timeout_secs.div_ceil(u64::from(MAX_SNAPSHOT_FILES) - 1)
+                ));
+            }
+            Some(n)
+        }
+    };
     let shutdown_wanted = shutdown || shutdown_after_secs.is_some();
     for probe in &probes {
         let builtin = [
@@ -613,7 +722,11 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         probes,
         follow,
         timestamps,
+        verbose,
         console_of_record,
+        framebuffer,
+        fb_snapshot,
+        fb_every_secs,
     })
 }
 
@@ -979,6 +1092,19 @@ mod tests {
     }
 
     #[test]
+    fn verbose_parses_defaults_off_and_does_not_repeat() {
+        assert!(!run(&["--kernel", "k"]).unwrap().verbose);
+        assert!(run(&["--verbose", "--kernel", "k"]).unwrap().verbose);
+        assert!(
+            run(&["--kernel", "k", "--follow", "--verbose"])
+                .unwrap()
+                .verbose
+        );
+        assert!(err(&["--kernel", "k", "--verbose", "--verbose"]).contains("twice"));
+        assert!(help_text().contains("--verbose"));
+    }
+
+    #[test]
     fn timestamps_need_follow_and_neither_repeats() {
         assert!(err(&["--kernel", "k", "--timestamps"]).contains("--timestamps needs --follow"));
         assert!(err(&["--kernel", "k", "--follow", "--follow"]).contains("twice"));
@@ -1301,5 +1427,194 @@ mod tests {
         assert_eq!(exit_code(&Ending::Halt { rip: 1 }), EXIT_OK);
         assert_eq!(exit_code(&Ending::Failed("x".into())), EXIT_UNHANDLED);
         assert_eq!(exit_code(&Ending::Unhandled("x".into())), EXIT_UNHANDLED);
+    }
+
+    #[test]
+    fn framebuffer_flags_parse_and_default_to_off() {
+        let o = run(&["--kernel", "k"]).unwrap();
+        assert_eq!(
+            (o.framebuffer, o.fb_snapshot, o.fb_every_secs),
+            (None, None, None)
+        );
+        assert_eq!(
+            o.cmdline, DEFAULT_CMDLINE,
+            "no framebuffer, no console=tty0"
+        );
+        let o = run(&[
+            "--kernel",
+            "k",
+            "--framebuffer",
+            "1024x768",
+            "--fb-snapshot",
+            "out/boot.ppm",
+            "--fb-every-secs",
+            "10",
+        ])
+        .unwrap();
+        let fb = o.framebuffer.unwrap();
+        assert_eq!((fb.width(), fb.height(), fb.stride()), (1024, 768, 4096));
+        assert_eq!(o.fb_snapshot, Some(PathBuf::from("out/boot.ppm")));
+        assert_eq!(o.fb_every_secs, Some(10));
+        assert!(run(&["--kernel", "k", "--framebuffer", "1920X1200"]).is_ok());
+    }
+
+    #[test]
+    fn framebuffer_sizes_are_bounded_and_strict() {
+        assert!(parse_framebuffer("1920x1200").is_ok());
+        assert!(parse_framebuffer("64x64").is_ok());
+        for bad in [
+            "1921x1200",
+            "1920x1201",
+            "63x768",
+            "1024x63",
+            "0x0",
+            "1024",
+            "x768",
+            "1024x",
+            "1024x768x2",
+            "-1x768",
+            "+1024x768",
+            " 1024x768",
+            "1024 x768",
+            "99999x99999",
+            "100000x100000",
+            "99999999999999999999x1",
+            "",
+            "1e3x768",
+            "0x400",
+        ] {
+            assert!(parse_framebuffer(bad).is_err(), "{bad:?} should be refused");
+        }
+        assert!(err(&["--kernel", "k", "--framebuffer", "1921x1200"]).contains("outside"));
+    }
+
+    #[test]
+    fn framebuffer_flags_need_their_prerequisites_and_are_not_repeated() {
+        assert!(err(&["--kernel", "k", "--fb-snapshot", "a.ppm"]).contains("needs --framebuffer"));
+        assert!(
+            err(&[
+                "--kernel",
+                "k",
+                "--framebuffer",
+                "640x480",
+                "--fb-every-secs",
+                "5"
+            ])
+            .contains("needs --fb-snapshot")
+        );
+        assert!(
+            err(&[
+                "--kernel",
+                "k",
+                "--framebuffer",
+                "640x480",
+                "--fb-snapshot",
+                ""
+            ])
+            .contains("empty")
+        );
+        assert!(
+            err(&[
+                "--kernel",
+                "k",
+                "--framebuffer",
+                "640x480",
+                "--framebuffer",
+                "640x480"
+            ])
+            .contains("twice")
+        );
+        assert!(err(&["--kernel", "k", "--framebuffer"]).contains("needs a value"));
+    }
+
+    #[test]
+    fn periodic_snapshots_are_at_most_seven() {
+        let base = [
+            "--kernel",
+            "k",
+            "--framebuffer",
+            "640x480",
+            "--fb-snapshot",
+            "a.ppm",
+        ];
+        let with = |every: &str, timeout: &str| {
+            let mut args = base.to_vec();
+            args.extend(["--fb-every-secs", every, "--timeout-secs", timeout]);
+            run(&args)
+        };
+        assert!(with("10", "60").is_ok(), "6 periodic files");
+        assert!(with("9", "63").is_ok(), "7 periodic files");
+        assert!(
+            with("9", "72").unwrap_err().0.contains("at most 7"),
+            "8 periodic files"
+        );
+        assert!(with("60", "60").is_ok());
+        assert!(with("61", "60").unwrap_err().0.contains("outside"));
+        assert!(with("0", "60").unwrap_err().0.contains("outside"));
+        assert!(with("1", "60").unwrap_err().0.contains("60 periodic"));
+    }
+
+    #[test]
+    fn the_framebuffer_console_goes_in_front_of_the_serial_one() {
+        let o = run(&["--kernel", "k", "--framebuffer", "1024x768"]).unwrap();
+        assert!(
+            o.cmdline.contains("console=tty0 console=ttyS0"),
+            "{}",
+            o.cmdline
+        );
+        assert_eq!(o.cmdline.matches("console=").count(), 2);
+        // The serial console stays last, so it is the console of record.
+        assert!(o.cmdline.rfind("console=ttyS0") > o.cmdline.rfind("console=tty0"));
+        let o = run(&[
+            "--kernel",
+            "k",
+            "--framebuffer",
+            "1024x768",
+            "--console",
+            "--console-of-record",
+            "hvc0",
+        ])
+        .unwrap();
+        assert!(
+            o.cmdline
+                .contains("console=tty0 console=ttyS0 console=hvc0"),
+            "{}",
+            o.cmdline
+        );
+        let o = run(&[
+            "--kernel",
+            "k",
+            "--framebuffer",
+            "1024x768",
+            "--cmdline-append",
+            "quiet",
+        ])
+        .unwrap();
+        assert!(o.cmdline.ends_with(" quiet") && o.cmdline.contains("console=tty0 console=ttyS0"));
+        // An explicit --cmdline is the caller's, untouched.
+        let o = run(&[
+            "--kernel",
+            "k",
+            "--framebuffer",
+            "1024x768",
+            "--cmdline",
+            "console=ttyS0",
+        ])
+        .unwrap();
+        assert_eq!(o.cmdline, "console=ttyS0");
+        assert_eq!(
+            with_framebuffer_console("a console=tty0 b"),
+            "a console=tty0 b"
+        );
+        assert_eq!(with_framebuffer_console("a b"), "a b console=tty0");
+        assert_eq!(with_framebuffer_console(""), "console=tty0");
+        assert_eq!(
+            with_framebuffer_console("console=ttyS0"),
+            "console=tty0 console=ttyS0"
+        );
+        assert_eq!(
+            with_framebuffer_console("x console=ttyS0 y"),
+            "x console=tty0 console=ttyS0 y"
+        );
     }
 }

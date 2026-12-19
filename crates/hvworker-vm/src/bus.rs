@@ -2,6 +2,7 @@
 
 use crate::clock::Clock;
 use crate::devices::{CmosStub, Pit, Pm1a, SleepRegs, Uart16550};
+use crate::empty_pci::EmptyPci;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -61,6 +62,7 @@ pub struct PortBus {
     cmos: CmosStub,
     pm1a: Option<Pm1a>,
     sleep: Option<SleepRegs>,
+    empty_pci: Option<EmptyPci>,
     counts: BTreeMap<u16, u32>,
 }
 
@@ -74,8 +76,21 @@ impl PortBus {
             cmos: CmosStub,
             pm1a: None,
             sleep: None,
+            empty_pci: None,
             counts: BTreeMap::new(),
         }
+    }
+
+    /// Answers the PCI configuration ports (0xCF8 to 0xCFF) as an empty bus with a host bridge. Install it only when no
+    /// [`crate::PciHost`] exists; see [`EmptyPci`].
+    pub fn set_empty_pci(&mut self) {
+        self.empty_pci = Some(EmptyPci::new());
+    }
+
+    /// The empty PCI bus, when installed.
+    #[must_use]
+    pub fn empty_pci(&self) -> Option<&EmptyPci> {
+        self.empty_pci.as_ref()
     }
 
     /// Adds the ACPI PM1a registers (see [`Pm1a`]) to the bus.
@@ -115,6 +130,9 @@ impl PortBus {
         if let Some(sleep) = self.sleep.as_ref().filter(|s| s.claims(port)) {
             return u32::from(sleep.read(port));
         }
+        if let Some(pci) = self.empty_pci.as_mut().filter(|_| EmptyPci::claims(port)) {
+            return pci.read(port, access);
+        }
         let answer = if Uart16550::claims(port) {
             Some(self.uart.read(port - Uart16550::BASE))
         } else if Pit::claims(port) {
@@ -140,6 +158,10 @@ impl PortBus {
         }
         if let Some(sleep) = self.sleep.as_mut().filter(|s| s.claims(port)) {
             sleep.write(port, value.to_le_bytes()[0]);
+            return;
+        }
+        if let Some(pci) = self.empty_pci.as_mut().filter(|_| EmptyPci::claims(port)) {
+            pci.write(port, IoAccess { write: true, size }, value);
             return;
         }
         let byte = value.to_le_bytes()[0];
@@ -285,6 +307,33 @@ mod tests {
         assert_eq!(bus.handle(0x71, IN8, 0xff), 0);
         assert_eq!(bus.handle(0x70, IN8, 0), 0xff);
         assert_eq!(bus.handle(0x70, OUT8, 0x0a), 0x0a);
+    }
+
+    #[test]
+    fn config_ports_are_all_ones_until_the_empty_bus_is_installed() {
+        let w32 = IoAccess {
+            write: true,
+            size: 4,
+        };
+        let r32 = IoAccess {
+            write: false,
+            size: 4,
+        };
+        let mut bus = bus();
+        bus.handle(0xcf8, w32, 0x8000_0000);
+        assert_eq!(
+            bus.handle(0xcf8, r32, 0),
+            0xffff_ffff,
+            "no readback: the failing case"
+        );
+        let mut bus = self::bus();
+        bus.set_empty_pci();
+        bus.handle(0xcf8, w32, 0x8000_0000);
+        assert_eq!(bus.handle(0xcf8, r32, 0), 0x8000_0000);
+        assert_eq!(bus.counts().get(&0xcf8), Some(&2));
+        // Other ports are unaffected.
+        assert_eq!(bus.handle(0x1234, IN8, 0), 0xff);
+        assert_eq!(bus.empty_pci().unwrap().accesses, 2);
     }
 
     #[test]

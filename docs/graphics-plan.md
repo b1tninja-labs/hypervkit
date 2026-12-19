@@ -378,3 +378,68 @@ Rules, each testable:
   guideline hits only, not read in full.
 - `openspecs_search` and `msdocs_search` for synthetic video, VMBus video and PS/2: no relevant page returned.
 - The kernel image: section 5, the scratchpad script, memory only.
+
+## Milestone 1 result: the boot-time linear framebuffer (2026-12-19)
+
+Built: `hvworker_boot::boot::FbConfig` and `plan_with_framebuffer` (the zero page's `screen_info` and the e820 reservation),
+`hvworker_vm::fb` (`FbFrame`, PPM writer, snapshot path rules), `VmConfig::framebuffer`, `Vm::framebuffer()`, and
+`--framebuffer WxH`, `--fb-snapshot <path.ppm>`, `--fb-every-secs N` on the command line. Stages 1 and 2 of section 6 are
+only partly this: there is no `hvworker-display` crate, and the caps live in `hvworker-boot` (`FB_MAX_WIDTH` 1920, `FB_MAX_HEIGHT`
+1200, `FB_MIN_DIMENSION` 64, 32 bits per pixel, stride = width x 4, at most 16 MiB, refused one past each). The counters of
+section 6 (`display_refused_mode` and the rest) do not exist: a refused size is a usage error or `BootError::OutOfMemory`
+before a partition is made, so nothing is counted at run time.
+
+### What section 8 items 1 to 5 turned out to be
+
+Read read-only in memory from the WSL kernel image by scripts in the session scratchpad (`btfdump.py`, `elf.py`, `dis2.py`,
+`fbx.py`, `fbx2.py`: the method of `docs/kvp-investigation.md` section 1; nothing written to disk from the image, never run).
+
+| Item | Result | How confirmed |
+|---|---|---|
+| 1. `screen_info` layout (64 bytes at zero page 0x000) | `orig_video_isVGA` 0x0f, `lfb_width` 0x12, `lfb_height` 0x14, `lfb_depth` 0x16 (u16 each), `lfb_base` 0x18, `lfb_size` 0x1c (u32), `lfb_linelength` 0x24 (u16), `red_size/pos` 0x26/0x27, `green` 0x28/0x29, `blue` 0x2a/0x2b, `rsvd` 0x2c/0x2d, `pages` 0x32, `capabilities` 0x36, `ext_lfb_base` 0x3a (u32); struct size 64 | `[img]` the kernel's own BTF: `struct screen_info`, size 64, every member offset above |
+| 1. which value selects efifb | `orig_video_isVGA` = 0x70 (`VIDEO_TYPE_EFI`) | `[img]` disassembly of `sysfb_init` (`cmp al, 0x70` then the string `efi-framebuffer`; `al - 0x21 <= 2` indexes a name table, for the 0x21 to 0x23 types) and of `efifb_probe` (`cmp byte [screen_info+0xf], 0x70`, else `-ENODEV`) |
+| `efifb_probe` other conditions | a nonzero `lfb_width`; `lfb_depth` 0 becomes 32; a nonzero `lfb_linelength`; a nonzero `lfb_base` (or `capabilities` bit 1 and an `ext_lfb_base`), else "invalid framebuffer address"; a colour-field default is applied when the red size is 0 | `[img]` disassembly (the field reads and the message references), not a full reading of the function |
+| 2. e820 | a framebuffer in an e820 **reserved** entry, with the RAM entry ending where it starts, binds | observed, run 1 below |
+| 3. command line | `console=tty0` (before `console=ttyS0`) is sufficient for the kernel log to be drawn on the framebuffer; whether it is necessary is unconfirmed | observed with it; a run without it was **not** made |
+| 4. zero `orig_video_isVGA` registers no framebuffer | not tested; `sysfb_init` creates a device named `platform-framebuffer` for a type outside 0x21 to 0x23 and 0x70, and the drivers that would match that name (simplefb, simpledrm) are not built (`FB_SIMPLE`, `DRM_SIMPLEDRM` not set, section 5), inferred | `[img]` for the name; no run |
+| 5. no deferred-takeover option needed | fbcon took the framebuffer at boot without one | observed |
+
+The remaining values written: `lfb_depth` 32, `lfb_size` = stride x height in bytes (efifb reads it in bytes: the 3072k "total"
+line below), `pages` 1, red 8 bits at 16, green 8 at 8, blue 8 at 0, the unused 8 bits at 24 (the `Truecolor: size=8:8:8:8,
+shift=24:16:8:0` line), `capabilities` 0 and `ext_lfb_base` 0 (the 64-bit base is not used: RAM is below 4 GiB).
+`lfb_size` in 64 KiB units is the VESA convention for vesafb (`0x23`); vesafb was **not** tried because efifb bound.
+
+### Placement
+
+The framebuffer is the top `reserved()` bytes of RAM (1024 x 768 x 4 = 3 MiB, at 0x0FD0_0000 of 256 MiB): the e820 RAM entry
+from 1 MiB ends where it starts and a `RESERVED` entry covers it, so it is ordinary mapped guest RAM and the host reads it from
+the one memory block (`Vm::framebuffer` copies exactly stride x height bytes from there; the guest cannot change the mode, so
+the length is never a guest value). The plan refuses (`OutOfMemory`) a reservation that leaves under 1 MiB of RAM or that the
+kernel and initramfs would cross. Placement in the gap below 0xC000_0000 (owner question 7) was not tried.
+
+### Runs
+
+Envelope kept: one partition at a time, 1 vCPU, 256 MiB, no disk, no network, at most 60 s (45, 40 s timeouts).
+
+| Run | Result |
+|---|---|
+| 1 | `WHvSetupPartition failed: 0xc0350006` from the working tree's release build, **with and without** `--framebuffer`: another agent's uncommitted MSR action list (`crate::msr`, `EXITS` bit 1) was in the tree; not this milestone's code. The runs below used a copy of the tree outside the repository with `set_msr_action_list` removed and `EXITS` reverted to bits 5 and 10 |
+| 2 | with only the list removed, the guest exited at 4.7 s on an MSR (`0xc0011029`) the other agent's handler has no row for ("msr access outside the table"); the console had printed `Console: colour dummy device 80x25` and no `efifb` line yet. Not a framebuffer result |
+| 3 | `--framebuffer 1024x768 --fb-snapshot ...\boot2.ppm`, the preset command line with `console=tty0 console=ttyS0`: the guest printed `efifb: probing for efifb`, `efifb: framebuffer at 0xfd00000, using 3072k, total 3072k`, `efifb: mode is 1024x768x32, linelength=4096, pages=1`, `efifb: scrolling: redraw`, `efifb: Truecolor: size=8:8:8:8, shift=24:16:8:0`, `Console: switching to colour frame buffer device 128x48` and `fb0: EFI VGA frame buffer device`; powered off at 33 s after a shutdown request. The snapshot has **56,764 non-black pixels** of 786,432 (rows 2 to 767, 577 lit rows); a PNG made from it shows the kernel's log from `efifb: scrolling: redraw` to `reboot: Power down` in white on black (48 rows of 128 columns: the kernel's text, the one thing this milestone sets out to show) |
+| 4 | `--fb-every-secs 8` with `--shutdown-after 20`: the run is made in slices of 8 s (`Vm::run` called again; the guest carried on, so `run` can be resumed), three numbered files and the final one, 55,352, 55,336, 55,352 and 56,645 non-black pixels, each 2,359,312 bytes (15 + 786,432 x 3); guest powered off at 20 s |
+
+That is the done-criterion of stage 3: measurable pixels from guest text, from a console that says the framebuffer device
+registered. Run 3's picture is in the session scratchpad only (`fb\boot2.ppm`, `fb\boot2.png`), not in the repository.
+
+Caveats: the end-of-run report's elapsed time is the last slice's when `--fb-every-secs` is used (the monitor's counters are
+cumulative). A frame copied while the guest draws can be torn. The viewer (stage 4), input, resize and Windows are not done.
+Nothing here is a display for a person yet: there is no window and no stream; the snapshot file is the only output.
+
+### Still unconfirmed after this milestone
+
+- Whether the console works without `console=tty0` (not run).
+- That a zero `orig_video_isVGA` registers no framebuffer (the `platform-framebuffer` name only, section above).
+- vesafb with type 0x23 and `lfb_size` in 64 KiB units, and the base above 4 GiB (`capabilities` bit 1): not tried.
+- The e820 type `RAM` for the region (the guest would then own and might hand the pages to the allocator): not tried.
+- That a second `Vm::run` after a deadline is safe in general: it worked for three resumptions in run 4 and nothing else was
+  checked.

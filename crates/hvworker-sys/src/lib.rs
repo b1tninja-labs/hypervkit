@@ -257,6 +257,7 @@ mod cpuid;
 mod dirty;
 mod interrupt;
 pub mod mmio;
+mod msr;
 mod run;
 mod translate;
 mod xsave;
@@ -267,6 +268,11 @@ pub use capabilities::{
 pub use cpuid::{CPUID_RESULT2_SIZE, CpuidOutput, PROPERTY_CPUID_RESULT_LIST2};
 pub use dirty::{MAP_EXECUTE, MAP_READ, MAP_TRACK_DIRTY_PAGES, MAP_WRITE, dirty_bitmap_words};
 pub use interrupt::{DestinationMode, InterruptControl, InterruptType, TriggerMode};
+pub use msr::{
+    EXIT_MSR_ACCESS, MSR_ACTION_ENTRY_SIZE, MsrAccess, MsrAction, MsrActionEntry,
+    PROPERTY_MSR_ACTION_LIST, PROPERTY_X64_MSR_EXIT_BITMAP, REG_PENDING_EVENT, encode_action_list,
+    pending_gp_fault,
+};
 pub use run::{
     AccessType, Canceller, EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, EXIT_MEMORY_ACCESS,
     ExitContext, GuestMemory, MemoryAccess, RegisterValue, Run, SegmentInfo, reg,

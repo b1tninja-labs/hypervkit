@@ -69,6 +69,7 @@ word in chat (`AGENTS.md`). The program's `run` path has not been exercised on a
 | `--stdin-console` | push lines of stdin to the console; needs `--console` | off |
 | `--follow` | stream the serial output (and the console's, with `--console`) to stdout while the guest runs; see Watching a boot | off |
 | `--timestamps` | prefix each followed line with `[seconds.millis]` since the run started; needs `--follow` | off |
+| `--verbose` | print the long end-of-run report (per-port and hypercall counts, the VMBus, hypercall, PCI and chipset logs) instead of the short one; see Reading a run report | off |
 | `--timeout-secs <N>` | stop the guest after N seconds | 1 to 86400, default 60 |
 | `--cmdline-append <str>` | text appended, after a space, to the command line in force (the default, or the `--console-of-record` preset) | not with `--cmdline`; must not be blank |
 | `--console-of-record hvc0` | use the preset command line that makes the virtio console the console of record (`docs/irq-clash-notes.md` section 7; `CMDLINE_HVC0_RECORD`) | needs `--console`; not with `--cmdline`; `hvc0` is the only preset |
@@ -109,10 +110,20 @@ An example of the shape of a run (do not run it without the owner): `hvworker ru
 ## Reading a run report
 
 After `Vm::run` returns, `main.rs` prints, in this order: the console output to stdout (only with `--console`), then `--- serial ---`
-and the guest's serial text on stdout, then the report on **standard error** (`RunReport::print`), then, on stdout, a `--- probe ---`
-section with the probe records when any `--probe` was given and the guest wrote something (`probe_report_text`), and last the line
-`guest powered off` on stdout when the run ended as `Ending::GuestPoweredOff`. Stdout and stderr are therefore
-separate streams; redirect them separately.
+and the guest's serial text on stdout (with `--follow` one line saying how many bytes were streamed, not the text again), then the
+report on **standard error**, and last the line `guest powered off` on stdout when the run ended as `Ending::GuestPoweredOff`.
+Stdout and stderr are therefore separate streams; redirect them separately.
+
+The report has two forms (`crates/hvworker-vm/src/report.rs`). **The default** (`RunReport::summary`) is about ten lines: `ended:`
+(outcome, exits, elapsed), `exits per vp` with the wake-up counts, `channels:` (how many VMBus channels opened, and relid, stage
+and age of each), `counters:` (port accesses, hypercalls, MSR accesses answered, whether the PM1a power-off write was seen), an
+`msr:` line for each MSR table entry that was used and an `msr faults` line when the guest touched an MSR outside the table
+(`docs/boot-log-notes.md` item A), a `limits:` line only when a cap or a refused post is non-zero, the `pci device` and `chipset:`
+counter lines when those were configured, and the probe records and probe warnings when a `--probe` was given. A closing line says
+what `--verbose` adds. **`--verbose`** (`RunReport::verbose_summary`) keeps all of that and adds the `io ports` and `hypercall codes`
+tables, every `vmbus:` line (the hex dumps of the integration-component exchanges), the `hypercall:` log, the `pci:` log, the
+`console:` line and the chipset detail. Neither form contains the serial text. `RunReport::print` and `diagnostics()` (used by the
+ignored partition tests) still print everything, serial text included.
 
 `Ending` (`crates/hvworker-vm/src/vm.rs`) says how the run ended:
 
@@ -125,7 +136,8 @@ separate streams; redirect them separately.
 | `Unhandled(String)` | an exit the monitor does not handle; the exit is printed | 4 |
 
 `RunReport` fields (all public; `print()` shows the first group on stderr as `ended: ...`, `exits per vp`, `channels`, `io ports`,
-`hypercall codes`, then `vmbus:`, `hypercall:` and `pci:` lines and a `console:` line when a console is attached):
+`hypercall codes`, then `vmbus:`, `hypercall:` and `pci:` lines and a `console:` line when a console is attached; the program uses the two
+forms above instead):
 
 - Outcome and counts: `ending`; `exits` (sum of `vp_exits`); `vp_exits` (per vCPU); `wakeups` and `wake_counts` (servicing passes
   without an exit, by reason); `cancels`; `elapsed`.
@@ -148,6 +160,8 @@ separate streams; redirect them separately.
   operations refused ...` line after the records when any of the memory, drop, deferral or back-pressure counters is non-zero. A
   silent `--probe` leaves all of them at zero; they move only with a responder (library use).
 - `chipset`: what the I/O APIC, HPET and RTC did, `None` unless `VmConfig::chipset` was set.
+- `msr` (a `MsrReport`): per table entry of `hvworker_vm::msr::RULES` the reads and writes answered, `faulted` (accesses to an MSR
+  outside the table, answered with `#GP`) and `faulted_first` (the first 16, MSR number and direction).
 - Bounds and what they dropped (29c1d00, all counted, none silent): `vmbus_log_dropped` (VMBus and IC log lines past
   `MAX_VMBUS_LOG_LINES` = 2000), `post_refusals` (refused `WHvPostVirtualProcessorSynicMessage` calls, of which the first 8 are
   logged; status `0xC0350019` is the occupied-slot retry and benign, `docs/vmbus-observed.md`), `outbox_dropped` (host messages
@@ -223,6 +237,7 @@ From `docs/layout.md` (dependencies point downwards; `unsafe` is allowed only in
 Every file in `docs/`, one line each (from its first paragraph), plus the root documents:
 
 - `docs/apic-id-notes.md`: research note on why CPU 1 landed in its own package (APIC id and topology); no partition was created for it.
+- `docs/boot-log-notes.md`: what the first watched boots showed: the MSR, P0-frequency and PCI faults fixed, the unexplained stall, and the benign lines.
 - `docs/irq-clash-notes.md`: research note on the `genirq: Flags mismatch irq 4` message with three virtio-pci devices.
 - `docs/kvp-investigation.md`: why the Linux guest never reads the KVP negotiation request (investigation of 2026-12-19; claims tagged), with the outcome of experiments E1 and E2 in section 8.
 - `docs/layout.md`: how the workspace is organised and the crate map with test counts.
@@ -274,9 +289,35 @@ starts a hypervisor partition: do not run it on the development host without the
   (ESC, the other control characters, DEL, anything from `0x80` up) is shown as `.`, so a guest cannot send your terminal an escape
   sequence. The report's copy of the bytes is not altered.
 - **No second copy.** With `--follow` the post-run `--- serial ---` section prints one line (`streamed above with --follow: N bytes`)
-  instead of the text again, and the console output is not printed again either. Everything else in the end-of-run report is
-  unchanged, and the caps are too: the serial buffer still keeps its first 4 MiB and counts the rest in `serial bytes dropped`. Bytes
+  instead of the text again, and the console output is not printed again either; the report on stderr never contains the serial
+  text in either form (it used to, under `----- serial output (N bytes) -----`). The caps are unchanged: the serial buffer still keeps its first 4 MiB and counts the rest in `serial bytes dropped`. Bytes
   past the cap are not streamed; a single `[hvworker: ...]` line says so when that first happens.
 - `scripts\demo-boot.ps1 -IUnderstand` builds the release binary if needed, runs the command above and tees everything to
   `docs\demo\boot-<yyyyMMdd-HHmmss>.log` (git-ignored), then prints the kernel version line, how the run ended and the exit code.
   Without `-IUnderstand` it refuses and starts nothing. The script has not been run on a guest as of 2026-12-19 **(not verified)**.
+
+## Showing the guest's screen (framebuffer snapshot)
+
+    hvworker run --kernel wsl --initrd builtin-sleeper --follow --timeout-secs 45 --shutdown-after 25 --framebuffer 1024x768 --fb-snapshot C:\temp\fb\boot.ppm
+
+**This starts a hypervisor partition: do not run it on the development host without the owner's word in chat.**
+`docs/graphics-plan.md`, "Milestone 1 result", has the numbers.
+
+- `--framebuffer WxH` reserves a 32-bits-per-pixel linear framebuffer in the top of guest RAM (width 64 to 1920, height 64 to 1200;
+  1024x768 is 3 MiB) and tells the guest kernel about it through `screen_info`; the kernel's `efifb` binds it. The guest cannot
+  change the mode.
+- The default and `--console-of-record` command lines get `console=tty0` in front of their first `console=`, so the kernel draws its
+  log on the framebuffer and the serial port stays the console of record. An explicit `--cmdline` is not changed: add
+  `console=tty0` before your last `console=` yourself.
+- `--fb-snapshot <path.ppm>` writes the framebuffer as a binary PPM (P6) when the run ends, however it ended, and prints how many
+  pixels are not black. The path must end in `.ppm`, must not be a directory and its directory must exist; a file there is replaced.
+- `--fb-every-secs N` also writes `<name>-1.ppm`, `<name>-2.ppm` ... in the same directory every N seconds, at most seven (so
+  `--timeout-secs / N` must be 7 or less), plus the final file: never more than eight files. The run is made in slices of N seconds;
+  the report's elapsed time is then the last slice's.
+- View a PPM with any viewer that reads P6, or `python -c "from PIL import Image; Image.open('boot.ppm').save('boot.png')"`.
+- The pixels are the guest's output and untrusted: they can show anything. A snapshot made while the guest draws can be torn.
+- **Lines that look like errors and are not.** An orderly-shutdown failure at power-off with no userspace, `ACPI: No IOAPIC entries
+  present` (the chipset is opt-in), `MTRRs disabled by BIOS`, `DMI not present or invalid`, `No PS/2 controller found` and the
+  `tsc: Marking TSC unstable` pair are expected in this VM; `docs/boot-log-notes.md` item G says what each means. The guest-visible
+  faults of the first watched boot (two unchecked MSR accesses, the P0 frequency warning and the PCI configuration-space errors)
+  are fixed there, items A to C, and the 3 s stall between the iSCSI and rdac lines (item D) was not reproduced.

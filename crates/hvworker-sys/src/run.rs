@@ -13,6 +13,8 @@ use core::ffi::c_void;
 pub mod reg {
     /// `WHvX64RegisterRax`.
     pub const RAX: u32 = 0x0000_0000;
+    /// `WHvX64RegisterRdx`.
+    pub const RDX: u32 = 0x0000_0002;
     /// `WHvX64RegisterRip`.
     pub const RIP: u32 = 0x0000_0010;
     /// `WHvX64RegisterRflags`.

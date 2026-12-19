@@ -4,7 +4,7 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hvworker::cli::{self, Command, InitrdSource, RunOptions};
 use hvworker_vm::initrd::{
@@ -83,6 +83,11 @@ fn run(options: &RunOptions) -> ExitCode {
             }
         },
     };
+    if let Some(path) = &options.fb_snapshot
+        && let Err(error) = hvworker_vm::fb::check_snapshot_path(path, Path::is_dir)
+    {
+        return usage_failure(&cli::UsageError(format!("--fb-snapshot {error}")));
+    }
     let config = VmConfig {
         console: options.console,
         net: options.net,
@@ -103,6 +108,7 @@ fn run(options: &RunOptions) -> ExitCode {
                 options.timestamps,
             ))
         }),
+        framebuffer: options.framebuffer,
         ..VmConfig::default()
     };
     let mut vm = match Vm::boot_linux_with_config(
@@ -128,14 +134,67 @@ fn run(options: &RunOptions) -> ExitCode {
             }
         });
     }
-    let report = vm.run(Duration::from_secs(options.timeout_secs));
+    let report = run_with_snapshots(&mut vm, options);
     print_streams(options, &report);
-    // `print` writes the probe records too, once: they are not printed again here.
-    report.print();
+    // The summary writes the probe records too, once. It never repeats the serial text: that was printed above, or streamed.
+    eprint!(
+        "{}",
+        if options.verbose {
+            report.verbose_summary()
+        } else {
+            report.summary()
+        }
+    );
     if report.ending == Ending::GuestPoweredOff {
         println!("guest powered off");
     }
     ExitCode::from(cli::exit_code(&report.ending))
+}
+
+/// Runs the guest for `--timeout-secs`, writing the framebuffer snapshots: one numbered file every `--fb-every-secs` (the run is
+/// made in slices of that length; at most seven files) and the final one at the path itself when the run has ended, however
+/// it ended. The report is the last slice's, with the monitor's counters over the whole run.
+fn run_with_snapshots(vm: &mut Vm, options: &RunOptions) -> hvworker_vm::RunReport {
+    let total = Duration::from_secs(options.timeout_secs);
+    let started = Instant::now();
+    let every = options.fb_every_secs.map(Duration::from_secs);
+    let mut index = 1;
+    let report = loop {
+        let left = total.saturating_sub(started.elapsed());
+        let slice = every.map_or(left, |every| every.min(left));
+        let report = vm.run(slice);
+        if report.ending != Ending::Deadline || started.elapsed() >= total {
+            break report;
+        }
+        if let (Some(base), Some(_)) = (&options.fb_snapshot, every)
+            && let Some(path) = hvworker_vm::fb::snapshot_path(base, index)
+        {
+            write_snapshot(vm, &path);
+            index += 1;
+        }
+    };
+    if let Some(base) = &options.fb_snapshot {
+        write_snapshot(vm, base);
+    }
+    report
+}
+
+/// Writes the framebuffer to `path` and says what was written: the pixel counts are the only evidence a guest drew.
+fn write_snapshot(vm: &Vm, path: &Path) {
+    let Some(frame) = vm.framebuffer() else {
+        eprintln!("hvworker: no framebuffer to snapshot");
+        return;
+    };
+    match hvworker_vm::fb::write_ppm(path, &frame) {
+        Ok(()) => eprintln!(
+            "hvworker: framebuffer {}x{} written to {} ({} non-black pixels)",
+            frame.width(),
+            frame.height(),
+            path.display(),
+            frame.non_black_pixels()
+        ),
+        Err(error) => eprintln!("hvworker: framebuffer snapshot failed: {error}"),
+    }
 }
 
 /// Prints the serial text and console output, or, with `--follow`, a note that they were streamed while the guest ran.
