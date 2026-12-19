@@ -102,6 +102,42 @@ pub(crate) mod ffi {
             ecx: u32,
             output: *mut u32,
         ) -> i32;
+        /// `HRESULT WHvTranslateGva(HANDLE, UINT32 vp, UINT64 gva, WHV_TRANSLATE_GVA_FLAGS, WHV_TRANSLATE_GVA_RESULT*,
+        /// UINT64* gpa)` (`WinHvPlatform.h:140-149`).
+        pub fn WHvTranslateGva(
+            partition: *mut core::ffi::c_void,
+            vp: u32,
+            gva: u64,
+            flags: u32,
+            result: *mut u32,
+            gpa: *mut u64,
+        ) -> i32;
+        /// `HRESULT WHvGetVirtualProcessorXsaveState(HANDLE, UINT32 vp, VOID*, UINT32 size, UINT32* written)`
+        /// (`WinHvPlatform.h:259-266`, x64 only, deprecated in favour of `WHvGetVirtualProcessorState`).
+        pub fn WHvGetVirtualProcessorXsaveState(
+            partition: *mut core::ffi::c_void,
+            vp: u32,
+            buffer: *mut core::ffi::c_void,
+            size: u32,
+            written: *mut u32,
+        ) -> i32;
+        /// `HRESULT WHvSetVirtualProcessorXsaveState(HANDLE, UINT32 vp, const VOID*, UINT32 size)`
+        /// (`WinHvPlatform.h:275-280`, x64 only, deprecated in favour of `WHvSetVirtualProcessorState`).
+        pub fn WHvSetVirtualProcessorXsaveState(
+            partition: *mut core::ffi::c_void,
+            vp: u32,
+            buffer: *const core::ffi::c_void,
+            size: u32,
+        ) -> i32;
+        /// `HRESULT WHvQueryGpaRangeDirtyBitmap(HANDLE, UINT64 gpa, UINT64 size, UINT64* bitmap, UINT32 bitmap_size)`
+        /// (`WinHvPlatform.h:286-293`).
+        pub fn WHvQueryGpaRangeDirtyBitmap(
+            partition: *mut core::ffi::c_void,
+            gpa: u64,
+            size: u64,
+            bitmap: *mut u64,
+            bitmap_size: u32,
+        ) -> i32;
         pub fn WHvSetPartitionProperty(
             partition: *mut core::ffi::c_void,
             code: u32,
@@ -216,13 +252,27 @@ impl Drop for Partition {
     }
 }
 
+mod capabilities;
 mod cpuid;
+mod dirty;
 mod interrupt;
 pub mod mmio;
 mod run;
+mod translate;
+mod xsave;
+pub use capabilities::{
+    Capabilities, CapabilityFeatures, ExtendedVmExits, FrequencyCap, ProcessorFeaturesBanks,
+    ProcessorVendor, SchedulerFeatures, XsaveFeatures,
+};
 pub use cpuid::{CPUID_RESULT2_SIZE, CpuidOutput, PROPERTY_CPUID_RESULT_LIST2};
+pub use dirty::{MAP_EXECUTE, MAP_READ, MAP_TRACK_DIRTY_PAGES, MAP_WRITE, dirty_bitmap_words};
 pub use interrupt::{DestinationMode, InterruptControl, InterruptType, TriggerMode};
 pub use run::{
     AccessType, Canceller, EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, EXIT_MEMORY_ACCESS,
     ExitContext, GuestMemory, MemoryAccess, RegisterValue, Run, SegmentInfo, reg,
 };
+pub use translate::{TranslateFlags, TranslateResult, Translation};
+pub use xsave::XSAVE_MIN_SIZE;
+
+/// `E_INVALIDARG` (`winerror.h`), returned by the wrappers for an argument they reject before calling the platform.
+pub(crate) const E_INVALIDARG: HResult = HResult(-2_147_024_809);

@@ -382,10 +382,31 @@ impl Partition {
     ///
     /// The failed `HRESULT`.
     pub fn map_gpa(&self, memory: &mut GuestMemory, gpa: u64) -> Result<(), HResult> {
+        self.map_gpa_with_flags(memory, gpa, 0x7)
+    }
+
+    /// Maps `memory` at guest-physical `gpa` with explicit `WHV_MAP_GPA_RANGE_FLAGS` (`WinHvPlatformDefs.h:2358-2365`;
+    /// see [`MAP_READ`](crate::MAP_READ) and friends), for example with
+    /// [`MAP_TRACK_DIRTY_PAGES`](crate::MAP_TRACK_DIRTY_PAGES) so that [`Partition::query_dirty_bitmap`] works.
+    ///
+    /// # Errors
+    ///
+    /// `E_INVALIDARG` without calling the platform if `flags` has a bit the header does not define or `gpa` is not
+    /// 4 KiB aligned; otherwise the failed `HRESULT`.
+    pub fn map_gpa_with_flags(
+        &self,
+        memory: &mut GuestMemory,
+        gpa: u64,
+        flags: u32,
+    ) -> Result<(), HResult> {
+        if flags & !crate::dirty::MAP_FLAGS_MASK != 0 || gpa % 4096 != 0 {
+            return Err(crate::E_INVALIDARG);
+        }
         // SAFETY: `memory` owns a live page-aligned allocation of `size` bytes that outlives the mapping because the
         // caller drops the partition before the memory (see `tests/vp.rs`); the handle is live.
-        let hr =
-            unsafe { ffi::WHvMapGpaRange(self.handle, memory.base, gpa, memory.size as u64, 0x7) };
+        let hr = unsafe {
+            ffi::WHvMapGpaRange(self.handle, memory.base, gpa, memory.size as u64, flags)
+        };
         if hr < 0 { Err(HResult(hr)) } else { Ok(()) }
     }
 
