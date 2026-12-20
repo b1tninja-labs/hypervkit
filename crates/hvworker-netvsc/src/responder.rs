@@ -5,13 +5,14 @@ use hvworker_vmbus::probe::{
 };
 
 use super::data::{DataError, parse_rndis_data, rndis_packet_msg};
-use super::messages::{completion, init_c, query_c, set_c};
+use super::messages::{completion, init_c, keepalive_c, query_c, reset_c, set_c};
 use super::{
     FrameSink, HOST_TXID_BASE, InjectRefused, MAC, MAX_DATA_MESSAGE, MAX_DATA_RANGE_PAGES,
     MAX_DATA_RANGES, MAX_RANGE_PAGES, MAX_RANGES, MAX_RNDIS_REQUEST, NETWORK_CLASS, NVSP_REPLY_LEN,
-    NVSP_STATUS_FAIL, NVSP_VERSION_6_1, NetvscLink, NetvscStats, RECV_RING_PAGES,
-    RECV_SECTION_COUNT, RECV_SECTION_RING, RECV_SECTION_SIZE, RNDIS_PACKET_HEADER,
-    SEND_SECTION_SIZE, STATUS_NOT_SUPPORTED, bump, le32, nvsp, rndis, u32_at,
+    NVSP_STATUS_FAIL, NVSP_VERSION_6_1, NetProfile, NetvscLink, NetvscStats, RECV_RING_PAGES,
+    RECV_SECTION_COUNT, RECV_SECTION_RING, RECV_SECTION_SIZE, RNDIS_MAX_PACKETS,
+    RNDIS_MAX_PACKETS_WINDOWS, RNDIS_PACKET_HEADER, SEND_SECTION_SIZE, STATUS_BUFFER_TOO_SHORT,
+    STATUS_NOT_SUPPORTED, bump, le32, nvsp, rndis, u32_at,
 };
 use hvworker_vmbus::probe_spec::{ProbeResponderFactory, ProbeSpec};
 
@@ -35,6 +36,19 @@ const DATA_LIMITS: ReadLimits = ReadLimits {
     pages: MAX_DATA_RANGE_PAGES,
 };
 
+/// The OIDs a [`NetProfile::WindowsShaped`] responder lists for `OID_GEN_SUPPORTED_LIST`. Each one is answered by
+/// `answer_info`; the required ones of `docs/ghidra-netvsc-findings.md` section 4 are all here, and nothing the guest
+/// would then ask for and not get (no `0x10203`, `0x1021b`, `0xfd010100`, `0xfa010101`, `0xfc01020b/c/d`).
+const WINDOWS_SUPPORTED_OIDS: [u32; 7] = [
+    rndis::OID_FRAME_SIZE,
+    rndis::OID_LINK_SPEED,
+    rndis::OID_MEDIA_CONNECT,
+    rndis::OID_PACKET_FILTER,
+    rndis::OID_PERMANENT_MAC,
+    rndis::OID_CURRENT_MAC,
+    rndis::OID_MULTICAST_LIST,
+];
+
 /// Answers the NVSP handshake, the RNDIS control requests and the data path; see the module notes.
 #[derive(Debug, Default)]
 pub struct NetvscResponder {
@@ -55,6 +69,7 @@ pub struct NetvscResponder {
     /// Where the guest's frames go.
     sink: Option<Box<dyn FrameSink>>,
     link: NetvscLink,
+    profile: NetProfile,
 }
 
 impl NetvscResponder {
@@ -108,6 +123,33 @@ impl NetvscResponder {
     pub fn with_sink(mut self, sink: Box<dyn FrameSink>) -> Self {
         self.sink = Some(sink);
         self
+    }
+
+    /// Selects the guest this responder is shaped for ([`NetProfile::LinuxObserved`] if never called).
+    #[must_use]
+    pub fn with_profile(mut self, profile: NetProfile) -> Self {
+        self.profile = profile;
+        self
+    }
+
+    /// The profile in force.
+    #[must_use]
+    pub fn profile(&self) -> NetProfile {
+        self.profile
+    }
+
+    /// A factory whose responders have `profile` and share `link` and publish their counters to `shared`.
+    #[must_use]
+    pub fn factory_with_profile(
+        profile: NetProfile,
+        link: NetvscLink,
+        shared: Arc<Mutex<NetvscStats>>,
+    ) -> ProbeResponderFactory {
+        ProbeResponderFactory::new(move || {
+            Box::new(
+                Self::with_link_and_stats(link.clone(), Arc::clone(&shared)).with_profile(profile),
+            )
+        })
     }
 
     /// The link of this responder (its default sink and its inbound queue).
@@ -448,13 +490,17 @@ impl NetvscResponder {
         match u32_at(msg, 0)? {
             rndis::INIT => {
                 bump(&mut self.stats.rndis_init);
-                Some(init_c(req_id))
+                let max_packets = match self.profile {
+                    NetProfile::LinuxObserved => RNDIS_MAX_PACKETS,
+                    NetProfile::WindowsShaped => RNDIS_MAX_PACKETS_WINDOWS,
+                };
+                Some(init_c(req_id, max_packets))
             }
             rndis::QUERY => {
                 let oid = u32_at(msg, 0xc)?;
                 bump(&mut self.stats.rndis_query);
                 self.stats.last_query_oid = oid;
-                Some(Self::query_answer(msg, req_id, oid))
+                Some(Self::query_answer(msg, req_id, oid, self.profile))
             }
             rndis::SET => {
                 let oid = u32_at(msg, 0xc)?;
@@ -462,21 +508,50 @@ impl NetvscResponder {
                 self.stats.last_set_oid = oid;
                 let status = match oid {
                     rndis::OID_OFFLOAD_PARAMS | rndis::OID_PACKET_FILTER => 0,
+                    rndis::OID_MULTICAST_LIST if self.profile == NetProfile::WindowsShaped => 0,
                     _ => STATUS_NOT_SUPPORTED,
                 };
                 Some(set_c(req_id, status))
+            }
+            // The rest is answered only for a Windows guest; for the Linux-observed bytes these stay unanswered.
+            rndis::KEEPALIVE if self.profile == NetProfile::WindowsShaped => {
+                bump(&mut self.stats.rndis_keepalive);
+                Some(keepalive_c(req_id))
+            }
+            rndis::RESET if self.profile == NetProfile::WindowsShaped => Some(reset_c()),
+            rndis::DIRECT_OID if self.profile == NetProfile::WindowsShaped => {
+                // The layout of QUERY, answered with the layout of QUERY_C under type `0x80000009`.
+                let oid = u32_at(msg, 0xc)?;
+                let mut answer = Self::query_answer(msg, req_id, oid, self.profile);
+                le32(&mut answer, 0, rndis::DIRECT_OID_C);
+                Some(answer)
             }
             _ => None,
         }
     }
 
-    fn query_answer(msg: &[u8], req_id: u32, oid: u32) -> Vec<u8> {
-        let ok = |info: &[u8]| query_c(req_id, 0, info);
-        match oid {
-            rndis::OID_FRAME_SIZE => ok(&1500u32.to_le_bytes()),
-            rndis::OID_PERMANENT_MAC => ok(&MAC),
-            rndis::OID_MEDIA_CONNECT => ok(&0u32.to_le_bytes()),
-            rndis::OID_LINK_SPEED => ok(&10_000_000u32.to_le_bytes()),
+    fn query_answer(msg: &[u8], req_id: u32, oid: u32, profile: NetProfile) -> Vec<u8> {
+        let Some(info) = Self::answer_info(msg, oid, profile) else {
+            return query_c(req_id, STATUS_NOT_SUPPORTED, &[]);
+        };
+        // A Windows guest rejects an answer longer than the buffer it passed (`info_buflen @0x10` of the request).
+        if profile == NetProfile::WindowsShaped {
+            let room = u32_at(msg, 0x10).and_then(|n| usize::try_from(n).ok());
+            if room.is_none_or(|room| info.len() > room) {
+                return query_c(req_id, STATUS_BUFFER_TOO_SHORT, &[]);
+            }
+        }
+        query_c(req_id, 0, &info)
+    }
+
+    /// The info of the answer to a query of `oid`, `None` if the OID is not answered under `profile`.
+    fn answer_info(msg: &[u8], oid: u32, profile: NetProfile) -> Option<Vec<u8>> {
+        let windows = profile == NetProfile::WindowsShaped;
+        Some(match oid {
+            rndis::OID_FRAME_SIZE => 1500u32.to_le_bytes().to_vec(),
+            rndis::OID_PERMANENT_MAC => MAC.to_vec(),
+            rndis::OID_MEDIA_CONNECT => 0u32.to_le_bytes().to_vec(),
+            rndis::OID_LINK_SPEED => 10_000_000u32.to_le_bytes().to_vec(),
             rndis::OID_OFFLOAD_CAPS => {
                 // The request carries an NDIS object header {type, revision, size u16} at the start of its info buffer
                 // (`info_buf_offset` is from `req_id`, so the info is at `8 + offset`); answer with the same revision
@@ -494,10 +569,19 @@ impl NetvscResponder {
                 info[0] = 0xa7;
                 info[1] = revision;
                 info[2..4].copy_from_slice(&u16::try_from(size).unwrap_or(0x70).to_le_bytes());
-                ok(&info)
+                info
             }
-            _ => query_c(req_id, STATUS_NOT_SUPPORTED, &[]),
-        }
+            rndis::OID_SUPPORTED_LIST if windows => WINDOWS_SUPPORTED_OIDS
+                .iter()
+                .flat_map(|o| o.to_le_bytes())
+                .collect(),
+            rndis::OID_CURRENT_MAC if windows => MAC.to_vec(),
+            // No filter is remembered: the guest sets one and never needs it read back; 0 is "none".
+            rndis::OID_PACKET_FILTER if windows => 0u32.to_le_bytes().to_vec(),
+            // An empty multicast list.
+            rndis::OID_MULTICAST_LIST if windows => Vec::new(),
+            _ => return None,
+        })
     }
 
     /// The `{0x6c, 1}` completion of a guest packet, if it asked for one.

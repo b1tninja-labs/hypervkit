@@ -1,6 +1,6 @@
 use hvworker_vmbus::probe::Reply;
 
-use super::{NVSP_REPLY_LEN, RNDIS_MAX_PACKETS, RNDIS_MAX_TRANSFER, le32, rndis};
+use super::{NVSP_REPLY_LEN, RNDIS_MAX_TRANSFER, le32, rndis};
 
 pub(super) fn completion(txid: u64, words: &[(usize, u32)]) -> Reply {
     let mut payload = vec![0u8; NVSP_REPLY_LEN];
@@ -43,8 +43,21 @@ pub(super) fn set_c(req_id: u32, status: u32) -> Vec<u8> {
     rndis_message(rndis::SET_C, req_id, &status.to_le_bytes())
 }
 
-/// `INITIALIZE_C`, 0x34 bytes (section 6).
-pub(super) fn init_c(req_id: u32) -> Vec<u8> {
+/// `KEEPALIVE_C`: type, length 0x10, `req_id`, status 0 (the shape the Windows driver itself sends for a host keepalive).
+pub(super) fn keepalive_c(req_id: u32) -> Vec<u8> {
+    rndis_message(rndis::KEEPALIVE_C, req_id, &0u32.to_le_bytes())
+}
+
+/// `RESET_C`: type, length 0x10, status 0, addressing-reset 0. **Inferred** (no guest code for it was read).
+pub(super) fn reset_c() -> Vec<u8> {
+    let mut m = vec![0u8; 16];
+    le32(&mut m, 0, rndis::RESET_C);
+    le32(&mut m, 4, 16);
+    m
+}
+
+/// `INITIALIZE_C`, 0x34 bytes (section 6), advertising `max_packets` packets per message.
+pub(super) fn init_c(req_id: u32, max_packets: u32) -> Vec<u8> {
     let mut body = vec![0u8; 0x34 - 12];
     // Offsets below are from the start of the message; the body starts at 12.
     let mut put = |at: usize, v: u32| le32(&mut body, at - 12, v);
@@ -53,7 +66,7 @@ pub(super) fn init_c(req_id: u32) -> Vec<u8> {
     put(0x14, 0); // minor
     put(0x18, 1); // device flags
     put(0x1c, 0); // medium: 802.3
-    put(0x20, RNDIS_MAX_PACKETS);
+    put(0x20, max_packets);
     put(0x24, RNDIS_MAX_TRANSFER);
     put(0x28, 0); // packet alignment factor
     rndis_message(rndis::INIT_C, req_id, &body)

@@ -6,6 +6,18 @@ pub const INIT_C: u32 = 0x8000_0002;
 pub const HALT: u32 = 3;
 /// `QUERY` request.
 pub const QUERY: u32 = 4;
+/// `RESET` request (12 bytes). Answered only under [`NetProfile::WindowsShaped`](crate::NetProfile).
+pub const RESET: u32 = 6;
+/// `RESET_C` (16 bytes: type, length, status, addressing-reset). **Inferred**, no guest code for it was read.
+pub const RESET_C: u32 = 0x8000_0006;
+/// `KEEPALIVE` request (12 bytes).
+pub const KEEPALIVE: u32 = 8;
+/// `KEEPALIVE_C` (16 bytes: type, length, request id, status).
+pub const KEEPALIVE_C: u32 = 0x8000_0008;
+/// Direct-OID request (type 9, the layout of `QUERY`), from `docs/ghidra-netvsc-findings.md` section 3.4.
+pub const DIRECT_OID: u32 = 9;
+/// Its answer (the layout of `QUERY_C`).
+pub const DIRECT_OID_C: u32 = 0x8000_0009;
 /// `QUERY_C`.
 pub const QUERY_C: u32 = 0x8000_0004;
 /// `SET` request.
@@ -26,3 +38,9 @@ pub const OID_PERMANENT_MAC: u32 = 0x0101_0101;
 pub const OID_OFFLOAD_CAPS: u32 = 0xfc01_020d;
 /// Offload parameters (set).
 pub const OID_OFFLOAD_PARAMS: u32 = 0xfc01_020c;
+/// Supported OID list (the first query a Windows guest sends).
+pub const OID_SUPPORTED_LIST: u32 = 0x0001_0101;
+/// Current MAC address (a Windows guest requires it as well as the permanent one).
+pub const OID_CURRENT_MAC: u32 = 0x0101_0102;
+/// Multicast address list.
+pub const OID_MULTICAST_LIST: u32 = 0x0101_0103;

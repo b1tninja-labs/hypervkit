@@ -50,6 +50,8 @@ pub struct NetvscStats {
     pub rndis_query: u64,
     /// RNDIS `SET` answered.
     pub rndis_set: u64,
+    /// RNDIS `KEEPALIVE` answered (only under `NetProfile::WindowsShaped`; otherwise it is only completed).
+    pub rndis_keepalive: u64,
     /// RNDIS messages (HALT, keepalive, unknown) and data-channel packets only completed.
     pub rndis_completed_only: u64,
     /// Inband (type 6, send-buffer section) `SEND_RNDIS_PKT` packets completed without being read.

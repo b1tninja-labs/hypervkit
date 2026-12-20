@@ -47,6 +47,14 @@
 //! - `SET` `0xfc01020c` and `0x0001010e` -> `SET_C` status 0 (the guest requires 0 for the first); other OIDs `0xc00000bb`.
 //! - `HALT`, `KEEPALIVE` and anything else: no RNDIS answer; the guest's packet is still completed.
 //!
+//! # Profiles
+//!
+//! [`NetProfile::LinuxObserved`] (the default) is everything above, byte for byte. [`NetProfile::WindowsShaped`]
+//! (`NetvscResponder::with_profile`) adds what `docs/ghidra-netvsc-findings.md` says the Windows guest needs and the
+//! Linux guest never asked for, all read from a decompile and **never run against a Windows guest**: `QUERY 0x10101`
+//! (the supported list), `QUERY 0x01010102` (current address = permanent), `QUERY 0x1010e` and `0x01010103`, `SET
+//! 0x01010103`, `KEEPALIVE` -> `0x80000008` (inferred), `RESET` -> `0x80000006` and type 9 -> `0x80000009` (layouts
+//! inferred), `max_packets_per_message` 1, and a status of `0xC0010016` for an answer longer than the request's buffer.//!
 //! A type-9 packet that does not parse (no ranges, a range count or size over a cap, an offset of 4096 or more, a page
 //! frame that is not an address, a NVSP message that is not `0x6b`, a RNDIS length over what the ranges hold), whose
 //! pages cannot be read, that has no receive buffer or whose answer finds no free section gets **no RNDIS answer**; it is
@@ -189,8 +197,35 @@ pub const MAX_INJECT_QUEUE: usize = 64;
 /// (`1728 - 44` = 1684). **Chosen**: it is the section size the host advertised, not a limit of the guest.
 pub const MAX_INJECT_FRAME: usize = RECV_SECTION_SIZE as usize - RNDIS_PACKET_HEADER;
 
+/// NDIS `STATUS_BUFFER_TOO_SHORT` (`0xC0010016`): the status the Windows guest itself reports for a reply longer than
+/// its buffer (`docs/ghidra-netvsc-findings.md` section 3.4). Used under [`NetProfile::WindowsShaped`] when an answer
+/// would not fit the buffer length the request carries.
+pub const STATUS_BUFFER_TOO_SHORT: u32 = 0xc001_0016;
+/// `max_packets_per_message` of `INITIALIZE_C` under [`NetProfile::WindowsShaped`]: above 1 a Windows guest turns on
+/// multi-packet sends, and the data path reads only the first packet of a message (M7). **Chosen.**
+pub const RNDIS_MAX_PACKETS_WINDOWS: u32 = 1;
+
 /// NDIS `STATUS_NOT_SUPPORTED`, from memory: **unconfirmed** (the guest reads no status of the answers it gets it for).
 pub const STATUS_NOT_SUPPORTED: u32 = 0xc000_00bb;
+
+/// Which guest the responder is shaped for. The default keeps every byte the Linux guest verified.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NetProfile {
+    /// What was observed with the WSL2 Linux guest. Nothing is added to it.
+    #[default]
+    LinuxObserved,
+    /// Shaped from the Ghidra reading of the Windows `netvsc.sys` (`docs/ghidra-netvsc-findings.md`; **no Windows guest
+    /// has run**): a complete `OID_GEN_SUPPORTED_LIST` that lists only OIDs the responder answers (`0x10106`, `0x10107`,
+    /// `0x10114`, `0x1010e`, `0x01010101`, `0x01010102`, `0x01010103`), the current address equal to the permanent one,
+    /// `SET 0x01010103` accepted, `KEEPALIVE` answered with `0x80000008` (**inferred**: the type of the guest's request
+    /// was not recoverable from the decompiler), `RESET` and direct-OID (type 9) requests answered (**inferred**
+    /// layouts), `max_packets_per_message` 1, and every query reply held within the info-buffer length the request
+    /// carries (longer answers get [`STATUS_BUFFER_TOO_SHORT`] and no info). `max_mdl_chain_length` stays 0 (no source
+    /// for a value; a limit of 0 sends every multi-fragment packet through the guest's copy path, whether that path
+    /// accepts 0 was not read). NVSP versions below 6.1 are still refused (the doc does not say how 6.0 and older differ
+    /// in what the host sends, so serving them would not be honest).
+    WindowsShaped,
+}
 
 fn bump(counter: &mut u64) {
     *counter = counter.saturating_add(1);
