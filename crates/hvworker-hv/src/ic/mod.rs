@@ -397,6 +397,9 @@ pub mod guest_service;
 /// Windows-shaped sample (confirmed by decompile, findings section 5) and a `ClockSource`. No Windows guest has run.
 pub mod timesync;
 
+/// Volume Shadow Copy (message type 5) requests the host sends: operations 2 to 8, sizes, version gates and timeouts (from decompile, no Windows guest run).
+pub mod vss;
+
 pub mod engine;
 
 #[cfg(test)]
