@@ -61,6 +61,12 @@ pub struct VmConfig {
     /// Which integration components are offered before the switches below: [`OfferProfile::LinuxObserved`] (the default, the
     /// set offered before profiles existed) or [`OfferProfile::WindowsShaped`].
     pub offer_profile: OfferProfile,
+    /// Also offer the RDV pipe channel (class `276aacf4-...`, instance `f5bee29c-...` as instance id and as the first 16
+    /// user-data bytes, flag `0x10`, relid 5) under [`OfferProfile::WindowsShaped`]; ignored under
+    /// [`OfferProfile::LinuxObserved`]. Off by default, and **no responder serves it**: a guest that opens it finds a
+    /// silent pipe. Whether `icsvcext` and `vmrdvcore` share this one offer is unresolved
+    /// (`docs/ghidra-vmrdvcore-findings.md`), so it is not offered unless asked.
+    pub offer_rdv: bool,
     /// Integration components never to offer, whatever the profile and the switches say. Empty by default; a repeated entry
     /// has no further effect. A guest that never opens an offered channel does not stall the run, and neither does a
     /// channel that is not offered.

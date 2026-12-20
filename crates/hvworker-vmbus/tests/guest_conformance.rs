@@ -615,21 +615,29 @@ fn duplicate_instance_guid_offer_is_released_at_once() {
     for a in &answers {
         assert!(h.handle(a).is_empty());
     }
-    // What the host does with that release today: relid 2 was live, not rescinded, so it is counted as a stray and
-    // the offer stays in the host's table. The doc's expectation "relids_released increments and the relid is
-    // reusable" does not hold; the host would need to treat a release of a live relid as a withdrawn offer.
+    // The release of a live offer the guest never opened is a refusal: the host drops the offer and frees the relid
+    // (no rescind, which a guest with no channel for it would ignore).
     let stats = h.late_stats();
-    assert_eq!((stats.relids_released, stats.stray_releases), (0, 1));
-    assert_eq!(h.offered_relids(), [1, 2]);
+    assert_eq!(
+        (
+            stats.relids_released,
+            stats.stray_releases,
+            stats.offers_declined
+        ),
+        (0, 0, 1)
+    );
+    assert_eq!(h.offered_relids(), [1]);
+    assert_eq!(h.rescinded_relids(), Vec::<u32>::new());
     assert_eq!(
         h.offer_late(CLASS, [0x45; 16]).unwrap(),
-        3,
-        "relid 2 is still held"
+        2,
+        "relid 2 is free again"
     );
 }
 
-// T9 companion [unc]: a host that withdraws the refused duplicate pins its relid for ever, because the guest has
-// no channel for it and so never answers the rescind.
+// T9 companion [unc]: a host that withdraws the refused duplicate with a rescind pins its relid for ever, because the
+// guest has no channel for it and so never answers the rescind. This is the behaviour the release handling above
+// replaces; it is still what happens when the host rescinds before it has seen the release.
 #[test]
 fn rescind_of_a_refused_duplicate_pins_its_relid() {
     let same = [0x44; 16];
@@ -638,11 +646,127 @@ fn rescind_of_a_refused_duplicate_pins_its_relid() {
     for a in g.on_all(&h.take_pending()) {
         h.handle(&a);
     }
+    // The release has been handled: there is nothing left to rescind and nothing pinned.
+    assert!(h.rescind(2).is_err());
+    assert_eq!(h.rescinded_relids(), Vec::<u32>::new());
+
+    // A host that rescinds before the release reaches it (the guest's answer is still in flight) pins the relid: the
+    // guest ignores the rescind and sends no second release.
+    let (mut h, mut g) = requested(vec![Offer::new(CLASS, same, 1)]);
+    h.offer_late(CLASS, same).unwrap();
+    let release_in_flight = g.on_all(&h.take_pending());
     h.rescind(2).unwrap();
     let answers = g.on_all(&h.take_pending());
     assert!(answers.is_empty());
     assert_eq!(g.ignored_rescinds, [2]);
-    assert_eq!(h.rescinded_relids(), [2], "no release will ever come");
+    assert_eq!(h.rescinded_relids(), [2]);
+    // The one release then frees it as a rescinded relid (the host holds it in `rescinded`), so it is not stuck.
+    for a in &release_in_flight {
+        h.handle(a);
+    }
+    assert_eq!(h.rescinded_relids(), Vec::<u32>::new());
+    assert_eq!(h.late_stats().relids_released, 1);
+}
+
+// The corrected T9 behaviour, end to end: the guest refuses a duplicate, the host frees the relid with no rescind, the
+// relid is reused by the next offer, and the guest accepts it.
+#[test]
+fn a_refused_duplicate_frees_its_relid_for_the_next_offer_without_a_rescind() {
+    let same = [0x44; 16];
+    let (mut h, mut g) = requested(vec![Offer::new(CLASS, same, 1)]);
+    assert_eq!(h.offer_late(CLASS, same).unwrap(), 2);
+    for a in g.on_all(&h.take_pending()) {
+        assert!(h.handle(&a).is_empty());
+    }
+    assert_eq!(g.rejected, [2]);
+    assert_eq!(h.late_stats().rescinds, 0);
+    assert_eq!(h.pending_len(), 0, "no rescind was queued");
+    assert_eq!(h.offer_late(CLASS, [0x46; 16]).unwrap(), 2);
+    g.on_all(&h.take_pending());
+    assert_eq!(g.late_accepted, [2]);
+    assert_eq!(g.channels.keys().copied().collect::<Vec<_>>(), [1, 2]);
+}
+
+// Hostile: the same refusal repeated, a refusal before the guest asked for offers, a release naming a relid with a
+// GPADL, and a probe offer all stay bounded and counted.
+#[test]
+fn declined_offer_edge_cases_are_counted_and_bounded() {
+    let same = [0x44; 16];
+    // Released twice: the first declines, the second is a stray.
+    let (mut h, mut g) = requested(vec![Offer::new(CLASS, same, 1)]);
+    h.offer_late(CLASS, same).unwrap();
+    let answers = g.on_all(&h.take_pending());
+    h.handle(&answers[0]);
+    h.handle(&answers[0]);
+    let s = h.late_stats();
+    assert_eq!((s.offers_declined, s.stray_releases), (1, 1));
+
+    // Before REQUEST_OFFERS no offer has been sent, so a release is nobody's refusal.
+    let mut fresh = Host::new(vec![Offer::new(CLASS, [1; 16], 1)]);
+    fresh.handle(&release(1));
+    assert_eq!(fresh.offered_relids(), [1]);
+    assert_eq!(fresh.late_stats().stray_releases, 1);
+    assert_eq!(fresh.late_stats().offers_declined, 0);
+
+    // A release for a relid the guest has a GPADL for is not a refusal.
+    let (mut h, _g) = requested(vec![Offer::new(CLASS, [1; 16], 1)]);
+    let pfns: Vec<u64> = (0x9000..0x9008).collect();
+    for m in gpadl_messages(1, 0xe700, &pfns).unwrap() {
+        h.handle(&m);
+    }
+    h.handle(&release(1));
+    assert_eq!(h.offered_relids(), [1]);
+    assert_eq!(h.late_stats().stray_releases, 1);
+
+    // A refused probe offer drops its probe too, and the relid is reused.
+    let (mut h, mut g) = requested(vec![Offer::new(CLASS, same, 1)]);
+    let id = h.offer_probe_late(CLASS, same, "dup").unwrap();
+    assert_eq!(id.0, 2);
+    for a in g.on_all(&h.take_pending()) {
+        h.handle(&a);
+    }
+    assert_eq!(h.offered_relids(), [1]);
+    assert_eq!(h.offer_probe_late(CLASS, [9; 16], "next").unwrap().0, 2);
+}
+
+// Hostile: a guest that refuses every offer past the table limit cannot grow the table, and each refusal frees a slot.
+#[test]
+fn a_full_offer_table_is_relieved_by_a_refusal_and_not_by_a_stray_release() {
+    use hvworker_vmbus::{LateOfferError, MAX_OFFERS};
+    let (mut h, mut g) = requested(vec![Offer::new(CLASS, [1; 16], 1)]);
+    for i in 1..MAX_OFFERS {
+        let mut instance = [0u8; 16];
+        instance[..8].copy_from_slice(&u64::try_from(i).unwrap().to_le_bytes());
+        instance[8] = 0xaa;
+        h.offer_late(CLASS, instance).unwrap();
+    }
+    assert_eq!(h.offered_relids().len(), MAX_OFFERS);
+    assert_eq!(
+        h.offer_late(CLASS, [0xee; 16]),
+        Err(LateOfferError::OfferTableFull)
+    );
+    // A release for a relid nobody offered frees nothing.
+    h.handle(&release(9999));
+    assert_eq!(
+        h.offer_late(CLASS, [0xee; 16]),
+        Err(LateOfferError::OfferTableFull)
+    );
+    // The guest has accepted every offer but the refused duplicate: offer one with relid 1's instance.
+    g.on_all(&h.take_pending());
+    assert_eq!(g.channels.len(), MAX_OFFERS);
+    h.rescind(u32::try_from(MAX_OFFERS).unwrap()).unwrap();
+    g.on_all(&h.take_pending());
+    // (the guest released it on the rescind; deliver that) then offer the duplicate of relid 1 and have it refused.
+    h.handle(&release(u32::try_from(MAX_OFFERS).unwrap()));
+    let dup = h.offer_late(CLASS, [1; 16]).unwrap();
+    assert_eq!(dup, u32::try_from(MAX_OFFERS).unwrap());
+    for a in g.on_all(&h.take_pending()) {
+        h.handle(&a);
+    }
+    assert_eq!(g.rejected, [dup]);
+    assert_eq!(h.offered_relids().len(), MAX_OFFERS - 1);
+    assert_eq!(h.late_stats().offers_declined, 1);
+    assert!(h.offer_late(CLASS, [0xee; 16]).is_ok());
 }
 
 // T10 (doc section 7, high)

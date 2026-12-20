@@ -1,7 +1,7 @@
 //! [`Monitor`]: everything the exits touch, and what it takes to build it, hand out handles to it and report on it.
 
 use super::logs::{ProbeLog, VmbusLog};
-use super::offers::{configured_services, default_services};
+use super::offers::{build_host, configured_services, default_services};
 use super::{
     BalloonControl, ChannelSummary, ConsoleInput, Ending, NetPump, Request, RunReport,
     ShutdownControl, VmConfig, WakeCounts,
@@ -171,12 +171,7 @@ impl Monitor {
     /// Offers the services `config` asks for. Called once, before the first run.
     pub(super) fn configure_services(&mut self, config: &VmConfig) {
         self.services = configured_services(config);
-        self.host = Host::new(
-            self.services
-                .iter()
-                .map(|(_, offer)| offer.clone())
-                .collect(),
-        );
+        self.host = build_host(config, &self.services);
         self.shutdown_after = config.shutdown_after;
         self.msrs.set_policy(config.unknown_msr);
         self.kvp_probe = config.kvp_probe;

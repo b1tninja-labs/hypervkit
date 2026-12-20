@@ -113,7 +113,11 @@ pub struct LateStats {
     pub rescinds_refused: u64,
     /// RELID_RELEASED messages that freed a rescinded relid.
     pub relids_released: u64,
-    /// RELID_RELEASED messages for a relid that was not awaiting release (never offered, live, or released twice).
+    /// RELID_RELEASED messages that refused a live offer the guest had been sent and never opened (a duplicate
+    /// instance GUID and sub-channel index): the offer was dropped and its relid freed, with no rescind.
+    pub offers_declined: u64,
+    /// RELID_RELEASED messages for a relid that was not awaiting release (never offered, live with an open channel or
+    /// a GPADL, or released twice).
     pub stray_releases: u64,
     /// GPADL headers refused because their relid was rescinded and not yet released.
     pub gpadls_refused_rescinded: u64,
@@ -191,8 +195,8 @@ impl Host {
     /// exactly as for a version the host does not know, and the recorded version is not changed. A guest that walks
     /// down a version table (the decompiled Windows guest does, from 6.0; `docs/ghidra-vmbus-guest-findings.md`
     /// section 2) then proposes the next lower entry. With no ceiling (the default) only [`SUPPORTED_VERSIONS`]
-    /// applies. The Windows profile's value is 5.3 (`OfferProfile::version_ceiling` in `hvworker-vm`, which only
-    /// carries the number).
+    /// applies. The Windows profile's value is 5.3 (`OfferProfile::version_ceiling` in `hvworker-vm`, which the
+    /// monitor passes here for that profile only).
     #[must_use]
     pub fn with_version_ceiling(mut self, major: u16, minor: u16) -> Self {
         self.version_ceiling = Some((major, minor));
@@ -581,6 +585,14 @@ impl Host {
                 if self.rescinded.remove(&relid) {
                     self.probes.remove(&relid);
                     self.late.relids_released += 1;
+                } else if self.is_declined_offer(relid) {
+                    // The guest refused an offer it was sent (a duplicate instance and sub-channel index: the
+                    // decompiled Windows guest answers RELID_RELEASED at once and keeps no channel, doc section 3).
+                    // It will not answer a rescind for a channel it never made, so the offer is dropped here and
+                    // the relid is free for the next one.
+                    self.offers.retain(|o| o.relid != relid);
+                    self.probes.remove(&relid);
+                    self.late.offers_declined += 1;
                 } else {
                     self.late.stray_releases += 1;
                 }
@@ -589,6 +601,16 @@ impl Host {
             GuestMessage::Other(_) => Vec::new(),
         };
         replies.into_iter().filter_map(HvMessage::channel).collect()
+    }
+
+    /// Whether a RELID_RELEASED for `relid` is a refusal of an offer the guest was sent: the guest has requested
+    /// offers, the offer is live, and the guest never opened the relid or made a GPADL for it. A release of a relid
+    /// with an open channel or a GPADL is not a refusal and stays a stray.
+    fn is_declined_offer(&self, relid: u32) -> bool {
+        self.offers_requested
+            && self.offers.iter().any(|o| o.relid == relid)
+            && !self.channels.iter().any(|c| c.open.relid == relid)
+            && !self.gpadls.values().any(|g| g.relid == relid)
     }
 
     /// Whether `version` is one the host accepts (listed and not above the ceiling); records it if so.

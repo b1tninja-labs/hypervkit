@@ -390,6 +390,30 @@ impl Offer {
         }
     }
 
+    /// A pipe-mode offer for a child device: flag `0x10` alone (no provider flag), so the guest makes a PnP child and a
+    /// pipe client such as `icsvcext` can enumerate it (`docs/ghidra-vmbuspipe-findings.md`, U15). `user_data` is copied
+    /// to the start of the 120-byte user-data area and the rest is zero; the guest's match is on its first 16 bytes. A
+    /// monitor-less dedicated-interrupt channel as in [`Offer::new`].
+    ///
+    /// # Errors
+    /// [`HvsockError::UserDataTooLong`] for more than 120 bytes.
+    pub fn pipe_mode(
+        class: [u8; 16],
+        instance: [u8; 16],
+        relid: u32,
+        user_data: &[u8],
+    ) -> Result<Self, HvsockError> {
+        if user_data.len() > USER_DATA_SIZE {
+            return Err(HvsockError::UserDataTooLong {
+                got: user_data.len(),
+            });
+        }
+        let mut offer = Self::new(class, instance, relid);
+        offer.flags = OFFER_FLAG_PIPE_MODE;
+        offer.user_data[..user_data.len()].copy_from_slice(user_data);
+        Ok(offer)
+    }
+
     /// A Hyper-V socket offer: pipe mode and the provider-routing flag set (`0x2010`, from decompile), a monitor-less
     /// dedicated-interrupt channel as in [`Offer::new`]. `user_data` is copied to the start of the 120-byte user-data
     /// area and the rest is zero: **its layout is `[unc]`** (base A or B, `docs/ghidra-vmbus-guest-findings.md`
@@ -842,6 +866,22 @@ mod tests {
         assert_eq!(m[12..16], 1u32.to_le_bytes());
         assert_eq!(m[0x14..0x18], [0; 4]);
         assert_eq!(VersionResponse::new(false).to_message()[8], 0);
+    }
+
+    #[test]
+    fn pipe_mode_offer_sets_flag_0x10_alone_and_the_user_data_prefix() {
+        let o = Offer::pipe_mode(CLASS, [3; 16], 5, &[0xab; 16]).unwrap();
+        assert_eq!(o.flags, OFFER_FLAG_PIPE_MODE);
+        let m = o.to_message();
+        assert_eq!(m[0x38..0x3a], [0x10, 0]);
+        assert_eq!(m[0x3c..0x4c], [0xab; 16]);
+        assert!(m[0x4c..0xb4].iter().all(|b| *b == 0));
+        // Exactly 120 bytes fit; 121 are refused and no offer is built.
+        assert!(Offer::pipe_mode(CLASS, [3; 16], 5, &[1; 120]).is_ok());
+        assert_eq!(
+            Offer::pipe_mode(CLASS, [3; 16], 5, &[1; 121]),
+            Err(HvsockError::UserDataTooLong { got: 121 })
+        );
     }
 
     #[test]

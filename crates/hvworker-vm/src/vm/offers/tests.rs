@@ -104,7 +104,7 @@ fn the_instance_guids_are_distinct_in_every_profile() {
 }
 
 #[test]
-fn both_profiles_carry_the_same_unenforced_version_ceiling() {
+fn both_profiles_report_the_same_version_ceiling_and_only_windows_enforces_it() {
     assert_eq!(OfferProfile::LinuxObserved.version_ceiling(), (5, 3));
     assert_eq!(OfferProfile::WindowsShaped.version_ceiling(), (5, 3));
 }
@@ -191,4 +191,226 @@ fn a_probe_channel_follows_the_highest_relid_offered_whatever_is_disabled() {
     let mut host = hvworker_vmbus::Host::new(services.iter().map(|(_, o)| o.clone()).collect());
     let id = host.offer_probe([0x77; 16], [0x88; 16], "probe");
     assert_eq!(id.0, 3);
+}
+
+// The expected bytes below are written out from the GUID text in `docs/ghidra-icsvc-findings.md` section 2 (mixed-endian:
+// the first three fields little-endian), not computed with `guid`, so a wrong field in `guid` or a table entry fails.
+const HB_WIN: [u8; 16] = [
+    0x91, 0x9e, 0x14, 0xfd, 0xe0, 0x82, 0x7d, 0x4a, 0xaf, 0xa6, 0x2a, 0x41, 0x66, 0xcb, 0xd7, 0xc0,
+];
+const TS_WIN: [u8; 16] = [
+    0x17, 0xce, 0xd1, 0x2d, 0x9e, 0x07, 0x3c, 0x40, 0xb3, 0x52, 0xa1, 0x92, 0x1e, 0xe2, 0x07, 0xee,
+];
+const SD_WIN: [u8; 16] = [
+    0xf7, 0x0f, 0x65, 0xb6, 0xbc, 0x33, 0x40, 0x48, 0x80, 0x48, 0xe0, 0x67, 0x67, 0x86, 0xf3, 0x93,
+];
+const KVP_WIN: [u8; 16] = [
+    0x19, 0xf9, 0x2f, 0x24, 0xdb, 0x07, 0x80, 0x41, 0x9c, 0x2e, 0xb8, 0x6c, 0xb6, 0x8c, 0x8c, 0x55,
+];
+const RDV_CLASS_BYTES: [u8; 16] = [
+    0xf4, 0xac, 0x6a, 0x27, 0x15, 0xac, 0x6c, 0x42, 0x98, 0xdd, 0x75, 0x21, 0xad, 0x3f, 0x01, 0xfe,
+];
+const RDV_INSTANCE_BYTES: [u8; 16] = [
+    0x9c, 0xe2, 0xbe, 0xf5, 0x41, 0x17, 0xad, 0x4a, 0xa4, 0xc2, 0x8f, 0xde, 0xdb, 0x46, 0xdc, 0xc2,
+];
+
+fn windows() -> VmConfig {
+    VmConfig {
+        offer_profile: OfferProfile::WindowsShaped,
+        ..VmConfig::default()
+    }
+}
+
+fn instances(config: &VmConfig) -> Vec<[u8; 16]> {
+    configured_services(config)
+        .iter()
+        .map(|(_, offer)| offer.instance)
+        .collect()
+}
+
+#[test]
+fn the_windows_profile_uses_the_instance_guids_of_the_guest_table() {
+    assert_eq!(instances(&windows()), [HB_WIN, TS_WIN, SD_WIN, KVP_WIN]);
+    assert_eq!(WINDOWS_HEARTBEAT_INSTANCE, HB_WIN);
+    assert_eq!(WINDOWS_TIMESYNC_INSTANCE, TS_WIN);
+    assert_eq!(WINDOWS_SHUTDOWN_INSTANCE, SD_WIN);
+    assert_eq!(WINDOWS_KVP_INSTANCE, KVP_WIN);
+    // The class GUIDs and relids are the same in both profiles.
+    let linux = VmConfig {
+        shutdown: true,
+        kvp: true,
+        ..VmConfig::default()
+    };
+    for ((_, w), (_, l)) in configured_services(&windows())
+        .iter()
+        .zip(&configured_services(&linux))
+    {
+        assert_eq!((w.class, w.relid), (l.class, l.relid));
+        assert_ne!(w.instance, l.instance);
+    }
+    // A disabled component leaves the others' real GUIDs alone.
+    let no_hb = VmConfig {
+        disabled_services: vec![Heartbeat],
+        ..windows()
+    };
+    assert_eq!(instances(&no_hb), [TS_WIN, SD_WIN, KVP_WIN]);
+}
+
+#[test]
+fn the_linux_profile_keeps_its_repeated_byte_instances_whatever_else_is_set() {
+    let linux = VmConfig {
+        shutdown: true,
+        kvp: true,
+        // Opting in to RDV under the Linux profile changes nothing.
+        offer_rdv: true,
+        ..VmConfig::default()
+    };
+    assert_eq!(
+        instances(&linux),
+        [[0x11; 16], [0x22; 16], [0x33; 16], [0x44; 16]]
+    );
+    assert_eq!(instances(&VmConfig::default()), [[0x11; 16], [0x22; 16]]);
+    assert!(configured_pipe_offers(&linux).is_empty());
+    let host = build_host(&linux, &configured_services(&linux));
+    assert_eq!(host.offered_relids(), [1, 2, 3, 4]);
+}
+
+#[test]
+fn the_rdv_offer_is_off_by_default_and_only_the_windows_profile_honours_the_switch() {
+    assert!(!VmConfig::default().offer_rdv);
+    assert!(configured_pipe_offers(&windows()).is_empty());
+    let host = build_host(&windows(), &configured_services(&windows()));
+    assert_eq!(host.offered_relids(), [1, 2, 3, 4]);
+    let on = VmConfig {
+        offer_rdv: true,
+        ..windows()
+    };
+    assert_eq!(configured_pipe_offers(&on).len(), 1);
+    // The components are the same four with or without it.
+    assert_eq!(kinds(&on), [Heartbeat, TimeSync, Shutdown, Kvp]);
+    let host = build_host(&on, &configured_services(&on));
+    assert_eq!(host.offered_relids(), [1, 2, 3, 4, 5]);
+    // Every component disabled: the RDV pipe offer still stands alone at its own relid.
+    let alone = VmConfig {
+        disabled_services: vec![Heartbeat, TimeSync, Shutdown, Kvp],
+        ..on
+    };
+    let host = build_host(&alone, &configured_services(&alone));
+    assert_eq!(host.offered_relids(), [5]);
+}
+
+#[test]
+fn the_rdv_offer_is_a_pipe_mode_offer_carrying_its_instance_in_the_user_data() {
+    let offer = rdv_offer();
+    assert_eq!(offer.class, RDV_CLASS_BYTES);
+    assert_eq!(offer.instance, RDV_INSTANCE_BYTES);
+    assert_eq!(RDV_CLASS, RDV_CLASS_BYTES);
+    assert_eq!(RDV_INSTANCE, RDV_INSTANCE_BYTES);
+    assert_eq!(offer.relid, RDV_RELID);
+    assert_eq!(offer.flags, 0x10, "pipe mode alone: no provider flag");
+    assert_eq!(offer.user_data[..16], RDV_INSTANCE_BYTES);
+    assert!(offer.user_data[16..].iter().all(|b| *b == 0));
+    let wire = offer.to_message();
+    assert_eq!(wire[0x38..0x3a], [0x10, 0x00]);
+    assert_eq!(wire[0x3c..0x4c], RDV_INSTANCE_BYTES);
+    // Its GUIDs collide with no component's, in either profile.
+    for config in [windows(), VmConfig::default()] {
+        for (_, c) in configured_services(&config) {
+            assert_ne!(c.class, offer.class);
+            assert_ne!(c.instance, offer.instance);
+            assert_ne!(c.relid, offer.relid);
+        }
+    }
+}
+
+#[test]
+fn a_user_data_of_121_bytes_is_refused_and_120_is_not() {
+    use hvworker_vmbus::message::HvsockError;
+    assert_eq!(
+        Offer::pipe_mode(RDV_CLASS, RDV_INSTANCE, RDV_RELID, &[0; 121]),
+        Err(HvsockError::UserDataTooLong { got: 121 })
+    );
+    let full = Offer::pipe_mode(RDV_CLASS, RDV_INSTANCE, RDV_RELID, &[7; 120]).unwrap();
+    assert_eq!(full.user_data, [7; 120]);
+}
+
+fn contact(version: u32) -> Vec<u8> {
+    hvworker_vmbus::message::InitiateContact {
+        version,
+        target_vcpu: 0,
+        interrupt_page: 0,
+        feature_flags: 0,
+        monitor_page1: 0x6000,
+        monitor_page2: 0x7000,
+    }
+    .to_message()
+}
+
+const V6_0: u32 = 6 << 16;
+const V5_3: u32 = 5 << 16 | 3;
+
+#[test]
+fn the_windows_host_refuses_6_0_and_takes_5_3_while_the_linux_host_has_no_ceiling() {
+    let mut win = build_host(&windows(), &configured_services(&windows()));
+    assert_eq!(win.version_ceiling(), Some((5, 3)));
+    let refused = win.handle(&contact(V6_0));
+    assert_eq!(refused[0].payload[8], 0, "6.0 is a plain refusal");
+    assert_eq!(win.version(), None);
+    let accepted = win.handle(&contact(V5_3));
+    assert_eq!(accepted[0].payload[8], 1);
+    assert_eq!(win.version(), Some(V5_3));
+
+    let linux_config = VmConfig::default();
+    let mut linux = build_host(&linux_config, &configured_services(&linux_config));
+    assert_eq!(linux.version_ceiling(), None);
+    let reply = linux.handle(&contact(V6_0));
+    assert_eq!(reply[0].payload[8], 1, "the Linux host's walk is as before");
+    assert_eq!(linux.version(), Some(V6_0));
+}
+
+#[test]
+fn the_monitor_builds_its_host_through_the_profile() {
+    // `Monitor::configure_services` is the only caller of `build_host`; this pins that a Windows-shaped configuration
+    // reaches the host it owns with the ceiling and the RDV offer.
+    let config = VmConfig {
+        offer_rdv: true,
+        ..windows()
+    };
+    let host = build_host(&config, &configured_services(&config));
+    assert_eq!(host.version_ceiling(), Some((5, 3)));
+    assert_eq!(host.offered_relids(), [1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn a_probe_channel_follows_the_rdv_relid() {
+    let config = VmConfig {
+        offer_rdv: true,
+        ..windows()
+    };
+    let mut host = build_host(&config, &configured_services(&config));
+    assert_eq!(host.offer_probe([0x77; 16], [0x88; 16], "probe").0, 6);
+}
+
+#[test]
+fn late_offers_beyond_the_table_limit_are_refused_with_the_rdv_offer_counted() {
+    use hvworker_vmbus::{LateOfferError, MAX_OFFERS};
+    let config = VmConfig {
+        offer_rdv: true,
+        ..windows()
+    };
+    let mut host = build_host(&config, &configured_services(&config));
+    let room = MAX_OFFERS - host.offered_relids().len();
+    for i in 0..room {
+        let mut instance = [0u8; 16];
+        instance[..8].copy_from_slice(&(i as u64 + 1).to_le_bytes());
+        host.offer_late(RDV_CLASS, instance).unwrap();
+    }
+    assert_eq!(host.offered_relids().len(), MAX_OFFERS);
+    assert_eq!(
+        host.offer_late(RDV_CLASS, [0xee; 16]),
+        Err(LateOfferError::OfferTableFull)
+    );
+    assert_eq!(host.late_stats().late_offers_refused, 1);
+    // The RDV offer kept its relid throughout.
+    assert!(host.offered_relids().contains(&RDV_RELID));
 }
