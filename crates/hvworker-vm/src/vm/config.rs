@@ -113,6 +113,11 @@ pub struct VmConfig {
     /// refused otherwise). Off by default; with it off every port is answered as before. The rules, and what is
     /// unconfirmed, are in [`crate::chipset_host`].
     pub legacy_irq: bool,
+    /// Attach the legacy PC devices on top of [`VmConfig::legacy_irq`]: the 8042 keyboard controller, port 0x92, the DMA and
+    /// VGA stubs and the CMOS RAM bytes, and end the run as a guest reset on a reset request. **Needs
+    /// [`VmConfig::legacy_irq`] and [`VmConfig::multiboot`]** ([`VmConfig::check_legacy`]): a Linux guest never gets them.
+    /// `false` by default; the command line sets it with `--legacy-irq` for a `--multiboot-kernel` run.
+    pub legacy_pc: bool,
     /// Bytes queued for the guest to read on the legacy COM1 at start. Needs [`VmConfig::legacy_irq`]. Empty by default.
     pub com1_input: Vec<u8>,
     /// Attach an ATA PIO disk at the legacy primary IDE ports (0x1F0 to 0x1F7 and 0x3F6, IRQ 14) over the backend the factory
@@ -816,6 +821,12 @@ impl VmConfig {
     pub fn check_legacy(&self) -> Result<(), String> {
         if self.legacy_irq && !self.chipset {
             return Err("legacy_irq needs chipset".to_owned());
+        }
+        if self.legacy_pc && !self.legacy_irq {
+            return Err("legacy_pc needs legacy_irq".to_owned());
+        }
+        if self.legacy_pc && self.multiboot.is_none() {
+            return Err("legacy_pc needs multiboot".to_owned());
         }
         if self.ide.is_some() && !self.legacy_irq {
             return Err(

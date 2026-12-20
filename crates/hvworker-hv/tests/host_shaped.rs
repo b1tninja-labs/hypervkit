@@ -326,9 +326,15 @@ fn a_bad_status_an_oversized_reply_or_a_short_one_disconnects_and_renegotiates()
         );
         assert_eq!(e.negotiated(Service::Heartbeat), None, "{name}");
         assert_eq!(e.stats().disconnects, 1, "{name}");
-        // Nothing is scheduled until the caller negotiates again; a reply meanwhile is counted and dropped.
+        // No request is sent until the caller negotiates again; the silence is counted (review 3 F24: a timeout of the
+        // renegotiation is a miss) and a reply meanwhile is counted and dropped.
         e.tick(2_000, &c);
-        assert!(e.drain_events().is_empty(), "{name}");
+        assert!(
+            e.drain_events()
+                .iter()
+                .all(|ev| matches!(ev, Event::HeartbeatTimeout { .. })),
+            "{name}"
+        );
         e.on_packet(2_001, Service::Heartbeat, &hb_reply(&req[0]));
         assert_eq!(e.stats().not_negotiated, 1, "{name}");
         // After the renegotiation the first request goes out at the next tick, at once.

@@ -41,8 +41,8 @@ fn key(text: &str) -> Vec<u8> {
 // F23: with more staged items than `max_pending_kvp` the push queue stays non-empty, and `next_deadline_ms` then answers
 // `last_now` ("now") on every call until the guest answers or the 2 s timeout frees a slot. A caller that sleeps until
 // the deadline wakes at once, again and again.
+// Fixed 2026-12-20: a queue blocked on the in-flight cap no longer asks for "now".
 #[test]
-#[ignore = "finding F23: a stuck KVP push queue makes next_deadline_ms answer now, so the monitor spins"]
 fn a_stuck_kvp_push_queue_does_not_make_the_deadline_now() {
     let mut cfg = EngineConfig::windows_host();
     cfg.heartbeat_interval_ms = 0;
@@ -70,8 +70,8 @@ fn a_stuck_kvp_push_queue_does_not_make_the_deadline_now() {
 
 // F24: a malformed packet while a heartbeat request waits makes the engine forget the service (`Event::Disconnect`).
 // If the guest then never negotiates again, nothing is scheduled and the guest is never reported unresponsive.
+// Fixed 2026-12-20: a disconnect arms a bounded run of timeouts that ends in `Unresponsive`.
 #[test]
-#[ignore = "finding F24: after a heartbeat disconnect a silent guest is never reported unresponsive"]
 fn a_guest_that_provokes_a_disconnect_and_goes_silent_is_still_declared_unresponsive() {
     let mut cfg = EngineConfig::windows_host();
     cfg.timesync_interval_ms = 0;
@@ -134,4 +134,85 @@ fn the_reply_limit_of_the_codec_applies_to_a_windows_engine_with_every_switch_of
     e.on_packet(10, Service::Heartbeat, &reply);
     assert_eq!(e.stats().bad_replies, 1, "a 40-byte reply is refused");
     assert_eq!(e.guest_state(), None);
+}
+
+// F23, fixed: the stuck queue's deadline is the first pending request's own timeout (sent + 2 000 ms), and a queue that can
+// still send does ask for "now".
+#[test]
+fn the_deadline_of_a_blocked_push_queue_is_the_first_request_timeout() {
+    let mut cfg = EngineConfig::windows_host();
+    cfg.heartbeat_interval_ms = 0;
+    cfg.timesync_interval_ms = 0;
+    let mut e = IcEngine::new(cfg);
+    for i in 0..cfg.max_pending_kvp + 2 {
+        e.stage_host_item(0, 4, &key(&format!("k{i}")), &[1, 0, 0, 0])
+            .unwrap();
+    }
+    e.set_negotiated(Service::Kvp, v(4, 0));
+    // Staged and negotiated, nothing sent yet: the queue can progress, so the deadline is "now".
+    assert_eq!(e.next_deadline_ms(), Some(0));
+    let c = clock();
+    e.tick(5, &c);
+    assert_eq!(
+        sends(&e.drain_events(), Service::Kvp).len(),
+        cfg.max_pending_kvp
+    );
+    assert_eq!(
+        e.next_deadline_ms(),
+        Some(5 + 2_000),
+        "two items wait; the deadline is the oldest request's timeout"
+    );
+}
+
+// F24, fixed: the silent guest is reported after the bounded timeouts, and then nothing is scheduled any more; a new
+// negotiation cancels the countdown.
+#[test]
+fn a_disconnected_heartbeat_counts_timeouts_up_to_the_limit_and_stops() {
+    let mut cfg = EngineConfig::windows_host();
+    cfg.timesync_interval_ms = 0;
+    let mut e = IcEngine::new(cfg);
+    e.set_negotiated(Service::Heartbeat, v(3, 0));
+    let c = clock();
+    e.tick(0, &c);
+    drop(e.drain_events());
+    e.on_packet(5, Service::Heartbeat, &[1, 2, 3]);
+    drop(e.drain_events());
+    let first = e
+        .next_deadline_ms()
+        .expect("a countdown after the disconnect");
+    assert!(first > 5, "not already due");
+    let mut now = 5;
+    let mut misses = 0;
+    let mut unresponsive = false;
+    while let Some(d) = e.next_deadline_ms() {
+        assert!(d >= now, "deadlines move forward");
+        now = d;
+        e.tick(now, &c);
+        for ev in e.drain_events() {
+            match ev {
+                Event::HeartbeatTimeout { .. } => misses += 1,
+                Event::GuestState(GuestState::Unresponsive) => unresponsive = true,
+                _ => {}
+            }
+        }
+        assert!(misses <= 100, "bounded");
+    }
+    assert!(unresponsive);
+    assert_eq!(misses, cfg.heartbeat_miss_limit);
+    assert_eq!(e.guest_state(), Some(GuestState::Unresponsive));
+
+    // A renegotiation that is answered cancels the countdown.
+    let mut e = IcEngine::new(cfg);
+    e.set_negotiated(Service::Heartbeat, v(3, 0));
+    e.tick(0, &c);
+    drop(e.drain_events());
+    e.on_packet(5, Service::Heartbeat, &[1, 2, 3]);
+    e.set_negotiated(Service::Heartbeat, v(3, 0));
+    e.tick(6, &c);
+    drop(e.drain_events());
+    e.tick(100_000, &c);
+    assert!(
+        e.stats().heartbeat_misses <= 1,
+        "only the new request's own timeout"
+    );
 }

@@ -630,6 +630,7 @@ pub fn device_config(options: &RunOptions) -> VmConfig {
         tsc_hz: options.tsc_hz,
         chipset: options.legacy_irq,
         legacy_irq: options.legacy_irq,
+        legacy_pc: options.legacy_irq && options.multiboot.is_some(),
         multiboot_smp_tables: options.multiboot_smp_tables,
         ide_compat: options.ide_compat,
         ..VmConfig::default()

@@ -483,6 +483,9 @@ pub struct IcEngine {
     hb_missed: u32,
     hb_status: HbStatus,
     hb_backoff: u32,
+    /// When the host last lost the heartbeat service to a disconnect (or last counted a miss for it) and has heard
+    /// nothing since: each timeout of the back-off counts a miss, until the guest is declared unresponsive.
+    hb_lost: Option<u64>,
     // time sync
     ts_due: u64,
     ts_last_reference: Option<u64>,
@@ -519,6 +522,7 @@ impl IcEngine {
             hb_missed: 0,
             hb_status: HbStatus::Unknown,
             hb_backoff: 0,
+            hb_lost: None,
             ts_due: 0,
             ts_last_reference: None,
             ts_out: None,
@@ -539,6 +543,9 @@ impl IcEngine {
     /// replaces the versions and forgets that service's outstanding request.
     pub fn set_negotiated(&mut self, service: Service, versions: IcVersions) {
         self.negotiated[service.index()] = Some(versions);
+        if service == Service::Heartbeat {
+            self.hb_lost = None;
+        }
         let policy = self.policy();
         match service {
             Service::Heartbeat => {
@@ -776,8 +783,16 @@ impl IcEngine {
         for (pending, sent) in self.kvp_pending.values() {
             consider(sent.saturating_add(self.kvp_timeout_of(pending)));
         }
-        if !self.kvp_push_queue.is_empty() && self.negotiated[Service::Kvp.index()].is_some() {
+        // A queue that is blocked on the in-flight cap cannot make progress before a pending request is answered or times
+        // out, and those deadlines are already considered above: only a queue that can send asks for "now".
+        if !self.kvp_push_queue.is_empty()
+            && self.negotiated[Service::Kvp.index()].is_some()
+            && self.host_kvp_pending() < self.cfg.max_pending_kvp
+        {
             consider(self.last_now);
+        }
+        if let Some(lost) = self.hb_lost {
+            consider(lost.saturating_add(self.heartbeat_timeout_ms()));
         }
         if let Some((_, sent)) = self.sd_out {
             consider(sent.saturating_add(self.cfg.shutdown_timeout_ms.max(1)));
@@ -1034,6 +1049,17 @@ impl IcEngine {
     }
 
     fn expire(&mut self, now: u64) {
+        if let Some(lost) = self.hb_lost {
+            if self.negotiated[Service::Heartbeat.index()].is_some() {
+                self.hb_lost = None;
+            } else {
+                let timeout = self.heartbeat_timeout_ms();
+                if now.saturating_sub(lost) >= timeout {
+                    self.heartbeat_failed(timeout);
+                    self.hb_lost = (self.hb_status != HbStatus::Unresponsive).then_some(now);
+                }
+            }
+        }
         if self.policy().heartbeat_backoff {
             if let Some(out) = self.hb_out {
                 let timeout = self.heartbeat_timeout_ms();
@@ -1098,12 +1124,28 @@ impl IcEngine {
         self.heartbeat_failed_with(Some(timeout));
     }
 
+    /// Host-initiated KVP requests in flight (set and delete; a harvest enumeration is not counted against the cap).
+    fn host_kvp_pending(&self) -> usize {
+        self.kvp_pending
+            .values()
+            .filter(|(p, _)| !matches!(p, KvpPending::Enumerate { .. }))
+            .count()
+    }
+
     /// The host disconnects `service` and negotiates again: forget its versions and outstanding request, tell the caller.
     fn disconnect(&mut self, service: Service, reason: DisconnectReason) {
         Self::bump(&mut self.stats.disconnects);
         self.negotiated[service.index()] = None;
         if service == Service::Heartbeat {
             self.hb_out = None;
+            // The service is gone but the guest owes an answer to the renegotiation: keep counting timeouts, bounded by
+            // the miss limit (the first one at `last_now + timeout`).
+            if self.policy().heartbeat_backoff
+                && self.cfg.heartbeat_interval_ms != 0
+                && self.hb_status != HbStatus::Unresponsive
+            {
+                self.hb_lost = Some(self.last_now);
+            }
         }
         self.push(Event::Disconnect { service, reason });
     }
@@ -1206,11 +1248,7 @@ impl IcEngine {
         if !kvp::is_settable_pool(pool) {
             return Err(EngineError::PoolNotSettable);
         }
-        let host_pending = self
-            .kvp_pending
-            .values()
-            .filter(|(p, _)| !matches!(p, KvpPending::Enumerate { .. }))
-            .count();
+        let host_pending = self.host_kvp_pending();
         if host_pending >= self.cfg.max_pending_kvp {
             return Err(EngineError::QueueFull);
         }

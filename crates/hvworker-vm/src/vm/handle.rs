@@ -351,16 +351,22 @@ impl Vm {
             if config.legacy_irq {
                 // The 8259's vectors go to processor 0 as external interrupts (`vm::extint`): a guest on the 8259 normally
                 // never enables its local APIC, which drops a fixed request.
-                host.with_legacy_compat(
-                    config
-                        .ide
-                        .as_ref()
-                        .map(crate::chipset_host::IdeFactory::make),
-                    &config.com1_input,
-                    config.ide_compat,
-                )
-                .with_extint_delivery()
-                .with_legacy_pc(ram)
+                let host = host
+                    .with_legacy_compat(
+                        config
+                            .ide
+                            .as_ref()
+                            .map(crate::chipset_host::IdeFactory::make),
+                        &config.com1_input,
+                        config.ide_compat,
+                    )
+                    .with_extint_delivery();
+                // The legacy PC devices are the Multiboot guest's (`VmConfig::legacy_pc`), never a Linux guest's.
+                if config.legacy_pc {
+                    host.with_legacy_pc(ram)
+                } else {
+                    host
+                }
             } else {
                 host
             }

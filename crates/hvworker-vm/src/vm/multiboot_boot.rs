@@ -788,7 +788,7 @@ pub fn read_capped(reader: impl Read, cap: u64) -> Result<Vec<u8>, ReadCapError>
 ///
 /// [`ReadCapError`]; a directory is [`ReadCapError::Io`] and an empty file is the caller's to refuse.
 pub fn read_file_capped(path: &Path, cap: u64) -> Result<Vec<u8>, ReadCapError> {
-    let file = open_input(path)?;
+    let mut file = open_input(path)?;
     let len = file
         .metadata()
         .map_err(|e| ReadCapError::Io(e.kind()))?
@@ -796,7 +796,18 @@ pub fn read_file_capped(path: &Path, cap: u64) -> Result<Vec<u8>, ReadCapError> 
     if len > cap {
         return Err(ReadCapError::TooLarge);
     }
-    read_capped(file, cap)
+    // One allocation of the measured length (as `read_files_within`), read exactly; a file that grew while it was read is
+    // refused by the one-byte probe, one that shrank fails `read_exact`.
+    let len = usize::try_from(len).map_err(|_| ReadCapError::TooLarge)?;
+    let mut data = vec![0u8; len];
+    file.read_exact(&mut data)
+        .map_err(|e| ReadCapError::Io(e.kind()))?;
+    let mut extra = [0u8; 1];
+    match file.read(&mut extra) {
+        Ok(0) => Ok(data),
+        Ok(_) => Err(ReadCapError::TooLarge),
+        Err(e) => Err(ReadCapError::Io(e.kind())),
+    }
 }
 
 /// The syntactic policy of an input file path alone (no file system access): a network path is

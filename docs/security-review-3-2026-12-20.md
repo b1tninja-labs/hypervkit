@@ -257,3 +257,31 @@ Gates (a clean `git archive HEAD` copy of `0c254d9` with only the four files abo
 repository), 2026-12-20: `cargo fmt --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean;
 `cargo test --workspace --no-fail-fast` 2631 passed, 0 failed, 98 ignored; `cargo +1.85 check --workspace --all-targets` clean. `rustfmt --edition 2024` was run on
 the four files only. The four `#[ignore = "finding ..."]` tests were also run with `--ignored` and fail for the stated reason.
+
+## Fixed, 2026-12-20 (F23, F24, F26, F27)
+
+Library-level fixes on top of `76797ae`; the four `#[ignore]` finding tests are now ordinary passing tests (the finding text is
+kept as their comment), and each fix has at least one new test and one mutation check (apply, watch it fail, revert).
+
+* **F23.** `next_deadline_ms` reports `last_now` for a non-empty push queue only while fewer than `max_pending_kvp` host
+  requests are in flight (`host_kvp_pending`); a queue blocked on the cap leaves the deadline to the pending requests'
+  timeouts. New test `the_deadline_of_a_blocked_push_queue_is_the_first_request_timeout`. Mutation: dropping the new condition fails it and the
+  finding test.
+* **F24.** A heartbeat `disconnect` under `heartbeat_backoff` now arms `hb_lost`; each back-off timeout without a new
+  negotiation counts a miss through `heartbeat_failed` (an `HeartbeatTimeout` event) and re-arms, up to the miss limit, where
+  `Unresponsive` is reported and nothing more is scheduled. `set_negotiated(Heartbeat)` cancels it. New test
+  `a_disconnected_heartbeat_counts_timeouts_up_to_the_limit_and_stops`. Mutation: not arming `hb_lost` fails both. One older test
+  (`host_shaped.rs`, the disconnect cases) pinned "nothing is scheduled after a disconnect"; its tick at 2 000 ms now allows the
+  `HeartbeatTimeout` events. Without the policy (`HostPolicy::OFF`, the Linux profile) nothing changes.
+* **F26.** New `VmConfig::legacy_pc` (default `false`); `with_legacy_pc` is attached only with it, `check_legacy` refuses it
+  without `legacy_irq` or without `multiboot`, and the command line sets it as `--legacy-irq` and `--multiboot-kernel` together
+  (`legacy_irq` is already refused alone), so every current flag behaves as before. New tests in `review3_vm.rs`. Mutation:
+  removing the multiboot check fails the test.
+* **F27.** `read_file_capped` allocates `vec![0; len]` from the opened file's length (after the cap check), reads it exactly
+  and refuses a file that grew by a one-byte probe, as `read_files_within` does. New test
+  `read_file_capped_refuses_over_the_cap_and_reads_small_files_exactly`. Mutation: a growing buffer fails the capacity test.
+
+Not changed: F25 (a documentation correction of `HostPolicy::OFF`, left to the owner of that text, the test pins today's
+behaviour), F28 (intended behaviour of review 2 F14; a help-text change belongs with the CLI owner), F29 (stderr text in
+`cli.rs`, another agent is in that file), F30 (an exit-code decision that is the owner's), F31 (needs a ring pair to test and
+touches the channel walk; the fix is a design choice about whether to count the tail).
