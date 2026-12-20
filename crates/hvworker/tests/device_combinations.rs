@@ -876,6 +876,11 @@ const FLAGS: &[&str] = &[
     "--ic-engine",
     "--windows-disk",
     "--netvsc-trailing-pad",
+    "--multiboot-kernel",
+    "--multiboot-module",
+    "--multiboot-cmdline",
+    "--legacy-irq",
+    "--ide-disk",
 ];
 
 #[test]

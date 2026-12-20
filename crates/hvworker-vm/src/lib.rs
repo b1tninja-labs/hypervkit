@@ -45,3 +45,4 @@ pub use vm::{
     NetPump, OfferProfile, ProbeResponderFactory, ProbeSpec, RunReport, ShutdownControl, Vm,
     VmConfig, VmError, WakeCounts, probe_report_text,
 };
+pub use vm::{MultibootBoot, MultibootBootError, MultibootReport};

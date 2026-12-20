@@ -20,13 +20,20 @@ mod exits;
 mod handle;
 mod hypervisor;
 mod logs;
+#[allow(
+    dead_code,
+    reason = "wired into the memory arm of exits.rs by a later task"
+)]
+mod mmio_bridge;
 mod monitor;
+pub mod multiboot_boot;
 mod offers;
 mod platform;
 mod run_loop;
 mod run_report;
 mod schedule;
 pub mod string_io;
+mod synthdev_wiring;
 
 pub use config::{
     GuestClock, GuestDialect, LOWEST_CHIPSET_MMIO, NetBackendFactory, NetPump,
@@ -38,6 +45,7 @@ pub use error::VmError;
 pub use handle::{FrameSource, Vm};
 use hypervisor::Hypervisor;
 use monitor::{Monitor, Step, WakeReason};
+pub use multiboot_boot::{MultibootBoot, MultibootBootError, MultibootReport};
 pub use offers::{
     HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE, TIMESYNC_INSTANCE,
     VmbusVersion,
@@ -45,9 +53,13 @@ pub use offers::{
 use platform::{Mem, slot_kind};
 use run_loop::{Request, next_rip};
 pub use run_report::{
-    ChannelSummary, Ending, EngineReport, HarvestedPool, MAX_ENGINE_HARVESTS, MAX_ENGINE_LOG_LINES,
-    RunReport, WakeCounts, WindowsDiskReport, engine_report_text, probe_report_text,
-    windows_report_text,
+    ChannelSummary, DisplayReport, Ending, EngineReport, HarvestedPool, MAX_ENGINE_HARVESTS,
+    MAX_ENGINE_LOG_LINES, RunReport, WakeCounts, WindowsDiskReport, display_report_text,
+    engine_report_text, probe_report_text, windows_report_text,
+};
+pub use synthdev_wiring::{
+    DisplayInput, HID_CLASS, KEYBOARD_CLASS, MAX_EVENTS_PER_POLL, MAX_QUEUED_EVENTS, VIDEO_CLASS,
+    WINDOWS_HID_INSTANCE, WINDOWS_KEYBOARD_INSTANCE, WINDOWS_VIDEO_INSTANCE,
 };
 
 /// `WHvPartitionPropertyCodeExtendedVmExits`.
@@ -301,6 +313,7 @@ mod tests {
             engine: None,
             windows_disk: None,
             windows_netvsc: None,
+            display: None,
         };
         assert_eq!(report.hypercalls(0x5d), 4);
         assert_eq!(report.hypercalls(0x5c), 0);

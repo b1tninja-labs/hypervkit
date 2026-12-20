@@ -10,6 +10,8 @@ use crate::services::IcChannel;
 use crate::services::IcResults;
 use crate::storvsc::StorvscStats;
 use crate::storvsc::disk::DiskStats;
+use crate::synthdev::hid::InputStats;
+use crate::synthdev::video::{Mode, VideoStats};
 use hvworker_hv::ic::engine::{EngineStats, GuestState, ShutdownOutcome};
 use hvworker_hv::ic::kvp::EnumerateReply;
 use hvworker_netvsc::NetvscStats;
@@ -134,6 +136,32 @@ pub struct WindowsDiskReport {
     pub disk: DiskStats,
 }
 
+/// What the synthetic display and input channels did ([`VmConfig::windows_display`]): each responder's counters, what the
+/// video channel was told, and the host-side input queue's two counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DisplayReport {
+    /// The video responder's counters.
+    pub video: VideoStats,
+    /// Whether the guest asked for protocol 3.5 and it was accepted.
+    pub video_negotiated: bool,
+    /// The VRAM location the guest set (guest data, untrusted).
+    pub vram_gpa: Option<u64>,
+    /// The mode of output 0 the guest last set.
+    pub mode: Option<Mode>,
+    /// The pointer (HID) responder's counters.
+    pub pointer: InputStats,
+    /// Whether the guest completed the pointer's device-info handshake.
+    pub pointer_ready: bool,
+    /// The keyboard responder's counters.
+    pub keyboard: InputStats,
+    /// Whether the keyboard protocol was accepted.
+    pub keyboard_negotiated: bool,
+    /// Events [`crate::vm::DisplayInput`] queued, over the life of the [`Vm`].
+    pub events_queued: u64,
+    /// Events refused because a device's queue held [`crate::vm::MAX_QUEUED_EVENTS`].
+    pub events_dropped: u64,
+}
+
 /// What a run saw. Counts are cumulative over the life of the [`Vm`].
 #[derive(Clone, Debug)]
 pub struct RunReport {
@@ -221,6 +249,8 @@ pub struct RunReport {
     pub windows_disk: Option<WindowsDiskReport>,
     /// What the Windows network responder did; `None` unless [`VmConfig::windows_netvsc`] was set.
     pub windows_netvsc: Option<NetvscStats>,
+    /// What the synthetic display and input channels did; `None` unless [`VmConfig::windows_display`] was set and offered.
+    pub display: Option<DisplayReport>,
 }
 
 /// The one report line of the engine (`None` when it did not run).
@@ -300,6 +330,46 @@ pub fn windows_report_text(report: &RunReport, verbose: bool) -> String {
         );
         if verbose {
             let _ = writeln!(text, "windows netvsc: {n:?}");
+        }
+    }
+    text
+}
+
+/// The report lines of the synthetic display and input channels, only when [`VmConfig::windows_display`] was active (empty
+/// otherwise, so a run without it prints the same bytes as before). `verbose` adds every counter.
+#[must_use]
+pub fn display_report_text(report: &RunReport, verbose: bool) -> String {
+    let mut text = String::new();
+    if let Some(d) = &report.display {
+        let (v, p, k) = (&d.video, &d.pointer, &d.keyboard);
+        let _ = writeln!(
+            text,
+            "windows display: video negotiated {} packets {} replies {} dropped {} refused {} mode {:?}; pointer ready {} packets {} replies {} dropped {} reports sent {} refused {}; keyboard negotiated {} packets {} replies {} dropped {} events sent {} refused {}; input events queued {} dropped {}",
+            d.video_negotiated,
+            v.packets,
+            v.replies(),
+            v.dropped(),
+            v.refused_invalid,
+            d.mode,
+            d.pointer_ready,
+            p.packets,
+            p.replies(),
+            p.dropped(),
+            p.reports_sent,
+            p.reports_refused,
+            d.keyboard_negotiated,
+            k.packets,
+            k.replies(),
+            k.dropped(),
+            k.reports_sent,
+            k.reports_refused,
+            d.events_queued,
+            d.events_dropped
+        );
+        if verbose {
+            let _ = writeln!(text, "windows display video: {v:?} vram {:#x?}", d.vram_gpa);
+            let _ = writeln!(text, "windows display pointer: {p:?}");
+            let _ = writeln!(text, "windows display keyboard: {k:?}");
         }
     }
     text
@@ -496,6 +566,7 @@ impl RunReport {
             out.push_str(&text);
         }
         out.push_str(&windows_report_text(self, true));
+        out.push_str(&display_report_text(self, true));
         let probe = probe_report_text(self);
         if !probe.is_empty() {
             let _ = writeln!(

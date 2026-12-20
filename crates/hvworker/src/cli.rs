@@ -18,6 +18,7 @@ use hvworker_vm::fb::{FbConfig, MAX_SNAPSHOT_FILES};
 use hvworker_vm::pci_host::{
     GPU_MAX_HEIGHT, GPU_MAX_WIDTH, GPU_MIN_DIMENSION, GpuConfig, PciExtras,
 };
+use hvworker_vm::vm::multiboot_boot::{MAX_BOOT_CMDLINE, MAX_BOOT_MODULE_STRING, MAX_BOOT_MODULES};
 use hvworker_vm::vm::{
     GuestDialect, VmConfig, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, ram_limit,
 };
@@ -81,6 +82,8 @@ pub enum KernelSource {
     Path(PathBuf),
     /// The first existing of [`WSL_KERNEL_CANDIDATES`].
     Wsl,
+    /// No Linux kernel: `--multiboot-kernel` was given and is in [`RunOptions::multiboot`].
+    Multiboot,
 }
 
 /// Where the initial ramdisk comes from.
@@ -109,6 +112,27 @@ pub struct ProbeOption {
     pub instance: [u8; 16],
     /// The name for the log.
     pub name: String,
+}
+
+/// One `--multiboot-module <path>[=<string>]`. The file is opened by `main`, never by the parser; the path appears in no
+/// message or report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MultibootModule {
+    /// The file.
+    pub path: PathBuf,
+    /// The string the information structure carries for the module: the text after the first `=`, else the file's name.
+    pub string: String,
+}
+
+/// The Multiboot boot mode (`--multiboot-kernel`, `--multiboot-module`, `--multiboot-cmdline`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MultibootOptions {
+    /// The kernel file (ELF32 with a Multiboot header); opened by `main`, read-only.
+    pub kernel: PathBuf,
+    /// The modules, in order; at most [`MAX_BOOT_MODULES`].
+    pub modules: Vec<MultibootModule>,
+    /// The kernel command line; empty when `--multiboot-cmdline` was not given.
+    pub cmdline: String,
 }
 
 /// A named kernel command-line preset for `--console-of-record`.
@@ -188,6 +212,15 @@ pub struct RunOptions {
     /// Offer a Windows-shaped network channel whose frames carry this many trailing zero bytes (`--netvsc-trailing-pad`, 0 to
     /// [`MAX_NETVSC_TRAILING_PAD`]); needs the Windows dialect.
     pub netvsc_trailing_pad: Option<usize>,
+    /// Boot a Multiboot kernel and modules instead of a Linux kernel (`--multiboot-kernel`); then [`RunOptions::kernel`] is
+    /// [`KernelSource::Multiboot`] and the Linux, PCI, framebuffer, `VMBus` and Windows options are refused.
+    pub multiboot: Option<MultibootOptions>,
+    /// Attach the legacy interrupt devices (`--legacy-irq`: the chipset, the 8254 channel 0, the 8259 pair and a receive-capable
+    /// COM1); needs `--multiboot-kernel`.
+    pub legacy_irq: bool,
+    /// A read-only disk image on the legacy IDE channel (`--ide-disk`); needs `--legacy-irq`. Opened by `main`; the path
+    /// appears in no report.
+    pub ide_disk: Option<PathBuf>,
 }
 
 /// A parsed command line.
@@ -423,6 +456,8 @@ pub fn device_config(options: &RunOptions) -> VmConfig {
         ic_engine: options.ic_engine,
         windows_netvsc: options.netvsc_trailing_pad.is_some(),
         netvsc_trailing_pad: options.netvsc_trailing_pad.unwrap_or(0),
+        chipset: options.legacy_irq,
+        legacy_irq: options.legacy_irq,
         ..VmConfig::default()
     }
 }
@@ -469,6 +504,7 @@ pub fn help_text() -> String {
 
 USAGE:
     hvworker run --kernel <path|wsl> [OPTIONS]
+    hvworker run --multiboot-kernel <path> [OPTIONS]
     hvworker info
     hvworker --help
 
@@ -546,6 +582,26 @@ RUN OPTIONS:
     --netvsc-trailing-pad <N>
                             offer a Windows-shaped synthetic network channel (no peer: no frame goes anywhere) whose
                             received frames carry N trailing zero bytes, 0 to {max_pad}; needs --guest-dialect windows
+    --multiboot-kernel <path>
+                            boot a Multiboot (version 1) kernel, ELF32, instead of a Linux bzImage, entered in 32-bit
+                            protected mode with its modules and information structure placed by hvworker. Opt-in and
+                            **unverified**: no partition has run it, and whether the hypervisor accepts its entry
+                            registers is not known. Not with --kernel or any Linux, PCI, framebuffer, VMBus-service or
+                            Windows option. The file is opened read-only, at most 1 GiB; its path is not printed
+    --multiboot-module <path>[=<string>]
+                            a module for the kernel, repeatable, at most {max_modules}; the string (default: the file's
+                            name; at most {max_mstr} bytes) is split off at the first '=', so a path with '=' is not
+                            accepted. Opened read-only, at most 1 GiB each and in total; the path is not printed.
+                            Needs --multiboot-kernel
+    --multiboot-cmdline <text>
+                            the kernel command line of the information structure (at most {max_mcmd} bytes); default
+                            none. Needs --multiboot-kernel
+    --legacy-irq            attach the legacy interrupt devices: the 8254 channel 0, the 8259 pair and a
+                            receive-capable COM1, with the chipset (I/O APIC, HPET, CMOS RTC); off by default. Needs
+                            --multiboot-kernel
+    --ide-disk <path>       a read-only ATA PIO disk at the legacy primary IDE ports; the file is opened read-only, must
+                            be a regular file of a whole number of 512-byte sectors, is never written, and its path is
+                            not printed. Needs --legacy-irq
     --fb-snapshot <path.ppm>
                             write the framebuffer as a PPM (P6) to this file when the run ends; needs --framebuffer
                             or --gpu; with --gpu the frame is the GPU's scanout once the guest has flushed it, else the
@@ -572,6 +628,9 @@ RUN OPTIONS:
         fb_max_h = hvworker_vm::fb::FB_MAX_HEIGHT,
         fb_periodic = MAX_SNAPSHOT_FILES - 1,
         max_pad = MAX_NETVSC_TRAILING_PAD,
+        max_modules = MAX_BOOT_MODULES,
+        max_mstr = MAX_BOOT_MODULE_STRING,
+        max_mcmd = MAX_BOOT_CMDLINE,
         gpu_min = GPU_MIN_DIMENSION,
         gpu_max_w = GPU_MAX_WIDTH,
         gpu_max_h = GPU_MAX_HEIGHT,
@@ -650,12 +709,20 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let mut guest_dialect = None;
     let mut windows_disk = None;
     let mut netvsc_pad = None;
+    let mut mb_kernel = None;
+    let mut mb_cmdline = None;
+    let mut ide_disk = None;
+    let mut legacy_irq = false;
+    let mut mb_modules: Vec<&str> = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
     let mut probe_values: Vec<&str> = Vec::new();
     while let Some(flag) = it.next() {
+        seen.push(flag);
         match flag {
             "--help" | "-h" => return usage("--help must be the only argument"),
             "--console" | "--stdin-console" | "--net" | "--balloon" | "--shutdown" | "--kvp"
-            | "--follow" | "--timestamps" | "--verbose" | "--net-switch" | "--ic-engine" => {
+            | "--follow" | "--timestamps" | "--verbose" | "--net-switch" | "--ic-engine"
+            | "--legacy-irq" => {
                 let slot = match flag {
                     "--console" => &mut console,
                     "--stdin-console" => &mut stdin_console,
@@ -667,6 +734,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--verbose" => &mut verbose,
                     "--net-switch" => &mut net_switch,
                     "--ic-engine" => &mut ic_engine,
+                    "--legacy-irq" => &mut legacy_irq,
                     _ => &mut kvp,
                 };
                 if *slot {
@@ -694,7 +762,10 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             | "--unknown-msr"
             | "--guest-dialect"
             | "--windows-disk"
-            | "--netvsc-trailing-pad" => {
+            | "--netvsc-trailing-pad"
+            | "--multiboot-kernel"
+            | "--multiboot-cmdline"
+            | "--ide-disk" => {
                 let Some(value) = it.next() else {
                     return usage(format!("{flag} needs a value"));
                 };
@@ -719,11 +790,25 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--guest-dialect" => guest_dialect.replace(value).is_some(),
                     "--windows-disk" => windows_disk.replace(value).is_some(),
                     "--netvsc-trailing-pad" => netvsc_pad.replace(value).is_some(),
+                    "--multiboot-kernel" => mb_kernel.replace(value).is_some(),
+                    "--multiboot-cmdline" => mb_cmdline.replace(value).is_some(),
+                    "--ide-disk" => ide_disk.replace(value).is_some(),
                     _ => timeout_secs.replace(value).is_some(),
                 };
                 if taken {
                     return usage(format!("{flag} given twice"));
                 }
+            }
+            "--multiboot-module" => {
+                let Some(value) = it.next() else {
+                    return usage("--multiboot-module needs a value");
+                };
+                if mb_modules.len() == MAX_BOOT_MODULES {
+                    return usage(format!(
+                        "--multiboot-module given more than {MAX_BOOT_MODULES} times"
+                    ));
+                }
+                mb_modules.push(value);
             }
             "--probe" => {
                 let Some(value) = it.next() else {
@@ -740,8 +825,19 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             other => return usage(format!("unknown option {other}")),
         }
     }
-    let Some(kernel) = kernel else {
-        return usage("--kernel is required (a path, or 'wsl')");
+    let (multiboot, ide_disk) = parse_multiboot(
+        &seen,
+        &MultibootFlags {
+            kernel: mb_kernel,
+            cmdline: mb_cmdline,
+            modules: &mb_modules,
+            legacy_irq,
+            ide_disk,
+        },
+    )?;
+    // With `--multiboot-kernel` there is no `--kernel` (`parse_multiboot` refused both); the placeholder is never read.
+    let Some(kernel) = kernel.or(multiboot.as_ref().map(|_| "")) else {
+        return usage("--kernel is required (a path, or 'wsl'), or --multiboot-kernel");
     };
     if stdin_console && !console {
         return usage("--stdin-console needs --console");
@@ -749,7 +845,9 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     if timestamps && !follow {
         return usage("--timestamps needs --follow");
     }
-    let kernel = if kernel == "wsl" {
+    let kernel = if multiboot.is_some() {
+        KernelSource::Multiboot
+    } else if kernel == "wsl" {
         KernelSource::Wsl
     } else if kernel.is_empty() {
         return usage("--kernel is empty");
@@ -1009,7 +1107,11 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let options = RunOptions {
         kernel,
         initrd,
-        cmdline,
+        cmdline: if multiboot.is_some() {
+            String::new()
+        } else {
+            cmdline
+        },
         cpus,
         mem_mib,
         console,
@@ -1038,6 +1140,9 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         ic_engine,
         windows_disk,
         netvsc_trailing_pad,
+        multiboot,
+        legacy_irq,
+        ide_disk,
     };
     let limit = ram_limit_mib(&options);
     if options.mem_mib > limit {
@@ -1047,6 +1152,149 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         ));
     }
     Ok(options)
+}
+
+/// The options of the Multiboot boot mode, as the parser collected them.
+struct MultibootFlags<'a> {
+    kernel: Option<&'a str>,
+    cmdline: Option<&'a str>,
+    modules: &'a [&'a str],
+    legacy_irq: bool,
+    ide_disk: Option<&'a str>,
+}
+
+/// The flags a Multiboot guest has no use for: Linux boot inputs, PCI devices (it is given no ACPI tables), the Linux
+/// framebuffer, the `VMBus` services and probes, and the Windows profile. Each is refused with `--multiboot-kernel`.
+const REFUSED_WITH_MULTIBOOT: &[&str] = &[
+    "--kernel",
+    "--initrd",
+    "--cmdline",
+    "--cmdline-append",
+    "--console-of-record",
+    "--console",
+    "--stdin-console",
+    "--net",
+    "--net-switch",
+    "--net-peer",
+    "--net-dhcp",
+    "--balloon",
+    "--balloon-target-pages",
+    "--gpu",
+    "--framebuffer",
+    "--fb-snapshot",
+    "--fb-every-secs",
+    "--shutdown",
+    "--shutdown-after",
+    "--kvp",
+    "--kvp-daemon-seconds",
+    "--probe",
+    "--guest-dialect",
+    "--ic-engine",
+    "--windows-disk",
+    "--netvsc-trailing-pad",
+];
+
+/// Parses one `--multiboot-module` value, `<path>[=<string>]`, split at the first `=`. Errors name the module by its number
+/// (from 1), never by its path.
+///
+/// # Errors
+///
+/// [`UsageError`] for an empty path, an empty or overlong string, or no string and no file name to take it from.
+pub fn parse_multiboot_module(value: &str, index: usize) -> Result<MultibootModule, UsageError> {
+    let n = index + 1;
+    let (path, string) = match value.split_once('=') {
+        Some((p, s)) => (p, Some(s)),
+        None => (value, None),
+    };
+    if path.is_empty() {
+        return usage(format!("--multiboot-module #{n}: the path is empty"));
+    }
+    let path = PathBuf::from(path);
+    let string = match string {
+        Some("") => {
+            return usage(format!(
+                "--multiboot-module #{n}: the string after '=' is empty"
+            ));
+        }
+        Some(s) => s.to_owned(),
+        None => match path.file_name().and_then(|f| f.to_str()) {
+            Some(name) => name.to_owned(),
+            None => {
+                return usage(format!(
+                    "--multiboot-module #{n}: the path has no file name to use as the string; give one after '='"
+                ));
+            }
+        },
+    };
+    if string.len() > MAX_BOOT_MODULE_STRING {
+        return usage(format!(
+            "--multiboot-module #{n}: the string is longer than {MAX_BOOT_MODULE_STRING} bytes"
+        ));
+    }
+    Ok(MultibootModule { path, string })
+}
+
+/// The Multiboot options and the IDE disk path from the flags; refuses a combination with a Linux, PCI, framebuffer,
+/// `VMBus` or Windows option and a flag whose prerequisite is missing.
+fn parse_multiboot(
+    seen: &[&str],
+    flags: &MultibootFlags<'_>,
+) -> Result<(Option<MultibootOptions>, Option<PathBuf>), UsageError> {
+    let Some(kernel) = flags.kernel else {
+        if !flags.modules.is_empty() {
+            return usage("--multiboot-module needs --multiboot-kernel");
+        }
+        if flags.cmdline.is_some() {
+            return usage("--multiboot-cmdline needs --multiboot-kernel");
+        }
+        if flags.legacy_irq {
+            return usage("--legacy-irq needs --multiboot-kernel");
+        }
+        if flags.ide_disk.is_some() {
+            return usage("--ide-disk needs --multiboot-kernel and --legacy-irq");
+        }
+        return Ok((None, None));
+    };
+    if kernel.is_empty() {
+        return usage("--multiboot-kernel is empty");
+    }
+    if let Some(flag) = REFUSED_WITH_MULTIBOOT.iter().find(|f| seen.contains(*f)) {
+        return usage(format!(
+            "{flag} cannot be combined with --multiboot-kernel: it is a Linux, PCI, framebuffer, VMBus or Windows option, and a Multiboot guest is given none of those"
+        ));
+    }
+    let ide_disk = match flags.ide_disk {
+        None => None,
+        Some(_) if !flags.legacy_irq => {
+            return usage("--ide-disk needs --legacy-irq (its interrupt goes through the 8259)");
+        }
+        Some("") => return usage("--ide-disk is empty"),
+        Some(path) => Some(PathBuf::from(path)),
+    };
+    let cmdline = match flags.cmdline {
+        None => String::new(),
+        Some("") => return usage("--multiboot-cmdline is empty"),
+        Some(c) if c.len() > MAX_BOOT_CMDLINE => {
+            return usage(format!(
+                "--multiboot-cmdline is longer than {MAX_BOOT_CMDLINE} bytes"
+            ));
+        }
+        Some(c) => c.to_owned(),
+    };
+    let modules = flags
+        .modules
+        .iter()
+        .enumerate()
+        .map(|(i, v)| parse_multiboot_module(v, i))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((
+        Some(MultibootOptions {
+            kernel: PathBuf::from(kernel),
+            modules,
+            cmdline,
+        }),
+        ide_disk,
+    ))
 }
 
 /// Resolves the kernel to a path that `exists` says is there.
@@ -1061,6 +1309,9 @@ pub fn resolve_kernel(
     match source {
         KernelSource::Path(path) if exists(path) => Ok(path.clone()),
         KernelSource::Path(path) => usage(format!("kernel {} does not exist", path.display())),
+        KernelSource::Multiboot => {
+            usage("the Multiboot kernel is opened by --multiboot-kernel, not resolved")
+        }
         KernelSource::Wsl => WSL_KERNEL_CANDIDATES
             .iter()
             .map(Path::new)

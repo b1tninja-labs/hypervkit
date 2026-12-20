@@ -1360,3 +1360,280 @@ fn help_names_the_windows_flags_and_says_why_there_is_no_clock_flag() {
     }
     assert!(!help.contains("--guest-clock <"));
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The Multiboot boot mode.
+// ---------------------------------------------------------------------------------------------------------------------
+
+#[test]
+fn without_the_multiboot_flags_the_options_are_what_they_were() {
+    let o = run(&["--kernel", "k"]).unwrap();
+    assert_eq!(o.multiboot, None);
+    assert!(!o.legacy_irq);
+    assert_eq!(o.ide_disk, None);
+    let c = device_config(&o);
+    assert!(!c.chipset && !c.legacy_irq && c.ide.is_none() && c.multiboot.is_none());
+}
+
+#[test]
+fn a_multiboot_run_parses_into_its_options() {
+    let o = run(&[
+        "--multiboot-kernel",
+        "gnumach",
+        "--multiboot-module",
+        "ext2fs.static=/hurd/ext2fs.static --readonly=1",
+        "--multiboot-module",
+        "dir\\exec",
+        "--multiboot-cmdline",
+        "root=device:hd0s1 -s",
+        "--legacy-irq",
+        "--ide-disk",
+        "disk.img",
+        "--mem-mib",
+        "128",
+    ])
+    .unwrap();
+    assert_eq!(o.kernel, KernelSource::Multiboot);
+    assert_eq!(o.initrd, InitrdSource::None);
+    assert_eq!(o.cmdline, "");
+    let mb = o.multiboot.as_ref().unwrap();
+    assert_eq!(mb.kernel, PathBuf::from("gnumach"));
+    assert_eq!(mb.cmdline, "root=device:hd0s1 -s");
+    assert_eq!(
+        mb.modules,
+        vec![
+            MultibootModule {
+                path: "ext2fs.static".into(),
+                // Split at the first '=': a '=' in the string is kept.
+                string: "/hurd/ext2fs.static --readonly=1".into(),
+            },
+            MultibootModule {
+                path: "dir\\exec".into(),
+                string: if cfg!(windows) { "exec" } else { "dir\\exec" }.into(),
+            },
+        ]
+    );
+    assert!(o.legacy_irq);
+    assert_eq!(o.ide_disk, Some(PathBuf::from("disk.img")));
+    let c = device_config(&o);
+    assert!(c.chipset && c.legacy_irq);
+    assert_eq!(o.mem_mib, 128);
+}
+
+#[test]
+fn a_bare_multiboot_kernel_is_a_complete_run() {
+    let o = run(&["--multiboot-kernel", "k"]).unwrap();
+    let mb = o.multiboot.unwrap();
+    assert_eq!(mb.modules.len(), 0);
+    assert_eq!(mb.cmdline, "");
+}
+
+#[test]
+fn the_multiboot_flags_are_refused_in_these_combinations() {
+    let table: &[(&[&str], &str)] = &[
+        (
+            &["--multiboot-module", "m"],
+            "--multiboot-module needs --multiboot-kernel",
+        ),
+        (
+            &["--multiboot-cmdline", "x"],
+            "--multiboot-cmdline needs --multiboot-kernel",
+        ),
+        (&["--legacy-irq"], "--legacy-irq needs --multiboot-kernel"),
+        (
+            &["--ide-disk", "d"],
+            "--ide-disk needs --multiboot-kernel and --legacy-irq",
+        ),
+        (
+            &["--kernel", "k", "--legacy-irq"],
+            "--legacy-irq needs --multiboot-kernel",
+        ),
+        (&["--multiboot-kernel", ""], "--multiboot-kernel is empty"),
+        (
+            &["--multiboot-kernel", "k", "--ide-disk", "d"],
+            "--ide-disk needs --legacy-irq",
+        ),
+        (
+            &["--multiboot-kernel", "k", "--legacy-irq", "--ide-disk", ""],
+            "--ide-disk is empty",
+        ),
+        (
+            &["--multiboot-kernel", "k", "--multiboot-cmdline", ""],
+            "--multiboot-cmdline is empty",
+        ),
+        (
+            &["--multiboot-kernel", "k", "--multiboot-module", ""],
+            "#1: the path is empty",
+        ),
+        (
+            &["--multiboot-kernel", "k", "--multiboot-module", "=s"],
+            "#1: the path is empty",
+        ),
+        (
+            &[
+                "--multiboot-kernel",
+                "k",
+                "--multiboot-module",
+                "a",
+                "--multiboot-module",
+                "b=",
+            ],
+            "#2: the string after '=' is empty",
+        ),
+        (
+            &["--multiboot-kernel", "k", "--multiboot-kernel", "j"],
+            "--multiboot-kernel given twice",
+        ),
+        (
+            &[
+                "--multiboot-kernel",
+                "k",
+                "--multiboot-cmdline",
+                "a",
+                "--multiboot-cmdline",
+                "b",
+            ],
+            "--multiboot-cmdline given twice",
+        ),
+        (
+            &["--multiboot-kernel", "k", "--legacy-irq", "--legacy-irq"],
+            "--legacy-irq given twice",
+        ),
+        (&["--multiboot-kernel"], "--multiboot-kernel needs a value"),
+        (
+            &["--multiboot-kernel", "k", "--multiboot-module"],
+            "--multiboot-module needs a value",
+        ),
+        (&["--multiboot-kernel", "k", "--mem-mib", "63"], "--mem-mib"),
+    ];
+    for (args, want) in table {
+        let e = err(args);
+        assert!(e.contains(want), "{args:?}: {e}");
+    }
+}
+
+#[test]
+fn every_linux_pci_vmbus_and_windows_flag_is_refused_with_a_multiboot_kernel() {
+    let with_value: &[(&str, &str)] = &[
+        ("--kernel", "k"),
+        ("--initrd", "builtin-sleeper"),
+        ("--cmdline", "x"),
+        ("--cmdline-append", "x"),
+        ("--console-of-record", "hvc0"),
+        ("--balloon-target-pages", "1"),
+        ("--gpu", "640x480"),
+        ("--framebuffer", "640x480"),
+        ("--fb-snapshot", "a.ppm"),
+        ("--fb-every-secs", "1"),
+        ("--shutdown-after", "1"),
+        ("--kvp-daemon-seconds", "1"),
+        ("--probe", "00000000-0000-0000-0000-000000000001"),
+        ("--guest-dialect", "windows"),
+        ("--windows-disk", "d"),
+        ("--netvsc-trailing-pad", "1"),
+        ("--net-peer", "10.0.0.1"),
+        ("--net-dhcp", "off"),
+    ];
+    let bare: &[&str] = &[
+        "--console",
+        "--stdin-console",
+        "--net",
+        "--net-switch",
+        "--balloon",
+        "--shutdown",
+        "--kvp",
+        "--ic-engine",
+    ];
+    for (flag, value) in with_value {
+        let e = err(&["--multiboot-kernel", "k", flag, value]);
+        assert!(
+            e.starts_with(&format!(
+                "{flag} cannot be combined with --multiboot-kernel"
+            )),
+            "{flag}: {e}"
+        );
+    }
+    for flag in bare {
+        let e = err(&["--multiboot-kernel", "k", flag]);
+        assert!(
+            e.starts_with(&format!(
+                "{flag} cannot be combined with --multiboot-kernel"
+            )),
+            "{flag}: {e}"
+        );
+    }
+    // The refusal does not depend on the order.
+    let e = err(&["--console", "--multiboot-kernel", "k"]);
+    assert!(e.starts_with("--console cannot be combined"), "{e}");
+    // Every refused flag is a flag the parser knows (the table cannot name a flag that does not exist).
+    for flag in REFUSED_WITH_MULTIBOOT {
+        let e = err(&[flag]);
+        assert!(!e.contains("unknown option"), "{flag}: {e}");
+    }
+}
+
+#[test]
+fn modules_are_capped_at_sixteen_and_their_strings_and_the_command_line_are_capped() {
+    let mut args = vec!["--multiboot-kernel", "k"];
+    for _ in 0..MAX_BOOT_MODULES {
+        args.extend(["--multiboot-module", "m"]);
+    }
+    assert_eq!(run(&args).unwrap().multiboot.unwrap().modules.len(), 16);
+    args.extend(["--multiboot-module", "m"]);
+    assert_eq!(err(&args), "--multiboot-module given more than 16 times");
+    let long = "s".repeat(MAX_BOOT_MODULE_STRING + 1);
+    let spec = format!("m={long}");
+    assert!(
+        err(&["--multiboot-kernel", "k", "--multiboot-module", &spec])
+            .contains("#1: the string is longer")
+    );
+    let ok = format!("m={}", &long[1..]);
+    assert!(run(&["--multiboot-kernel", "k", "--multiboot-module", &ok]).is_ok());
+    let long_cmd = "c".repeat(MAX_BOOT_CMDLINE + 1);
+    assert!(
+        err(&["--multiboot-kernel", "k", "--multiboot-cmdline", &long_cmd])
+            .contains("longer than 4095")
+    );
+    assert!(
+        run(&[
+            "--multiboot-kernel",
+            "k",
+            "--multiboot-cmdline",
+            &long_cmd[1..]
+        ])
+        .is_ok()
+    );
+}
+
+#[test]
+fn a_module_without_a_string_takes_the_file_name_and_a_path_is_never_in_an_error() {
+    let m = parse_multiboot_module("some/dir/exec", 0).unwrap();
+    assert_eq!(m.string, "exec");
+    assert_eq!(m.path, PathBuf::from("some/dir/exec"));
+    // A path that ends in a separator has no file name to use.
+    let e = parse_multiboot_module("some/dir/..", 2).unwrap_err().0;
+    assert!(e.contains("#3") && !e.contains("some"), "{e}");
+    let e = parse_multiboot_module("secret/dir/f=", 0).unwrap_err().0;
+    assert!(!e.contains("secret"), "{e}");
+}
+
+#[test]
+fn the_multiboot_run_has_no_linux_kernel_to_resolve() {
+    assert!(resolve_kernel(&KernelSource::Multiboot, |_| true).is_err());
+}
+
+#[test]
+fn the_help_text_describes_the_multiboot_flags() {
+    let help = help_text();
+    for flag in [
+        "--multiboot-kernel <path>",
+        "--multiboot-module <path>[=<string>]",
+        "--multiboot-cmdline <text>",
+        "--legacy-irq ",
+        "--ide-disk <path>",
+    ] {
+        assert!(help.contains(&format!("    {flag}")), "{flag}");
+    }
+    assert!(help.contains("at most 16;"), "{help}");
+    assert!(help.contains("unverified"));
+}

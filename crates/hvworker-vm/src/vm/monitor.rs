@@ -3,6 +3,7 @@
 use super::config::{DiskReporting, GuestDialect, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE};
 use super::logs::{ProbeLog, VmbusLog};
 use super::offers::{build_host, configured_services, default_services};
+use super::synthdev_wiring::{DisplayInput, DisplayWiring};
 use super::{
     BalloonControl, ChannelSummary, ConsoleInput, Ending, NetPump, Request, RunReport,
     ShutdownControl, VmConfig, WakeCounts, WindowsDiskReport,
@@ -124,6 +125,8 @@ pub(super) struct Monitor {
     pub(super) windows_netvsc_stats: Option<Arc<Mutex<NetvscStats>>>,
     /// The periodic integration engine and what it has told the report, when [`VmConfig::ic_engine_enabled`].
     pub(super) engine: Option<EngineHost>,
+    /// The synthetic display and input channels' shared state, when [`VmConfig::windows_display`] offered them.
+    pub(super) display: Option<DisplayWiring>,
 }
 
 impl Monitor {
@@ -186,6 +189,7 @@ impl Monitor {
             engine: None,
             windows_disk_stats: None,
             windows_netvsc_stats: None,
+            display: None,
         }
     }
 
@@ -260,6 +264,32 @@ impl Monitor {
             self.probes.push(id);
             self.windows_netvsc_stats = Some(shared);
         }
+        self.offer_windows_display(config);
+    }
+
+    /// Offers the video, HID and keyboard channels of [`VmConfig::windows_display`], after every other offer, each with its
+    /// responder; with the field off nothing is offered and `display` stays `None`.
+    fn offer_windows_display(&mut self, config: &VmConfig) {
+        self.display = None;
+        if !config.windows_display {
+            return;
+        }
+        let (wiring, channels) = DisplayWiring::new();
+        for (ident, responder) in channels {
+            let id = self
+                .host
+                .offer_probe(ident.class, ident.instance, ident.name);
+            self.host.set_probe_responder(id, responder);
+            self.probes.push(id);
+        }
+        self.display = Some(wiring);
+    }
+
+    /// The handle that injects pointer and key events, when the display channels were offered.
+    pub(super) fn display_input(&self) -> Option<DisplayInput> {
+        self.display
+            .as_ref()
+            .map(|display| display.input(self.requests.clone()))
     }
 
     pub(super) fn shutdown_control(&self) -> ShutdownControl {
@@ -400,6 +430,7 @@ impl Monitor {
                 .windows_netvsc_stats
                 .as_ref()
                 .map(|s| s.lock().map(|s| *s).unwrap_or_default()),
+            display: self.display.as_ref().map(DisplayWiring::report),
         }
     }
 }

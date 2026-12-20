@@ -43,6 +43,7 @@ fn sample() -> RunReport {
         engine: None,
         windows_disk: None,
         windows_netvsc: None,
+        display: None,
     };
     r.exits = 5;
     r.vp_exits = vec![5];

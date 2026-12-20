@@ -9,7 +9,7 @@ use hvworker_vmbus::message::Offer;
 
 /// The mixed-endian wire bytes of the GUID `d1-d2-d3-d4[0..2]-d4[2..8]`: the first three fields little-endian, the rest as
 /// written.
-const fn guid(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> [u8; 16] {
+pub(super) const fn guid(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> [u8; 16] {
     let a = d1.to_le_bytes();
     let b = d2.to_le_bytes();
     let c = d3.to_le_bytes();

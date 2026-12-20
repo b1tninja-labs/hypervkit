@@ -32,6 +32,8 @@ pub enum VmError {
     Pci(String),
     /// A platform call failed; the name is the call.
     Platform(&'static str, HResult),
+    /// The Multiboot boot mode was refused ([`crate::vm::VmConfig::multiboot`]); the text names no path.
+    Multiboot(String),
 }
 
 impl fmt::Display for VmError {
@@ -50,6 +52,7 @@ impl fmt::Display for VmError {
             ),
             Self::Pci(why) => write!(f, "pci host: {why}"),
             Self::Platform(call, HResult(code)) => write!(f, "{call} failed: {code:#x}"),
+            Self::Multiboot(why) => write!(f, "{why}"),
         }
     }
 }

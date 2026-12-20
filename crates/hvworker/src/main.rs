@@ -51,41 +51,45 @@ fn usage_failure(error: &cli::UsageError) -> ExitCode {
     ExitCode::from(cli::EXIT_USAGE)
 }
 
-fn run(options: &RunOptions) -> ExitCode {
-    let exists = |p: &Path| p.is_file();
-    let kernel_path = match cli::resolve_kernel(&options.kernel, exists) {
-        Ok(path) => path,
-        Err(error) => return usage_failure(&error),
+/// Reads the files of the Multiboot boot mode, read-only and under the loader's caps, and checks the request. Every message
+/// names a file by its flag and number, never by its path.
+fn multiboot_boot(
+    options: &cli::MultibootOptions,
+    mem_mib: u64,
+) -> Result<hvworker_vm::vm::MultibootBoot, cli::UsageError> {
+    use hvworker_vm::vm::multiboot_boot::{
+        MAX_KERNEL_FILE_BYTES, MAX_MODULE_FILE_BYTES, read_file_capped,
     };
-    if let Err(error) = cli::check_initrd(&options.initrd, exists) {
-        return usage_failure(&error);
+    let fail = |what: String, e: hvworker_vm::vm::multiboot_boot::ReadCapError| {
+        cli::UsageError(format!("{what} {e}"))
+    };
+    let kernel = read_file_capped(&options.kernel, MAX_KERNEL_FILE_BYTES)
+        .map_err(|e| fail("--multiboot-kernel".to_owned(), e))?;
+    let mut modules = Vec::with_capacity(options.modules.len());
+    for (i, m) in options.modules.iter().enumerate() {
+        let data = read_file_capped(&m.path, MAX_MODULE_FILE_BYTES)
+            .map_err(|e| fail(format!("--multiboot-module #{}", i + 1), e))?;
+        modules.push((m.string.clone(), data.into()));
     }
-    let kernel = match std::fs::read(&kernel_path) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return usage_failure(&cli::UsageError(format!(
-                "cannot read {}: {error}",
-                kernel_path.display()
-            )));
-        }
+    let boot = hvworker_vm::vm::MultibootBoot {
+        kernel: kernel.into(),
+        modules,
+        cmdline: options.cmdline.clone(),
+        ram_mib: mem_mib,
     };
-    let initrd = match &options.initrd {
-        InitrdSource::None => Vec::new(),
-        InitrdSource::BuiltinSleeper => sleeper_initrd(),
-        InitrdSource::BuiltinHvcWriter => hvc_writer_initrd(cli::HVC_WRITER_MESSAGE),
-        InitrdSource::BuiltinNetProbe => hvworker_vm::initrd_net::net_probe_initrd(),
-        InitrdSource::BuiltinKvpDaemon => {
-            kvp_daemon_initrd_for(options.kvp_daemon_seconds.unwrap_or(KVP_DAEMON_SECONDS))
+    boot.validate()
+        .map_err(|e| cli::UsageError(e.to_string()))?;
+    Ok(boot)
+}
+
+fn run(options: &RunOptions) -> ExitCode {
+    let (kernel, initrd) = if options.multiboot.is_some() {
+        (Vec::new(), Vec::new())
+    } else {
+        match read_linux_inputs(options) {
+            Ok(inputs) => inputs,
+            Err(code) => return code,
         }
-        InitrdSource::Path(path) => match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                return usage_failure(&cli::UsageError(format!(
-                    "cannot read {}: {error}",
-                    path.display()
-                )));
-            }
-        },
     };
     if let Some(path) = &options.fb_snapshot {
         if let Err(error) = hvworker_vm::fb::check_snapshot_path(path, Path::is_dir) {
@@ -110,20 +114,41 @@ fn run(options: &RunOptions) -> ExitCode {
             }
         }
     }
-    let mut vm = match Vm::boot_linux_with_config(
-        &kernel,
-        &initrd,
-        &options.cmdline,
-        cli::mem_bytes(options),
-        options.cpus,
-        &config,
-    ) {
+    if let Some(mb) = &options.multiboot {
+        match multiboot_boot(mb, options.mem_mib) {
+            Ok(boot) => config.multiboot = Some(boot),
+            Err(error) => return usage_failure(&error),
+        }
+    }
+    if let Some(path) = &options.ide_disk {
+        // Read-only, and the error names the kind of failure, not the path.
+        match hvworker_vm::vm::multiboot_boot::ide_factory_from_file(path) {
+            Ok(factory) => config.ide = Some(factory),
+            Err(error) => return usage_failure(&cli::UsageError(format!("--ide-disk: {error}"))),
+        }
+    }
+    let booted = if config.multiboot.is_some() {
+        Vm::boot_multiboot_with_config(options.cpus, &config)
+    } else {
+        Vm::boot_linux_with_config(
+            &kernel,
+            &initrd,
+            &options.cmdline,
+            cli::mem_bytes(options),
+            options.cpus,
+            &config,
+        )
+    };
+    let mut vm = match booted {
         Ok(vm) => vm,
         Err(error) => {
             eprintln!("hvworker: boot failed: {error}");
             return ExitCode::from(cli::EXIT_BOOT);
         }
     };
+    if let Some(report) = vm.multiboot_report() {
+        eprint!("{}", report.text());
+    }
     if options.stdin_console {
         let input = vm.console_input();
         std::thread::spawn(move || {
@@ -151,6 +176,46 @@ fn run(options: &RunOptions) -> ExitCode {
         println!("guest powered off");
     }
     ExitCode::from(cli::exit_code(&report.ending))
+}
+
+/// The Linux kernel and initrd bytes of `options`, or the exit code of the usage error that stopped it.
+fn read_linux_inputs(options: &RunOptions) -> Result<(Vec<u8>, Vec<u8>), ExitCode> {
+    let exists = |p: &Path| p.is_file();
+    let kernel_path = match cli::resolve_kernel(&options.kernel, exists) {
+        Ok(path) => path,
+        Err(error) => return Err(usage_failure(&error)),
+    };
+    if let Err(error) = cli::check_initrd(&options.initrd, exists) {
+        return Err(usage_failure(&error));
+    }
+    let kernel = match std::fs::read(&kernel_path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return Err(usage_failure(&cli::UsageError(format!(
+                "cannot read {}: {error}",
+                kernel_path.display()
+            ))));
+        }
+    };
+    let initrd = match &options.initrd {
+        InitrdSource::None => Vec::new(),
+        InitrdSource::BuiltinSleeper => sleeper_initrd(),
+        InitrdSource::BuiltinHvcWriter => hvc_writer_initrd(cli::HVC_WRITER_MESSAGE),
+        InitrdSource::BuiltinNetProbe => hvworker_vm::initrd_net::net_probe_initrd(),
+        InitrdSource::BuiltinKvpDaemon => {
+            kvp_daemon_initrd_for(options.kvp_daemon_seconds.unwrap_or(KVP_DAEMON_SECONDS))
+        }
+        InitrdSource::Path(path) => match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return Err(usage_failure(&cli::UsageError(format!(
+                    "cannot read {}: {error}",
+                    path.display()
+                ))));
+            }
+        },
+    };
+    Ok((kernel, initrd))
 }
 
 /// The monitor's configuration for `options`, with the switch's backend and pump when `--net-switch` built one.
@@ -266,6 +331,30 @@ mod tests {
             Command::Run(o) => o,
             other => panic!("not a run: {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_multiboot_files_are_refused_by_flag_and_number_and_never_by_path() {
+        let opts = |kernel: &str, modules: &[&str]| cli::MultibootOptions {
+            kernel: kernel.into(),
+            modules: modules
+                .iter()
+                .map(|m| cli::MultibootModule {
+                    path: (*m).into(),
+                    string: "s".to_owned(),
+                })
+                .collect(),
+            cmdline: String::new(),
+        };
+        let e = multiboot_boot(&opts("no-such-secret-kernel", &[]), 64).unwrap_err();
+        assert_eq!(e.0, "--multiboot-kernel cannot be read: entity not found");
+        let own = std::env::current_exe().unwrap();
+        let own = own.to_str().unwrap();
+        // The test binary is a file without a Multiboot header: it is read, then refused, and the message has no path.
+        let e = multiboot_boot(&opts(own, &[]), 64).unwrap_err().0;
+        assert!(e.contains("multiboot") && !e.contains(own), "{e}");
+        let e = multiboot_boot(&opts(own, &["no-such-secret-module"]), 64).unwrap_err();
+        assert!(!e.0.contains("secret"), "{}", e.0);
     }
 
     #[test]

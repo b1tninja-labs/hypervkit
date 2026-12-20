@@ -2,12 +2,14 @@
 
 use super::config::check_ram;
 use super::monitor::Monitor;
+use super::multiboot_boot::{self, MultibootReport};
 use super::platform::{chipset_tables, features_buffer, power_management, wall_seconds};
 use super::run_loop::run_vps;
 use super::{
-    BalloonControl, ConsoleInput, EXITS, EXTENDED_VM_EXITS, Ending, LOCAL_APIC_EMULATION_MODE,
-    MAX_CPUS, RunReport, S5_SLP_TYP, SLEEP_CONTROL_PORT, SLEEP_STATUS_PORT,
-    SYNTHETIC_FEATURES_BANKS, SYNTHETIC_MASK, ShutdownControl, VmConfig, VmError,
+    BalloonControl, ConsoleInput, DisplayInput, EXITS, EXTENDED_VM_EXITS, Ending,
+    LOCAL_APIC_EMULATION_MODE, MAX_CPUS, RunReport, S5_SLP_TYP, SLEEP_CONTROL_PORT,
+    SLEEP_STATUS_PORT, SYNTHETIC_FEATURES_BANKS, SYNTHETIC_MASK, ShutdownControl, VmConfig,
+    VmError,
 };
 use crate::chipset_host::ChipsetHost;
 use crate::clock::{Clock, SystemClock};
@@ -51,6 +53,8 @@ pub struct Vm {
     monitor: Monitor,
     /// The framebuffer's configuration and guest-physical base, when [`VmConfig::framebuffer`] was set.
     fb: Option<(crate::fb::FbConfig, u64)>,
+    /// What the Multiboot boot loaded where, when [`VmConfig::multiboot`] was set.
+    multiboot: Option<MultibootReport>,
 }
 
 impl Vm {
@@ -132,6 +136,37 @@ impl Vm {
         )
     }
 
+    /// Boots the Multiboot kernel and modules of [`VmConfig::multiboot`] in 32-bit protected mode (see
+    /// [`multiboot_boot`]). Guest memory is the configuration's `ram_mib`. Everything else is as for
+    /// [`Vm::boot_linux_with_config`]; nothing runs until [`Vm::run`]. **Unverified**: whether WHP accepts the entry
+    /// registers is not known until a partition has run this.
+    ///
+    /// # Errors
+    ///
+    /// [`VmError::Multiboot`] if the configuration has no `multiboot` or it is refused, and as [`Vm::boot_linux`].
+    pub fn boot_multiboot_with_config(cpus: u8, config: &VmConfig) -> Result<Self, VmError> {
+        let Some(boot) = &config.multiboot else {
+            return Err(VmError::Multiboot(
+                "boot_multiboot_with_config needs VmConfig::multiboot".to_owned(),
+            ));
+        };
+        Self::boot_linux_configured(
+            &[],
+            &[],
+            "",
+            boot.ram_bytes(),
+            cpus,
+            Arc::new(SystemClock::new()),
+            config,
+        )
+    }
+
+    /// What the Multiboot boot loaded where; `None` unless the VM was booted with [`VmConfig::multiboot`].
+    #[must_use]
+    pub fn multiboot_report(&self) -> Option<&MultibootReport> {
+        self.multiboot.as_ref()
+    }
+
     #[allow(clippy::too_many_lines)] // one partition property per step
     fn boot_linux_configured(
         kernel: &[u8],
@@ -147,6 +182,20 @@ impl Vm {
         }
         check_ram(ram, config)?;
         config.check_legacy().map_err(VmError::Pci)?;
+        config.check_multiboot().map_err(VmError::Multiboot)?;
+        if let Some(boot) = &config.multiboot {
+            if !kernel.is_empty() || !initrd.is_empty() || !cmdline.is_empty() {
+                return Err(VmError::Multiboot(
+                    "multiboot cannot be combined with a Linux kernel, initrd or command line"
+                        .to_owned(),
+                ));
+            }
+            if ram != boot.ram_bytes() {
+                return Err(VmError::Multiboot(
+                    "multiboot: the memory size is not the configuration's ram_mib".to_owned(),
+                ));
+            }
+        }
         if hypervisor_present() != Ok(true) {
             return Err(VmError::NoHypervisor);
         }
@@ -166,26 +215,42 @@ impl Vm {
             None
         };
         let madt_chipset = config.chipset.then(|| chipset_tables(cpus));
-        let plan = boot::plan_with_framebuffer(
-            kernel,
-            initrd,
-            cmdline,
-            ram,
-            cpus,
-            pci.as_ref().map(|_| PciHost::bridge()),
-            Some(power_management()),
-            madt_chipset.as_ref(),
-            config.framebuffer,
-        )
-        .map_err(VmError::Boot)?;
+        let plan = match config.multiboot {
+            Some(_) => None,
+            None => Some(
+                boot::plan_with_framebuffer(
+                    kernel,
+                    initrd,
+                    cmdline,
+                    ram,
+                    cpus,
+                    pci.as_ref().map(|_| PciHost::bridge()),
+                    Some(power_management()),
+                    madt_chipset.as_ref(),
+                    config.framebuffer,
+                )
+                .map_err(VmError::Boot)?,
+            ),
+        };
         let size = usize::try_from(ram).map_err(|_| VmError::Memory(ram))?;
         let mut memory = GuestMemory::new(size).ok_or(VmError::Memory(ram))?;
-        for segment in &plan.segments {
+        for segment in plan.iter().flat_map(|p| &p.segments) {
             let at = usize::try_from(segment.gpa).map_err(|_| VmError::Segment(segment.gpa))?;
             if !memory.write(at, &segment.bytes) {
                 return Err(VmError::Segment(segment.gpa));
             }
         }
+
+        let mut multiboot = match &config.multiboot {
+            Some(boot) => Some(
+                multiboot_boot::prepare(
+                    boot,
+                    &mut multiboot_boot::SysMemory::new(&mut memory, ram),
+                )
+                .map_err(|e| VmError::Multiboot(e.to_string()))?,
+            ),
+            None => None,
+        };
 
         let platform = |call: &'static str| move |hr: HResult| VmError::Platform(call, hr);
         let partition = Partition::create().map_err(platform("WHvCreatePartition"))?;
@@ -226,28 +291,35 @@ impl Vm {
                 .create_vp(vp)
                 .map_err(platform("WHvCreateVirtualProcessor"))?;
         }
-        let e = plan.entry;
-        let flat =
-            |selector, attributes| RegisterValue::segment(0, 0xffff_ffff, selector, attributes);
-        partition
-            .set_registers(
-                0,
-                &[
-                    (reg::CR0, RegisterValue::from_u64(e.cr0)),
-                    (reg::CR3, RegisterValue::from_u64(e.cr3)),
-                    (reg::CR4, RegisterValue::from_u64(e.cr4)),
-                    (reg::EFER, RegisterValue::from_u64(e.efer)),
-                    (reg::GDTR, RegisterValue::table(e.gdt_base, e.gdt_limit)),
-                    (reg::CS, flat(BOOT_CS, 0xA09B)),
-                    (reg::DS, flat(BOOT_DS, 0xC093)),
-                    (reg::ES, flat(BOOT_DS, 0xC093)),
-                    (reg::SS, flat(BOOT_DS, 0xC093)),
-                    (reg::RSI, RegisterValue::from_u64(e.rsi)),
-                    (reg::RFLAGS, RegisterValue::from_u64(2)),
-                    (reg::RIP, RegisterValue::from_u64(e.rip)),
-                ],
-            )
-            .map_err(platform("WHvSetVirtualProcessorRegisters"))?;
+        if let Some(prepared) = &mut multiboot {
+            prepared
+                .apply(&partition)
+                .map_err(platform("WHvSetVirtualProcessorRegisters"))?;
+        }
+        if let Some(plan) = &plan {
+            let e = plan.entry;
+            let flat =
+                |selector, attributes| RegisterValue::segment(0, 0xffff_ffff, selector, attributes);
+            partition
+                .set_registers(
+                    0,
+                    &[
+                        (reg::CR0, RegisterValue::from_u64(e.cr0)),
+                        (reg::CR3, RegisterValue::from_u64(e.cr3)),
+                        (reg::CR4, RegisterValue::from_u64(e.cr4)),
+                        (reg::EFER, RegisterValue::from_u64(e.efer)),
+                        (reg::GDTR, RegisterValue::table(e.gdt_base, e.gdt_limit)),
+                        (reg::CS, flat(BOOT_CS, 0xA09B)),
+                        (reg::DS, flat(BOOT_DS, 0xC093)),
+                        (reg::ES, flat(BOOT_DS, 0xC093)),
+                        (reg::SS, flat(BOOT_DS, 0xC093)),
+                        (reg::RSI, RegisterValue::from_u64(e.rsi)),
+                        (reg::RFLAGS, RegisterValue::from_u64(2)),
+                        (reg::RIP, RegisterValue::from_u64(e.rip)),
+                    ],
+                )
+                .map_err(platform("WHvSetVirtualProcessorRegisters"))?;
+        }
 
         let chipset = config.chipset.then(|| {
             let host = ChipsetHost::new(clock.clone(), wall_seconds());
@@ -279,6 +351,7 @@ impl Vm {
             partition,
             monitor,
             fb,
+            multiboot: multiboot.map(|p| p.report),
         })
     }
 
@@ -348,6 +421,13 @@ impl Vm {
     #[must_use]
     pub fn console_input(&self) -> ConsoleInput {
         self.monitor.console_input()
+    }
+
+    /// The handle that injects pointer and key events into the synthetic display channels (see [`DisplayInput`]); `None`
+    /// unless [`VmConfig::windows_display`] was set and the channels were offered.
+    #[must_use]
+    pub fn display_input(&self) -> Option<DisplayInput> {
+        self.monitor.display_input()
     }
 
     /// Runs the processors until the guest halts, an exit cannot be handled, a call fails or `deadline` has passed.

@@ -258,6 +258,7 @@ mod dirty;
 mod interrupt;
 mod io;
 pub mod mmio;
+pub mod mmio_decode;
 mod msr;
 mod regs;
 mod run;

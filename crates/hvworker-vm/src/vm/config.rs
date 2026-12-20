@@ -3,6 +3,7 @@
 #[cfg(doc)]
 use super::Vm;
 use super::VmError;
+use super::multiboot_boot::MultibootBoot;
 use super::offers::OfferProfile;
 use crate::chipset_host::IdeFactory;
 use crate::msr::UnknownMsrPolicy;
@@ -167,6 +168,21 @@ pub struct VmConfig {
     /// The media state [`VmConfig::netvsc_factory`] asks the link to announce (`NetvscLink::set_link`): `Some(true)` up,
     /// `Some(false)` down. `None`, the default, asks for nothing. Needs [`GuestDialect::Windows`] at boot.
     pub netvsc_initial_link: Option<bool>,
+    // ---- windows_display: begin (own block) ----
+    /// Offer the synthetic display and input channels of a Windows guest: video (`DA0A7802-...`, protocol 3.5), the HID
+    /// pointer (`CFA8B69E-...`) and the keyboard (`f912ad6d-...`), each with its responder (`crate::synthdev`), after every
+    /// other offer. Host input reaches them through [`Vm::display_input`]. **Needs [`GuestDialect::Windows`]** (the boot is
+    /// refused otherwise). Off by default: no channel is added and every byte and report line is as before. **Unconfirmed**:
+    /// no Windows guest has run against these responders.
+    pub windows_display: bool,
+    // ---- windows_display: end ----
+    // ---- multiboot: begin (own block) ----
+    /// Boot a Multiboot kernel and modules instead of a Linux bzImage (see [`MultibootBoot`]; entered with
+    /// [`Vm::boot_multiboot_with_config`]). `None` by default: the boot is Linux and every byte is as before. Refused
+    /// together with a Linux kernel, PCI devices, the framebuffer, the Windows profile and the `VMBus` services
+    /// ([`VmConfig::check_multiboot`]). **Unverified**: no partition has run this.
+    pub multiboot: Option<MultibootBoot>,
+    // ---- multiboot: end ----
 }
 
 /// The instance GUID bytes of the synthetic SCSI channel [`VmConfig::windows_disk`] offers. **Chosen**: a `--probe` may not
@@ -514,6 +530,52 @@ impl fmt::Debug for NetPump {
     }
 }
 
+// --- multiboot boot mode ---
+impl WindowsDisk {
+    /// One backend over the disk, for a user other than the Windows responder (the legacy IDE channel of the multiboot mode).
+    pub(super) fn backend(&self) -> Box<dyn BlockBackend + Send> {
+        (self.make)()
+    }
+}
+
+impl VmConfig {
+    /// Why [`VmConfig::multiboot`] cannot be honoured, if it cannot: the request itself ([`MultibootBoot::validate`]) and what
+    /// a Multiboot guest has no use for and the monitor would describe to it as Linux or Windows hardware (PCI devices, the
+    /// framebuffer, the Windows profile, probe channels and the integration services). `Ok` when the field is unset.
+    ///
+    /// # Errors
+    ///
+    /// A message naming what is refused. It names no path.
+    pub fn check_multiboot(&self) -> Result<(), String> {
+        let Some(boot) = &self.multiboot else {
+            return Ok(());
+        };
+        boot.validate().map_err(|e| e.to_string())?;
+        let refuse = |what: &str| Err(format!("multiboot cannot be combined with {what}"));
+        if self.pci_devices().any() || self.extras.any() || self.net_backend.is_some() {
+            return refuse("PCI devices (the guest is given no ACPI tables to find them)");
+        }
+        if self.framebuffer.is_some() {
+            return refuse("the Linux framebuffer (screen_info)");
+        }
+        if self.dialect != GuestDialect::Linux
+            || self.windows_disk.is_some()
+            || self.windows_netvsc
+            || self.ic_engine
+        {
+            return refuse("the Windows profile");
+        }
+        if self.shutdown || self.shutdown_after.is_some() || self.kvp || self.kvp_probe {
+            return refuse("the VMBus integration services");
+        }
+        if !self.probe.is_empty() {
+            return refuse("VMBus probe channels");
+        }
+        Ok(())
+    }
+}
+// --- end multiboot boot mode ---
+
 impl VmConfig {
     /// Why the legacy-device fields cannot be honoured, if they cannot: each needs the one before it.
     ///
@@ -564,6 +626,11 @@ impl VmConfig {
         if let Some(disk) = &self.windows_disk {
             disk.make_disk().map_err(|e| format!("windows_disk: {e}"))?;
         }
+        // ---- windows_display check: begin ----
+        if self.windows_display && !windows {
+            return Err("windows_display needs dialect Windows".to_owned());
+        }
+        // ---- windows_display check: end ----
         Ok(())
     }
 

@@ -3587,3 +3587,468 @@ mod windows_devices {
         assert_eq!(config.dialect.net_profile(), NetProfile::WindowsShaped);
     }
 }
+
+// ---- The synthetic display and input channels (VmConfig::windows_display) ----
+
+mod display_wiring {
+    use super::*;
+    use crate::synthdev::hid::KeyInfo;
+    use crate::vm::{
+        DisplayInput, HID_CLASS, KEYBOARD_CLASS, MAX_EVENTS_PER_POLL, MAX_QUEUED_EVENTS,
+        VIDEO_CLASS, WINDOWS_HID_INSTANCE, WINDOWS_KEYBOARD_INSTANCE, WINDOWS_VIDEO_INSTANCE,
+    };
+
+    fn windows(display: bool) -> VmConfig {
+        VmConfig {
+            dialect: GuestDialect::Windows,
+            windows_display: display,
+            ..VmConfig::default()
+        }
+    }
+
+    /// The three channels of a Windows monitor with the display on, as `(video, hid, keyboard)`.
+    fn channels(m: &Monitor) -> (u32, u32, u32) {
+        let ids: Vec<u32> = m.probes.iter().map(|id| id.0).collect();
+        assert_eq!(ids.len(), 3, "{ids:?}");
+        (ids[0], ids[1], ids[2])
+    }
+
+    /// The guest opens `relid` with 8 ring pages from `first` under its own GPADL handle, on processor 0.
+    fn open_channel(m: &mut Monitor, hv: &Fake, relid: u32, first: u64) -> (Ring, Ring) {
+        if m.host.version().is_none() {
+            guest_posts(m, hv, 0, &contact(0));
+        }
+        let handle = 0x100 + relid;
+        let pfns: Vec<u64> = (first..first + 8).collect();
+        for payload in message::gpadl_messages(relid, handle, &pfns).unwrap() {
+            guest_posts(m, hv, 0, &payload);
+        }
+        guest_posts(m, hv, 0, &open(relid, handle, 0));
+        split_gpadl(&pfns, 4).unwrap()
+    }
+
+    /// A rig with the three channels opened: `(monitor, hv, [video, hid, keyboard] rings)`.
+    type Rings = [(Ring, Ring); 3];
+
+    fn rig() -> (Monitor, Fake, Rings) {
+        let hv = Fake::new(1);
+        let (mut m, _) = monitor(1);
+        m.configure_services(&windows(true));
+        let (v, h, k) = channels(&m);
+        let rings = [
+            open_channel(&mut m, &hv, v, 0x40),
+            open_channel(&mut m, &hv, h, 0x50),
+            open_channel(&mut m, &hv, k, 0x60),
+        ];
+        (m, hv, rings)
+    }
+
+    /// The guest writes an in-band packet that asks for a completion (flag 1) with transaction id `txid`.
+    fn ask(m: &mut Monitor, send: &Ring, txid: u64, payload: &[u8]) {
+        assert!(send.write_packet(&mut Mem(&mut m.memory), 6, txid, 1, payload));
+    }
+
+    /// The guest writes an in-band packet that wants no completion.
+    fn tell(m: &mut Monitor, send: &Ring, payload: &[u8]) {
+        assert!(send.write_packet(&mut Mem(&mut m.memory), 6, 0, 0, payload));
+    }
+
+    fn drain(m: &mut Monitor, recv: &Ring) -> Vec<Vec<u8>> {
+        recv.read(&mut Mem(&mut m.memory))
+    }
+
+    fn le32(v: u32) -> [u8; 4] {
+        v.to_le_bytes()
+    }
+
+    fn vmsg(kind: u32, body: &[u8]) -> Vec<u8> {
+        let mut m = le32(kind).to_vec();
+        m.extend_from_slice(&le32(u32::try_from(8 + body.len()).unwrap()));
+        m.extend_from_slice(body);
+        m
+    }
+
+    /// The HID protocol request for version 2.0 and the device-info ack, each padded to 8 bytes.
+    fn hid_protocol_request() -> Vec<u8> {
+        let mut p = [le32(0), le32(4), le32(0x0002_0000)].concat();
+        p.resize(16, 0);
+        p
+    }
+
+    fn hid_ack() -> Vec<u8> {
+        let mut p = [le32(3), le32(1)].concat();
+        p.resize(16, 0);
+        p
+    }
+
+    fn keyboard_protocol_request() -> Vec<u8> {
+        [le32(1), le32(0x0001_0000)].concat()
+    }
+
+    /// Runs the guest's side of all three handshakes. Returns nothing: the report says what happened.
+    fn handshakes(m: &mut Monitor, hv: &Fake, rings: &Rings) {
+        ask(m, &rings[0].0, 1, &vmsg(1, &le32(0x0005_0003)));
+        ask(m, &rings[1].0, 1, &hid_protocol_request());
+        ask(m, &rings[2].0, 1, &keyboard_protocol_request());
+        m.service(hv, WakeReason::Poll);
+        tell(m, &rings[1].0, &hid_ack());
+        m.service(hv, WakeReason::Poll);
+    }
+
+    fn text_of(report: &RunReport) -> String {
+        report.diagnostics() + &report.summary() + &report.verbose_summary()
+    }
+
+    #[test]
+    fn the_channels_are_offered_only_when_asked_and_only_in_the_windows_dialect() {
+        for config in [
+            VmConfig::default(),
+            windows(false),
+            VmConfig {
+                windows_display: true,
+                ..VmConfig::default()
+            },
+        ] {
+            let (mut m, _) = monitor(1);
+            m.configure_services(&config);
+            assert!(m.probes.is_empty() && m.display.is_none(), "{config:?}");
+            assert!(m.display_input().is_none());
+            assert!(m.report(Ending::Deadline, Duration::ZERO).display.is_none());
+        }
+        let (mut m, _) = monitor(1);
+        m.configure_services(&windows(true));
+        let (v, h, k) = channels(&m);
+        assert!(v < h && h < k, "offered after everything else, in order");
+        assert_eq!(
+            m.host.probe_guids(ChannelId(v)),
+            Some((VIDEO_CLASS, WINDOWS_VIDEO_INSTANCE))
+        );
+        assert_eq!(
+            m.host.probe_guids(ChannelId(h)),
+            Some((HID_CLASS, WINDOWS_HID_INSTANCE))
+        );
+        assert_eq!(
+            m.host.probe_guids(ChannelId(k)),
+            Some((KEYBOARD_CLASS, WINDOWS_KEYBOARD_INSTANCE))
+        );
+        // The guids are the ones the findings name.
+        assert_eq!(VIDEO_CLASS[..4], [0x02, 0x78, 0x0a, 0xda]);
+        assert_eq!(HID_CLASS[..4], [0x9e, 0xb6, 0xa8, 0xcf]);
+        assert_eq!(KEYBOARD_CLASS[..4], [0x6d, 0xad, 0x12, 0xf9]);
+        assert!(m.display_input().is_some());
+        // The extra offers come after the windows disk and network offers, which keep their relids.
+        let (mut both, _) = monitor(1);
+        both.configure_services(&VmConfig {
+            windows_netvsc: true,
+            ..windows(true)
+        });
+        let ids: Vec<u32> = both.probes.iter().map(|id| id.0).collect();
+        assert_eq!(ids.len(), 4);
+        assert_eq!(
+            both.host.probe_name(ChannelId(ids[0])),
+            Some("windows-netvsc")
+        );
+        assert_eq!(
+            both.host.probe_name(ChannelId(ids[1])),
+            Some("windows-video")
+        );
+    }
+
+    #[test]
+    fn the_config_is_refused_at_boot_without_the_windows_dialect() {
+        let linux = VmConfig {
+            windows_display: true,
+            ..VmConfig::default()
+        };
+        let error = linux.check_legacy().unwrap_err();
+        assert!(
+            error.contains("windows_display needs dialect Windows"),
+            "{error}"
+        );
+        assert_eq!(windows(true).check_legacy(), Ok(()));
+        assert_eq!(windows(false).check_legacy(), Ok(()));
+        assert_eq!(VmConfig::default().check_legacy(), Ok(()));
+    }
+
+    #[test]
+    fn a_report_without_the_display_is_the_report_with_it_less_its_own_lines() {
+        let off = {
+            let (mut m, _) = monitor(1);
+            m.configure_services(&windows(false));
+            text_of(&m.report(Ending::Deadline, Duration::ZERO))
+        };
+        assert!(!off.contains("windows display"), "{off}");
+        let on = {
+            let (mut m, _) = monitor(1);
+            m.configure_services(&windows(true));
+            text_of(&m.report(Ending::Deadline, Duration::ZERO))
+        };
+        assert!(
+            on.contains("windows display: video negotiated false packets 0"),
+            "{on}"
+        );
+        assert!(on.contains("windows display video: "), "{on}");
+        let stripped: String = on
+            .split_inclusive('\n')
+            .filter(|line| !line.starts_with("windows display"))
+            .collect();
+        assert_eq!(
+            stripped, off,
+            "everything but the display lines is as before"
+        );
+    }
+
+    #[test]
+    fn a_scripted_guest_negotiates_video_3_5_and_a_pointer_and_is_sent_its_device_info() {
+        let (mut m, hv, rings) = rig();
+        // Video 3.5, then the VRAM location and a mode.
+        ask(&mut m, &rings[0].0, 0x11, &vmsg(1, &le32(0x0005_0003)));
+        m.service(&hv, WakeReason::Poll);
+        let replies = drain(&mut m, &rings[0].1);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(&replies[0][..2], &0xbu16.to_le_bytes(), "a completion");
+        assert_eq!(&replies[0][8..16], &0x11u64.to_le_bytes());
+        assert_eq!(
+            &replies[0][16..30],
+            &[2, 0, 0, 0, 0xe, 0, 0, 0, 3, 0, 5, 0, 2, 1]
+        );
+        // Pointer: the protocol request is completed and the device info follows as an unsolicited packet.
+        ask(&mut m, &rings[1].0, 0x22, &hid_protocol_request());
+        m.service(&hv, WakeReason::Poll);
+        let replies = drain(&mut m, &rings[1].1);
+        assert_eq!(replies.len(), 2, "{replies:?}");
+        assert_eq!(&replies[0][..2], &0xbu16.to_le_bytes());
+        assert_eq!(&replies[0][8..16], &0x22u64.to_le_bytes());
+        assert_eq!(&replies[1][..2], &6u16.to_le_bytes(), "in-band");
+        assert_eq!(&replies[1][8..16], &[0; 8], "unsolicited: transaction id 0");
+        assert_eq!(&replies[1][16..20], &le32(2), "device info");
+        tell(&mut m, &rings[1].0, &hid_ack());
+        m.service(&hv, WakeReason::Poll);
+        // The keyboard.
+        ask(&mut m, &rings[2].0, 0x33, &keyboard_protocol_request());
+        m.service(&hv, WakeReason::Poll);
+        let replies = drain(&mut m, &rings[2].1);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(&replies[0][16..24], &[2, 0, 0, 0, 1, 0, 0, 0]);
+        let report = m.report(Ending::Deadline, Duration::ZERO);
+        let d = report.display.expect("the display was offered");
+        assert!(d.video_negotiated && d.pointer_ready && d.keyboard_negotiated);
+        assert_eq!(d.video.version_accepted, 1);
+        assert_eq!(d.pointer.protocol_accepted, 1);
+        assert_eq!(d.keyboard.protocol_accepted, 1);
+        assert_eq!((d.events_queued, d.events_dropped), (0, 0));
+        let text = report.summary();
+        assert!(
+            text.contains("windows display: video negotiated true packets 1 replies 1"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_request_that_waits_for_nothing_gets_no_completion_and_changes_nothing() {
+        let (mut m, hv, rings) = rig();
+        // Flag 0 and transaction id 0: the guest is not waiting, so nothing may be sent (video, pointer and keyboard).
+        tell(&mut m, &rings[0].0, &vmsg(1, &le32(0x0005_0003)));
+        tell(&mut m, &rings[1].0, &hid_protocol_request());
+        tell(&mut m, &rings[2].0, &keyboard_protocol_request());
+        m.service(&hv, WakeReason::Poll);
+        for (_, recv) in &rings {
+            assert!(drain(&mut m, recv).is_empty());
+        }
+        let d = m.report(Ending::Deadline, Duration::ZERO).display.unwrap();
+        assert!(!d.video_negotiated && !d.pointer_ready && !d.keyboard_negotiated);
+        assert_eq!(d.video.dropped_no_completion, 1);
+        assert_eq!(d.pointer.dropped_no_completion, 1);
+        assert_eq!(d.keyboard.dropped_no_completion, 1);
+    }
+
+    #[test]
+    fn an_injected_event_waits_for_the_handshake_and_is_delivered_once() {
+        let (mut m, hv, rings) = rig();
+        let input: DisplayInput = m.display_input().unwrap();
+        assert!(input.pointer(1, 0x1234, 0x5678, -1));
+        assert!(input.key(0x1e, KeyInfo::default()));
+        assert!(matches!(
+            m.inbox.try_recv(),
+            Ok(Request::Wake(WakeReason::Input))
+        ));
+        // Before the handshakes, a servicing pass sends nothing.
+        m.service(&hv, WakeReason::Input);
+        for (_, recv) in &rings {
+            assert!(drain(&mut m, recv).is_empty());
+        }
+        handshakes(&mut m, &hv, &rings);
+        assert_eq!(drain(&mut m, &rings[0].1).len(), 1, "the video completion");
+        let pointer = drain(&mut m, &rings[1].1);
+        let key = drain(&mut m, &rings[2].1);
+        // The handshake pass(es) delivered each event exactly once: the pointer's after its device info.
+        let reports: Vec<&Vec<u8>> = pointer
+            .iter()
+            .filter(|p| p.get(16..20) == Some(&le32(4)[..]))
+            .collect();
+        assert_eq!(reports.len(), 1, "{pointer:?}");
+        assert_eq!(&reports[0][20..24], &le32(6), "report length");
+        assert_eq!(&reports[0][24..30], &[1, 0x34, 0x12, 0x78, 0x56, 0xff]);
+        assert_eq!(&reports[0][8..16], &[0; 8]);
+        assert_eq!(
+            key.len(),
+            2,
+            "the completion and the one key event: {key:?}"
+        );
+        assert_eq!(&key[1][16..28], &[3, 0, 0, 0, 0x1e, 0, 0, 0, 0, 0, 0, 0]);
+        // More passes deliver nothing more.
+        for _ in 0..3 {
+            m.service(&hv, WakeReason::Poll);
+        }
+        for (_, recv) in &rings {
+            assert!(drain(&mut m, recv).is_empty());
+        }
+        let d = m.report(Ending::Deadline, Duration::ZERO).display.unwrap();
+        assert_eq!((d.events_queued, d.events_dropped), (2, 0));
+        assert_eq!(d.pointer.reports_sent, 1);
+        assert_eq!(d.keyboard.reports_sent, 1);
+        // A release goes out with its own info bits, again once.
+        assert!(input.key(
+            0x1e,
+            KeyInfo {
+                release: true,
+                ..KeyInfo::default()
+            }
+        ));
+        m.service(&hv, WakeReason::Input);
+        let key = drain(&mut m, &rings[2].1);
+        assert_eq!(key.len(), 1);
+        assert_eq!(&key[0][24..28], &le32(2));
+    }
+
+    #[test]
+    fn the_queue_and_the_per_poll_delivery_are_capped_and_a_dropped_event_is_counted() {
+        let (mut m, hv, rings) = rig();
+        let input = m.display_input().unwrap();
+        let sent = MAX_QUEUED_EVENTS + 8;
+        let accepted = (0..sent)
+            .filter(|&n| input.pointer(0, u16::try_from(n).unwrap(), 0, 0))
+            .count();
+        assert_eq!(accepted, MAX_QUEUED_EVENTS);
+        // The coordinate is clamped to what the descriptor can carry.
+        let mut hostile = rig();
+        let capped = hostile.0.display_input().unwrap();
+        assert!(capped.pointer(0xff, u16::MAX, u16::MAX, i8::MIN));
+        ask(&mut hostile.0, &hostile.2[1].0, 1, &hid_protocol_request());
+        hostile.0.service(&hostile.1, WakeReason::Poll);
+        tell(&mut hostile.0, &hostile.2[1].0, &hid_ack());
+        hostile.0.service(&hostile.1, WakeReason::Poll);
+        let seen = drain(&mut hostile.0, &hostile.2[1].1);
+        let report = seen
+            .iter()
+            .find(|p| p.get(16..20) == Some(&le32(4)[..]))
+            .expect("the clamped report");
+        assert_eq!(&report[24..30], &[7, 0xff, 0x7f, 0xff, 0x7f, 0x80]);
+        // The original monitor: the handshake, then the queue drains at most MAX_EVENTS_PER_POLL a pass.
+        ask(&mut m, &rings[1].0, 1, &hid_protocol_request());
+        m.service(&hv, WakeReason::Poll);
+        let _ = drain(&mut m, &rings[1].1);
+        tell(&mut m, &rings[1].0, &hid_ack());
+        let mut delivered = Vec::new();
+        for _ in 0..8 {
+            m.service(&hv, WakeReason::Poll);
+            let n = drain(&mut m, &rings[1].1).len();
+            assert!(n <= MAX_EVENTS_PER_POLL, "{n}");
+            delivered.push(n);
+        }
+        assert_eq!(delivered.iter().sum::<usize>(), MAX_QUEUED_EVENTS);
+        assert_eq!(delivered[0], MAX_EVENTS_PER_POLL, "{delivered:?}");
+        let d = m.report(Ending::Deadline, Duration::ZERO).display.unwrap();
+        assert_eq!(d.events_queued, MAX_QUEUED_EVENTS as u64);
+        assert_eq!(d.events_dropped, 8);
+        assert_eq!(d.pointer.reports_sent, MAX_QUEUED_EVENTS as u64);
+        let text = m.report(Ending::Deadline, Duration::ZERO).summary();
+        assert!(text.contains("input events queued 32 dropped 8"), "{text}");
+        // The keyboard queue is separate and capped the same way.
+        let kept = (0..sent)
+            .filter(|_| input.key(4, KeyInfo::default()))
+            .count();
+        assert_eq!(kept, MAX_QUEUED_EVENTS);
+    }
+
+    /// A deterministic stream of bytes for the hostile tests.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 33
+        }
+    }
+
+    #[test]
+    fn hostile_packets_on_all_three_channels_never_panic_and_every_packet_is_counted() {
+        let (mut m, hv, rings) = rig();
+        let input = m.display_input().unwrap();
+        let mut rng = Lcg(0x5eed);
+        let mut written = [0u64; 3];
+        for round in 0..300u32 {
+            let which = usize::try_from(rng.next() % 3).unwrap();
+            let len = usize::try_from(rng.next() % 200).unwrap();
+            let mut payload: Vec<u8> = (0..len).map(|_| rng.next().to_le_bytes()[0]).collect();
+            // Half the time start with a plausible message type so the parsers go past their first check.
+            if round % 2 == 0 && payload.len() >= 8 {
+                payload[..4].copy_from_slice(&le32(u32::try_from(rng.next() % 17).unwrap()));
+            }
+            let kind = [6u16, 6, 6, 1, 7, 9, 0xb, 0xffff][usize::try_from(rng.next() % 8).unwrap()];
+            let flags = u16::try_from(rng.next() % 4).unwrap();
+            let txid = rng.next() % 3;
+            if rings[which]
+                .0
+                .write_packet(&mut Mem(&mut m.memory), kind, txid, flags, &payload)
+            {
+                written[which] += 1;
+            }
+            if round % 3 == 0 {
+                let _ = input.pointer(0, 1, 1, 0);
+                let _ = input.key(1, KeyInfo::default());
+            }
+            m.service(&hv, WakeReason::Poll);
+            for (_, recv) in &rings {
+                let _ = drain(&mut m, recv);
+            }
+        }
+        let d = m.report(Ending::Deadline, Duration::ZERO).display.unwrap();
+        assert_eq!(d.video.packets, written[0]);
+        assert_eq!(d.pointer.packets, written[1]);
+        assert_eq!(d.keyboard.packets, written[2]);
+        assert!(written.iter().all(|&n| n > 20), "{written:?}");
+        // Printing the report after all that works too.
+        let _ = text_of(&m.report(Ending::Deadline, Duration::ZERO));
+    }
+
+    #[test]
+    fn a_video_guest_that_names_huge_values_allocates_nothing_in_proportion() {
+        let (mut m, hv, rings) = rig();
+        ask(&mut m, &rings[0].0, 1, &vmsg(1, &le32(0x0005_0003)));
+        // A VRAM location at the top of the address space and a situation update of 2^32 - 1 pixels a side.
+        let mut vram = 0u64.to_le_bytes().to_vec();
+        vram.push(1);
+        vram.extend_from_slice(&u64::MAX.to_le_bytes());
+        ask(&mut m, &rings[0].0, 2, &vmsg(3, &vram));
+        let mut sit = 0u64.to_le_bytes().to_vec();
+        sit.extend_from_slice(&[1, 1]);
+        sit.extend_from_slice(&le32(0));
+        sit.push(0x20);
+        for _ in 0..3 {
+            sit.extend_from_slice(&le32(u32::MAX));
+        }
+        ask(&mut m, &rings[0].0, 3, &vmsg(5, &sit));
+        m.service(&hv, WakeReason::Poll);
+        let d = m.report(Ending::Deadline, Duration::ZERO).display.unwrap();
+        assert_eq!(d.video.packets, 3);
+        assert_eq!(
+            d.mode, None,
+            "a mode that does not fit the 8 MiB is refused"
+        );
+        assert!(d.video.refused_invalid >= 1, "{:?}", d.video);
+    }
+}

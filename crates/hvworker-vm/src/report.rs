@@ -4,7 +4,10 @@
 //! text included. These renderers never repeat the serial text: the program has already printed it, or streamed it with
 //! `--follow`.
 
-use crate::vm::{Ending, RunReport, engine_report_text, probe_report_text, windows_report_text};
+use crate::vm::{
+    Ending, RunReport, display_report_text, engine_report_text, probe_report_text,
+    windows_report_text,
+};
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -220,6 +223,7 @@ impl RunReport {
             out.push_str(&text);
         }
         out.push_str(&windows_report_text(self, verbose));
+        out.push_str(&display_report_text(self, verbose));
         let probe = probe_report_text(self);
         if !probe.is_empty() {
             let _ = writeln!(

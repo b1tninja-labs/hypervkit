@@ -1,0 +1,636 @@
+//! The opt-in Multiboot boot mode ([`VmConfig::multiboot`]): a gnumach-style kernel plus modules, placed by the loader of
+//! `hvworker-boot` and entered in 32-bit protected mode (`docs/hurd-plan.md`, boot path (b)).
+//!
+//! The mode is split in two so that every step but the last is pure and runs under `cargo test`:
+//!
+//! 1. [`prepare`] (before the partition exists) checks the request ([`MultibootBoot::validate`]), runs
+//!    [`hvworker_boot::loader::load`] into guest memory, writes the flat GDT ([`crate::multiboot_entry::place_gdt`]) and
+//!    builds [`hvworker_sys::Entry32`] ([`crate::multiboot_entry::entry32`]). It returns the register image and the
+//!    [`MultibootReport`] of what went where.
+//! 2. [`Prepared::apply`] (after the virtual processor exists) writes that image to processor 0 through a
+//!    [`RegisterWriter`], which the partition implements and a test fakes.
+//!
+//! **Unverified: no partition has run this.** Whether WHP accepts the register image (`CR0` with `PE` only, flat 32-bit
+//! segments with `CS` 0x10 and the data selectors 0x18, `GDTR` at [`crate::multiboot_entry::DEFAULT_GDT_BASE`], paging and
+//! long mode off) is the open question recorded in `hvworker_sys::regs`; the first run settles it. The Multiboot facts
+//! used are the second-hand reading described in `hvworker_boot::loader`, unconfirmed by this session. The default
+//! (no [`VmConfig::multiboot`]) leaves the Linux boot path as it was, byte for byte.
+//!
+//! **Paths:** nothing here knows a host path. The files are read by the program, the error messages and the report name
+//! an index and a size, never a path.
+
+use crate::multiboot_entry::{DEFAULT_GDT_BASE, EntryError, GDT_BYTES, entry32, place_gdt};
+use hvworker_boot::bootinfo::{
+    BOOTLOADER_MAGIC, MAX_CMDLINE, MAX_MODULE_STRING, RamKind, RamRegion,
+};
+use hvworker_boot::elf::{GuestMemory as BootMemory, MAX_LOAD_BYTES};
+use hvworker_boot::loader::{self, LoadError, LoadRequest, MAX_MODULE_BYTES, ModuleImage};
+use hvworker_boot::multiboot::{self, MultibootError};
+use hvworker_sys::{Entry32, HResult, Partition, RegisterValue};
+use hvworker_virtio::blk::{BlkError, BlockBackend};
+use std::fmt;
+use std::io::Read;
+use std::path::Path;
+use std::sync::Arc;
+
+#[cfg(doc)]
+use super::VmConfig;
+
+/// The most modules a [`MultibootBoot`] takes (the host's choice; the loader's own limit is 64).
+pub const MAX_BOOT_MODULES: usize = 16;
+/// The largest kernel file, in bytes: the loader's cap on what an ELF image may place ([`MAX_LOAD_BYTES`], 1 GiB).
+pub const MAX_KERNEL_FILE_BYTES: u64 = MAX_LOAD_BYTES;
+/// The largest single module file, in bytes: the loader's cap on all modules together ([`MAX_MODULE_BYTES`], 1 GiB).
+pub const MAX_MODULE_FILE_BYTES: u64 = MAX_MODULE_BYTES;
+/// The longest command line, in bytes (the information structure's cap, [`MAX_CMDLINE`]).
+pub const MAX_BOOT_CMDLINE: usize = MAX_CMDLINE;
+/// The longest module string, in bytes (the information structure's cap, [`MAX_MODULE_STRING`]).
+pub const MAX_BOOT_MODULE_STRING: usize = MAX_MODULE_STRING;
+/// The least guest memory, in MiB: the layout needs the 1 MiB hole and room above it.
+pub const MIN_BOOT_RAM_MIB: u64 = 2;
+/// The most guest memory, in MiB: the loader works below 4 GiB, and RAM may not reach the device windows anyway
+/// ([`super::ram_limit`]).
+pub const MAX_BOOT_RAM_MIB: u64 = 4095;
+/// End of the low available region of the layout (the conventional-memory convention, 0x9F000).
+const LOW_END: u64 = 0x9_F000;
+/// Start of the high available region: 1 MiB.
+const HIGH_START: u64 = 0x10_0000;
+
+/// What to boot: the kernel, its modules and its command line, all as bytes already read.
+///
+/// `Clone` shares the bytes (they are behind an [`Arc`]), so a configuration clone does not copy a gigabyte.
+#[derive(Clone)]
+pub struct MultibootBoot {
+    /// The kernel image: ELF32 with a Multiboot header in its first 8 KiB.
+    pub kernel: Arc<[u8]>,
+    /// The modules in order, each with the string the information structure carries for it.
+    pub modules: Vec<(String, Arc<[u8]>)>,
+    /// The kernel command line; may be empty.
+    pub cmdline: String,
+    /// Guest memory in MiB.
+    pub ram_mib: u64,
+}
+
+impl fmt::Debug for MultibootBoot {
+    /// Sizes only: never the image bytes, never a module string or the command line.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MultibootBoot")
+            .field("kernel_bytes", &self.kernel.len())
+            .field("modules", &self.modules.len())
+            .field("cmdline_bytes", &self.cmdline.len())
+            .field("ram_mib", &self.ram_mib)
+            .finish()
+    }
+}
+
+/// Why a Multiboot boot was refused. No variant carries a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MultibootBootError {
+    /// Guest memory outside [`MIN_BOOT_RAM_MIB`] to [`MAX_BOOT_RAM_MIB`].
+    RamMib(u64),
+    /// The memory handed to [`prepare`] is not `ram_mib` MiB.
+    MemorySize {
+        /// What the configuration says, in bytes.
+        want: u64,
+        /// What the memory has, in bytes.
+        have: u64,
+    },
+    /// The kernel file has no bytes.
+    EmptyKernel,
+    /// The kernel file is longer than the cap.
+    KernelTooLarge {
+        /// The cap, in bytes.
+        cap: u64,
+    },
+    /// No Multiboot header in the kernel.
+    NoHeader(MultibootError),
+    /// More than [`MAX_BOOT_MODULES`] modules.
+    TooManyModules {
+        /// How many were given.
+        count: usize,
+    },
+    /// A module file has no bytes.
+    EmptyModule {
+        /// Index of the module.
+        index: usize,
+    },
+    /// A module file is longer than the cap.
+    ModuleTooLarge {
+        /// Index of the module.
+        index: usize,
+        /// The cap, in bytes.
+        cap: u64,
+    },
+    /// The module files together are longer than the cap.
+    ModulesTooLarge {
+        /// The cap, in bytes.
+        cap: u64,
+    },
+    /// A module string is longer than [`MAX_MODULE_STRING`] or holds a NUL.
+    ModuleString {
+        /// Index of the module.
+        index: usize,
+    },
+    /// The command line is longer than [`MAX_CMDLINE`] or holds a NUL.
+    Cmdline,
+    /// The loader refused the placement (the kernel or a module overlaps what it must not, passes the end of RAM, ...).
+    Load(LoadError),
+    /// The GDT or the entry registers were refused.
+    Entry(EntryError),
+}
+
+impl fmt::Display for MultibootBootError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RamMib(n) => write!(
+                f,
+                "multiboot: {n} MiB of guest memory is outside {MIN_BOOT_RAM_MIB} to {MAX_BOOT_RAM_MIB} MiB"
+            ),
+            Self::MemorySize { want, have } => write!(
+                f,
+                "multiboot: the guest memory is {have} bytes, the configuration says {want}"
+            ),
+            Self::EmptyKernel => f.write_str("multiboot: the kernel file is empty"),
+            Self::KernelTooLarge { cap } => {
+                write!(f, "multiboot: the kernel file is larger than {cap} bytes")
+            }
+            Self::NoHeader(e) => write!(f, "multiboot: the kernel has no usable header ({e})"),
+            Self::TooManyModules { count } => write!(
+                f,
+                "multiboot: {count} modules given, at most {MAX_BOOT_MODULES}"
+            ),
+            Self::EmptyModule { index } => write!(f, "multiboot: module {index} is empty"),
+            Self::ModuleTooLarge { index, cap } => {
+                write!(f, "multiboot: module {index} is larger than {cap} bytes")
+            }
+            Self::ModulesTooLarge { cap } => {
+                write!(
+                    f,
+                    "multiboot: the modules together are larger than {cap} bytes"
+                )
+            }
+            Self::ModuleString { index } => write!(
+                f,
+                "multiboot: the string of module {index} is longer than {MAX_MODULE_STRING} bytes or holds a NUL"
+            ),
+            Self::Cmdline => write!(
+                f,
+                "multiboot: the command line is longer than {MAX_CMDLINE} bytes or holds a NUL"
+            ),
+            Self::Load(e) => write!(f, "multiboot: {e}"),
+            Self::Entry(e) => write!(f, "multiboot: entry state refused ({e:?})"),
+        }
+    }
+}
+
+impl std::error::Error for MultibootBootError {}
+
+impl MultibootBoot {
+    /// Guest memory in bytes.
+    #[must_use]
+    pub fn ram_bytes(&self) -> u64 {
+        self.ram_mib << 20
+    }
+
+    /// The RAM layout the loader is given: 0 to 0x9F000 available, up to 1 MiB reserved (the legacy hole), then available
+    /// to the end of memory. The same layout goes to the guest as its memory map.
+    #[must_use]
+    pub fn layout(&self) -> Vec<RamRegion> {
+        vec![
+            RamRegion {
+                base: 0,
+                len: LOW_END,
+                kind: RamKind::Available,
+            },
+            RamRegion {
+                base: LOW_END,
+                len: HIGH_START - LOW_END,
+                kind: RamKind::Reserved,
+            },
+            RamRegion {
+                base: HIGH_START,
+                len: self.ram_bytes() - HIGH_START,
+                kind: RamKind::Available,
+            },
+        ]
+    }
+
+    /// Every check that needs no memory, with the file caps of [`MAX_KERNEL_FILE_BYTES`] and [`MAX_MODULE_FILE_BYTES`].
+    ///
+    /// # Errors
+    ///
+    /// [`MultibootBootError`].
+    pub fn validate(&self) -> Result<(), MultibootBootError> {
+        self.validate_with_caps(MAX_KERNEL_FILE_BYTES, MAX_MODULE_FILE_BYTES)
+    }
+
+    /// [`MultibootBoot::validate`] with the caps given (the tests use small ones: the real ones are a gigabyte).
+    ///
+    /// # Errors
+    ///
+    /// [`MultibootBootError`].
+    pub fn validate_with_caps(
+        &self,
+        kernel_cap: u64,
+        module_cap: u64,
+    ) -> Result<(), MultibootBootError> {
+        if !(MIN_BOOT_RAM_MIB..=MAX_BOOT_RAM_MIB).contains(&self.ram_mib) {
+            return Err(MultibootBootError::RamMib(self.ram_mib));
+        }
+        if self.kernel.is_empty() {
+            return Err(MultibootBootError::EmptyKernel);
+        }
+        if self.kernel.len() as u64 > kernel_cap {
+            return Err(MultibootBootError::KernelTooLarge { cap: kernel_cap });
+        }
+        if self.modules.len() > MAX_BOOT_MODULES {
+            return Err(MultibootBootError::TooManyModules {
+                count: self.modules.len(),
+            });
+        }
+        let mut total = 0u64;
+        for (index, (string, data)) in self.modules.iter().enumerate() {
+            if data.is_empty() {
+                return Err(MultibootBootError::EmptyModule { index });
+            }
+            if data.len() as u64 > module_cap {
+                return Err(MultibootBootError::ModuleTooLarge {
+                    index,
+                    cap: module_cap,
+                });
+            }
+            if string.len() > MAX_MODULE_STRING || string.contains('\0') {
+                return Err(MultibootBootError::ModuleString { index });
+            }
+            total = total.saturating_add(data.len() as u64);
+        }
+        if total > module_cap {
+            return Err(MultibootBootError::ModulesTooLarge { cap: module_cap });
+        }
+        if self.cmdline.len() > MAX_CMDLINE || self.cmdline.contains('\0') {
+            return Err(MultibootBootError::Cmdline);
+        }
+        multiboot::find_header(&self.kernel).map_err(MultibootBootError::NoHeader)?;
+        Ok(())
+    }
+}
+
+/// One module as the report records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModuleReport {
+    /// Guest-physical start.
+    pub start: u32,
+    /// One past the last byte.
+    pub end: u32,
+    /// Bytes in the module's string (the string itself is not reported).
+    pub string_bytes: usize,
+}
+
+/// What a Multiboot boot loaded where, and the counters of it. Plain data; no path, no string, no image byte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultibootReport {
+    /// Guest memory in MiB.
+    pub ram_mib: u64,
+    /// Bytes in the kernel file.
+    pub kernel_file_bytes: usize,
+    /// The lowest guest-physical address the kernel wrote.
+    pub kernel_low: u64,
+    /// One past the highest address the kernel wrote.
+    pub kernel_high: u64,
+    /// The modules, in order.
+    pub modules: Vec<ModuleReport>,
+    /// Bytes in the module files together.
+    pub module_bytes: u64,
+    /// Bytes in the command line.
+    pub cmdline_bytes: usize,
+    /// Guest-physical address of the information structure (`EBX`).
+    pub info_addr: u32,
+    /// One past the last byte of the information structure.
+    pub info_end: u32,
+    /// Where the flat GDT was written.
+    pub gdt_base: u32,
+    /// `EIP`.
+    pub entry_eip: u32,
+    /// `ESP`.
+    pub entry_esp: u32,
+    /// Registers written to processor 0 by [`Prepared::apply`]; 0 until then.
+    pub registers_set: usize,
+}
+
+impl MultibootReport {
+    /// The report as text, for stderr. Golden-tested.
+    #[must_use]
+    pub fn text(&self) -> String {
+        use fmt::Write as _;
+        let mut out = String::new();
+        let _ = writeln!(out, "multiboot boot ({} MiB):", self.ram_mib);
+        let _ = writeln!(
+            out,
+            "  kernel: {:#010x}..{:#010x} ({} bytes in memory, file {} bytes)",
+            self.kernel_low,
+            self.kernel_high,
+            self.kernel_high - self.kernel_low,
+            self.kernel_file_bytes
+        );
+        let _ = writeln!(
+            out,
+            "  modules: {} ({} bytes)",
+            self.modules.len(),
+            self.module_bytes
+        );
+        for (i, m) in self.modules.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "    module {i}: {:#010x}..{:#010x} ({} bytes, string {} bytes)",
+                m.start,
+                m.end,
+                m.end - m.start,
+                m.string_bytes
+            );
+        }
+        let _ = writeln!(
+            out,
+            "  info block: {:#010x}..{:#010x} ({} bytes), command line {} bytes",
+            self.info_addr,
+            self.info_end,
+            self.info_end - self.info_addr,
+            self.cmdline_bytes
+        );
+        let _ = writeln!(out, "  gdt: {:#010x} ({GDT_BYTES} bytes)", self.gdt_base);
+        let _ = writeln!(
+            out,
+            "  entry: eip {:#010x} esp {:#010x} eax {BOOTLOADER_MAGIC:#010x} ebx {:#010x}",
+            self.entry_eip, self.entry_esp, self.info_addr
+        );
+        let _ = writeln!(
+            out,
+            "  registers set on processor 0: {}",
+            self.registers_set
+        );
+        out
+    }
+}
+
+/// The result of [`prepare`]: the register image and the report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    /// The 32-bit entry state; its registers are [`Entry32::registers`].
+    pub entry: Entry32,
+    /// What was loaded where.
+    pub report: MultibootReport,
+}
+
+/// Where the entry registers go: a partition, or a fake.
+pub trait RegisterWriter {
+    /// Sets `registers` on virtual processor `vp`.
+    ///
+    /// # Errors
+    ///
+    /// The failed `HRESULT`.
+    fn set_registers(&self, vp: u32, registers: &[(u32, RegisterValue)]) -> Result<(), HResult>;
+}
+
+impl RegisterWriter for Partition {
+    fn set_registers(&self, vp: u32, registers: &[(u32, RegisterValue)]) -> Result<(), HResult> {
+        Partition::set_registers(self, vp, registers)
+    }
+}
+
+impl Prepared {
+    /// Writes the register image to processor 0 and counts the registers in the report. Nothing is counted on failure.
+    ///
+    /// # Errors
+    ///
+    /// The failed `HRESULT` of the writer.
+    pub fn apply<W: RegisterWriter + ?Sized>(&mut self, writer: &W) -> Result<(), HResult> {
+        let registers = self.entry.registers();
+        writer.set_registers(0, &registers)?;
+        self.report.registers_set = registers.len();
+        Ok(())
+    }
+}
+
+/// Loads the kernel, the modules and the information structure into `mem`, writes the GDT and builds the entry registers.
+///
+/// `mem` must be exactly [`MultibootBoot::ram_bytes`] long. A refusal by the loader leaves memory untouched; a refusal of the
+/// GDT (a kernel linked over [`DEFAULT_GDT_BASE`]) comes after the load, so memory then holds a boot that will not run.
+///
+/// # Errors
+///
+/// [`MultibootBootError`].
+pub fn prepare<M: BootMemory + ?Sized>(
+    boot: &MultibootBoot,
+    mem: &mut M,
+) -> Result<Prepared, MultibootBootError> {
+    boot.validate()?;
+    if mem.size() != boot.ram_bytes() {
+        return Err(MultibootBootError::MemorySize {
+            want: boot.ram_bytes(),
+            have: mem.size(),
+        });
+    }
+    let layout = boot.layout();
+    let images: Vec<ModuleImage<'_>> = boot
+        .modules
+        .iter()
+        .map(|(string, data)| ModuleImage {
+            data,
+            string: string.as_str(),
+        })
+        .collect();
+    let placement = loader::load(
+        &LoadRequest {
+            kernel: &boot.kernel,
+            cmdline: &boot.cmdline,
+            modules: &images,
+            layout: &layout,
+        },
+        mem,
+    )
+    .map_err(MultibootBootError::Load)?;
+    place_gdt(mem, &placement, &layout, DEFAULT_GDT_BASE).map_err(MultibootBootError::Entry)?;
+    let entry = entry32(&placement.entry, DEFAULT_GDT_BASE).map_err(MultibootBootError::Entry)?;
+    let report = MultibootReport {
+        ram_mib: boot.ram_mib,
+        kernel_file_bytes: boot.kernel.len(),
+        kernel_low: placement.kernel_low,
+        kernel_high: placement.kernel_high,
+        modules: placement
+            .modules
+            .iter()
+            .zip(&boot.modules)
+            .map(|(&(start, end), (string, _))| ModuleReport {
+                start,
+                end,
+                string_bytes: string.len(),
+            })
+            .collect(),
+        module_bytes: boot.modules.iter().map(|(_, d)| d.len() as u64).sum(),
+        cmdline_bytes: boot.cmdline.len(),
+        info_addr: placement.bootinfo_addr,
+        info_end: placement.bootinfo_end,
+        gdt_base: DEFAULT_GDT_BASE,
+        entry_eip: entry.eip,
+        entry_esp: entry.esp,
+        registers_set: 0,
+    };
+    Ok(Prepared { entry, report })
+}
+
+/// [`prepare`] then [`Prepared::apply`], for a caller that has the processor already.
+///
+/// # Errors
+///
+/// [`MultibootBootError`] from [`prepare`]; the writer's `HRESULT` is returned in the second position of the pair.
+pub fn boot_into<M: BootMemory + ?Sized, W: RegisterWriter + ?Sized>(
+    boot: &MultibootBoot,
+    mem: &mut M,
+    writer: &W,
+) -> Result<Result<Prepared, (Prepared, HResult)>, MultibootBootError> {
+    let mut prepared = prepare(boot, mem)?;
+    Ok(match prepared.apply(writer) {
+        Ok(()) => Ok(prepared),
+        Err(hr) => Err((prepared, hr)),
+    })
+}
+
+/// The host's guest memory as the loader's [`BootMemory`]. `size` is the bytes the partition maps.
+pub struct SysMemory<'a> {
+    mem: &'a mut hvworker_sys::GuestMemory,
+    size: u64,
+}
+
+impl<'a> SysMemory<'a> {
+    /// Wraps `mem`, which is `size` bytes long.
+    pub fn new(mem: &'a mut hvworker_sys::GuestMemory, size: u64) -> Self {
+        Self { mem, size }
+    }
+}
+
+impl BootMemory for SysMemory<'_> {
+    fn size(&self) -> u64 {
+        self.size
+    }
+    fn write(&mut self, addr: u64, data: &[u8]) -> bool {
+        let Some(end) = addr.checked_add(data.len() as u64) else {
+            return false;
+        };
+        if end > self.size {
+            return false;
+        }
+        usize::try_from(addr).is_ok_and(|a| self.mem.write(a, data))
+    }
+    fn zero(&mut self, addr: u64, len: u64) -> bool {
+        const CHUNK: usize = 1 << 13;
+        let Some(end) = addr.checked_add(len) else {
+            return false;
+        };
+        if end > self.size {
+            return false;
+        }
+        let zeros = [0u8; CHUNK];
+        let mut at = addr;
+        while at < end {
+            let n = usize::try_from((end - at).min(CHUNK as u64)).unwrap_or(CHUNK);
+            if !self.write(at, &zeros[..n]) {
+                return false;
+            }
+            at += n as u64;
+        }
+        true
+    }
+}
+
+/// Why a file could not be read under a cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadCapError {
+    /// More than `cap` bytes.
+    TooLarge,
+    /// The reader failed; the kind, never a path.
+    Io(std::io::ErrorKind),
+}
+
+impl fmt::Display for ReadCapError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLarge => f.write_str("larger than the cap"),
+            Self::Io(kind) => write!(f, "cannot be read: {kind}"),
+        }
+    }
+}
+
+/// Reads `reader` to its end, refusing more than `cap` bytes (it reads at most `cap + 1`, so a huge or endless input is
+/// never held).
+///
+/// # Errors
+///
+/// [`ReadCapError`].
+pub fn read_capped(reader: impl Read, cap: u64) -> Result<Vec<u8>, ReadCapError> {
+    let mut out = Vec::new();
+    reader
+        .take(cap.saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|e| ReadCapError::Io(e.kind()))?;
+    if out.len() as u64 > cap {
+        return Err(ReadCapError::TooLarge);
+    }
+    Ok(out)
+}
+
+/// Opens `path` read-only (never created, truncated or written; only ever read) and reads it under `cap`. The path is
+/// not kept and not in the error.
+///
+/// # Errors
+///
+/// [`ReadCapError`]; a directory or device is [`ReadCapError::Io`] or empty, and an empty file is the caller's to refuse.
+pub fn read_file_capped(path: &Path, cap: u64) -> Result<Vec<u8>, ReadCapError> {
+    let meta = std::fs::metadata(path).map_err(|e| ReadCapError::Io(e.kind()))?;
+    if !meta.is_file() {
+        return Err(ReadCapError::Io(std::io::ErrorKind::InvalidInput));
+    }
+    if meta.len() > cap {
+        return Err(ReadCapError::TooLarge);
+    }
+    let file = std::fs::File::open(path).map_err(|e| ReadCapError::Io(e.kind()))?;
+    read_capped(file, cap)
+}
+
+/// A boxed backend as a [`BlockBackend`].
+struct Boxed(Box<dyn BlockBackend + Send>);
+
+impl BlockBackend for Boxed {
+    fn len_sectors(&self) -> u64 {
+        self.0.len_sectors()
+    }
+    fn read(&mut self, sector: u64, buf: &mut [u8]) -> Result<(), BlkError> {
+        self.0.read(sector, buf)
+    }
+    fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), BlkError> {
+        self.0.write(sector, data)
+    }
+    fn flush(&mut self) -> Result<(), BlkError> {
+        self.0.flush()
+    }
+    fn read_only(&self) -> bool {
+        self.0.read_only()
+    }
+}
+
+/// An IDE disk factory over the file at `path`, under the policy of [`super::WindowsDisk::from_file`]: a regular file, not
+/// empty, a whole number of 512-byte sectors, opened read-only, never written (a write is refused by the backend), the path
+/// not kept and not in the error.
+///
+/// # Errors
+///
+/// [`super::WindowsDiskError`].
+pub fn ide_factory_from_file(
+    path: &Path,
+) -> Result<crate::chipset_host::IdeFactory, super::WindowsDiskError> {
+    let disk = super::WindowsDisk::from_file(path)?;
+    Ok(crate::chipset_host::IdeFactory::new(move || {
+        crate::chipset_host::IdeBackend::new(Boxed(disk.backend()))
+    }))
+}
+
+#[cfg(test)]
+mod tests;
