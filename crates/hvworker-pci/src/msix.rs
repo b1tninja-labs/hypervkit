@@ -118,10 +118,10 @@ impl MsixTable {
     /// Set vector `n`'s pending bit (the function does this when a masked vector fires).
     pub fn set_pending(&mut self, n: usize) {
         // A vector past the last one shares a PBA word with real ones: its bit is reserved and stays zero.
-        if n < self.entries.len()
-            && let Some(w) = self.pba.get_mut(n / 64)
-        {
-            *w |= 1 << (n % 64);
+        if n < self.entries.len() {
+            if let Some(w) = self.pba.get_mut(n / 64) {
+                *w |= 1 << (n % 64);
+            }
         }
     }
 

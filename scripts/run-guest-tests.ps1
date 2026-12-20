@@ -2,7 +2,7 @@
 .SYNOPSIS
   Runs the ignored hypervisor-partition tests one at a time, with a timeout and host checks.
 .DESCRIPTION
-  Covers crates/hvworker-vm/tests/linux.rs and crates/hvworker-sys/tests/*.rs.
+  Covers crates/hvworker-vm/tests/linux.rs, crates/hvworker-sys/tests/*.rs and crates/hvworker/tests/real_net_probe.rs.
   Each test is built first (cargo test --no-run), then its test executable is started alone with
   --ignored --exact <name> --nocapture, output to a log under $env:TEMP, and killed only if it
   exceeds -TimeoutSeconds. A lock file stops two instances running together.
@@ -25,7 +25,8 @@ $root = Split-Path -Parent $PSScriptRoot
 
 # Static scan: #[ignore ...] followed (within a few lines) by fn name.
 $files = @(Get-Item (Join-Path $root 'crates\hvworker-vm\tests\linux.rs') -ErrorAction SilentlyContinue) +
-         @(Get-ChildItem (Join-Path $root 'crates\hvworker-sys\tests') -Filter *.rs -ErrorAction SilentlyContinue)
+         @(Get-ChildItem (Join-Path $root 'crates\hvworker-sys\tests') -Filter *.rs -ErrorAction SilentlyContinue) +
+         @(Get-Item (Join-Path $root 'crates\hvworker\tests\real_net_probe.rs') -ErrorAction SilentlyContinue)
 $tests = @()
 foreach ($f in $files) {
     $pkg = if ($f.FullName -match '\\crates\\([^\\]+)\\tests\\') { $Matches[1] } else { continue }

@@ -538,9 +538,7 @@ fn config_space_changes_only_where_documented_and_reserved_bits_stay_zero() {
             let now = snapshot(&f);
             for (off, (a, b)) in first.iter().zip(&now).enumerate() {
                 let mut mask = writable(off);
-                if let Some(cap) = msix_cap
-                    && off == cap + 3
-                {
+                if msix_cap.is_some_and(|cap| off == cap + 3) {
                     mask = 0xc0;
                 }
                 assert_eq!(

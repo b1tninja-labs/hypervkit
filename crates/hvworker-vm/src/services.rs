@@ -427,15 +427,15 @@ impl IcChannel {
                     self.kind, header.status
                 ));
             }
-            if header.status == 0
-                && let Some(chosen) = chosen
-            {
-                self.versions = Some(chosen);
-                self.stage = 3;
-                if shutdown {
-                    results.shutdown_negotiated = true;
-                } else {
-                    results.kvp_negotiated = true;
+            if header.status == 0 {
+                if let Some(chosen) = chosen {
+                    self.versions = Some(chosen);
+                    self.stage = 3;
+                    if shutdown {
+                        results.shutdown_negotiated = true;
+                    } else {
+                        results.kvp_negotiated = true;
+                    }
                 }
             }
         } else if self.stage == 4 && header.msg_type == expected {

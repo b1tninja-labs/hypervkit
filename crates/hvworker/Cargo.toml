@@ -16,3 +16,7 @@ hvworker-sys = { path = "../hvworker-sys" }
 hvworker-vm = { path = "../hvworker-vm" }
 hvworker-netport = { path = "../hvworker-netport" }
 hvworker-netpeer = { path = "../hvworker-netpeer" }
+
+[dev-dependencies]
+# The device-combination test plans a boot (with the framebuffer reservation) without starting a partition.
+hvworker-boot = { path = "../hvworker-boot" }

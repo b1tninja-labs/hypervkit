@@ -14,12 +14,12 @@ fn sleeper_elf() -> Vec<u8> {
 }
 
 /// A static x86-64 ELF whose only segment holds `code`, entered at its first byte.
-fn elf(code: &[u8]) -> Vec<u8> {
+pub(crate) fn elf(code: &[u8]) -> Vec<u8> {
     elf_with_flags(code, 5)
 }
 
 /// As [`elf`], with the segment's `p_flags` (4 read, 2 write, 1 execute).
-fn elf_with_flags(code: &[u8], flags: u32) -> Vec<u8> {
+pub(crate) fn elf_with_flags(code: &[u8], flags: u32) -> Vec<u8> {
     let mut elf = Vec::new();
     elf.extend_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     elf.extend_from_slice(&2u16.to_le_bytes()); // executable
@@ -55,7 +55,7 @@ fn pad4(cpio: &mut Vec<u8>) {
 type Member<'a> = (&'a str, u32, (u32, u32), &'a [u8]);
 
 /// A newc cpio archive of `members`, ended by the trailer.
-fn cpio(members: &[Member<'_>]) -> Vec<u8> {
+pub(crate) fn cpio(members: &[Member<'_>]) -> Vec<u8> {
     let mut cpio = Vec::new();
     let trailer: Member<'_> = ("TRAILER!!!", 0, (0, 0), &[]);
     for (index, (name, mode, rdev, data)) in members.iter().chain([&trailer]).enumerate() {
@@ -316,7 +316,7 @@ pub const REBOOT_CMD_RESTART: u32 = 0x0123_4567;
 /// The code of a shutdown helper: `open("/dev/kmsg", O_WRONLY)`, `write(fd, marker, len)`, then
 /// `reboot(0xfee1dead, 0x28121969, command, 0)`, then sleep forever (the call returns when the kernel has no way to
 /// power the machine off). Position independent; the path and the marker follow the code.
-fn shutdown_helper_code(marker: &[u8], command: u32) -> Vec<u8> {
+pub(crate) fn shutdown_helper_code(marker: &[u8], command: u32) -> Vec<u8> {
     let mut code = vec![0xb8, 2, 0, 0, 0, 0x48, 0x8d, 0x3d]; // mov eax, 2 (open); lea rdi, [rip + rel32]
     let path_field = code.len();
     code.extend_from_slice(&[0; 4]);

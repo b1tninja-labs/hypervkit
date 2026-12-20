@@ -1452,20 +1452,20 @@ impl Monitor {
     /// A load of `size` bytes from guest-physical `gpa`: the chipset's pages first, then the PCI BARs. `None` when nothing
     /// decodes it.
     fn mmio_load(&mut self, gpa: u64, size: usize) -> Option<u64> {
-        if let Some(chipset) = self.chipset.as_mut()
-            && ChipsetHost::claims_mmio(gpa)
-        {
-            return chipset.mmio_read(gpa, size);
+        if ChipsetHost::claims_mmio(gpa) {
+            if let Some(chipset) = self.chipset.as_mut() {
+                return chipset.mmio_read(gpa, size);
+            }
         }
         self.pci.as_mut()?.mmio_read(gpa, size, &mut self.memory)
     }
 
     /// A store of the low `size` bytes of `value` to guest-physical `gpa`; false when nothing decodes it.
     fn mmio_store(&mut self, gpa: u64, size: usize, value: u64) -> bool {
-        if let Some(chipset) = self.chipset.as_mut()
-            && ChipsetHost::claims_mmio(gpa)
-        {
-            return chipset.mmio_write(gpa, size, value);
+        if ChipsetHost::claims_mmio(gpa) {
+            if let Some(chipset) = self.chipset.as_mut() {
+                return chipset.mmio_write(gpa, size, value);
+            }
         }
         self.pci
             .as_mut()
@@ -1513,14 +1513,15 @@ impl Monitor {
 
     fn service_channels(&mut self, hv: &impl Hypervisor) {
         let now = self.clock.now();
-        if self.shutdown_flag.load(Ordering::Acquire)
-            && let Some(channel) = self
+        if self.shutdown_flag.load(Ordering::Acquire) {
+            if let Some(channel) = self
                 .channels
                 .iter_mut()
                 .find(|c| c.kind == IcKind::Shutdown)
-        {
-            channel.request_shutdown();
-            self.shutdown_flag.store(false, Ordering::Release);
+            {
+                channel.request_shutdown();
+                self.shutdown_flag.store(false, Ordering::Release);
+            }
         }
         let mut memory = Mem(&mut self.memory);
         let mut lines = Vec::new();
@@ -2139,7 +2140,10 @@ impl ProbeSpec {
 }
 
 impl VmConfig {
-    fn pci_devices(&self) -> PciDevices {
+    /// The PCI devices this configuration asks for (the console, the network device and the balloon; the GPU is in
+    /// [`VmConfig::extras`]). [`Vm::boot_linux_with_config`] builds its [`PciHost`] from this and `extras`.
+    #[must_use]
+    pub fn pci_devices(&self) -> PciDevices {
         PciDevices {
             console: self.console,
             console_input: self.console_input.clone(),

@@ -345,10 +345,10 @@ impl ChipsetHost {
             if status & (1 << timer) == 0 {
                 continue;
             }
-            if let Some(Route::IoApicPin(pin) | Route::Legacy(pin)) = self.hpet.route(timer)
-                && usize::from(pin) < PINS
-            {
-                wanted |= 1 << pin;
+            if let Some(Route::IoApicPin(pin) | Route::Legacy(pin)) = self.hpet.route(timer) {
+                if usize::from(pin) < PINS {
+                    wanted |= 1 << pin;
+                }
             }
         }
         if self.rtc.irq_line() {
@@ -402,10 +402,10 @@ impl ChipsetHost {
         if let Some(at) = self.hpet.next_deadline() {
             consider(Duration::from_nanos(at));
         }
-        if self.held & (1 << RTC_PIN) == 0
-            && let Some(rel) = self.rtc.next_event_ns()
-        {
-            consider(now + Duration::from_nanos(rel));
+        if self.held & (1 << RTC_PIN) == 0 {
+            if let Some(rel) = self.rtc.next_event_ns() {
+                consider(now + Duration::from_nanos(rel));
+            }
         }
         best.map(|at| at.max(self.last_sync + MIN_WAKE_INTERVAL))
     }

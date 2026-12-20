@@ -243,12 +243,12 @@ pub fn parse_packet<'a>(
     if usize::from(h.payload_size) + HEADER_SIZE != packet.len() {
         return Err(IcError::SizeMismatch);
     }
-    if let Some(agreed) = negotiated
-        && h.msg_type != NEGOTIATE_TYPE
-    {
-        let zero = h.frame == IcVersion::new(0, 0) && h.message == IcVersion::new(0, 0);
-        if !zero && (h.frame != agreed.frame || h.message != agreed.message) {
-            return Err(IcError::VersionMismatch);
+    if let Some(agreed) = negotiated {
+        if h.msg_type != NEGOTIATE_TYPE {
+            let zero = h.frame == IcVersion::new(0, 0) && h.message == IcVersion::new(0, 0);
+            if !zero && (h.frame != agreed.frame || h.message != agreed.message) {
+                return Err(IcError::VersionMismatch);
+            }
         }
     }
     Ok((h, &packet[HEADER_SIZE..]))

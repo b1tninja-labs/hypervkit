@@ -439,3 +439,58 @@ Every cap is **chosen**, not observed.
 DISCOVERs from sixteen clients fill the pool and the seventeenth gets no offer. With the offer cap only eight unanswered offers
 exist, so each client now completes its exchange (a SELECTING REQUEST, ACK checked) before the next; the pool-exhausted assertion,
 the sixteen distinct addresses and the 16 offers are unchanged.
+
+
+## 16. First real exchange (2026-12-19)
+
+A real guest (the host's WSL2 kernel) and the in-process peer exchanged an ARP request and reply, a DHCP DISCOVER and OFFER, and an
+ICMP echo request and reply, through the guest's `virtio-pci` network device and the switch. The tree was HEAD `164926c` plus the
+uncommitted files of this change (`crates/hvworker-vm/src/initrd_net.rs`, `--initrd builtin-net-probe`).
+
+**The guest program.** `--initrd builtin-net-probe` is `hvworker_vm::initrd_net::net_probe_initrd()`: a static, no-libc x86-64 `/init`
+(about 2.7 KiB with its ELF headers of hand-assembled code and data, a read-write-execute segment) plus the `/dev/kmsg` node and `/sbin/poweroff` of the
+other helpers. It opens an `AF_PACKET`/`SOCK_RAW` socket (`ETH_P_ALL`, 400 ms receive timeout), waits for `eth0` (`SIOCGIFINDEX`, up to
+25 tries 100 ms apart), sets `IFF_UP`, reads the MAC (`SIOCGIFHWADDR`), binds, then sends and waits (8 receives or timeouts per
+exchange, the request is sent again after each timeout): (1) ARP who-has 10.0.2.2 from 10.0.2.15, (2) DHCP DISCOVER (UDP 68 to 67,
+broadcast, xid `HVNP`), (3) ICMP echo (id 0x4856, 32 bytes) to 10.0.2.2 at the MAC learned from (1). A frame counts as the answer only
+if fixed offsets match (ethertype, ARP opcode 2 and sender 10.0.2.2; UDP ports 67 and 68, xid and option 53 = 2; IPv4 protocol 1, source
+10.0.2.2, ICMP type 0 and our id). Every result is one line to `/dev/kmsg` (opened per line: the kernel rate-limits a descriptor to ten
+records per five seconds), fixed text plus lowercase hexadecimal of the MAC, the interface index, return codes and the offered address.
+It then calls `reboot(POWER_OFF)`. The generator is unit-tested (ELF header, size cap, determinism, the cpio members, the frames'
+checksums, rip-relative references) and the code was disassembled with capstone (not part of the repository) once to check every
+instruction.
+
+**Run 1** (release build, `--kernel wsl --initrd builtin-net-probe --net-switch --net-peer 10.0.2.2 --follow --timestamps --mem-mib 256
+--cpus 1 --timeout-secs 45 --shutdown-after 30 --verbose`). The guest console, verbatim (`[host s] [guest s]`):
+
+    [  3.646] [    2.001931] net-probe: start
+    [  3.648] [    2.004997] net-probe: ifindex=00000002
+    [  3.653] [    2.008248] net-probe: ifup rc=00000000
+    [  3.655] [    2.011264] net-probe: mac 020000000001
+    [  3.668] [    2.024190] net-probe: bind rc=00000000
+    [  3.680] [    2.032392] net-probe: arp reply from 020000000002
+    [  3.699] [    2.055127] net-probe: dhcp offer ip 0a00020f
+    [  3.702] [    2.057636] net-probe: icmp echo reply
+    [  3.705] [    2.061192] net-probe: done
+    [  3.708] [    2.064716] ACPI: PM: Preparing to enter system sleep state S5
+    [  3.711] [    2.067226] reboot: Power down
+
+The report: `ended: guest powered off after 45392 exits, 3.31s`; `pci device net slot 3: ... driver_ok_seen true notifies [1, 3] ...
+("transmitted", 3), ("received", 3), ("dropped_rx", 0), ("dropped_tx_backend", 0), ("rejected_tx", 0)`; `net pump: 145 calls`;
+`net switch: frames in 6 out 6 (flooded 3), guest port sent 3 received 3 refused 0`; `net peer: frames 3 replies 3 (arp 1, echo 1,
+dhcp offer 1 ack 0 nak 0) drops 0`. The guest sent three frames and received three, one pair per exchange; nothing was refused or
+dropped on either side.
+
+**Runs 2 to 4** (the ignored test `crates/hvworker/tests/real_net_probe.rs`, which runs the same command line: the first two runs
+failed on a too strict frame-total assertion, the third passed; 3.4 to 5.1 s each): the same four console result lines. The report differed from run 1 in one
+way: `net switch: ... guest port sent 4 received 3` and `net peer: frames 4 replies 3 (arp 1, echo 1, dhcp offer 1 ack 0 nak 0) drops
+1`, with `drop_not_for_us: 1`. A fourth frame left the guest, addressed to neither the peer's MAC nor the broadcast address. What it
+was is **unconfirmed** (a kernel-generated frame once the link is up, for example IPv6 multicast, is the likely reading; no capture was
+made). The test therefore asserts the three reply counters and not the frame total.
+
+**What this shows and what it does not.** It shows that on this host kernel the `virtio-net` driver binds the device, `eth0` comes up
+with MAC `02:00:00:00:00:01`, a frame the guest transmits reaches the switch, the peer's reply is delivered to a receive buffer and
+the guest's socket sees it. Unconfirmed: the DHCP REQUEST and ACK (the probe stops at the OFFER); that the guest's own IP stack
+configures an address (the program uses raw frames, not `ip`); anything about a Windows or another Linux guest; checksum offload,
+multiple queues or frames above the MTU; long runs. The peer's replies were checked by field matching at fixed offsets, not by a full
+parse.

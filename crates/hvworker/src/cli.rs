@@ -88,6 +88,8 @@ pub enum InitrdSource {
     BuiltinHvcWriter,
     /// `hvworker_vm::initrd::kvp_daemon_initrd_for(`[`RunOptions::kvp_daemon_seconds`]`)`; implies `--kvp`.
     BuiltinKvpDaemon,
+    /// `hvworker_vm::initrd_net::net_probe_initrd()`: ARP, DHCP and ICMP echo against the `--net-peer`.
+    BuiltinNetProbe,
     /// A file.
     Path(PathBuf),
 }
@@ -376,16 +378,27 @@ fn parse_dhcp(value: &str) -> Result<Option<(u8, u8)>, UsageError> {
 /// [`ram_limit`], so that the command line and the boot agree).
 #[must_use]
 pub fn ram_limit_mib(options: &RunOptions) -> u64 {
-    ram_limit(&VmConfig {
+    ram_limit(&device_config(options)) >> 20
+}
+
+/// The part of the monitor's configuration that the device flags decide: the PCI devices (`--console`, `--net` or
+/// `--net-switch`, `--balloon`, `--balloon-target-pages`, `--gpu`) and the boot framebuffer. `main` fills in the rest (the
+/// switch's backend and pump, the integration channels, probes, `--follow`) on top of this, and [`ram_limit_mib`] sizes
+/// memory from it, so the program, the memory check and the tests read the devices from one place.
+#[must_use]
+pub fn device_config(options: &RunOptions) -> VmConfig {
+    VmConfig {
         console: options.console,
         net: options.net || options.net_switch,
         balloon: options.balloon,
+        balloon_target_pages: options.balloon_target_pages,
         extras: PciExtras {
             gpu: options.gpu,
             ..PciExtras::default()
         },
+        framebuffer: options.framebuffer,
         ..VmConfig::default()
-    }) >> 20
+    }
 }
 
 /// The command line with the framebuffer console added: `console=tty0` in front of the first `console=` (so the last one,
@@ -426,10 +439,10 @@ USAGE:
 RUN OPTIONS:
     --kernel <path|wsl>     bzImage to boot (required); 'wsl' uses the first existing of:
                             {wsl}
-    --initrd <path|builtin-sleeper|builtin-hvc-writer|builtin-kvp-daemon>
+    --initrd <path|builtin-sleeper|builtin-hvc-writer|builtin-kvp-daemon|builtin-net-probe>
                             initial ramdisk; default none; builtin-hvc-writer needs --console;
                             builtin-kvp-daemon registers with the guest's hv_kvp driver, logs to /dev/kmsg,
-                            never answers a request, and implies --kvp
+                            never answers a request, and implies --kvp; builtin-net-probe: ARP, DHCP, ICMP on eth0 (--net-peer)
     --cmdline <str>         kernel command line; default is the one of hvworker-vm/tests/linux.rs
     --cpus <N>              virtual processors, {min_cpus} to {max_cpus}; default {cpus}
     --mem-mib <N>           guest memory in MiB, {min_mem} to {max_mem}; default {mem}
@@ -682,6 +695,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         Some("builtin-sleeper") => InitrdSource::BuiltinSleeper,
         Some("builtin-hvc-writer") => InitrdSource::BuiltinHvcWriter,
         Some("builtin-kvp-daemon") => InitrdSource::BuiltinKvpDaemon,
+        Some("builtin-net-probe") => InitrdSource::BuiltinNetProbe,
         Some("") => return usage("--initrd is empty"),
         Some(path) => InitrdSource::Path(PathBuf::from(path)),
     };
@@ -793,12 +807,12 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             Some(number("--shutdown-after", v, 1, timeout_secs - 1)?)
         }
     };
-    if let Some(seconds) = kvp_daemon_seconds
-        && u64::from(seconds) + KVP_DAEMON_MARGIN_SECS > timeout_secs
-    {
-        return usage(format!(
-            "--kvp-daemon-seconds {seconds} plus {KVP_DAEMON_MARGIN_SECS} s for the guest to boot is more than --timeout-secs {timeout_secs}: the run would end before the daemon does"
-        ));
+    if let Some(seconds) = kvp_daemon_seconds {
+        if u64::from(seconds) + KVP_DAEMON_MARGIN_SECS > timeout_secs {
+            return usage(format!(
+                "--kvp-daemon-seconds {seconds} plus {KVP_DAEMON_MARGIN_SECS} s for the guest to boot is more than --timeout-secs {timeout_secs}: the run would end before the daemon does"
+            ));
+        }
     }
     let gpu = gpu.map(parse_gpu).transpose()?;
     if net_switch && net {
@@ -820,17 +834,17 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                 Some(v) => parse_dhcp(v)?,
                 None => Some(DEFAULT_POOL),
             };
-            if let Some((first, size)) = dhcp
-                && (first..first + size).contains(&ip[3])
-            {
-                return usage(format!(
-                    "--net-peer {}.{}.{}.{} is inside the DHCP pool .{first} to .{}: give --net-dhcp another pool, or off",
-                    ip[0],
-                    ip[1],
-                    ip[2],
-                    ip[3],
-                    first + size - 1
-                ));
+            if let Some((first, size)) = dhcp {
+                if (first..first + size).contains(&ip[3]) {
+                    return usage(format!(
+                        "--net-peer {}.{}.{}.{} is inside the DHCP pool .{first} to .{}: give --net-dhcp another pool, or off",
+                        ip[0],
+                        ip[1],
+                        ip[2],
+                        ip[3],
+                        first + size - 1
+                    ));
+                }
             }
             Some(PeerOption { ip, dhcp })
         }

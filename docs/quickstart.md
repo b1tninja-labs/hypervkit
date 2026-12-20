@@ -352,3 +352,26 @@ What a real guest showed (2026-12-19, WSL kernel, `--initrd builtin-sleeper`, 1 
 enumeration (`pci 0000:00:03.0: [1af4:1050]`) and the generic `virtio-pci` driver enabling it, no more; `--net-switch --net-peer`
 shows `[1af4:1041]` and the net function at DRIVER_OK, but the sleeper initrd sends nothing, so no frame crossed the switch and the
 peer was not exercised on a guest.
+
+
+## Build configuration
+
+- **MSRV.** The workspace declares `rust-version = "1.85"` and CI has an `msrv` job that builds and tests on 1.85 (`docs/msrv.md`).
+  The code therefore uses no `let` chains (`if a && let Some(x) = ..`, stable only from a later release) and no library item
+  newer than 1.85 (`cast_unsigned` and `cast_signed`, for one, are 1.87): nest the `if let` instead.
+- **No Cargo features.** No crate here has a `[features]` table, so the default build is the only build; there is no
+  "minimal" or "full" variant to test separately.
+- **Windows.** CI runs on Windows because the crates link `WinHvPlatform` and `kernel32` (`hvworker-sys`); a build on another
+  platform does not link. Building and the unit and integration tests need no hypervisor; only the `#[ignore]` partition
+  tests do (`scripts/README.md`).
+- **Devices.** The serial port is always present. Every other device is a switch on the command line and **off by default**:
+  `--console` (virtio console), `--net` (echo peer) or `--net-switch` (with `--net-peer`, `--net-dhcp`), `--balloon`, `--gpu WxH`
+  and `--framebuffer WxH` (efifb, with `--fb-snapshot` and `--fb-every-secs`). The PCI devices take slots 3, 4, 5, 6 in the order
+  console, net, balloon, gpu, whichever subset is on; with none of them the guest sees an empty PCI bus with only the host bridge.
+- **The combination matrix** is `crates/hvworker/tests/device_combinations.rs`: it parses every subset of nine switches (512
+  command lines) with the real argument parser. 168 are accepted and 344 refused, the refusals being `--net` with `--net-switch`,
+  `--net-peer` without `--net-switch`, `--fb-snapshot` without `--framebuffer` or `--gpu`, and `--stdin-console` without
+  `--console`. Each accepted combination is laid out at its largest `--mem-mib` (3072 with a PCI device, 4076 without) with no
+  partition: unique and stable slots, BARs inside the 64-bit window and disjoint, MSI-X table and PBA inside the BAR with one
+  vector per queue plus one, guest RAM below the lowest device window and clear of the framebuffer reservation. A separate test
+  checks that `--help` has an entry for every flag the parser accepts.

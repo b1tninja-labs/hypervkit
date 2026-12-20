@@ -6,6 +6,7 @@ version = 4
 name = "hvworker"
 version = "0.1.0"
 dependencies = [
+ "hvworker-boot",
  "hvworker-netpeer",
  "hvworker-netport",
  "hvworker-sys",

@@ -19,6 +19,7 @@ pub mod fb;
 pub mod follow;
 pub mod hypercall;
 pub mod initrd;
+pub mod initrd_net;
 pub mod msr;
 pub mod netvsc;
 pub mod pci_host;

@@ -11,7 +11,6 @@ use hvworker::netsim;
 use hvworker_vm::initrd::{
     KVP_DAEMON_SECONDS, hvc_writer_initrd, kvp_daemon_initrd_for, sleeper_initrd,
 };
-use hvworker_vm::pci_host::PciExtras;
 use hvworker_vm::{
     Ending, FollowHandle, FrameSource, ProbeSpec, SystemClock, TerminalFollow, Vm, VmConfig,
 };
@@ -74,6 +73,7 @@ fn run(options: &RunOptions) -> ExitCode {
         InitrdSource::None => Vec::new(),
         InitrdSource::BuiltinSleeper => sleeper_initrd(),
         InitrdSource::BuiltinHvcWriter => hvc_writer_initrd(cli::HVC_WRITER_MESSAGE),
+        InitrdSource::BuiltinNetProbe => hvworker_vm::initrd_net::net_probe_initrd(),
         InitrdSource::BuiltinKvpDaemon => {
             kvp_daemon_initrd_for(options.kvp_daemon_seconds.unwrap_or(KVP_DAEMON_SECONDS))
         }
@@ -87,10 +87,10 @@ fn run(options: &RunOptions) -> ExitCode {
             }
         },
     };
-    if let Some(path) = &options.fb_snapshot
-        && let Err(error) = hvworker_vm::fb::check_snapshot_path(path, Path::is_dir)
-    {
-        return usage_failure(&cli::UsageError(format!("--fb-snapshot {error}")));
+    if let Some(path) = &options.fb_snapshot {
+        if let Err(error) = hvworker_vm::fb::check_snapshot_path(path, Path::is_dir) {
+            return usage_failure(&cli::UsageError(format!("--fb-snapshot {error}")));
+        }
     }
     let sim = if options.net_switch {
         match netsim::build(options.net_peer.as_ref()) {
@@ -147,16 +147,8 @@ fn run(options: &RunOptions) -> ExitCode {
 /// The monitor's configuration for `options`, with the switch's backend and pump when `--net-switch` built one.
 fn vm_config(options: &RunOptions, sim: Option<&netsim::NetSim>) -> VmConfig {
     VmConfig {
-        console: options.console,
-        net: options.net || options.net_switch,
-        extras: PciExtras {
-            gpu: options.gpu,
-            ..PciExtras::default()
-        },
         net_backend: sim.map(|s| s.backend.clone()),
         net_pump: sim.map(|s| s.pump.clone()),
-        balloon: options.balloon,
-        balloon_target_pages: options.balloon_target_pages,
         shutdown: options.shutdown,
         shutdown_after: options.shutdown_after_secs.map(Duration::from_secs),
         kvp: options.kvp,
@@ -172,8 +164,7 @@ fn vm_config(options: &RunOptions, sim: Option<&netsim::NetSim>) -> VmConfig {
                 options.timestamps,
             ))
         }),
-        framebuffer: options.framebuffer,
-        ..VmConfig::default()
+        ..cli::device_config(options)
     }
 }
 

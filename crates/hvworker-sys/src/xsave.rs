@@ -99,7 +99,10 @@ mod tests {
 
     #[test]
     fn insufficient_buffer_is_the_winerror_value() {
-        assert_eq!(WHV_E_INSUFFICIENT_BUFFER.cast_unsigned(), 0x8037_0301);
+        assert_eq!(
+            u32::from_ne_bytes(WHV_E_INSUFFICIENT_BUFFER.to_ne_bytes()),
+            0x8037_0301
+        );
     }
 
     #[test]
