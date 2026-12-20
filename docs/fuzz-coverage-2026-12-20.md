@@ -85,3 +85,56 @@ Two observations that are not bugs but are worth knowing:
 Each file's seeds are constants at the top of its tests (`0xF2A3_000n` guestlink, `0xB007_000n` boot,
 `0x4E45_000n` netvsc, `0x564D_000n` vm, `0x5710_0001` string_io, `0x9B0E_0001` probe memory, `0xA7A0_000n` ATA);
 a failure message names the iteration, so a failing case replays by running the same test.
+
+## Round 2 (2026-12-20)
+
+Six new files, all in `tests/` of the named crate, public API only, no source change. Each is a seeded xorshift
+with a model (an oracle written from the module notes, not from the code under test) and runs in under 2 s in debug.
+
+| File | Tests | Cases | Oracle |
+|---|---|---|---|
+| `crates/hvworker-vm/tests/fuzz2_disk.rs` | 4 | 20,000 CDBs per profile (Windows, Linux) plus 20,000 corrupt packets per profile | A naive model of the opcodes the handler answers (reads of every CDB size and the rest, from the module notes), with every other opcode unsupported, over capacities of 2048, 1 and `u64::MAX` sectors: reply kind and bytes, the exact guest writes, the backend reads and the `DiskStats` counters. 16-byte CDBs, LBA plus length overflow and out-of-range are generated on purpose; a quarter of the cases are forced well formed. The Linux profile must ignore the disk. |
+| `crates/hvworker-vm/tests/fuzz2_synthdev.rs` | 6 | 20,000 each: video config validation, video packets (two configs), HID keyboard, HID pointer, keyboard channel | A model per device: every reply byte for byte, the whole stats struct, the accessors (negotiated, vram, mode, pointer, shape, dirty, LEDs) and the report and key helpers. |
+| `crates/hvworker-vmbus/tests/fuzz2_host.rs` | 1 | 100 sessions x 250 ops = 25,000 | offer, open, GPADL (whole and hostile), close, teardown, release, unload, expiry, late offers, rescind, take_pending, garbage, fill to the caps, renegotiate. After every op: the GPADL, channel, offer and pending caps, relid uniqueness, monotone stats; after an unload the host is empty (no version, GPADLs, channels, pending, rescinded). The expiry of an incomplete GPADL is checked exactly (alive after `max_age` messages, gone one later). |
+| `crates/hvworker-sys/tests/fuzz2_mmio_decode.rs` | 5 | about 430,000 assembled encodings (table, all 2^11 prefix subsets x REX x 3 modes x forms, 30,000 random specs), 100,000 random byte strings x 3 modes x 2 decoders, 30,000 value-helper cases | An assembler that builds every handled form (88-8B, A0-A3, C6/C7, 63, 0F B6/B7/BE/BF, string A4/A5/AA/AB) with every ModRM, SIB and displacement shape and computes the expected `MmioInsn` or `StringInsn` or refusal from the fields, including the order in which the decoder refuses and the 15-byte limit. Every accepted encoding decodes to its exact length, ignores trailing bytes and is refused as `Truncated` at every strict prefix; no input of 15 bytes or more is `Truncated`; the two decoders agree on what a string instruction is; `store_value` and `load_result` against a mask and sign-extend model. |
+| `crates/hvworker-guestlink/tests/fuzz2_hvsock.rs` | 3 | 20,000 cap triples, 300 sessions x 200 = 60,000 ops, 20,000 wire messages | The memory-cap clamp against a naive rule (including ring sums that overflow) and `with_total_memory_cap` recomputing from the count asked for; a model of the link's event queue and overflow set predicts every refusal counter, `events_dropped`, `closed_evicted` and the order the wire hands requests and releases out (the queue first, the overflow set after it, the oldest evicted when it is full, a capacity of zero keeps none); every released connection is announced once or counted as evicted; the wire result matcher (oldest connection with the pair, `Unmatched`, malformed counting equal to the decoder's own refusals). |
+| `crates/hvworker-virtio/tests/fuzz2_ata_compat.rs` | 3 | about 18,000 sessions, more than 24,000 commands, two backends (writable, read-only), plus all 256 opcodes | Two disks and a probe disk over equal backends see the same port accesses. For every command outside the eleven that only `Legacy` answers, every register and data word, the counters, the backends, the interrupt line, the geometry and the multiple size are equal. For the eleven: `Strict` aborts with `ABRT`; `Legacy` ends without `ERR` or `DRQ`, raises the interrupt (unless `nIEN`), changes no sector, restores the reset signature (0x90), leaves 0xFF in the count register (0xE5), flushes once (0xE7), and fails a verify exactly when a plain read of the same task file fails with the same error. A sweep of all 256 opcodes finds that the set whose answer differs is exactly those eleven. |
+
+### Seeds
+
+`0xD15C_0001`..`0004` (disk), `0x5D70_0001`..`0006` (synthdev), `0x4057_0001` (host), `0x3310_0001`..`0005`
+(mmio decode), `0x4A51_0001`, `0x4A51_0003`, `0x4A51_1000 + n` (hvsock), `0xA7A2_0001`..`0002` (ATA compat).
+
+### Mutations (applied in a scratch copy, the new tests failed, reverted)
+
+| File | Mutation | Result |
+|---|---|---|
+| fuzz2_disk | `end <= self.sectors` to `end < self.sectors` in `ReadOnlyDisk::read` | Windows model test failed |
+| fuzz2_disk | removed the RDPROTECT check on READ(10) | Windows model test failed |
+| fuzz2_synthdev | HID Idle gate replaced by `false` | keyboard and pointer tests failed |
+| fuzz2_synthdev | video `y2 < y1` rule dropped from the rectangle check | both video tests failed (after the generator was extended with inverted y rectangles; the first version missed it) |
+| fuzz2_host | removed `self.pending.clear()` in Unload | failed (state left after unload) |
+| fuzz2_host | expiry `<= max_age` to `< max_age` | failed |
+| fuzz2_mmio_decode | the cursor's `at >= 15` bound to `at > 15` | failed |
+| fuzz2_mmio_decode | high-byte registers 4..8 narrowed to 4..7 | failed (two tests) |
+| fuzz2_hvsock | overflow-set eviction `>=` to `>` | session test failed |
+| fuzz2_hvsock | memory-cap clamp: dropped the `.max(1)` and the zero-ring rule | caps test failed |
+| fuzz2_ata_compat | Legacy verify checks the 48-bit range | all three failed |
+| fuzz2_ata_compat | `SET MULTIPLE MODE` accepts non powers of two under Legacy only | both session tests failed |
+
+### Real bugs found
+
+**None.** The models matched on every generated case. One observation, not a crash, in `hvworker-vmbus`
+`Host::gpadl_header`: a header refused because its relid was rescinded returns early and leaves an older GPADL of the
+same handle in place, while the later refusal paths (byte cap, incomplete-GPADL cap) remove the older one first. The
+two outcomes differ for the same handle value; whichever is intended, the host stays within its caps either way.
+
+### Not covered (stated, not fixed)
+
+- `hvworker-guestlink` frame handling is the existing `tests/fuzz_frame.rs`; round 2 covers the link and wire layer
+  and the overflow set, not a second copy of the frame codec.
+- The mmio decoder model restates the decoder's order of refusals (prefix loop, REX adjacency, string opcode, lock,
+  rep, opcode); where the notes are silent that order is the model's own choice, so a deliberate reordering of
+  refusals would fail the test and need the model updated.
+- The ATA differential cannot say whether the eleven `Legacy` answers match real hardware; the module notes mark
+  them as from memory.
