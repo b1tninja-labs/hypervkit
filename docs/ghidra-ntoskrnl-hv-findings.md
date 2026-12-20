@@ -158,7 +158,7 @@ none of bits 0, 1, 2, 10, 11):
 | `0x10001` | `0x1403cdc00` | recommendation bit 0 [SwitchVirtualAddressSpace, fast] |
 | `0x0002` slow and `0x10002` fast-extended | `0x14043c474`, `0x1402c9630` | bits 1 and 2; the extended form needs the EDX bit 4 and 28 flags [FlushVirtualAddressSpace] |
 | `0x10008` | `0x140215be0`, called in the processor release loop of `0x140b6c9e0` | leaf 4 EBX > 0 [NotifyLongSpinWait, fast] |
-| `0x1000a` | `0x1403cbe6c` | an "enlightenments active" test and a flag; two operands (vector, mask) like a cluster IPI; code identity not established |
+| `0x1000a` | `0x1403cbe6c` | an "enlightenments active" test and a flag; two operands (vector, mask) like a cluster IPI; **the function is `HvlInvokeHypervisorDebugger` by its PDB name (from decompile, `docs/windows-hypercalls-ghidra-2026-12-20.md` section 4), so the code identity is established as the debugger-invoke call; the TLFS name of the code is unconfirmed, from memory** |
 
 **Root-partition operations** (many codes, for example `0x6c`, `0x6f`, `0x76`, `0x78`, `0x79`, `0x7a`, `0x7b`, `0x7d`, `0x82`,
 `0x84`, `0x86`, `0x87`, `0x8e`, `0x97`, `0x99`, `0x9b`, `0x9c`, `0xaa`, `0x101`, `0x104`, `0x8004`, `0x8005`, `0x100a0`-class
