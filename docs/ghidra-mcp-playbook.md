@@ -319,3 +319,13 @@ Needs the owner's word, in chat, before doing it:
 - `emulate_function`, `emulate_hash_batch`, `get_function_jump_targets` on a function with a real jump table.
 - Cost of `batch_decompile` for 20 or more functions; the `dry_run` flag of `run_script_inline`.
 - The identity and README of the MCP server (the package prefix `com.xebyte.core` is the only hint).
+
+## Correction 2026-12-19: a freshly imported program needs a real run_analysis
+
+`analysis_status` reports `analyzed: true` for a program that `import_file` has just created, yet the listing can still hold
+no instructions (every function body one byte), so every call-graph and xref tool returns nothing. A non-dry
+`run_analysis(program)` on `/guest/hvsocket.sys` took the function count from 314 to 406 and `get_function_callees` then
+returned real callees (`ExAllocatePool2`, `NetioInsertWorkQueue`, two internal functions) where it had returned none.
+The call returns at once and the work continues in the background: poll `analysis_status` until `analyzing` is false before
+trusting any xref. `run_analysis` with `dry_run=true` reports only the current function count and changes nothing. This
+edits only the analysis state of our own project copy; the binary on disk is untouched. Symbol-server downloads stay off.
