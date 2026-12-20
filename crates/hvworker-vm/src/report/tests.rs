@@ -40,6 +40,7 @@ fn sample() -> RunReport {
         probe_stats: hvworker_vmbus::probe::ProbeStats::default(),
         msr: crate::msr::MsrReport::default(),
         net_pump_calls: 0,
+        engine: None,
     };
     r.exits = 5;
     r.vp_exits = vec![5];

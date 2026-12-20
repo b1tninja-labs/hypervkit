@@ -29,8 +29,8 @@ mod schedule;
 pub mod string_io;
 
 pub use config::{
-    GuestDialect, LOWEST_CHIPSET_MMIO, NetBackendFactory, NetPump, ProbeResponderFactory,
-    ProbeSpec, VmConfig, ram_limit,
+    GuestClock, GuestDialect, LOWEST_CHIPSET_MMIO, NetBackendFactory, NetPump,
+    ProbeResponderFactory, ProbeSpec, VmConfig, ram_limit,
 };
 pub use controls::{BalloonControl, ConsoleInput, ShutdownControl};
 pub use error::VmError;
@@ -43,7 +43,10 @@ pub use offers::{
 };
 use platform::{Mem, slot_kind};
 use run_loop::{Request, next_rip};
-pub use run_report::{ChannelSummary, Ending, RunReport, WakeCounts, probe_report_text};
+pub use run_report::{
+    ChannelSummary, Ending, EngineReport, HarvestedPool, MAX_ENGINE_HARVESTS, MAX_ENGINE_LOG_LINES,
+    RunReport, WakeCounts, engine_report_text, probe_report_text,
+};
 
 /// `WHvPartitionPropertyCodeExtendedVmExits`.
 const EXTENDED_VM_EXITS: u32 = 0x0000_0001;
@@ -293,6 +296,7 @@ mod tests {
             probe_stats: ProbeStats::default(),
             msr: MsrReport::default(),
             net_pump_calls: 0,
+            engine: None,
         };
         assert_eq!(report.hypercalls(0x5d), 4);
         assert_eq!(report.hypercalls(0x5c), 0);

@@ -12,6 +12,8 @@ use crate::pci_host::{BoxedNetBackend, PciDevices, PciExtras};
 use crate::services::IcKind;
 use crate::storvsc::{StorProfile, StorvscResponder, StorvscStats};
 use hvworker_hv::ic::IcProfile;
+use hvworker_hv::ic::engine::EngineConfig;
+use hvworker_hv::ic::timesync::ClockSource;
 use hvworker_netvsc::{NetProfile, NetvscLink, NetvscResponder, NetvscStats};
 pub use hvworker_vmbus::probe_spec::{ProbeResponderFactory, ProbeSpec};
 use std::fmt;
@@ -132,6 +134,36 @@ pub struct VmConfig {
     /// What the monitor does with an MSR access its table does not cover: [`UnknownMsrPolicy::Fault`] (inject `#GP`, the
     /// default) or [`UnknownMsrPolicy::ReadZeroWriteIgnore`] (an experiment: the guest sees the MSR as present and zero).
     pub unknown_msr: UnknownMsrPolicy,
+    /// Drive the integration channels with the periodic engine ([`hvworker_hv::ic::engine::IcEngine`]) instead of the
+    /// single request each channel sends once: heartbeats at a cadence with a liveness verdict, time samples (only with
+    /// [`VmConfig::guest_clock`]), a KVP harvest and the shutdown request, with a counter for everything the engine drops.
+    /// Off by default; [`GuestDialect::Windows`] turns it on (see [`VmConfig::ic_engine_enabled`]). With it off every byte
+    /// the channels write is as before.
+    pub ic_engine: bool,
+    /// The engine's intervals, limits and clock-step switch. Its `profile` field is ignored: the engine speaks the profile
+    /// of [`VmConfig::dialect`]. Only read when the engine is on.
+    pub ic_engine_config: EngineConfig,
+    /// The clock a time-sync sample is read from. `None` (the default) sends **no time sample at all**: the guest is never
+    /// handed the host's real time unless this is set (`docs/windows-guest-services-plan.md` W15, an owner decision).
+    pub guest_clock: Option<GuestClock>,
+}
+
+/// The clock a time-sync sample is read from ([`VmConfig::guest_clock`]): a shared [`ClockSource`], so that
+/// [`VmConfig`] stays `Clone`.
+#[derive(Clone)]
+pub struct GuestClock(pub Arc<dyn ClockSource + Send + Sync>);
+
+impl GuestClock {
+    /// A guest clock from a source.
+    pub fn new(source: impl ClockSource + Send + Sync + 'static) -> Self {
+        Self(Arc::new(source))
+    }
+}
+
+impl fmt::Debug for GuestClock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("GuestClock")
+    }
 }
 
 /// Which guest the monitor and its responders are shaped for: the one place that picks the `Linux` or `Windows` profile of
@@ -278,6 +310,13 @@ impl VmConfig {
     #[must_use]
     pub fn ic_profile(&self) -> IcProfile {
         self.dialect.ic_profile()
+    }
+
+    /// Whether the integration channels run under the periodic engine: [`VmConfig::ic_engine`], or the Windows dialect
+    /// (which implies it).
+    #[must_use]
+    pub fn ic_engine_enabled(&self) -> bool {
+        self.ic_engine || self.dialect == GuestDialect::Windows
     }
 
     /// A factory of storage responders in the profile of [`VmConfig::dialect`], for a [`ProbeSpec`].

@@ -750,3 +750,107 @@ fn a_shutdown_negotiation_reply_of_two_zero_counts_is_logged_as_no_common_versio
     assert_eq!(channel.stage, 1);
     assert!(!results.shutdown_negotiated);
 }
+
+fn negotiation_reply() -> Vec<u8> {
+    ic::negotiate::build(&[IcVersion::new(3, 0)], &[IcVersion::new(3, 0)]).unwrap()
+}
+
+#[test]
+fn an_engine_channel_negotiates_then_queues_packets_and_sends_nothing_of_its_own() {
+    let (channel, mut memory, send, recv) = channel(IcKind::Heartbeat);
+    let mut channel = channel.with_profile(IcProfile::WindowsShaped).with_engine();
+    assert!(channel.is_engine());
+    let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+    let at = Duration::from_secs(2);
+    step(&mut channel, &mut memory, at, &mut results, &mut signals);
+    assert_eq!(recv.read(&mut memory).len(), 1, "the negotiation request");
+    assert_eq!(channel.take_negotiated(), None);
+    // A packet before the negotiation reply is ignored.
+    guest_reply(&send, &mut memory, ic::heartbeat::MESSAGE_TYPE, 0, &[0; 16]);
+    step(&mut channel, &mut memory, at, &mut results, &mut signals);
+    assert!(channel.take_inbox().is_empty());
+    assert_eq!(channel.stage, 1);
+    // The reply fixes the versions, once, and the channel stays idle at stage 3: no heartbeat of its own.
+    guest_reply(
+        &send,
+        &mut memory,
+        ic::NEGOTIATE_TYPE,
+        0,
+        &negotiation_reply(),
+    );
+    step(&mut channel, &mut memory, at, &mut results, &mut signals);
+    assert_eq!(channel.stage, 3);
+    let v = IcVersions {
+        frame: IcVersion::new(3, 0),
+        message: IcVersion::new(3, 0),
+    };
+    assert_eq!(channel.take_negotiated(), Some(v));
+    assert_eq!(channel.take_negotiated(), None);
+    assert!(recv.read(&mut memory).is_empty());
+    // Everything after goes to the inbox, trimmed to its header's size when it has one; garbage as it is.
+    guest_reply(&send, &mut memory, ic::heartbeat::MESSAGE_TYPE, 0, &[7; 16]);
+    assert!(send.write(&mut memory, &pipe_packet(&[1, 2, 3])));
+    assert!(send.write(&mut memory, &pipe_packet(&[])));
+    step(&mut channel, &mut memory, at, &mut results, &mut signals);
+    let inbox = channel.take_inbox();
+    assert_eq!(inbox.len(), 3);
+    assert_eq!(inbox[0].len(), ic::HEADER_SIZE + 16);
+    assert_eq!(
+        inbox[1][..3],
+        [1, 2, 3],
+        "the ring pads a packet to 8 bytes"
+    );
+    assert!(inbox[2].is_empty());
+    assert!(channel.take_inbox().is_empty());
+    assert_eq!(results, IcResults::default());
+}
+
+#[test]
+fn an_engine_shutdown_channel_does_not_send_its_own_request_and_reports_a_wish_once() {
+    let (channel, mut memory, send, recv) = channel(IcKind::Shutdown);
+    let mut channel = channel.with_profile(IcProfile::WindowsShaped).with_engine();
+    let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+    let at = Duration::from_secs(2);
+    step(&mut channel, &mut memory, at, &mut results, &mut signals);
+    recv.read(&mut memory);
+    channel.request_shutdown();
+    assert!(
+        !channel.take_shutdown_wanted(at),
+        "not before the negotiation"
+    );
+    guest_reply(
+        &send,
+        &mut memory,
+        ic::NEGOTIATE_TYPE,
+        0,
+        &negotiation_reply(),
+    );
+    step(&mut channel, &mut memory, at, &mut results, &mut signals);
+    assert!(results.shutdown_negotiated);
+    assert!(channel.take_negotiated().is_some());
+    assert!(
+        recv.read(&mut memory).is_empty(),
+        "the engine, not the channel, sends it"
+    );
+    assert!(channel.take_shutdown_wanted(at));
+    assert!(!channel.take_shutdown_wanted(at));
+    // A channel that is not under the engine never reports one.
+    let (mut plain, _, _, _) = self::channel(IcKind::Shutdown);
+    plain.request_shutdown();
+    assert!(!plain.take_shutdown_wanted(at));
+}
+
+#[test]
+fn send_ic_writes_behind_a_pipe_header_and_signals_even_when_the_ring_is_full() {
+    let (mut channel, mut memory, _, recv) = channel(IcKind::Heartbeat);
+    let (mut log, mut signals) = (Vec::new(), Signals(Vec::new()));
+    let packet = ic::write_packet(&IcHeader::request(1, 4, 9), &[1, 2, 3, 4]).unwrap();
+    assert!(channel.send_ic(&mut memory, &packet, &mut log, &mut signals.call()));
+    let read = recv.read(&mut memory);
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0][16..], pipe_packet(&packet)[..]);
+    let big = vec![0u8; 20_000];
+    assert!(!channel.send_ic(&mut memory, &big, &mut log, &mut signals.call()));
+    assert_eq!(signals.0, [2, 2]);
+    assert!(log.iter().any(|l| l.contains("engine send written: false")));
+}

@@ -12,6 +12,10 @@
 //! [`ClockSource`] the caller supplies (there is no constant-time default), and a UTF-16 shutdown message. **No Windows
 //! guest has run**; nothing here is observed from one.
 
+use crate::vm::{EngineReport, HarvestedPool, MAX_ENGINE_HARVESTS, MAX_ENGINE_LOG_LINES};
+use hvworker_hv::ic::engine::{
+    EngineConfig, Event, IcEngine, Service, ShutdownOutcome, TimeSyncEvent,
+};
 use hvworker_hv::ic::timesync::{self, ClockSource, TimeSample};
 use hvworker_hv::ic::{self, IcHeader, IcProfile, IcVersion, IcVersions};
 use hvworker_vmbus::{PageMemory, Ring};
@@ -159,6 +163,7 @@ impl std::fmt::Debug for SharedClock {
 
 /// One opened channel, from the host's side.
 #[derive(Clone, Debug)]
+#[allow(clippy::struct_excessive_bools)] // independent wishes of one exchange, not a state machine: `stage` is that
 pub struct IcChannel {
     /// The channel's relative id.
     pub relid: u32,
@@ -188,6 +193,13 @@ pub struct IcChannel {
     profile: IcProfile,
     /// The clock a Windows-shaped time-sync sample is read from; `None` sends no sample.
     clock: Option<SharedClock>,
+    /// The channel only negotiates and hands the rest to the monitor's [`ic::engine::IcEngine`] (see [`Self::with_engine`]).
+    engine: bool,
+    /// Versions the negotiation just chose, until the monitor takes them ([`Self::take_negotiated`]); engine mode only.
+    new_versions: Option<IcVersions>,
+    /// IC messages (pipe header stripped) the guest wrote after the negotiation, until the monitor takes them
+    /// ([`Self::take_inbox`]); engine mode only. At most [`MAX_PACKETS_PER_PASS`] per pass, as every ring read.
+    inbox: Vec<Vec<u8>>,
 }
 
 /// A pipe header (flags 1 and the message size) followed by `message`; IC messages on a ring carry it
@@ -246,7 +258,67 @@ impl IcChannel {
             packets_read: 0,
             profile: IcProfile::LinuxObserved,
             clock: None,
+            engine: false,
+            new_versions: None,
+            inbox: Vec::new(),
         }
+    }
+
+    /// Puts the channel under the periodic engine: it still sends the negotiation request and reads the guest's reply, but
+    /// it then sends nothing of its own and queues every later guest packet for the monitor, which feeds an
+    /// [`ic::engine::IcEngine`] and writes what the engine sends (through [`Self::send_ic`]). Without this call the
+    /// channel's single-stage exchange is exactly as it always was.
+    #[must_use]
+    pub fn with_engine(mut self) -> Self {
+        self.engine = true;
+        self
+    }
+
+    /// Whether the channel is under the engine ([`Self::with_engine`]).
+    #[must_use]
+    pub fn is_engine(&self) -> bool {
+        self.engine
+    }
+
+    /// The versions the negotiation chose, once, after the reply that fixed them (engine mode).
+    pub fn take_negotiated(&mut self) -> Option<IcVersions> {
+        self.new_versions.take()
+    }
+
+    /// The IC messages the guest wrote since the last call, each trimmed to its header's size when that header parses (engine
+    /// mode). A packet that does not parse is handed over as it is: the engine counts it.
+    pub fn take_inbox(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.inbox)
+    }
+
+    /// Whether a shutdown request is wanted now on a negotiated shutdown channel under the engine: asked for with
+    /// [`Self::request_shutdown`] or due by [`Self::request_shutdown_at`]. Answering true clears the wish.
+    pub fn take_shutdown_wanted(&mut self, now: Duration) -> bool {
+        if !self.engine || self.kind != IcKind::Shutdown || self.stage != 3 {
+            return false;
+        }
+        let wanted = self.request_pending || self.request_at.is_some_and(|at| now >= at);
+        if wanted {
+            self.request_pending = false;
+            self.request_at = None;
+        }
+        wanted
+    }
+
+    /// Writes the IC `packet` (header and payload, no pipe header) to the guest's receive ring behind a pipe header, then
+    /// calls `signal(relid)` and logs both as [`IcChannel::service`] does. Returns whether it fitted in the ring; the signal is
+    /// raised either way. The engine's own sends go through here.
+    pub fn send_ic(
+        &mut self,
+        memory: &mut impl PageMemory,
+        packet: &[u8],
+        log: &mut Vec<String>,
+        signal: &mut impl FnMut(u32) -> String,
+    ) -> bool {
+        let wrote = self.recv.write(memory, &pipe_packet(packet));
+        log.push(format!("ic {:?} engine send written: {wrote}", self.kind));
+        log.push(signal(self.relid));
+        wrote
     }
 
     /// Selects the dialect the channel speaks (the default is [`IcProfile::LinuxObserved`], today's bytes).
@@ -415,6 +487,10 @@ impl IcChannel {
                     ));
                 }
             }
+            if self.engine {
+                self.on_engine_packet(packet.get(IC_AT..).unwrap_or_default(), results, log);
+                continue;
+            }
             let Some(body) = packet.get(IC_AT..) else {
                 continue;
             };
@@ -461,9 +537,79 @@ impl IcChannel {
                 self.stage = 3;
             }
         }
-        if self.kind.waits_for_the_host() {
+        if self.kind.waits_for_the_host() && !self.engine {
             self.send_host_request(memory, now, log, signal);
         }
+    }
+
+    /// Reads a guest packet on a channel under the engine. Before the negotiation is done it looks only for the negotiation
+    /// reply (anything else is ignored, as in the single-stage exchange); afterwards every packet goes to the inbox.
+    fn on_engine_packet(&mut self, body: &[u8], results: &mut IcResults, log: &mut Vec<String>) {
+        if self.stage >= 3 {
+            let end = IcHeader::parse_prefix(body)
+                .ok()
+                .map(|h| ic::HEADER_SIZE + usize::from(h.payload_size))
+                .filter(|&end| end <= body.len())
+                .unwrap_or(body.len());
+            self.inbox.push(body[..end].to_vec());
+            return;
+        }
+        if self.stage != 1 {
+            return;
+        }
+        let Ok(header) = IcHeader::parse_prefix(body) else {
+            return;
+        };
+        if header.msg_type != ic::NEGOTIATE_TYPE {
+            return;
+        }
+        if self.kind.waits_for_the_host() {
+            self.on_host_driven_packet(&header, body, results, log, false);
+        } else if let Some(versions) =
+            self.windows_negotiation_versions(&header, payload_of(&header, body), log)
+        {
+            self.versions = Some((versions.frame, versions.message));
+            self.stage = 3;
+        }
+        if self.stage == 3 {
+            self.new_versions = self
+                .versions
+                .map(|(frame, message)| IcVersions { frame, message });
+        }
+    }
+
+    /// The versions a heartbeat or time-sync negotiation reply chose, by the Windows rules, or `None` (with a line in the
+    /// log) when the reply is "no common version", not understood or refused.
+    fn windows_negotiation_versions(
+        &self,
+        header: &IcHeader,
+        payload: &[u8],
+        log: &mut Vec<String>,
+    ) -> Option<IcVersions> {
+        let (frame, message) = match ic::negotiate::parse_reply(payload) {
+            Ok((f, m)) => (f.first().copied(), m.first().copied()),
+            Err(ic::IcError::NoCommonVersion) => {
+                log.push(format!("ic {:?} negotiation: no common version", self.kind));
+                return None;
+            }
+            Err(_) => (None, None),
+        };
+        let offered = self.kind.message_versions_for(self.profile);
+        let (Some(frame), Some(message)) = (frame, message) else {
+            log.push(format!(
+                "ic {:?} negotiation reply not understood",
+                self.kind
+            ));
+            return None;
+        };
+        if header.status != 0 || !offered.contains(&message) {
+            log.push(format!(
+                "ic {:?} negotiation reply refused: status {:#x}, chose ({frame:?}, {message:?})",
+                self.kind, header.status
+            ));
+            return None;
+        }
+        Some(IcVersions { frame, message })
     }
 
     /// Reads a guest packet on a Windows-shaped heartbeat or time-sync channel (stage 1 to 3). A negotiation reply of two
@@ -482,30 +628,10 @@ impl IcChannel {
         let timesync = self.kind == IcKind::TimeSync;
         let payload = payload_of(header, body);
         if self.stage == 1 && header.msg_type == ic::NEGOTIATE_TYPE {
-            let (frame, message) = match ic::negotiate::parse_reply(payload) {
-                Ok((f, m)) => (f.first().copied(), m.first().copied()),
-                Err(ic::IcError::NoCommonVersion) => {
-                    log.push(format!("ic {:?} negotiation: no common version", self.kind));
-                    return;
-                }
-                Err(_) => (None, None),
-            };
-            let offered = self.kind.message_versions_for(self.profile);
-            let (Some(frame), Some(message)) = (frame, message) else {
-                log.push(format!(
-                    "ic {:?} negotiation reply not understood",
-                    self.kind
-                ));
+            let Some(versions) = self.windows_negotiation_versions(header, payload, log) else {
                 return;
             };
-            if header.status != 0 || !offered.contains(&message) {
-                log.push(format!(
-                    "ic {:?} negotiation reply refused: status {:#x}, chose ({frame:?}, {message:?})",
-                    self.kind, header.status
-                ));
-                return;
-            }
-            let versions = IcVersions { frame, message };
+            let (frame, message) = (versions.frame, versions.message);
             self.versions = Some((frame, message));
             let (what, request) = if timesync {
                 let sample = self.clock.as_ref().and_then(|c| {
@@ -665,6 +791,191 @@ impl IcChannel {
         self.probe = false;
         self.send_request(memory, what, request, log, signal);
         self.stage = 4;
+    }
+}
+
+impl IcKind {
+    /// The engine's name for the component.
+    #[must_use]
+    pub const fn engine_service(self) -> Service {
+        match self {
+            Self::Heartbeat => Service::Heartbeat,
+            Self::TimeSync => Service::TimeSync,
+            Self::Shutdown => Service::Shutdown,
+            Self::Kvp => Service::Kvp,
+        }
+    }
+}
+
+/// A clock that is never read: the engine asks its clock only for a time sample, and a time-sync channel is not given to
+/// the engine without a configured clock. It answers zero rather than the host's time, so that a mistake cannot hand the
+/// guest real time.
+struct NoClock;
+
+impl ClockSource for NoClock {
+    fn host_utc(&self) -> u64 {
+        0
+    }
+    fn reference_time(&self) -> u64 {
+        0
+    }
+}
+
+/// The periodic engine of a monitor ([`IcEngine`]) with the clock a time sample is read from and what it reports. The
+/// monitor calls [`Self::step`] once per servicing pass; the channels under the engine ([`IcChannel::with_engine`]) only
+/// negotiate and queue what the guest wrote.
+pub struct EngineHost {
+    engine: IcEngine,
+    clock: Option<Arc<dyn ClockSource + Send + Sync>>,
+    report: EngineReport,
+}
+
+impl std::fmt::Debug for EngineHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EngineHost")
+    }
+}
+
+impl EngineHost {
+    /// An engine with no service negotiated. With `clock` `None` no time sample is ever sent.
+    #[must_use]
+    pub fn new(config: EngineConfig, clock: Option<Arc<dyn ClockSource + Send + Sync>>) -> Self {
+        Self {
+            engine: IcEngine::new(config),
+            clock,
+            report: EngineReport::default(),
+        }
+    }
+
+    /// The engine, for tests and the caller's own requests (`kvp_set` and the like).
+    pub fn engine_mut(&mut self) -> &mut IcEngine {
+        &mut self.engine
+    }
+
+    /// The report so far: the engine's counters and verdict with what the host kept.
+    #[must_use]
+    pub fn report(&self) -> EngineReport {
+        let mut report = self.report.clone();
+        report.stats = *self.engine.stats();
+        report.guest_state = self.engine.guest_state();
+        report
+    }
+
+    /// The clock time at which the engine next has something to do, if it does.
+    #[must_use]
+    pub fn next_deadline(&self) -> Option<Duration> {
+        self.engine.next_deadline_ms().map(Duration::from_millis)
+    }
+
+    fn note(&mut self, line: String) {
+        if self.report.log.len() < MAX_ENGINE_LOG_LINES {
+            self.report.log.push(line);
+        } else {
+            self.report.log_dropped += 1;
+        }
+    }
+
+    /// One servicing pass at clock time `now`: gives the engine each new negotiation and each packet the channels queued,
+    /// asks for the shutdown request a channel wants, ticks it and writes what it sends. `signal(relid)` raises the guest's
+    /// event flag and returns a log line, as for [`IcChannel::service`].
+    pub fn step(
+        &mut self,
+        channels: &mut [IcChannel],
+        memory: &mut impl PageMemory,
+        now: Duration,
+        results: &mut IcResults,
+        log: &mut Vec<String>,
+        signal: &mut impl FnMut(u32) -> String,
+    ) {
+        let now_ms = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);
+        for channel in channels.iter_mut().filter(|c| c.is_engine()) {
+            let service = channel.kind.engine_service();
+            if let Some(versions) = channel.take_negotiated() {
+                if service == Service::TimeSync && self.clock.is_none() {
+                    log.push("ic TimeSync: no guest clock configured, no sample sent".to_owned());
+                } else {
+                    self.engine.set_negotiated(service, versions);
+                }
+            }
+            for packet in channel.take_inbox() {
+                self.engine.on_packet(now_ms, service, &packet);
+            }
+            if channel.take_shutdown_wanted(now) {
+                let request = ic::shutdown::ShutdownRequest {
+                    reason_code: 0,
+                    timeout_seconds: 30,
+                    flags: 0,
+                    message: "hvworker shutdown request".to_owned(),
+                };
+                if let Err(error) = self.engine.request_shutdown(now_ms, &request) {
+                    self.note(format!("shutdown request not sent: {error:?}"));
+                }
+            }
+        }
+        match &self.clock {
+            Some(clock) => self.engine.tick(now_ms, &**clock),
+            None => self.engine.tick(now_ms, &NoClock),
+        }
+        for event in self.engine.drain_events() {
+            self.on_event(event, now_ms, channels, memory, results, log, signal);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)] // the pieces of one servicing pass, all borrowed from different monitor fields
+    fn on_event(
+        &mut self,
+        event: Event,
+        now_ms: u64,
+        channels: &mut [IcChannel],
+        memory: &mut impl PageMemory,
+        results: &mut IcResults,
+        log: &mut Vec<String>,
+        signal: &mut impl FnMut(u32) -> String,
+    ) {
+        match event {
+            Event::Send { service, packet } => {
+                let channel = channels
+                    .iter_mut()
+                    .find(|c| c.is_engine() && c.kind.engine_service() == service);
+                let wrote = channel.is_some_and(|c| c.send_ic(memory, &packet, log, signal));
+                if !wrote {
+                    self.report.send_failed += 1;
+                }
+            }
+            Event::GuestState(state) => self.note(format!("guest {state:?} at {now_ms} ms")),
+            Event::TimeSync(TimeSyncEvent::Acknowledged) => {}
+            Event::TimeSync(news) => self.note(format!("time sync {news:?} at {now_ms} ms")),
+            Event::Harvested {
+                pool,
+                items,
+                truncated,
+            } => {
+                if self.report.harvests.len() < MAX_ENGINE_HARVESTS {
+                    self.report.harvests.push(HarvestedPool {
+                        pool,
+                        items,
+                        truncated,
+                    });
+                } else {
+                    self.report.harvests_dropped += 1;
+                }
+            }
+            Event::Kvp(news) => self.note(format!("kvp {news:?} at {now_ms} ms")),
+            Event::Outcome(outcome) => {
+                self.report.shutdown = Some(outcome);
+                results.shutdown_reply = match outcome {
+                    ShutdownOutcome::Accepted => Some(0),
+                    ShutdownOutcome::Refused(status) => Some(status),
+                    ShutdownOutcome::Timeout => None,
+                };
+                self.note(format!("shutdown {outcome:?} at {now_ms} ms"));
+            }
+            Event::Fault { service, error } => {
+                self.note(format!(
+                    "{service:?} request not built: {error:?} at {now_ms} ms"
+                ));
+            }
+        }
     }
 }
 

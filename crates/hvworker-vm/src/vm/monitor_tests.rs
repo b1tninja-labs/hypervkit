@@ -2275,6 +2275,9 @@ mod dialect {
         let hv = Fake::new(1);
         let (mut m, clock) = monitor(1);
         m.configure_services(&by_dialect());
+        // The single-stage exchange this test pins is what a channel does when the engine is off; the Windows dialect turns
+        // the engine on (`engine_wiring` below), so it is switched off here.
+        m.engine = None;
         // VMBus: 6.0 is refused, 5.3 accepted, four offers and the end marker.
         guest_posts(&mut m, &hv, 0, &contact_at(V6_0));
         guest_posts(&mut m, &hv, 0, &contact_at(V5_3));
@@ -2457,5 +2460,596 @@ mod dialect {
             STATUS_REVISION_MISMATCH
         );
         assert!(linux.on_packet(&stor_version_query(0x0a00)).is_empty());
+    }
+}
+
+/// The periodic engine behind the monitor: a scripted Windows guest through the real [`Monitor`] and
+/// [`hvworker_vmbus::Host`] in memory (no partition). The guest side is scripted from the findings, not observed: no
+/// Windows guest has run.
+mod engine_wiring {
+    use super::*;
+    use crate::services::pipe_packet;
+    use crate::vm::{GuestClock, GuestDialect};
+    use hvworker_hv::ic::engine::{EngineConfig, GuestState, ShutdownOutcome};
+    use hvworker_hv::ic::timesync::{self, FixedClock};
+    use hvworker_hv::ic::{self, IcHeader, IcProfile, IcVersion};
+    use hvworker_vmbus::Ring;
+    use hvworker_vmbus::message::InitiateContact;
+    use std::collections::BTreeMap;
+
+    const HB: u32 = 1;
+    const TS: u32 = 2;
+    const SD: u32 = 3;
+    const KVP: u32 = 4;
+    const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    struct Rig {
+        m: Monitor,
+        hv: Fake,
+        clock: Arc<ManualClock>,
+        rings: BTreeMap<u32, (Ring, Ring)>,
+    }
+
+    /// A Windows-dialect configuration with a one-second heartbeat and three misses to unresponsive.
+    fn windows() -> VmConfig {
+        VmConfig {
+            dialect: GuestDialect::Windows,
+            ic_engine_config: EngineConfig {
+                heartbeat_interval_ms: 1_000,
+                heartbeat_miss_limit: 3,
+                ..EngineConfig::default()
+            },
+            ..VmConfig::default()
+        }
+    }
+
+    /// The guest connects at VMBus 5.3, takes the offers and opens the channels `relids`, each with an 8-page ring GPADL.
+    fn rig(config: &VmConfig, relids: &[u32]) -> Rig {
+        let hv = Fake::new(1);
+        let (mut m, clock) = monitor(1);
+        m.configure_services(config);
+        let contact = InitiateContact {
+            version: 5 << 16 | 3,
+            target_vcpu: 0,
+            ..InitiateContact::default()
+        };
+        guest_posts(&mut m, &hv, 0, &contact.to_message());
+        guest_posts(&mut m, &hv, 0, &message::request_offers());
+        let mut rings = BTreeMap::new();
+        for &relid in relids {
+            let first = 0x20 + 0x10 * u64::from(relid);
+            let pfns: Vec<u64> = (first..first + 8).collect();
+            for payload in message::gpadl_messages(relid, 0xe0 + relid, &pfns).unwrap() {
+                guest_posts(&mut m, &hv, 0, &payload);
+            }
+            guest_posts(&mut m, &hv, 0, &open(relid, 0xe0 + relid, 0));
+            rings.insert(relid, m.host.rings(relid).unwrap());
+        }
+        Rig {
+            m,
+            hv,
+            clock,
+            rings,
+        }
+    }
+
+    impl Rig {
+        fn service(&mut self) {
+            self.m.service(&self.hv, WakeReason::Timer);
+        }
+
+        fn advance(&mut self, ms: u64) {
+            self.clock.advance(MS(ms));
+            self.service();
+        }
+
+        /// The IC messages the host wrote to the guest's receive ring of `relid` since the last call.
+        fn host_wrote(&mut self, relid: u32) -> Vec<(IcHeader, Vec<u8>)> {
+            let recv = self.rings[&relid].1.clone();
+            recv.read(&mut Mem(&mut self.m.memory))
+                .iter()
+                .map(|packet| {
+                    let body = &packet[24..];
+                    let header = IcHeader::parse_prefix(body).unwrap();
+                    let end = ic::HEADER_SIZE + usize::from(header.payload_size);
+                    (header, body[ic::HEADER_SIZE..end].to_vec())
+                })
+                .collect()
+        }
+
+        /// The guest writes raw bytes behind a pipe header; false when its ring is full.
+        fn guest_writes_raw(&mut self, relid: u32, bytes: &[u8]) -> bool {
+            let send = self.rings[&relid].0.clone();
+            send.write(&mut Mem(&mut self.m.memory), &pipe_packet(bytes))
+        }
+
+        /// The guest answers `request` with `payload` and `status`.
+        fn answer(&mut self, relid: u32, request: &IcHeader, payload: &[u8], status: u32) {
+            let header = request.reply(u16::try_from(payload.len()).unwrap(), status);
+            let bytes = ic::write_packet(&header, payload).unwrap();
+            assert!(self.guest_writes_raw(relid, &bytes));
+        }
+
+        /// A heartbeat reply: the request's payload with the sequence plus one.
+        fn answer_heartbeat(&mut self, request: &(IcHeader, Vec<u8>)) {
+            let seq = u64::from_le_bytes(request.1[..8].try_into().unwrap());
+            let mut payload = request.1.clone();
+            payload[..8].copy_from_slice(&(seq + 1).to_le_bytes());
+            self.answer(HB, &request.0, &payload, 0);
+        }
+
+        /// Runs the negotiation of `relid`: the host's request, the guest's reply choosing the highest versions of the lists,
+        /// one servicing pass. Returns the chosen pair. The clock moves past the negotiation delay first.
+        fn negotiate(&mut self, relid: u32) -> (IcVersion, IcVersion) {
+            self.advance(400);
+            let wrote = self.host_wrote(relid);
+            let (request, payload) = wrote
+                .iter()
+                .find(|(h, _)| h.msg_type == ic::NEGOTIATE_TYPE)
+                .expect("a negotiation request")
+                .clone();
+            let (frames, messages) = ic::negotiate::parse(&payload).unwrap();
+            let frame = ic::negotiate::pick_highest(&frames, &frames).unwrap();
+            let message = ic::negotiate::pick_highest(&messages, &messages).unwrap();
+            let reply = ic::negotiate::build(&[frame], &[message]).unwrap();
+            self.answer(relid, &request, &reply, 0);
+            self.service();
+            (frame, message)
+        }
+
+        fn engine(&self) -> crate::vm::EngineReport {
+            self.m
+                .report(Ending::Deadline, Duration::ZERO)
+                .engine
+                .expect("the engine ran")
+        }
+    }
+
+    fn seq_of(request: &(IcHeader, Vec<u8>)) -> u64 {
+        u64::from_le_bytes(request.1[..8].try_into().unwrap())
+    }
+
+    #[test]
+    fn the_engine_is_off_by_default_and_on_for_the_windows_dialect_or_the_field() {
+        assert!(!VmConfig::default().ic_engine);
+        assert!(!VmConfig::default().ic_engine_enabled());
+        assert!(windows().ic_engine_enabled());
+        let field = VmConfig {
+            ic_engine: true,
+            ..VmConfig::default()
+        };
+        assert!(field.ic_engine_enabled());
+        assert_eq!(field.dialect, GuestDialect::Linux);
+        assert!(VmConfig::default().guest_clock.is_none());
+        for (config, on) in [
+            (VmConfig::default(), false),
+            (windows(), true),
+            (field, true),
+        ] {
+            let (mut m, _) = monitor(1);
+            m.configure_services(&config);
+            assert_eq!(m.engine.is_some(), on);
+        }
+    }
+
+    #[test]
+    fn a_negotiated_heartbeat_channel_gets_a_request_each_interval_with_the_sequence_stepping_by_two()
+     {
+        let mut r = rig(&windows(), &[HB]);
+        let (frame, message) = r.negotiate(HB);
+        assert_eq!(
+            r.m.channels[0].stage, 3,
+            "negotiated and idle: the engine sends from here"
+        );
+        let mut seqs = Vec::new();
+        for _ in 0..4 {
+            let mut wrote = r.host_wrote(HB);
+            assert_eq!(wrote.len(), 1);
+            let request = wrote.remove(0);
+            assert_eq!(request.0.msg_type, ic::heartbeat::MESSAGE_TYPE);
+            assert_eq!((request.0.frame, request.0.message), (frame, message));
+            assert!(ic::heartbeat::is_valid_request_for(
+                IcProfile::WindowsShaped,
+                &request.1
+            ));
+            assert_eq!(request.1.len(), 16);
+            seqs.push(seq_of(&request));
+            r.answer_heartbeat(&request);
+            r.service();
+            // Nothing more until the interval has passed.
+            assert!(r.host_wrote(HB).is_empty());
+            r.advance(1_000);
+        }
+        assert_eq!(seqs, [1, 3, 5, 7]);
+        let engine = r.engine();
+        assert_eq!(engine.guest_state, Some(GuestState::Responsive));
+        assert_eq!(engine.stats.heartbeat_misses, 0);
+        assert!(r.hv.signals.lock().unwrap().iter().all(|s| *s == (0, 2, 1)));
+    }
+
+    #[test]
+    fn the_engines_deadline_makes_the_monitor_wake_for_the_next_heartbeat() {
+        let config = VmConfig {
+            ic_engine_config: EngineConfig {
+                heartbeat_interval_ms: 10,
+                ..windows().ic_engine_config
+            },
+            ..windows()
+        };
+        let mut r = rig(&config, &[HB]);
+        r.negotiate(HB);
+        let sent = r.m.clock.now();
+        assert_eq!(
+            r.m.engine.as_ref().unwrap().next_deadline(),
+            Some(sent + MS(10))
+        );
+        // The 10 ms deadline is earlier than the 50 ms reply poll, so it is what the monitor waits for.
+        assert_eq!(r.m.next_due(), Some((sent + MS(10), WakeReason::Timer)));
+        assert!(!r.m.wake_if_due(&r.hv));
+        r.clock.advance(MS(10));
+        assert!(r.m.wake_if_due(&r.hv));
+        assert_eq!(
+            r.host_wrote(HB).len(),
+            2,
+            "the first request and the one the wake sent"
+        );
+    }
+
+    #[test]
+    fn silence_for_the_miss_limit_is_unresponsive_and_the_next_reply_is_recovered() {
+        let mut r = rig(&windows(), &[HB]);
+        r.negotiate(HB);
+        let first = r.host_wrote(HB).remove(0);
+        r.answer_heartbeat(&first);
+        r.service();
+        assert_eq!(r.engine().guest_state, Some(GuestState::Responsive));
+        // Three requests with no reply (limit 3): the third miss is declared when the fourth request comes due.
+        let mut last = None;
+        for _ in 0..4 {
+            r.advance(1_000);
+            last = r.host_wrote(HB).pop();
+        }
+        let engine = r.engine();
+        assert_eq!(engine.guest_state, Some(GuestState::Unresponsive));
+        assert_eq!(engine.stats.heartbeat_misses, 3);
+        assert!(
+            engine
+                .log
+                .iter()
+                .any(|l| l.starts_with("guest Unresponsive"))
+        );
+        assert!(!engine.log.iter().any(|l| l.starts_with("guest Recovered")));
+        // A valid reply to the newest request: recovered.
+        r.answer_heartbeat(&last.unwrap());
+        r.service();
+        let engine = r.engine();
+        assert_eq!(engine.guest_state, Some(GuestState::Responsive));
+        assert!(engine.log.iter().any(|l| l.starts_with("guest Recovered")));
+        assert!(
+            r.m.report(Ending::Deadline, Duration::ZERO)
+                .diagnostics()
+                .contains("ic engine: guest Some(Responsive)")
+        );
+    }
+
+    #[test]
+    fn a_time_sample_is_sent_only_when_a_guest_clock_is_configured() {
+        // No clock: the channel negotiates, nothing is ever sent, and the report says why.
+        let mut none = rig(&windows(), &[TS]);
+        none.negotiate(TS);
+        none.advance(60_000);
+        assert!(none.host_wrote(TS).is_empty());
+        assert!(
+            none.m
+                .vmbus_log
+                .lines
+                .iter()
+                .any(|l| l.contains("no guest clock configured"))
+        );
+        // With one: a 24-byte sample from that clock, flags "sample" (no clock step), then one per interval.
+        let clock = FixedClock {
+            host_utc: timesync::UNIX_EPOCH_AS_TICKS + 5,
+            reference_time: 1_000,
+        };
+        let config = VmConfig {
+            guest_clock: Some(GuestClock::new(clock)),
+            ..windows()
+        };
+        let mut r = rig(&config, &[TS]);
+        let (frame, message) = r.negotiate(TS);
+        let mut wrote = r.host_wrote(TS);
+        assert_eq!(wrote.len(), 1);
+        let (header, payload) = wrote.remove(0);
+        assert_eq!(header.msg_type, timesync::MESSAGE_TYPE);
+        assert_eq!((header.frame, header.message), (frame, message));
+        let sample =
+            timesync::TimeSample::from_payload_for(IcProfile::WindowsShaped, &payload).unwrap();
+        assert_eq!(sample.parent_time, clock.host_utc);
+        assert_eq!(sample.reference_time, 1_000);
+        assert_eq!(
+            sample.flags,
+            timesync::FLAG_SAMPLE,
+            "the guest is not told to step its clock"
+        );
+        // The clock stands still, so the next sample is skipped and counted, not resent.
+        r.answer(TS, &header, &payload, 0);
+        r.advance(30_000);
+        assert!(r.host_wrote(TS).is_empty());
+        assert_eq!(r.engine().stats.timesync_skipped, 1);
+    }
+
+    /// A reply to an enumerate request: the item at `index`, or "no more items".
+    fn enumerate_answer(
+        r: &mut Rig,
+        request: &(IcHeader, Vec<u8>),
+        item: Option<(u32, &str, &str)>,
+    ) {
+        match item {
+            Some((index, key, value)) => {
+                let payload = ic::kvp::build_enumerate_reply(
+                    index,
+                    ic::kvp::TYPE_STRING,
+                    &ic::kvp::utf16z(key),
+                    &ic::kvp::utf16z(value),
+                )
+                .unwrap();
+                r.answer(KVP, &request.0, &payload, ic::kvp::STATUS_OK);
+            }
+            None => r.answer(
+                KVP,
+                &request.0,
+                &vec![0; ic::kvp::PAYLOAD_SIZE],
+                ic::kvp::STATUS_NO_MORE_ITEMS,
+            ),
+        }
+        r.service();
+    }
+
+    #[test]
+    fn a_kvp_harvest_reads_all_four_pools_from_scripted_replies_into_the_report() {
+        let mut r = rig(&windows(), &[KVP]);
+        r.negotiate(KVP);
+        // Pool 0: one item, then the end; pools 1 to 3 are empty.
+        let mut asked = Vec::new();
+        for step in 0..5 {
+            let mut wrote = r.host_wrote(KVP);
+            assert_eq!(wrote.len(), 1, "step {step}");
+            let request = wrote.remove(0);
+            assert_eq!(request.0.msg_type, ic::kvp::MESSAGE_TYPE);
+            let (_, pool) = ic::kvp::read_request_header(&request.1).unwrap();
+            let index = u32::from_le_bytes(request.1[4..8].try_into().unwrap());
+            asked.push((pool, index));
+            let item = (step == 0).then_some((0, "Name", "guest-1"));
+            enumerate_answer(&mut r, &request, item);
+        }
+        assert_eq!(asked, [(0, 0), (0, 1), (1, 0), (2, 0), (3, 0)]);
+        let engine = r.engine();
+        assert_eq!(engine.harvests.len(), 4);
+        assert_eq!(engine.harvests[0].pool, 0);
+        assert_eq!(engine.harvests[0].items.len(), 1);
+        assert_eq!(engine.harvests[0].items[0].key, ic::kvp::utf16z("Name"));
+        assert_eq!(
+            engine.harvests[0].items[0].value,
+            ic::kvp::utf16z("guest-1")
+        );
+        assert!(!engine.harvests[0].truncated);
+        assert!(engine.harvests[1..].iter().all(|h| h.items.is_empty()));
+        assert_eq!(engine.stats.bad_replies, 0);
+    }
+
+    #[test]
+    fn a_shutdown_request_reaches_the_guest_once_and_its_outcome_is_in_the_report() {
+        for (status, expected, reply) in [
+            (0, ShutdownOutcome::Accepted, Some(0)),
+            (
+                0x8000_4005,
+                ShutdownOutcome::Refused(0x8000_4005),
+                Some(0x8000_4005),
+            ),
+        ] {
+            let mut r = rig(&windows(), &[SD]);
+            r.negotiate(SD);
+            assert!(
+                r.host_wrote(SD).is_empty(),
+                "no request before the host asks"
+            );
+            r.m.shutdown_flag.store(true, Ordering::Release);
+            r.service();
+            let mut wrote = r.host_wrote(SD);
+            assert_eq!(wrote.len(), 1);
+            let request = wrote.remove(0);
+            assert_eq!(request.0.msg_type, ic::shutdown::MESSAGE_TYPE);
+            r.answer(SD, &request.0, &request.1, status);
+            r.service();
+            r.advance(5_000);
+            assert!(r.host_wrote(SD).is_empty(), "one request only");
+            assert_eq!(r.engine().shutdown, Some(expected));
+            assert_eq!(r.m.results.shutdown_reply, reply);
+            assert_eq!(r.m.watching_for_power_off(), status == 0);
+        }
+        // Never answered: a timeout, and no accepted reply.
+        let mut r = rig(&windows(), &[SD]);
+        r.negotiate(SD);
+        r.m.shutdown_flag.store(true, Ordering::Release);
+        r.service();
+        assert_eq!(r.host_wrote(SD).len(), 1);
+        r.advance(60_000);
+        assert_eq!(r.engine().shutdown, Some(ShutdownOutcome::Timeout));
+        assert_eq!(r.m.results.shutdown_reply, None);
+    }
+
+    #[test]
+    fn a_timed_shutdown_waits_for_its_time_and_for_the_negotiation() {
+        let config = VmConfig {
+            shutdown_after: Some(MS(1_000)),
+            ..windows()
+        };
+        let mut r = rig(&config, &[SD]);
+        r.negotiate(SD);
+        assert!(r.host_wrote(SD).is_empty());
+        r.advance(500);
+        assert!(r.host_wrote(SD).is_empty());
+        r.advance(500);
+        assert_eq!(r.host_wrote(SD).len(), 1);
+    }
+
+    #[test]
+    fn a_flood_of_garbage_never_panics_and_raises_the_counters() {
+        let mut r = rig(&windows(), &[HB, TS, KVP]);
+        r.negotiate(HB);
+        r.negotiate(KVP);
+        r.negotiate(TS);
+        let hb_request = r.host_wrote(HB).remove(0);
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..300u32 {
+            for relid in [HB, TS, KVP] {
+                let len = usize::try_from(next() % 300).unwrap();
+                let garbage: Vec<u8> = (0..len)
+                    .map(|_| u8::try_from(next() & 0xff).unwrap())
+                    .collect();
+                r.guest_writes_raw(relid, &garbage);
+            }
+            // Well-formed packets that match nothing: a reply with an invented transaction id, and a request.
+            let mut invented = hb_request.0.reply(16, 0);
+            invented.transaction_id = 200;
+            r.guest_writes_raw(HB, &ic::write_packet(&invented, &[0; 16]).unwrap());
+            let mut request = hb_request.0;
+            request.flags = ic::REQUEST_FLAGS;
+            r.guest_writes_raw(HB, &ic::write_packet(&request, &[0; 16]).unwrap());
+            if round % 2 == 0 {
+                r.advance(1);
+            } else {
+                r.service();
+            }
+        }
+        let stats = r.engine().stats;
+        assert!(stats.bad_packets > 0, "{stats:?}");
+        assert!(
+            stats.not_negotiated > 0,
+            "the time-sync channel has no clock: {stats:?}"
+        );
+        assert!(stats.unexpected_replies > 0, "{stats:?}");
+        assert!(stats.unexpected_requests > 0, "{stats:?}");
+        // The run goes on: the report renders and the channels still answer.
+        assert!(
+            r.m.report(Ending::Deadline, Duration::ZERO)
+                .diagnostics()
+                .contains("bad packets")
+        );
+    }
+
+    #[test]
+    fn events_that_do_not_fit_the_engines_queue_are_counted_in_the_report() {
+        let config = VmConfig {
+            ic_engine_config: EngineConfig {
+                max_events: 1,
+                ..windows().ic_engine_config
+            },
+            ..windows()
+        };
+        // Both channels negotiate in one pass, so the heartbeat request and the first harvest request come due in one tick
+        // and only one fits the queue.
+        let mut both = rig(&config, &[HB, KVP]);
+        both.advance(400);
+        for relid in [HB, KVP] {
+            let wrote = both.host_wrote(relid);
+            let (request, payload) = wrote[0].clone();
+            let (frames, messages) = ic::negotiate::parse(&payload).unwrap();
+            let reply =
+                ic::negotiate::build(&frames[frames.len() - 1..], &messages[messages.len() - 1..])
+                    .unwrap();
+            both.answer(relid, &request, &reply, 0);
+        }
+        both.service();
+        let engine = both.engine();
+        assert_eq!(engine.stats.events_dropped, 1);
+        assert!(
+            both.m
+                .report(Ending::Deadline, Duration::ZERO)
+                .diagnostics()
+                .contains("events dropped 1,")
+        );
+    }
+
+    #[test]
+    fn the_engine_line_is_printed_only_when_the_engine_ran() {
+        let (mut linux, _) = monitor(1);
+        linux.configure_services(&VmConfig::default());
+        let report = linux.report(Ending::Deadline, Duration::ZERO);
+        assert!(report.engine.is_none());
+        assert!(!report.diagnostics().contains("ic engine"));
+        let (mut windows_m, _) = monitor(1);
+        windows_m.configure_services(&windows());
+        let report = windows_m.report(Ending::Deadline, Duration::ZERO);
+        assert_eq!(
+            report.engine.as_ref().unwrap().stats,
+            hvworker_hv::ic::engine::EngineStats::default()
+        );
+        assert!(
+            report
+                .diagnostics()
+                .contains("ic engine: guest None; events dropped 0")
+        );
+    }
+
+    /// The raw ring packets the host writes to a Linux guest's heartbeat channel (negotiation, then the one request).
+    fn linux_wire(config: &VmConfig) -> Vec<Vec<u8>> {
+        let hv = Fake::new(1);
+        let (mut m, clock) = monitor(1);
+        m.configure_services(config);
+        open_heartbeat(&mut m, &hv);
+        assert!(m.engine.is_none());
+        assert!(!m.channels[0].is_engine());
+        let (send, recv) = m.host.rings(1).unwrap();
+        let mut wire = Vec::new();
+        clock.advance(MS(400));
+        m.service(&hv, WakeReason::Timer);
+        wire.extend(recv.read(&mut Mem(&mut m.memory)));
+        let reply = ic::negotiate::build(&[IcVersion::new(3, 0)], &[IcVersion::new(3, 0)]).unwrap();
+        let mut header =
+            IcHeader::request(ic::NEGOTIATE_TYPE, u16::try_from(reply.len()).unwrap(), 1);
+        header.flags = 5;
+        let packet = ic::write_packet(&header, &reply).unwrap();
+        assert!(send.write(&mut Mem(&mut m.memory), &pipe_packet(&packet)));
+        m.service(&hv, WakeReason::Timer);
+        clock.advance(MS(60_000));
+        m.service(&hv, WakeReason::Timer);
+        wire.extend(recv.read(&mut Mem(&mut m.memory)));
+        wire
+    }
+
+    #[test]
+    fn with_the_engine_off_the_bytes_on_the_ring_are_the_golden_bytes_whatever_the_engine_fields_say()
+     {
+        let plain = linux_wire(&VmConfig::default());
+        let tuned = linux_wire(&VmConfig {
+            ic_engine: false,
+            ic_engine_config: EngineConfig {
+                heartbeat_interval_ms: 1,
+                max_events: 1,
+                ..EngineConfig::default()
+            },
+            guest_clock: Some(GuestClock::new(FixedClock::default())),
+            ..VmConfig::default()
+        });
+        assert_eq!(plain, tuned);
+        assert_eq!(
+            plain.len(),
+            2,
+            "the negotiation and the one heartbeat, nothing periodic"
+        );
+        // The heartbeat after its descriptor and pipe header: IC header (frame 3.0, type 1, message 3.0, 40 bytes, status 0,
+        // transaction 1, flags 3) and the 40-byte payload with sequence 1.
+        let body = &plain[1][24..];
+        let mut golden = vec![3, 0, 0, 0, 1, 0, 3, 0, 0, 0, 40, 0, 0, 0, 0, 0, 1, 3, 0, 0];
+        golden.extend_from_slice(&1u64.to_le_bytes());
+        golden.extend_from_slice(&[0; 32]);
+        assert_eq!(&body[..golden.len()], &golden[..]);
     }
 }

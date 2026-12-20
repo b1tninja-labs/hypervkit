@@ -12,8 +12,9 @@ use crate::clock::Clock;
 use crate::hypercall::HypercallHandler;
 use crate::msr::MsrHandler;
 use crate::pci_host::PciHost;
-use crate::services::{IcChannel, IcKind, IcResults};
+use crate::services::{EngineHost, IcChannel, IcKind, IcResults};
 use hvworker_hv::ic::IcProfile;
+use hvworker_hv::ic::engine::EngineConfig;
 use hvworker_sys::GuestMemory;
 use hvworker_vmbus::Host;
 use hvworker_vmbus::message::Offer;
@@ -110,6 +111,8 @@ pub(super) struct Monitor {
     pub(super) net_pump: Option<NetPump>,
     /// Calls of the pump so far.
     pub(super) net_pump_calls: u64,
+    /// The periodic integration engine and what it has told the report, when [`VmConfig::ic_engine_enabled`].
+    pub(super) engine: Option<EngineHost>,
 }
 
 impl Monitor {
@@ -169,6 +172,7 @@ impl Monitor {
             probe_log: ProbeLog::default(),
             net_pump: None,
             net_pump_calls: 0,
+            engine: None,
         }
     }
 
@@ -180,6 +184,15 @@ impl Monitor {
         self.msrs.set_policy(config.unknown_msr);
         self.kvp_probe = config.kvp_probe;
         self.ic_profile = config.ic_profile();
+        self.engine = config.ic_engine_enabled().then(|| {
+            EngineHost::new(
+                EngineConfig {
+                    profile: self.ic_profile,
+                    ..config.ic_engine_config
+                },
+                config.guest_clock.clone().map(|c| c.0),
+            )
+        });
         self.follow = config.follow.clone().map(crate::follow::FollowPump::new);
         self.net_pump.clone_from(&config.net_pump);
         self.probes.clear();
@@ -319,6 +332,7 @@ impl Monitor {
             },
             msr: self.msrs.report(),
             net_pump_calls: self.net_pump_calls,
+            engine: self.engine.as_ref().map(EngineHost::report),
         }
     }
 }

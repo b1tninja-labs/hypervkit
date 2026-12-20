@@ -74,6 +74,26 @@ impl Monitor {
             };
             channel.service(&mut memory, now, &mut self.results, &mut lines, &mut signal);
         }
+        if let Some(engine) = self.engine.as_mut() {
+            let channel_vp = &self.channel_vp;
+            let mut signal = |relid: u32| {
+                let vp = channel_vp.get(&relid).copied().unwrap_or(0);
+                let result = hv.signal_synic_event(vp, 2, u16::try_from(relid).unwrap_or(u16::MAX));
+                if vp == 0 {
+                    format!("signal event flag {relid}: {result:?}")
+                } else {
+                    format!("signal event flag {relid} on vp {vp}: {result:?}")
+                }
+            };
+            engine.step(
+                &mut self.channels,
+                &mut memory,
+                now,
+                &mut self.results,
+                &mut lines,
+                &mut signal,
+            );
+        }
         for line in lines {
             self.vmbus_log.push(line);
         }
@@ -178,6 +198,9 @@ impl Monitor {
                 let now = self.clock.now();
                 let mut channel =
                     IcChannel::new(relid, kind, send, recv, now).with_profile(self.ic_profile);
+                if self.engine.is_some() {
+                    channel = channel.with_engine();
+                }
                 if let Some(after) = self.shutdown_after {
                     channel.request_shutdown_at(now + after);
                 }

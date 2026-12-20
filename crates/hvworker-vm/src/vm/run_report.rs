@@ -8,6 +8,8 @@ use crate::pci_host::PciDeviceReport;
 #[cfg(doc)]
 use crate::services::IcChannel;
 use crate::services::IcResults;
+use hvworker_hv::ic::engine::{EngineStats, GuestState, ShutdownOutcome};
+use hvworker_hv::ic::kvp::EnumerateReply;
 #[cfg(doc)]
 use hvworker_vmbus::probe::{MAX_PROBE_BYTES, MAX_PROBE_EVENTS, MAX_PROBE_PACKETS};
 use hvworker_vmbus::probe::{ProbeRecord, ProbeStats};
@@ -78,6 +80,46 @@ impl WakeCounts {
     pub fn total(&self) -> u32 {
         self.timer + self.poll + self.input + self.cancelled
     }
+}
+
+/// Most event lines [`EngineReport::log`] keeps for a run; the rest are counted in [`EngineReport::log_dropped`]. The host's
+/// choice.
+pub const MAX_ENGINE_LOG_LINES: usize = 64;
+/// Most harvested pools [`EngineReport::harvests`] keeps; the rest are counted in [`EngineReport::harvests_dropped`]. A pool
+/// is at most `kvp::MAX_ITEMS_PER_POOL` items. The host's choice.
+pub const MAX_ENGINE_HARVESTS: usize = 16;
+
+/// One KVP pool the engine read to its end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HarvestedPool {
+    /// The pool, 0 to 3.
+    pub pool: u8,
+    /// Its items in the guest's enumeration order. Guest data, untrusted.
+    pub items: Vec<EnumerateReply>,
+    /// Whether the pool was cut at the item cap.
+    pub truncated: bool,
+}
+
+/// What the periodic integration engine did over the life of the [`Vm`] (present only when it ran, see
+/// [`VmConfig::ic_engine`]). Every drop and refusal the engine made is a counter in [`EngineReport::stats`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EngineReport {
+    /// The engine's counters of what it dropped or ignored.
+    pub stats: EngineStats,
+    /// The last heartbeat verdict, or `None` before the first valid reply.
+    pub guest_state: Option<GuestState>,
+    /// Guest-state changes and other engine news, one line each, at most [`MAX_ENGINE_LOG_LINES`].
+    pub log: Vec<String>,
+    /// Lines [`EngineReport::log`] did not keep.
+    pub log_dropped: u64,
+    /// Pools read from the guest, oldest first, at most [`MAX_ENGINE_HARVESTS`].
+    pub harvests: Vec<HarvestedPool>,
+    /// Harvested pools not kept in [`EngineReport::harvests`].
+    pub harvests_dropped: u64,
+    /// How the shutdown request ended, once it has.
+    pub shutdown: Option<ShutdownOutcome>,
+    /// Engine packets the guest's receive ring had no room for.
+    pub send_failed: u64,
 }
 
 /// What a run saw. Counts are cumulative over the life of the [`Vm`].
@@ -159,6 +201,39 @@ pub struct RunReport {
     pub msr: MsrReport,
     /// Times the monitor called the [`VmConfig::net_pump`] hook, over the life of the [`Vm`] (0 without one).
     pub net_pump_calls: u64,
+    /// What the periodic integration engine did; `None` unless [`VmConfig::ic_engine`] (or the Windows dialect) turned it on.
+    pub engine: Option<EngineReport>,
+}
+
+/// The one report line of the engine (`None` when it did not run).
+#[must_use]
+pub fn engine_report_text(report: &RunReport) -> Option<String> {
+    let e = report.engine.as_ref()?;
+    let s = &e.stats;
+    let mut text = format!(
+        "ic engine: guest {:?}; events dropped {}, bad packets {}, not negotiated {}, unexpected requests {}, unexpected replies {}, bad replies {}, time regressions {}, heartbeat misses {}, time samples skipped {}, harvests truncated {}, store refused {}, sends failed {}, log lines dropped {}, harvests {} (dropped {}), shutdown {:?}\n",
+        e.guest_state,
+        s.events_dropped,
+        s.bad_packets,
+        s.not_negotiated,
+        s.unexpected_requests,
+        s.unexpected_replies,
+        s.bad_replies,
+        s.time_regressions,
+        s.heartbeat_misses,
+        s.timesync_skipped,
+        s.harvest_truncated,
+        s.store_refused,
+        e.send_failed,
+        e.log_dropped,
+        e.harvests.len(),
+        e.harvests_dropped,
+        e.shutdown
+    );
+    for line in &e.log {
+        let _ = writeln!(text, "ic engine: {line}");
+    }
+    Some(text)
 }
 
 /// The text of a report's probe log: each record's [`Display`](fmt::Display) form (a header line and a hexdump), then
@@ -345,6 +420,9 @@ impl RunReport {
             for line in &chipset.log {
                 let _ = writeln!(out, "chipset: {line}");
             }
+        }
+        if let Some(text) = engine_report_text(self) {
+            out.push_str(&text);
         }
         let probe = probe_report_text(self);
         if !probe.is_empty() {

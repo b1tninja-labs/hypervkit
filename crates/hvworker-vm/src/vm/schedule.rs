@@ -81,6 +81,15 @@ impl Monitor {
         for at in self.channels.iter().filter_map(IcChannel::request_due) {
             consider(at, WakeReason::Timer);
         }
+        if let Some(engine) = &self.engine {
+            if let Some(at) = engine.next_deadline() {
+                consider(at, WakeReason::Timer);
+            }
+            if self.channels.iter().any(IcChannel::is_engine) {
+                // The guest's replies to the engine's requests raise no exit; look again unless an exit comes first.
+                consider(self.last_service + REPLY_POLL, WakeReason::Poll);
+            }
+        }
         if self.channels.iter().any(IcChannel::awaiting_reply) || self.watching_for_power_off() {
             consider(self.last_service + REPLY_POLL, WakeReason::Poll);
         }

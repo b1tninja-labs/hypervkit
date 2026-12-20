@@ -478,6 +478,39 @@ impl IcEngine {
         self.sd_outcome
     }
 
+    /// The earliest `now_ms` at which [`Self::tick`] has something to do: a heartbeat, time sample or harvest coming due on
+    /// a negotiated service, or a KVP or shutdown request that will have waited its timeout. `None` when nothing is
+    /// scheduled (no service negotiated, or every interval 0 after its first run). A caller uses it to decide when to wake;
+    /// it is never earlier than a deadline the engine would act on.
+    #[must_use]
+    pub fn next_deadline_ms(&self) -> Option<u64> {
+        let mut best: Option<u64> = None;
+        let mut consider = |at: u64| {
+            if at != u64::MAX {
+                best = Some(best.map_or(at, |b| b.min(at)));
+            }
+        };
+        if self.negotiated[Service::Heartbeat.index()].is_some()
+            && self.cfg.heartbeat_interval_ms != 0
+        {
+            consider(self.hb_due);
+        }
+        if self.negotiated[Service::TimeSync.index()].is_some() {
+            consider(self.ts_due);
+        }
+        if self.negotiated[Service::Kvp.index()].is_some() {
+            consider(self.kvp_due);
+        }
+        let kvp_wait = self.cfg.kvp_reply_timeout_ms.max(1);
+        for (_, sent) in self.kvp_pending.values() {
+            consider(sent.saturating_add(kvp_wait));
+        }
+        if let Some((_, sent)) = self.sd_out {
+            consider(sent.saturating_add(self.cfg.shutdown_timeout_ms.max(1)));
+        }
+        best
+    }
+
     fn push(&mut self, event: Event) {
         if self.events.len() >= self.cfg.max_events.max(1) {
             self.stats.events_dropped = self.stats.events_dropped.saturating_add(1);
