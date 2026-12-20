@@ -1,0 +1,208 @@
+# Security review, 2026-12-20
+
+Read-only review of the code written in the two days before HEAD `cab3d04`. Nothing in the tree was changed except this file.
+Line numbers are those of `git archive HEAD` (the live tree has uncommitted edits to `vm/config.rs` that shift lines by 8).
+No partition, `#[ignore]` test, VM or Hyper-V script was run, and `D:\hurd` was not touched. The throwaway tests ran against a
+`git archive` copy under `D:\temp\claude\s\783438191693\scratchpad\sec` (target directory outside the repository).
+
+`docs/` has no threat-model document (`docs/threat-model*` does not exist); the attacker models below are therefore this
+review's own: **guest** (code in the partition, fully controls every register, ring byte and GPADL), **local user** (any
+other process or logon session on the host that can reach 127.0.0.1 or pass arguments) and **file content** (a kernel,
+initrd, ELF, module or disk image the operator names).
+
+## Summary
+
+| Severity | Count | Findings |
+|---|---|---|
+| High | 0 | none: no memory-safety, privilege or host-file-write path was found |
+| Medium | 2 | F1, F2 |
+| Low | 5 | F3, F4, F5, F6, F7 |
+| Info | 5 | F8 to F12 |
+
+Items **confirmed** below were reproduced by a throwaway test or probe; **by reading** means the code path was read and no
+run was made; **speculation** is labelled.
+
+## Findings
+
+### F1 (Medium, confirmed by test): the Hyper-V socket relay has no connect timeout and no half-close or idle timeout; a silent guest or an idle local client pins every slot for ever
+
+* Where: `crates/hvworker-guestlink/src/hvsock_relay.rs:243` (`serve_client`, slot taken), `:289` to `:395` (`pump`, which
+  ends only when both sides are finished or on error or `stop`), `crates/hvworker-guestlink/src/hvsock_link.rs:258`
+  (`time_out_connecting`, the only thing that ends a connection stuck in `Offered` or `Connecting`).
+* Attacker: guest (never answers the connect request, or accepts and never closes), or local user (connects and sends nothing, or
+  sends FIN and never reads). The vsock relay has `connect_timeout` and `shutdown_timeout` (`relay.rs`); this relay has neither.
+* Scenario: nothing in the repository calls `time_out_connecting` (`grep` over `crates/`: the definition and a doc comment
+  only), so a connect request the peer never answers stays `Connecting` for ever and its thread polls every millisecond.
+  After the default 16 such connections `live_connections() == 16` and every later client is closed at once
+  (`refused_at_cap`). The same holds for a connection the guest accepted when the local side then half-closes and the guest
+  never ends its side, and for a local client that connects and idles (no read, no write).
+* Repro (scratch copy, `crates/hvworker-guestlink/tests/sec_probe.rs`, both passed): with `HvSockRelayConfig { max_connections: 4 }`
+  and port 5000 allowed, four `TcpStream::connect` that nobody answers; after 4 s `relay.live_connections() == 4`,
+  `link.stats().timed_out == 0`, and a fifth client reads `Ok(0)` with `refused_at_cap == 1`. Second test: guest accepts, client
+  writes two bytes and shuts down its write side, after 4 s `live_connections() == 1`.
+* Fix: give `HvSockRelayConfig` a `connect_timeout` and an `idle_timeout` (the vsock relay's `connect_timeout` and
+  `shutdown_timeout` are the model), have `pump` call a new `HvSockLink::time_out(id)` (or the accept thread call
+  `time_out_connecting` on a timer), count each in `HvSockRelayStats`, and make a timed-out connection end with
+  `CloseCause::Timeout`. Add `idle_for_less_than_the_timeout_is_kept` and one test per timeout.
+* Test to add: a peer that never answers, with `connect_timeout` 200 ms, frees the slot within 1 s and the next client is
+  served; a guest that never closes after a local FIN frees it within `idle_timeout`.
+
+### F2 (Medium, by design and documented; the exposure is latent): the loopback port has no access control
+
+* Where: `hvsock_relay.rs:106` to `:140` (`serve_on` refuses non-loopback addresses; `accept_loop` at `:221` admits any
+  loopback peer), `relay.rs` `serve_loopback` for the vsock relay.
+* Attacker: local user, a service account, another logon session or any process on the host.
+* Scenario: whoever connects to the port speaks to the guest service behind it with the operator's authority. With the default
+  empty allow-list this is nothing (confirmed below); once a caller allows a port (for example a Windows guest's file-copy or
+  exec service) every local principal can use it.
+* Confirmed: `serve_on` returned `InvalidInput` for `0.0.0.0`, `::`, `192.168.1.5` and `::ffff:127.0.0.1`; a relay over a default
+  `HvSockLink` closed a client at once and counted `refused_by_link: 1`. `HvSockRelay` has no caller outside its tests today
+  (`grep`), so nothing is exposed yet.
+* Port hijack, **refuted**: a second process binding the same loopback port with `SO_REUSEADDR` was refused (`WSAEACCES`) while
+  a std `TcpListener` held the port, so a fixed `bind_port` cannot be taken over by a later bind on this OS.
+* Fix: before any caller allows a port, add a per-listener secret (a first-line token or a challenge) or move to a named pipe with
+  an ACL for the current user; until then keep `bind_port` 0 and print the port to the owner only. Add a test that a connection
+  that does not present the token is closed without opening a channel.
+
+### F3 (Low, by reading): unchecked `rip + length` in the memory-access exit
+
+* Where: `crates/hvworker-vm/src/vm/exits.rs:197`, `let next = exit.rip + u64::from(op.length);`. Every other exit uses
+  `next_rip` (`checked_add`, `run_loop.rs:11`) and `handle_exit` ends the run on overflow; the memory path does not.
+* Attacker: guest. A guest with paging on that executes an MMIO `mov` whose last byte is at the top of the address space
+  (`RIP` near `0xFFFF_FFFF_FFFF_FFFF`) reaches it with the chipset or a PCI BAR mapped.
+* Scenario: in a debug or test build the add panics inside the monitor thread; in a release build (the workspace sets no
+  `overflow-checks`) it wraps and the guest resumes at a small address. A panic is the guest ending the host process.
+* Fix: `let next = exit.rip.checked_add(u64::from(op.length)).ok_or_else(|| "instruction pointer overflows after the memory exit".to_string())?;`
+* Test: a memory exit with `rip = u64::MAX - 1` and a 3-byte `mov` ends the run with `Ending::Unhandled`, no panic.
+
+### F4 (Low, by reading): the read-only disk file is read through a shared handle with `seek` then `read_exact`
+
+* Where: `crates/hvworker-vm/src/vm/config.rs:323` to `:335` (`ReadOnlyFile`, `Arc<File>` shared by every backend `make()`
+  returns), `:333` seek, `:335` `read_exact`.
+* Attacker: none external; a correctness and integrity hazard for the guest's disk. The comment says each read seeks first so
+  sharing is safe, which holds only for one thread: two backends reading concurrently interleave seek and read on one cursor
+  and return the wrong sector. `VmConfig` is `Clone` and "two partitions in one process" is an open owner decision.
+* Fix: use positional reads (`std::os::windows::fs::FileExt::seek_read` in a loop until the buffer is full) so no cursor is
+  shared. Test: two threads reading different sectors of one `WindowsDisk` 10 000 times each never see the other's data.
+
+### F5 (Low, confirmed by probe): `WindowsDisk::from_file` path handling
+
+* Where: `config.rs:251` to `:272`.
+* What holds: a directory is `NotAFile`; `NUL`, `\\.\NUL`, `CON`, `\\.\C:`, `\\.\PhysicalDrive0` and a missing pipe all fail in
+  `metadata` or `open` (probe results: `Uncategorized`, `InvalidInput`, `PermissionDenied`, `NotFound`), so no device is
+  opened; the file is opened read-only; the error carries only an `ErrorKind` and no path (`Display` at `:194`).
+* Issues:
+  1. A UNC path is accepted: `\\localhost\C$\Windows\notepad.exe` and `\\?\C:\...` opened and measured. A remote UNC path makes
+     Windows authenticate to that server (forced NTLM). Attacker: whoever chooses the argument (a wrapper that passes a path
+     from an untrusted source; a human typing their own path is not an attacker).
+  2. The handle is opened with the default share mode, so another process can write or truncate the image while the guest reads
+     it: torn reads, or `read_exact` fails and the guest sees MEDIUM ERROR. The length is taken once at open.
+  3. A device name fails as `Io(Uncategorized)` and prints "the disk image cannot be read: uncategorized error", not
+     `NotAFile`; the documented error for "not a regular file" is not what the operator sees.
+* Fix: refuse a path that starts with `\\` unless it is `\\?\` followed by a drive letter; open with
+  `OpenOptionsExt::share_mode(FILE_SHARE_READ)` so writers are refused; map a `metadata` failure of a reserved device name to
+  `NotAFile`. Test: UNC path refused; second open for write while the disk is live fails.
+
+### F6 (Low, by reading): `HvSockWire` pending-cap pruning and dropped release events strand connections
+
+* Where: `hvsock_wire.rs:276` (`prune`: with a cap below the link's, the oldest pending entry is dropped, so its result is
+  `Unmatched` for ever and the connection stays `Connecting`); `hvsock_link.rs:123` (`push_closed` drops a `Closed` event when
+  the event queue is full, counted in `events_dropped`, so the `VMBus` side never closes the guest end).
+* Attacker: guest, only if the integrator sets `with_pending_cap` below the link cap or does not drain `next_event`. Defaults
+  (cap equals the link maximum) are safe. Combined with F1 the stranded connection also holds a relay slot.
+* Fix: on a pruned pending entry call `time_out` for that connection; keep `Closed` events in a separate unbounded-by-count but
+  per-connection (one bit per `ConnId`) set so none is lost. Test: cap 1, two requests, the first connection ends `Timeout`.
+
+### F7 (Low, by reading): one thread per connection polling every millisecond
+
+* Where: `hvsock_relay.rs:389` (`thread::sleep(IDLE)` with `IDLE` = 1 ms).
+* Attacker: local user. Each idle connection costs a thread and 1000 wakeups a second; the default cap is 16, the maximum 256
+  (256 000 wakeups a second). Combined with F1 they never end.
+* Fix: back off (1 ms doubling to 50 ms while idle) or block on a socket readiness primitive; test that an idle connection's
+  wakeups per second stay below a bound (count loop turns).
+
+### F8 (Info): host-side `u32` counters that a guest drives with plain `+= 1`
+
+`crates/hvworker-vm/src/chipset_host.rs:481, 500, 509, 530, 545, 561` (`refused`, `ioapic_accesses`, `hpet_accesses`,
+`rtc_accesses`). A guest can make one exit per access; 2^32 of them take far longer than the 60 s envelope, so this is not
+reachable today, but a debug build would panic and a release build wrap. Use `saturating_add` as the rest of the project does.
+
+### F9 (Info): guest-controlled string I/O holds
+
+By reading `hvworker-sys/src/io.rs`, `vm/string_io.rs` and `vm/exits.rs`: count is masked to the address width and capped at
+`MAX_STRING_ELEMENTS` (4096) per exit; `df` steps down with `checked_sub`; an offset that would pass the width, or a base plus
+offset that overflows, is `OffsetWrap`; every address goes through `GuestMemory::read/write`, which checks `offset + len`
+against the one block and returns `None` otherwise (`hvworker-sys/src/run.rs:122,140`); `CR0.PG` set (which includes every
+64-bit guest) is refused before any address is used (`string_io.rs:355` onward); nothing is written back on an error. Accepted
+residual points, none a host risk: segment limits and rights are not checked (the guest reaches only its own RAM block); the
+`0x67` and segment-override decode reads `InstructionBytes`, which the hypervisor copied from guest memory after the CPU
+executed the instruction, so a second vCPU can make them disagree with what ran (wrong width or segment for that one guest
+access); a 32-bit `rep` with `rcx = 0` zero-extends `rsi` or `rdi` where hardware leaves them alone; any refusal ends the whole
+run, which the guest can do to itself anyway.
+
+### F10 (Info): synthetic video, HID, netvsc, boot, chipset and the SCSI disk hold
+
+By reading, no finding:
+* `synthdev/video.rs` and `hid.rs`: every message is length-checked against `MAX_MESSAGE_LEN`, every field read with
+  `u32_at` and friends, shape assembly keeps counts only (no allocation from guest sizes; `MAX_SHAPE_DIM` 256, chunk 8 KiB),
+  `situation` computes `offset + pitch * height` in `u64`, EDID is a constant. The guest-chosen `vram_gpa`, mode and dirty
+  rectangle are only published as statistics; nothing in the host reads them (`grep` for `mode()`, `vram_gpa()`, `take_dirty`).
+* `hvworker-netvsc/src/data.rs`: `parse_rndis_data` bounds every offset with `checked_add`; the hybrid send in
+  `responder.rs` (`read_data_message`) bounds the index against the GPADL's section count, the size against the section, and the
+  ranges against what is left of `MAX_DATA_MESSAGE`. `link.rs` caps frame size and queue length.
+* `hvworker-boot`: `elf.rs` checks table bounds, per-segment file and memory bounds, alignment, overlap and a 1 GiB total, all
+  with checked arithmetic; `loader.rs` validates the layout first (so its `base + len` is safe), keeps modules to 1 GiB and
+  inside one available run; `multiboot.rs` scans 8 KiB with bounds-checked reads. `multiboot_entry.rs` refuses a GDT that
+  overlaps the kernel, a module or the info block.
+* `storvsc/disk.rs`: WRITE(6/10/12/16) is answered DATA PROTECT before anything else is parsed and the backend `write` is
+  never reached; READ allocates only after `bytes <= max_transfer_bytes` (8 MiB) and `bytes == data_transfer_length`; the page
+  array must lie inside the packet; every CDB access is preceded by a length check. Opcodes it does not list (WRITE SAME,
+  UNMAP, WRITE BUFFER) are `ILLEGAL REQUEST`, not executed.
+* `chipset_host.rs`: MMIO offsets and sizes are checked before the models are called; the HPET coalesces periodic firings to one
+  per timer per `sync`, so a one-tick period cannot allocate a large `Vec`; the COM1 merge cannot underflow because the bus
+  UART counts dropped bytes in its total.
+
+### F11 (Info): command line and process arguments
+
+`std::env::args()` (`main.rs:19`) panics on a non-Unicode argument; `main.rs:63` and `:80` read the whole kernel and initrd with
+`std::fs::read`, no size cap (a local user naming a huge file exhausts their own memory); `--fb-snapshot` writes with
+`fs::write`, which follows a symlink and replaces an existing file (an owner decision already recorded in `AGENTS.md`);
+`RunOptions` derives `Debug` and holds the `--windows-disk` `PathBuf`, so a future `{options:?}` would print the path that the
+help text promises is never printed (no such print exists today; `grep` for `{options:?}` and `{:?}` over `cli.rs` and `main.rs`).
+Fix, if wanted: `args_os` with a lossy message, a size cap on the two reads, a hand-written `Debug` for the disk path with a
+test that the formatted `RunOptions` does not contain it.
+
+### F12 (Info): documentation does not match the code
+
+`AGENTS.md` (invariants, the `--windows-disk` sentence) says "its path is printed and kept nowhere"; `--help` and the code say
+the path is not printed (`cli.rs:543` to `:546`, `main.rs` error text names no path). Treat the help text as right and correct
+`AGENTS.md`. No `docs/threat-model*.md` exists; the guest, local-user and file-content models above could seed one.
+
+## Top five, with repro
+
+1. **F1** relay slot pinning (Medium). Repro: `crates/hvworker-guestlink/tests/sec_probe.rs` in the scratch copy,
+   `cargo test --test sec_probe -- --nocapture --test-threads=1` from `crates/hvworker-guestlink` with `CARGO_TARGET_DIR`
+   outside the repository: `silent_guest_holds_every_slot_forever` and `local_fin_with_silent_guest_holds_slot` both pass,
+   proving four unanswered connections stay live after 4 s with `timed_out == 0`, and a half-closed accepted connection stays
+   live.
+2. **F2** loopback port with no access control (Medium, by design): safe only while the allow-list is empty; the same test file's
+   `bind_refusal_and_default_deny` shows the refusal and the default deny; add a token before any port is allowed.
+3. **F3** `exit.rip + u64::from(op.length)` at `exits.rs:197` (Low): a memory exit at `rip = u64::MAX - 1` panics in a debug build.
+   By reading; the add is unchecked while every sibling exit uses `next_rip`.
+4. **F5** `from_file` accepts UNC paths and shares the file for writing (Low). Repro: scratch probe `probe/p.rs`;
+   `\\localhost\C$\Windows\notepad.exe` reports `is_file=true len=360448`, while `NUL`, `CON`, `\\.\C:` and
+   `\\.\PhysicalDrive0` are refused.
+5. **F4** `ReadOnlyFile` seeks and reads on one shared handle (Low, by reading): races as soon as two backends or threads read
+   at once; use positional reads.
+
+## Method and limits
+
+Files read in full: `hvsock_relay.rs`, `hvsock_wire.rs`, `hvsock_link.rs`, `relay.rs` (listener and pump parts),
+`hvworker-sys/src/io.rs`, `vm/string_io.rs`, `vm/exits.rs`, `storvsc/disk.rs`, `vm/config.rs` (`WindowsDisk` and
+`ReadOnlyFile`), `hvworker/src/cli.rs` (flag table and path handling), `main.rs`, `synthdev/video.rs`, `synthdev/hid.rs`,
+`hvworker-netvsc` `data.rs`, `link.rs` and the data path of `responder.rs`, `hvworker-boot` `elf.rs`, `loader.rs`,
+`multiboot.rs`, the layout parts of `bootinfo.rs`, `multiboot_entry.rs` and `chipset_host.rs`. Not reviewed: the models behind the
+chipset (`hvworker-chipset`) beyond the HPET advance, `acpi.rs`, `hvworker-vmbus` internals, the MMIO instruction decoder
+`hvworker-sys/src/mmio.rs` (it takes guest-chosen instruction bytes and is the next thing to fuzz), and `unsafe` code in
+`hvworker-sys` apart from the `GuestMemory` accessors, which are bounds-checked but copy while the guest runs (a data race in
+the Rust sense, documented in their SAFETY comments). Nothing was confirmed on a real partition.
