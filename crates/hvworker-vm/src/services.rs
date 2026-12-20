@@ -58,6 +58,11 @@ const KVP_MESSAGE_VERSIONS: [(u16, u16); 3] = [(3, 0), (4, 0), (5, 0)];
 /// How long after the open the host sends its negotiation request (the prototype's 300 ms).
 pub const NEGOTIATE_DELAY: Duration = Duration::from_millis(300);
 
+/// How long a channel under [`ic::engine::HostPolicy::immediate_negotiation`] waits for the guest's negotiation reply
+/// before it sends the request again (`docs/ic-host-side-ghidra-2026-12-20.md` section 6 item 6; from decompile of the
+/// host binaries, no Windows guest has run).
+pub const HOST_NEGOTIATE_RETRY: Duration = Duration::from_secs(60);
+
 /// How long a negotiation request may go unanswered before the channel logs the state of its ring, once.
 const UNANSWERED_AFTER: Duration = Duration::from_secs(3);
 
@@ -208,6 +213,11 @@ pub struct IcChannel {
     /// The host's receive rules ([`Self::with_strict_receive`]): a negotiation reply lists at most one version per list and
     /// the inbox keeps every IC message of a read.
     strict_receive: bool,
+    /// The negotiation request goes out the moment the channel opens and again every [`HOST_NEGOTIATE_RETRY`] until the
+    /// guest answers ([`Self::with_immediate_negotiation`]).
+    immediate_negotiation: bool,
+    /// Clock time at which the negotiation request was last written (stage 1).
+    negotiation_sent: Duration,
 }
 
 /// A pipe header (flags 1 and the message size) followed by `message`; IC messages on a ring carry it
@@ -270,6 +280,31 @@ impl IcChannel {
             new_versions: None,
             inbox: Vec::new(),
             strict_receive: false,
+            immediate_negotiation: false,
+            negotiation_sent: Duration::ZERO,
+        }
+    }
+
+    /// Selects the host's negotiation timing (`docs/ic-host-side-ghidra-2026-12-20.md` section 6 item 6; from decompile, no
+    /// Windows guest run): the request is written at the first pass after the open instead of [`NEGOTIATE_DELAY`] later,
+    /// and written again when the guest has not answered within [`HOST_NEGOTIATE_RETRY`] (a timeout and a retry; the
+    /// channel stays at stage 1). Only a [`IcProfile::WindowsShaped`] channel changes; Linux ignores it.
+    #[must_use]
+    pub fn with_immediate_negotiation(mut self) -> Self {
+        self.immediate_negotiation = true;
+        self
+    }
+
+    fn is_immediate(&self) -> bool {
+        self.immediate_negotiation && self.profile == IcProfile::WindowsShaped
+    }
+
+    /// The delay between the open and the first negotiation request of this channel.
+    fn negotiate_delay(&self) -> Duration {
+        if self.is_immediate() {
+            Duration::ZERO
+        } else {
+            NEGOTIATE_DELAY
         }
     }
 
@@ -291,7 +326,7 @@ impl IcChannel {
     /// negotiation request, which goes out on the next pass, with no versions and an empty inbox.
     pub fn renegotiate(&mut self, now: Duration) {
         self.stage = 0;
-        self.opened = now.saturating_sub(NEGOTIATE_DELAY);
+        self.opened = now.saturating_sub(self.negotiate_delay());
         self.versions = None;
         self.new_versions = None;
         self.inbox.clear();
@@ -446,7 +481,12 @@ impl IcChannel {
     /// or `None` once it has been sent.
     #[must_use]
     pub fn negotiation_due(&self) -> Option<Duration> {
-        (self.stage == 0).then(|| self.opened + NEGOTIATE_DELAY + Duration::from_nanos(1))
+        match self.stage {
+            0 if self.is_immediate() => Some(self.opened),
+            0 => Some(self.opened + NEGOTIATE_DELAY + Duration::from_nanos(1)),
+            1 if self.is_immediate() => Some(self.negotiation_sent + HOST_NEGOTIATE_RETRY),
+            _ => None,
+        }
     }
 
     /// Writes `packet` to the guest's receive ring and, if it fitted, calls `signal(relid)` and logs what it returns.
@@ -478,6 +518,33 @@ impl IcChannel {
         .map(|p| pipe_packet(&p))
     }
 
+    /// Logs, once, whether the guest read the request: the host-to-guest ring's write index is at +0 of its header page and
+    /// the guest's read index at +4. Equal means the guest consumed it and chose not to answer.
+    fn diagnose_unanswered(
+        &mut self,
+        memory: &mut impl PageMemory,
+        now: Duration,
+        log: &mut Vec<String>,
+    ) {
+        self.diagnosed = true;
+        let header = self
+            .recv
+            .pages()
+            .first()
+            .and_then(|pfn| memory.read(pfn << 12, 8));
+        let indices = header.map(|h| {
+            (
+                u32::from_le_bytes([h[0], h[1], h[2], h[3]]),
+                u32::from_le_bytes([h[4], h[5], h[6], h[7]]),
+            )
+        });
+        log.push(format!(
+            "ic {:?} negotiation unanswered {:?} after the request: host ring (write, read) indices {indices:?}",
+            self.kind,
+            self.age(now).saturating_sub(self.negotiate_delay())
+        ));
+    }
+
     /// Steps the exchange at clock time `now`: sends the negotiation request once [`NEGOTIATE_DELAY`] has passed, then
     /// answers each packet the guest has written. Every request written is followed by `signal(relid)`, which raises the
     /// guest's event flag and returns a line for the log.
@@ -489,32 +556,28 @@ impl IcChannel {
         log: &mut Vec<String>,
         signal: &mut impl FnMut(u32) -> String,
     ) {
-        if self.stage == 0 && self.age(now) > NEGOTIATE_DELAY {
+        if self.stage == 0 && self.negotiation_due().is_some_and(|due| now >= due) {
             let packet = self.negotiation_request();
             self.send_request(memory, "negotiate", packet, log, signal);
+            self.negotiation_sent = now;
             self.stage = 1;
-        }
-        if self.stage == 1 && !self.diagnosed && self.age(now) > NEGOTIATE_DELAY + UNANSWERED_AFTER
+        } else if self.stage == 1
+            && self.is_immediate()
+            && now >= self.negotiation_sent + HOST_NEGOTIATE_RETRY
         {
-            // Whether the guest read the request: the host-to-guest ring's write index is at +0 of its header page and the
-            // guest's read index at +4. Equal means the guest consumed it and chose not to answer.
-            self.diagnosed = true;
-            let header = self
-                .recv
-                .pages()
-                .first()
-                .and_then(|pfn| memory.read(pfn << 12, 8));
-            let indices = header.map(|h| {
-                (
-                    u32::from_le_bytes([h[0], h[1], h[2], h[3]]),
-                    u32::from_le_bytes([h[4], h[5], h[6], h[7]]),
-                )
-            });
             log.push(format!(
-                "ic {:?} negotiation unanswered {:?} after the request: host ring (write, read) indices {indices:?}",
-                self.kind,
-                self.age(now).saturating_sub(NEGOTIATE_DELAY)
+                "ic {:?} negotiation timed out after {:?}: sending it again",
+                self.kind, HOST_NEGOTIATE_RETRY
             ));
+            let packet = self.negotiation_request();
+            self.send_request(memory, "negotiate", packet, log, signal);
+            self.negotiation_sent = now;
+        }
+        if self.stage == 1
+            && !self.diagnosed
+            && self.age(now) > self.negotiate_delay() + UNANSWERED_AFTER
+        {
+            self.diagnose_unanswered(memory, now, log);
         }
         if self.stage < 1 {
             return;
@@ -945,6 +1008,13 @@ impl EngineHost {
     #[must_use]
     pub fn strict_receive(&self) -> bool {
         self.engine.policy().strict_receive
+    }
+
+    /// Whether the channels use the host's negotiation timing ([`ic::engine::HostPolicy::immediate_negotiation`] on a
+    /// Windows-shaped engine): they are then built with [`IcChannel::with_immediate_negotiation`].
+    #[must_use]
+    pub fn immediate_negotiation(&self) -> bool {
+        self.engine.policy().immediate_negotiation
     }
 
     /// The clock time at which the engine next has something to do, if it does.

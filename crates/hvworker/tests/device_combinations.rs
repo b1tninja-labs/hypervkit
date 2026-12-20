@@ -874,6 +874,7 @@ const FLAGS: &[&str] = &[
     "--fb-every-secs",
     "--guest-dialect",
     "--ic-engine",
+    "--ic-host-shaped",
     "--windows-disk",
     "--netvsc-trailing-pad",
     "--windows-frequency-msrs",

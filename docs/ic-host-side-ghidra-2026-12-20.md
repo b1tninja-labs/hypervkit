@@ -326,3 +326,53 @@ buffer size and the field meanings are **inferred**. The fuzz in `engine/tests.r
 `HostPolicy` as well. Two mutations were applied to a copy, seen to fail and reverted: dropping the 16-byte reply bound
 (`a_reply_over_16_bytes_is_refused_under_windows_and_accepted_under_linux` and the `hardening_windows` row fail) and letting
 the back-off level reach `miss_limit` instead of `miss_limit - 1` (`five_timeouts_at_1_2_4_8_16_seconds_...` fails).
+
+## 9. The flag and the negotiation timing (2026-12-20)
+
+Section 8 left two things open: nothing set the policy from the command line, and the negotiation request still went out 300 ms
+after the open with no retry. Both are now done, offline; **every behaviour is from decompile of the host binaries and no
+Windows guest has run**.
+
+**Flag.** `hvworker run --ic-host-shaped` (opt-in, off by default) sets `VmConfig::ic_engine_config` to
+`EngineConfig::windows_host()` through `VmConfig::with_ic_host_shaped`, which `cli::device_config` calls. It needs
+`--guest-dialect windows` (the engine's profile is the dialect's, and the policy is ignored under the Linux profile): without it
+the parser refuses with `--ic-host-shaped needs --guest-dialect windows`, a second copy is refused as `given twice`, and a
+Multiboot run refuses it with the other Windows options. Windows dialect alone still gives the default engine configuration, so
+a run without the flag is as before. The flag adds lines to `--help` and changes none (`linux_golden_cli` passes unchanged).
+There is still no `--guest-clock`: with the flag the time-sync cadence is the host's 5 s, but a sample is sent only if the
+library caller supplied a clock (owner decision W15).
+
+**Negotiation timing (section 6 item 6, second bullet).** A new switch `HostPolicy::immediate_negotiation` (off in
+`HostPolicy::OFF`, on in `HostPolicy::HOST`; the engine itself does not read it). The monitor reads it through
+`EngineHost::immediate_negotiation` when it builds a channel and calls `IcChannel::with_immediate_negotiation`. Such a channel
+under the Windows-shaped profile (a Linux-profile channel ignores it): writes the negotiation request at the first servicing
+pass at or after the open, with no 300 ms wait; writes the same request again when the guest has not answered within 60 s
+(`services::HOST_NEGOTIATE_RETRY`) and every 60 s after that until it answers, logging `negotiation timed out`; names the
+retry as its next due time (`IcChannel::negotiation_due`), so the monitor wakes for it; and after `IcChannel::renegotiate`
+(an `Event::Disconnect`) sends at once and counts the 60 s from that send. Without the switch `NEGOTIATE_DELAY` (300 ms), no
+retry and the unchanged `negotiation_due` apply, for the Linux profile and for the default Windows engine alike. The 60 s and
+"immediate" are the doc's reading of the host; whether the host retries the very request unchanged (transaction id included)
+is **inferred**: the retry here repeats the same bytes.
+
+**Tests.** `services/tests.rs`: an immediate channel at the instant it opened, the retry at exactly 60 s and not 1 ns before
+(fake clock), a second retry, no more once answered, the renegotiating channel, and the three configurations that keep the
+300 ms delay (default Windows, Linux with the switch, Linux without). `vm/monitor_tests.rs`, module `engine_wiring::host_shaped`,
+through the real `Monitor` (channel discovery, servicing pass, engine) with a scripted guest and a manual clock: the 60 s retry
+and the monitor's wake for it; the default Windows dialect unchanged; and one full session on all four channels: negotiation at
+once, KVP items staged before the negotiation pushed in order and none harvested by timer in the next minute, heartbeat 2, 4, 6
+at 2 s, time sync first sample `FLAG_SYNC` then a plain sample at 5 s, heartbeat timeouts at 1 s and 2 s with the guest still
+responsive and no disconnect, a restart refused (`Unsupported`, nothing sent) for a shutdown channel that negotiated message 1.0,
+the monitor's power-off request carrying reason `0x80000000` and timeout 0, and a reply status of 5 read as `0x80004005`.
+`cli/tests.rs`: the flag is off by default, selects the host preset (cadences and every switch), is refused without the Windows
+dialect, repeated or under Multiboot; `tests/device_combinations.rs` lists it. `windows_guest_model.rs` was not changed: its rig
+is a transcription of the monitor's channel glue, not the monitor, so the monitor-path tests above are the right place.
+
+**Mutations (applied to a copy, seen to fail, reverted).** Changing the retry comparison from `now >= sent + 60 s` to
+`now > sent + 60 s` fails `an_immediate_channel_sends_the_request_at_the_instant_it_opened_and_retries_every_sixty_seconds` and
+the monitor retry test. Making the monitor's call to `with_immediate_negotiation` unreachable (`&& false`) fails the monitor
+retry test and the full session test.
+
+**Not done.** No ignored real-partition test: a partition test of this needs a guest that does the VMBus contact, offers and
+channel open itself, and no stub in the tree does (the stubs are a few instructions of 32-bit code, and the Linux kernel runs
+the Linux profile, which the flag refuses); building that is a boot-protocol project, not a test. The heartbeat host states 4
+and 5, the resume reconnect, `vmwp.exe`, VSS, the guest interface and RDV stay as section 8 left them.

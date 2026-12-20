@@ -110,6 +110,10 @@ pub struct HostPolicy {
     pub strict_receive: bool,
     /// The first transaction id is 1, as the host's counter gives.
     pub txn_from_one: bool,
+    /// The host's negotiation timing: the request goes out the moment a channel opens and again after 60 s without a reply.
+    /// The engine does not read it; the channels the monitor builds do (`IcChannel::with_immediate_negotiation`, read
+    /// through [`IcEngine::policy`]).
+    pub immediate_negotiation: bool,
 }
 
 impl HostPolicy {
@@ -123,6 +127,7 @@ impl HostPolicy {
         shutdown_host_shape: false,
         strict_receive: false,
         txn_from_one: false,
+        immediate_negotiation: false,
     };
     /// Everything on.
     pub const HOST: Self = Self {
@@ -134,6 +139,7 @@ impl HostPolicy {
         shutdown_host_shape: true,
         strict_receive: true,
         txn_from_one: true,
+        immediate_negotiation: true,
     };
 
     /// The switches that apply to `profile`: [`Self::OFF`] for [`IcProfile::LinuxObserved`].

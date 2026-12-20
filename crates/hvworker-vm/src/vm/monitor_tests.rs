@@ -3053,6 +3053,295 @@ mod engine_wiring {
         golden.extend_from_slice(&[0; 32]);
         assert_eq!(&body[..golden.len()], &golden[..]);
     }
+
+    /// The opt-in host-shaped session, driven through the monitor's own channel discovery, servicing pass and engine, with a
+    /// scripted guest and a manual clock. From decompile of the host binaries (`docs/ic-host-side-ghidra-2026-12-20.md`); no
+    /// Windows guest has run.
+    mod host_shaped {
+        use super::*;
+        use hvworker_hv::ic::timesync::ClockSource;
+        use std::sync::atomic::AtomicU64;
+
+        /// A guest clock the test sets: host UTC moves only when the test says so.
+        #[derive(Clone)]
+        struct Stepped(Arc<AtomicU64>);
+
+        impl ClockSource for Stepped {
+            fn host_utc(&self) -> u64 {
+                self.0.load(Ordering::Acquire)
+            }
+            fn reference_time(&self) -> u64 {
+                self.0.load(Ordering::Acquire) / 2
+            }
+        }
+
+        fn shaped(clock: Option<&Arc<AtomicU64>>) -> VmConfig {
+            VmConfig {
+                dialect: GuestDialect::Windows,
+                guest_clock: clock.map(|c| GuestClock::new(Stepped(Arc::clone(c)))),
+                ..VmConfig::default()
+            }
+            .with_ic_host_shaped(true)
+        }
+
+        /// The guest's negotiation reply to the request waiting in `relid`'s ring, now (no clock movement): it picks the
+        /// highest frame version and the highest, or with `lowest` the lowest, message version, one of each.
+        fn negotiate_now(r: &mut Rig, relid: u32, lowest: bool) -> (IcVersion, IcVersion) {
+            let wrote = r.host_wrote(relid);
+            assert_eq!(wrote.len(), 1, "one negotiation request on {relid}");
+            answer_negotiation(r, relid, &wrote[0], lowest)
+        }
+
+        fn answer_negotiation(
+            r: &mut Rig,
+            relid: u32,
+            wrote: &(IcHeader, Vec<u8>),
+            lowest: bool,
+        ) -> (IcVersion, IcVersion) {
+            let (request, payload) = wrote.clone();
+            assert_eq!(request.msg_type, ic::NEGOTIATE_TYPE);
+            let (frames, messages) = ic::negotiate::parse(&payload).unwrap();
+            let frame = ic::negotiate::pick_highest(&frames, &frames).unwrap();
+            let message = if lowest {
+                *messages.iter().min().unwrap()
+            } else {
+                ic::negotiate::pick_highest(&messages, &messages).unwrap()
+            };
+            let reply = ic::negotiate::build(&[frame], &[message]).unwrap();
+            r.answer(relid, &request, &reply, 0);
+            r.service();
+            (frame, message)
+        }
+
+        #[test]
+        fn a_host_shaped_channel_negotiates_at_once_and_again_every_sixty_seconds_until_answered() {
+            let mut r = rig(&shaped(None), &[SD]);
+            r.service();
+            let first = r.host_wrote(SD);
+            assert_eq!(first.len(), 1, "the request goes out with no 300 ms wait");
+            assert_eq!(first[0].0.msg_type, ic::NEGOTIATE_TYPE);
+            assert_eq!(r.m.channels[0].stage, 1);
+            // The channel names the retry as its next due time, which the monitor wakes for.
+            let now = r.m.clock.now();
+            assert_eq!(r.m.channels[0].negotiation_due(), Some(now + MS(60_000)));
+            assert!(r.m.next_due().is_some_and(|(at, _)| at <= now + MS(60_000)));
+            r.advance(59_999);
+            assert!(r.host_wrote(SD).is_empty(), "not before 60 s");
+            r.advance(1);
+            let again = r.host_wrote(SD);
+            assert_eq!(again.len(), 1, "the retry at 60 s");
+            assert_eq!(again[0].0.msg_type, ic::NEGOTIATE_TYPE);
+            assert_eq!(again[0].1, first[0].1, "the same request");
+            assert!(
+                r.m.vmbus_log
+                    .lines
+                    .iter()
+                    .any(|l| l.contains("negotiation timed out")),
+                "the retry is said in the log"
+            );
+            r.advance(60_000);
+            let third = r.host_wrote(SD);
+            assert_eq!(third.len(), 1, "and again at 120 s");
+            // An answer ends it.
+            answer_negotiation(&mut r, SD, &third[0], false);
+            assert_eq!(r.m.channels[0].stage, 3);
+            r.advance(300_000);
+            assert!(r.host_wrote(SD).is_empty(), "no retry once negotiated");
+        }
+
+        #[test]
+        fn the_default_windows_dialect_still_waits_for_the_delay_and_never_retries() {
+            let config = VmConfig {
+                dialect: GuestDialect::Windows,
+                ..VmConfig::default()
+            };
+            let mut r = rig(&config, &[SD]);
+            r.service();
+            assert!(r.host_wrote(SD).is_empty(), "nothing before 300 ms");
+            r.advance(300);
+            assert!(r.host_wrote(SD).is_empty(), "300 ms is not past the delay");
+            r.advance(1);
+            assert_eq!(r.host_wrote(SD).len(), 1);
+            r.advance(120_000);
+            assert!(
+                r.host_wrote(SD).is_empty(),
+                "an unanswered request is not repeated"
+            );
+        }
+
+        #[test]
+        #[allow(clippy::too_many_lines)] // one scripted session, read top to bottom
+        fn a_full_host_shaped_session_runs_through_the_monitor() {
+            let utc = Arc::new(AtomicU64::new(timesync::UNIX_EPOCH_AS_TICKS));
+            let mut r = rig(&shaped(Some(&utc)), &[HB, TS, SD, KVP]);
+            // Two items staged for the guest before it negotiates KVP.
+            {
+                let engine = r.m.engine.as_mut().unwrap().engine_mut();
+                for (key, value) in [("Alpha", "1"), ("Beta", "2")] {
+                    engine
+                        .stage_host_item(
+                            0,
+                            ic::kvp::TYPE_STRING,
+                            &ic::kvp::utf16z(key),
+                            &ic::kvp::utf16z(value),
+                        )
+                        .unwrap();
+                }
+            }
+            r.service();
+            // Negotiation at once on every channel; shutdown is answered with the lowest message version.
+            let hb = negotiate_now(&mut r, HB, false);
+            let ts = negotiate_now(&mut r, TS, false);
+            let sd = negotiate_now(&mut r, SD, true);
+            let kvp = negotiate_now(&mut r, KVP, false);
+            assert_eq!(r.m.clock.now(), Duration::ZERO, "nothing waited");
+            assert!(r.m.channels.iter().all(|c| c.stage == 3));
+            assert_eq!(
+                sd.1,
+                IcVersion::new(1, 0),
+                "the lowest shutdown message version"
+            );
+            assert_eq!(hb.1, IcVersion::new(3, 1));
+            assert_eq!(ts.1, IcVersion::new(4, 0));
+
+            // Time sync: the first sample steps the clock (FLAG_SYNC).
+            let mut wrote = r.host_wrote(TS);
+            assert_eq!(wrote.len(), 1);
+            let (header, payload) = wrote.remove(0);
+            assert_eq!((header.frame, header.message), ts);
+            let first =
+                timesync::TimeSample::from_payload_for(IcProfile::WindowsShaped, &payload).unwrap();
+            assert_eq!(first.flags, timesync::FLAG_SYNC);
+            r.answer(TS, &header, &payload, 0);
+
+            // KVP push: both staged items go out at once, pool 0 in staging order, and a status-0 reply settles each.
+            let wrote = r.host_wrote(KVP);
+            let mut pushed = Vec::new();
+            for (header, payload) in &wrote {
+                assert_eq!((header.frame, header.message), kvp);
+                let set = ic::kvp::parse_set(payload).unwrap();
+                pushed.push((set.pool, set.key));
+            }
+            assert_eq!(
+                pushed,
+                [(0, ic::kvp::utf16z("Alpha")), (0, ic::kvp::utf16z("Beta"))]
+            );
+            for (header, _) in &wrote {
+                r.answer(
+                    KVP,
+                    header,
+                    &vec![0; ic::kvp::PAYLOAD_SIZE],
+                    ic::kvp::STATUS_OK,
+                );
+            }
+            r.service();
+            // Heartbeat: requests 2, 4 and 6, one per 2 s, each answered.
+            let mut seqs = Vec::new();
+            for step in 0..3 {
+                let mut wrote = r.host_wrote(HB);
+                assert_eq!(wrote.len(), 1, "seqs {seqs:?}");
+                let request = wrote.remove(0);
+                assert_eq!((request.0.frame, request.0.message), hb);
+                seqs.push(seq_of(&request));
+                r.answer_heartbeat(&request);
+                r.service();
+                if step < 2 {
+                    r.advance(1_999);
+                    assert!(r.host_wrote(HB).is_empty(), "not before 2 s");
+                    r.advance(1);
+                }
+            }
+            assert_eq!(seqs, [2, 4, 6]);
+            assert_eq!(r.m.clock.now(), MS(4_000));
+
+            // Time sync: the next sample is due 5 s after the first, and no longer steps the clock.
+            utc.fetch_add(50_000_000, Ordering::AcqRel);
+            r.advance(999);
+            assert!(r.host_wrote(TS).is_empty(), "not before 5 s");
+            r.advance(1);
+            let mut wrote = r.host_wrote(TS);
+            assert_eq!(wrote.len(), 1, "a sample at 5 s");
+            let (header, payload) = wrote.remove(0);
+            let sample =
+                timesync::TimeSample::from_payload_for(IcProfile::WindowsShaped, &payload).unwrap();
+            assert_eq!(sample.flags, timesync::FLAG_SAMPLE);
+            assert_eq!(
+                sample.parent_time,
+                timesync::UNIX_EPOCH_AS_TICKS + 50_000_000
+            );
+            r.answer(TS, &header, &payload, 0);
+
+            // Heartbeat timeout back-off: request 8 at 6 s is not answered and times out at 1 s, request 10 at 8 s at 2 s.
+            r.advance(1_000);
+            let eight = r.host_wrote(HB);
+            assert_eq!(eight.iter().map(seq_of).collect::<Vec<_>>(), [8]);
+            r.advance(999);
+            assert_eq!(r.engine().stats.heartbeat_misses, 0, "1 s not yet spent");
+            r.advance(1);
+            assert_eq!(r.engine().stats.heartbeat_misses, 1, "a timeout at 1 s");
+            assert_eq!(r.engine().guest_state, Some(GuestState::Responsive));
+            r.advance(1_000);
+            let ten = r.host_wrote(HB);
+            assert_eq!(ten.iter().map(seq_of).collect::<Vec<_>>(), [10]);
+            r.advance(1_999);
+            assert_eq!(r.engine().stats.heartbeat_misses, 1, "2 s not yet spent");
+            r.advance(1);
+            assert_eq!(r.engine().stats.heartbeat_misses, 2, "a timeout at 2 s");
+            assert_eq!(r.m.clock.now(), MS(10_000));
+            // A timeout does not disconnect: the next request (12) is answered and the engine goes on.
+            let twelve = r.host_wrote(HB);
+            assert_eq!(twelve.iter().map(seq_of).collect::<Vec<_>>(), [12]);
+            r.answer_heartbeat(&twelve[0]);
+            r.service();
+            assert_eq!(r.engine().stats.disconnects, 0);
+
+            // Shutdown gating: the guest chose message version 1.0, so a restart is refused with nothing sent.
+            let now_ms = u64::try_from(r.m.clock.now().as_millis()).unwrap();
+            let restart =
+                ic::shutdown::ShutdownRequest::host_default("restart", ic::shutdown::FLAG_RESTART);
+            let refused =
+                r.m.engine
+                    .as_mut()
+                    .unwrap()
+                    .engine_mut()
+                    .request_shutdown(now_ms, &restart)
+                    .unwrap_err();
+            assert!(
+                format!("{refused:?}").contains("Unsupported"),
+                "gated: {refused:?}"
+            );
+            r.service();
+            assert!(
+                r.host_wrote(SD).is_empty(),
+                "nothing is sent for a gated restart"
+            );
+            // The monitor's own power-off request carries the host's constant reason and timeout, and a positive status
+            // in the reply reads as the host's failure code.
+            r.m.shutdown_flag.store(true, Ordering::Release);
+            r.service();
+            let mut wrote = r.host_wrote(SD);
+            assert_eq!(wrote.len(), 1);
+            let (header, payload) = wrote.remove(0);
+            let request =
+                ic::shutdown::ShutdownRequest::from_payload_for(IcProfile::WindowsShaped, &payload)
+                    .unwrap();
+            assert_eq!(request.reason_code, ic::shutdown::HOST_REASON_CODE);
+            assert_eq!(request.timeout_seconds, ic::shutdown::HOST_TIMEOUT_SECONDS);
+            assert_eq!(request.flags, 0);
+            r.answer(SD, &header, &payload, 5);
+            r.service();
+            assert_eq!(
+                r.engine().shutdown,
+                Some(ShutdownOutcome::Refused(ic::shutdown::STATUS_HOST_INVALID))
+            );
+            assert_eq!(r.m.results.shutdown_reply, Some(0x8000_4005));
+
+            // The KVP timer harvest is off under the push: a minute on, nothing enumerates the guest.
+            r.advance(60_000);
+            assert!(r.host_wrote(KVP).is_empty());
+            assert!(r.engine().harvests.is_empty());
+        }
+    }
 }
 
 mod serial_merge {

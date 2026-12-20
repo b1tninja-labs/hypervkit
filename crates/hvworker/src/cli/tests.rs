@@ -1544,6 +1544,7 @@ fn every_linux_pci_vmbus_and_windows_flag_is_refused_with_a_multiboot_kernel() {
         "--shutdown",
         "--kvp",
         "--ic-engine",
+        "--ic-host-shaped",
         "--windows-frequency-msrs",
         "--windows-reference-tsc",
     ];
@@ -1955,3 +1956,83 @@ fn the_help_text_describes_multiboot_smp_tables() {
     assert!(help.contains("--cpus of at least 2"), "{help}");
 }
 // ---- multiboot_smp_tables: end ----
+
+// ---- ic_host_shaped: begin (own block) ----
+
+#[test]
+fn the_host_shaped_flag_is_off_by_default_and_changes_nothing_then() {
+    let o = run(&["--kernel", "k", "--guest-dialect", "windows"]).unwrap();
+    assert!(!o.ic_host_shaped);
+    let c = device_config(&o);
+    assert_eq!(
+        c.ic_engine_config,
+        VmConfig::default().ic_engine_config,
+        "without the flag the Windows dialect keeps the default engine configuration"
+    );
+    assert!(!c.ic_engine_config.host_policy.heartbeat_backoff);
+    assert!(!c.ic_engine_config.host_policy.immediate_negotiation);
+}
+
+#[test]
+fn the_host_shaped_flag_selects_the_windows_host_engine_configuration() {
+    let o = run(&[
+        "--kernel",
+        "k",
+        "--ic-host-shaped",
+        "--guest-dialect",
+        "windows",
+    ])
+    .unwrap();
+    assert!(o.ic_host_shaped);
+    let c = device_config(&o);
+    assert!(c.ic_engine_enabled(), "the Windows dialect runs the engine");
+    let e = c.ic_engine_config;
+    assert_eq!(e.heartbeat_interval_ms, 2_000);
+    assert_eq!(e.heartbeat_miss_limit, 5);
+    assert_eq!(e.timesync_interval_ms, 5_000);
+    let p = e.host_policy;
+    assert!(
+        p.heartbeat_backoff
+            && p.timesync_first_sample_syncs
+            && p.timesync_below4_samples
+            && p.kvp_push
+            && p.kvp_op_timeouts
+            && p.shutdown_host_shape
+            && p.strict_receive
+            && p.txn_from_one
+            && p.immediate_negotiation
+    );
+    assert!(
+        c.guest_clock.is_none(),
+        "no flag hands the guest the host's time (W15)"
+    );
+    assert_eq!(c.check_legacy(), Ok(()));
+}
+
+#[test]
+fn the_host_shaped_flag_is_refused_without_the_windows_dialect_and_when_repeated() {
+    for args in [
+        &["--ic-host-shaped"][..],
+        &["--ic-host-shaped", "--ic-engine"],
+        &["--guest-dialect", "linux", "--ic-host-shaped"],
+    ] {
+        let mut all = vec!["--kernel", "k"];
+        all.extend_from_slice(args);
+        let e = err(&all);
+        assert!(
+            e.contains("--ic-host-shaped needs --guest-dialect windows"),
+            "{args:?}: {e}"
+        );
+    }
+    let e = err(&[
+        "--kernel",
+        "k",
+        "--guest-dialect",
+        "windows",
+        "--ic-host-shaped",
+        "--ic-host-shaped",
+    ]);
+    assert!(e.contains("--ic-host-shaped given twice"), "{e}");
+    assert!(help_text().contains("    --ic-host-shaped "));
+}
+// ---- ic_host_shaped: end ----

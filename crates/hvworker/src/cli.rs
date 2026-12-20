@@ -234,6 +234,7 @@ impl fmt::Debug for RunOptions {
             unknown_msr,
             guest_dialect,
             ic_engine,
+            ic_host_shaped,
             windows_disk,
             netvsc_trailing_pad,
             windows_frequency_msrs,
@@ -275,6 +276,7 @@ impl fmt::Debug for RunOptions {
             .field("unknown_msr", unknown_msr)
             .field("guest_dialect", guest_dialect)
             .field("ic_engine", ic_engine)
+            .field("ic_host_shaped", ic_host_shaped)
             .field("windows_disk", &windows_disk.as_ref().map(|_| Hidden))
             .field("netvsc_trailing_pad", netvsc_trailing_pad)
             .field("windows_frequency_msrs", windows_frequency_msrs)
@@ -353,6 +355,9 @@ pub struct RunOptions {
     pub guest_dialect: GuestDialect,
     /// Drive the integration channels with the periodic engine (`--ic-engine`); the Windows dialect implies it.
     pub ic_engine: bool,
+    /// Run the integration engine with the host-shaped behaviours (`--ic-host-shaped`): `EngineConfig::windows_host()` and
+    /// the host's negotiation timing. Needs the Windows dialect. Off by default.
+    pub ic_host_shaped: bool,
     /// A read-only disk image served to a Windows guest (`--windows-disk`); needs the Windows dialect. The file is opened
     /// by `main`, never by the parser, and the path appears in no report.
     pub windows_disk: Option<PathBuf>,
@@ -629,6 +634,7 @@ pub fn device_config(options: &RunOptions) -> VmConfig {
         ide_compat: options.ide_compat,
         ..VmConfig::default()
     }
+    .with_ic_host_shaped(options.ic_host_shaped)
 }
 
 /// The command line with the framebuffer console added: `console=tty0` in front of the first `console=` (so the last one,
@@ -745,6 +751,10 @@ RUN OPTIONS:
     --ic-engine             drive the integration channels with the periodic engine (heartbeats with a liveness
                             verdict, a KVP harvest, the shutdown request); implied by --guest-dialect windows. No
                             time sample is ever sent to the guest (there is no --guest-clock)
+    --ic-host-shaped        run the integration engine with the behaviours decompiled from the Windows host (heartbeat
+                            sequence and back-off, shutdown version gate, KVP push, strict receive, the negotiation
+                            request at once and again after 60 s); needs --guest-dialect windows. Off by default.
+                            **From decompile, unconfirmed**: no Windows guest has run
     --windows-disk <path>   serve this file to a Windows guest as a read-only SCSI disk (a synthetic SCSI channel);
                             needs --guest-dialect windows. The file is opened read-only, must be a regular file of a
                             whole number of 512-byte sectors, and is never written; its path is not printed
@@ -895,6 +905,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let mut unknown_msr = None;
     let mut net_switch = false;
     let mut ic_engine = false;
+    let mut ic_host_shaped = false;
     let mut guest_dialect = None;
     let mut windows_disk = None;
     let mut netvsc_pad = None;
@@ -925,6 +936,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             | "--verbose"
             | "--net-switch"
             | "--ic-engine"
+            | "--ic-host-shaped"
             | "--legacy-irq"
             | "--multiboot-smp-tables"
             | "--windows-frequency-msrs"
@@ -940,6 +952,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--verbose" => &mut verbose,
                     "--net-switch" => &mut net_switch,
                     "--ic-engine" => &mut ic_engine,
+                    "--ic-host-shaped" => &mut ic_host_shaped,
                     "--legacy-irq" => &mut legacy_irq,
                     "--multiboot-smp-tables" => &mut multiboot_smp_tables,
                     "--windows-frequency-msrs" => &mut windows_frequency_msrs,
@@ -1145,6 +1158,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     for (given, flag) in [
         (windows_frequency_msrs, "--windows-frequency-msrs"),
         (windows_reference_tsc, "--windows-reference-tsc"),
+        (ic_host_shaped, "--ic-host-shaped"),
     ] {
         if given && !windows {
             return usage(format!("{flag} needs --guest-dialect windows"));
@@ -1378,6 +1392,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         unknown_msr,
         guest_dialect,
         ic_engine,
+        ic_host_shaped,
         windows_disk,
         netvsc_trailing_pad,
         windows_frequency_msrs,
@@ -1454,6 +1469,7 @@ const REFUSED_WITH_MULTIBOOT: &[&str] = &[
     "--probe",
     "--guest-dialect",
     "--ic-engine",
+    "--ic-host-shaped",
     "--windows-disk",
     "--netvsc-trailing-pad",
     "--windows-frequency-msrs",

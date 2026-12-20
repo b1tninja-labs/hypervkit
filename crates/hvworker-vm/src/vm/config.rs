@@ -732,6 +732,21 @@ impl WindowsDisk {
 }
 
 impl VmConfig {
+    /// With `on`, runs the integration engine host-shaped: [`VmConfig::ic_engine_config`] becomes
+    /// [`EngineConfig::windows_host`] (every `HostPolicy` switch on, the host's heartbeat and time-sync cadences), which
+    /// also gives the channels the host's negotiation timing. Only a [`GuestDialect::Windows`] monitor reads it
+    /// ([`VmConfig::check_windows`] does not refuse it otherwise: the policy is ignored under the Linux profile).
+    /// From decompile of the host binaries; no Windows guest has run. `false` returns `self` unchanged.
+    #[must_use]
+    pub fn with_ic_host_shaped(mut self, on: bool) -> Self {
+        if on {
+            self.ic_engine_config = EngineConfig::windows_host();
+        }
+        self
+    }
+}
+
+impl VmConfig {
     /// Why [`VmConfig::multiboot`] cannot be honoured, if it cannot: the request itself ([`MultibootBoot::validate`]) and what
     /// a Multiboot guest has no use for and the monitor would describe to it as Linux or Windows hardware (PCI devices, the
     /// framebuffer, the Windows profile, probe channels and the integration services). `Ok` when the field is unset.

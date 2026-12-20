@@ -793,6 +793,8 @@ fn fuzz_once(seed: u64, steps: u32, max_events: usize) {
             shutdown_host_shape: rng.below(2) == 0,
             strict_receive: rng.below(2) == 0,
             txn_from_one: rng.below(2) == 0,
+            // The engine does not read it; no draw, so the seeded streams stay as they were.
+            immediate_negotiation: false,
         },
     };
     let mut e = engine_with(cfg);

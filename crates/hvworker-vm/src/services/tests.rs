@@ -1245,3 +1245,159 @@ fn a_bad_heartbeat_reply_makes_the_host_negotiate_again_and_a_wrong_sequence_doe
         ic::heartbeat::MESSAGE_TYPE
     );
 }
+
+// ---- immediate negotiation: begin (own block) ----
+
+fn requests_in(recv: &Ring, memory: &mut SparseMemory) -> Vec<u16> {
+    recv.read(memory)
+        .iter()
+        .map(|p| IcHeader::parse_prefix(&p[IC_AT..]).unwrap().msg_type)
+        .collect()
+}
+
+#[test]
+fn an_immediate_channel_sends_the_request_at_the_instant_it_opened_and_retries_every_sixty_seconds()
+{
+    let (channel, mut memory, send, recv) = windows_channel(IcKind::Heartbeat);
+    let mut channel = channel.with_engine().with_immediate_negotiation();
+    let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+    let opened = Duration::from_secs(1);
+    assert_eq!(channel.negotiation_due(), Some(opened));
+    step(
+        &mut channel,
+        &mut memory,
+        opened,
+        &mut results,
+        &mut signals,
+    );
+    assert_eq!(channel.stage, 1, "sent with no delay");
+    assert_eq!(requests_in(&recv, &mut memory), [ic::NEGOTIATE_TYPE]);
+    assert_eq!(
+        channel.negotiation_due(),
+        Some(opened + HOST_NEGOTIATE_RETRY),
+        "the retry is the next due time"
+    );
+    // Not before the sixty seconds are spent.
+    let almost = (opened + HOST_NEGOTIATE_RETRY)
+        .checked_sub(Duration::from_nanos(1))
+        .unwrap();
+    step(
+        &mut channel,
+        &mut memory,
+        almost,
+        &mut results,
+        &mut signals,
+    );
+    assert!(requests_in(&recv, &mut memory).is_empty());
+    // At sixty seconds it is written again, with the log saying so, and sixty more seconds are counted from there.
+    let at = opened + HOST_NEGOTIATE_RETRY;
+    let log = step(&mut channel, &mut memory, at, &mut results, &mut signals);
+    assert!(
+        log.iter().any(|l| l.contains("negotiation timed out")),
+        "{log:?}"
+    );
+    assert_eq!(requests_in(&recv, &mut memory), [ic::NEGOTIATE_TYPE]);
+    assert_eq!(channel.stage, 1);
+    assert_eq!(channel.negotiation_due(), Some(at + HOST_NEGOTIATE_RETRY));
+    let again = at + HOST_NEGOTIATE_RETRY;
+    step(&mut channel, &mut memory, again, &mut results, &mut signals);
+    assert_eq!(requests_in(&recv, &mut memory), [ic::NEGOTIATE_TYPE]);
+    // The reply ends it: no more requests and nothing due.
+    guest_reply(
+        &send,
+        &mut memory,
+        ic::NEGOTIATE_TYPE,
+        0,
+        &negotiation_reply(),
+    );
+    step(&mut channel, &mut memory, again, &mut results, &mut signals);
+    assert_eq!(channel.stage, 3);
+    assert_eq!(channel.negotiation_due(), None);
+    let much_later = again + HOST_NEGOTIATE_RETRY * 10;
+    step(
+        &mut channel,
+        &mut memory,
+        much_later,
+        &mut results,
+        &mut signals,
+    );
+    assert!(requests_in(&recv, &mut memory).is_empty());
+}
+
+#[test]
+fn a_renegotiating_immediate_channel_sends_at_the_instant_and_counts_its_retry_from_there() {
+    let (channel, mut memory, send, recv) = windows_channel(IcKind::Heartbeat);
+    let mut channel = channel.with_engine().with_immediate_negotiation();
+    let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+    let at = Duration::from_secs(2);
+    step(&mut channel, &mut memory, at, &mut results, &mut signals);
+    recv.read(&mut memory);
+    guest_reply(
+        &send,
+        &mut memory,
+        ic::NEGOTIATE_TYPE,
+        0,
+        &negotiation_reply(),
+    );
+    step(&mut channel, &mut memory, at, &mut results, &mut signals);
+    assert_eq!(channel.stage, 3);
+    let later = Duration::from_secs(40);
+    channel.renegotiate(later);
+    assert_eq!(channel.negotiation_due(), Some(later));
+    step(&mut channel, &mut memory, later, &mut results, &mut signals);
+    assert_eq!(channel.stage, 1);
+    assert_eq!(requests_in(&recv, &mut memory), [ic::NEGOTIATE_TYPE]);
+    assert_eq!(
+        channel.negotiation_due(),
+        Some(later + HOST_NEGOTIATE_RETRY)
+    );
+}
+
+#[test]
+fn without_the_policy_or_under_the_linux_profile_the_negotiation_timing_is_unchanged() {
+    for (windows, immediate) in [(true, false), (false, true), (false, false)] {
+        let (channel, mut memory, _send, recv) = channel(IcKind::Heartbeat);
+        let mut channel = if windows {
+            channel.with_profile(IcProfile::WindowsShaped)
+        } else {
+            channel
+        }
+        .with_engine();
+        if immediate {
+            channel = channel.with_immediate_negotiation();
+        }
+        let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+        let opened = Duration::from_secs(1);
+        assert_eq!(
+            channel.negotiation_due(),
+            Some(opened + NEGOTIATE_DELAY + Duration::from_nanos(1))
+        );
+        step(
+            &mut channel,
+            &mut memory,
+            opened,
+            &mut results,
+            &mut signals,
+        );
+        step(
+            &mut channel,
+            &mut memory,
+            opened + NEGOTIATE_DELAY,
+            &mut results,
+            &mut signals,
+        );
+        assert_eq!(
+            channel.stage, 0,
+            "{windows} {immediate}: the 300 ms delay stands"
+        );
+        let sent = opened + NEGOTIATE_DELAY + Duration::from_nanos(1);
+        step(&mut channel, &mut memory, sent, &mut results, &mut signals);
+        assert_eq!(channel.stage, 1);
+        assert_eq!(requests_in(&recv, &mut memory), [ic::NEGOTIATE_TYPE]);
+        assert_eq!(channel.negotiation_due(), None, "never retried");
+        let later = sent + HOST_NEGOTIATE_RETRY * 3;
+        step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        assert!(requests_in(&recv, &mut memory).is_empty());
+    }
+}
+// ---- immediate negotiation: end ----

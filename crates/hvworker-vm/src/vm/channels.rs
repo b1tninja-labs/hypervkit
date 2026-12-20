@@ -229,6 +229,9 @@ impl Monitor {
                     if engine.strict_receive() {
                         channel = channel.with_strict_receive();
                     }
+                    if engine.immediate_negotiation() {
+                        channel = channel.with_immediate_negotiation();
+                    }
                 }
                 if let Some(after) = self.shutdown_after {
                     channel.request_shutdown_at(now + after);
