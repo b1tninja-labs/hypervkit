@@ -228,6 +228,27 @@ fn the_limits_line_counts_dropped_msi_and_chipset_messages_too() {
 }
 
 #[test]
+fn the_legacy_line_appears_only_when_the_legacy_devices_were_attached() {
+    let mut r = sample();
+    r.chipset = Some(crate::ChipsetReport::default());
+    assert!(!r.diagnostics().contains("chipset legacy"));
+    r.chipset = Some(crate::ChipsetReport {
+        legacy: Some(crate::LegacyReport {
+            pic_deliveries: 3,
+            pit_edges: 9,
+            com1_tx_total: 11,
+            ..crate::LegacyReport::default()
+        }),
+        ..crate::ChipsetReport::default()
+    });
+    let text = r.diagnostics();
+    assert!(text.contains("chipset legacy: "), "{text}");
+    assert!(text.contains("pic deliveries 3 "), "{text}");
+    assert!(text.contains("pit edges 9 "), "{text}");
+    assert!(text.contains("com1 tx 11 "), "{text}");
+}
+
+#[test]
 fn the_verbose_hint_is_printed_even_when_both_logs_are_empty() {
     let mut r = sample();
     r.vmbus_log.clear();

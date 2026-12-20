@@ -203,14 +203,14 @@ pub(super) fn default_services() -> Vec<(IcKind, Offer)> {
 /// [`VmConfig::disabled_services`] and either its profile offers it by default or a switch asks for it: shutdown for
 /// `shutdown` or `shutdown_after`, KVP for `kvp` or `kvp_probe`. Disabling wins over every switch.
 pub(super) fn configured_services(config: &VmConfig) -> Vec<(IcKind, Offer)> {
-    build(config.offer_profile, |kind| {
+    build(config.effective_offer_profile(), |kind| {
         let asked = match kind {
             IcKind::Shutdown => config.shutdown || config.shutdown_after.is_some(),
             IcKind::Kvp => config.kvp || config.kvp_probe,
             IcKind::Heartbeat | IcKind::TimeSync => false,
         };
         !config.disabled_services.contains(&kind)
-            && (asked || config.offer_profile.offers_by_default(kind))
+            && (asked || config.effective_offer_profile().offers_by_default(kind))
     })
 }
 
@@ -240,7 +240,7 @@ pub fn rdv_offer() -> Offer {
 /// The offers of `config` that no integration-component responder serves: the RDV pipe offer when the profile is
 /// [`OfferProfile::WindowsShaped`] **and** [`VmConfig::offer_rdv`] is set, else none.
 pub(super) fn configured_pipe_offers(config: &VmConfig) -> Vec<Offer> {
-    if config.offer_profile == OfferProfile::WindowsShaped && config.offer_rdv {
+    if config.effective_offer_profile() == OfferProfile::WindowsShaped && config.offer_rdv {
         vec![rdv_offer()]
     } else {
         Vec::new()
@@ -257,7 +257,7 @@ pub(super) fn build_host(config: &VmConfig, services: &[(IcKind, Offer)]) -> Hos
         .chain(configured_pipe_offers(config))
         .collect();
     let host = Host::new(offers);
-    match config.offer_profile {
+    match config.effective_offer_profile() {
         OfferProfile::LinuxObserved => host,
         OfferProfile::WindowsShaped => {
             let (major, minor) = OfferProfile::WindowsShaped.version_ceiling();

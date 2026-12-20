@@ -176,7 +176,8 @@ impl Monitor {
                 self.vmbus_log
                     .push(format!("channel {relid} opened; event flags go to vp {vp}"));
                 let now = self.clock.now();
-                let mut channel = IcChannel::new(relid, kind, send, recv, now);
+                let mut channel =
+                    IcChannel::new(relid, kind, send, recv, now).with_profile(self.ic_profile);
                 if let Some(after) = self.shutdown_after {
                     channel.request_shutdown_at(now + after);
                 }

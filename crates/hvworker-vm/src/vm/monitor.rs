@@ -13,6 +13,7 @@ use crate::hypercall::HypercallHandler;
 use crate::msr::MsrHandler;
 use crate::pci_host::PciHost;
 use crate::services::{IcChannel, IcKind, IcResults};
+use hvworker_hv::ic::IcProfile;
 use hvworker_sys::GuestMemory;
 use hvworker_vmbus::Host;
 use hvworker_vmbus::message::Offer;
@@ -86,6 +87,8 @@ pub(super) struct Monitor {
     pub(super) shutdown_after: Option<Duration>,
     /// Probe the KVP channel with an enumerate request once negotiated ([`VmConfig::kvp_probe`]).
     pub(super) kvp_probe: bool,
+    /// The codec profile of the integration channels the guest opens ([`VmConfig::dialect`]).
+    pub(super) ic_profile: IcProfile,
     /// When the console-text fallback first saw the kernel's power-off line.
     pub(super) power_line_seen: Option<Instant>,
     /// How many serial bytes ([`Uart16550::total_written`]) have been scanned for a power-off line.
@@ -155,6 +158,7 @@ impl Monitor {
             shutdown_flag: Arc::new(AtomicBool::new(false)),
             shutdown_after: None,
             kvp_probe: false,
+            ic_profile: IcProfile::LinuxObserved,
             power_line_seen: None,
             power_scanned: 0,
             power_line_found: false,
@@ -175,6 +179,7 @@ impl Monitor {
         self.shutdown_after = config.shutdown_after;
         self.msrs.set_policy(config.unknown_msr);
         self.kvp_probe = config.kvp_probe;
+        self.ic_profile = config.ic_profile();
         self.follow = config.follow.clone().map(crate::follow::FollowPump::new);
         self.net_pump.clone_from(&config.net_pump);
         self.probes.clear();

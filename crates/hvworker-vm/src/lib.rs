@@ -28,7 +28,7 @@ pub mod storvsc;
 pub mod vm;
 
 pub use bus::{IoAccess, PortBus};
-pub use chipset_host::{ChipsetHost, ChipsetReport};
+pub use chipset_host::{ChipsetHost, ChipsetReport, IdeBackend, IdeFactory, LegacyReport};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use devices::{CmosStub, Pit, Pm1a, SleepRegs, Uart16550};
 pub use follow::{ConsoleFollow, FollowHandle, Stream, TerminalFollow};
@@ -39,7 +39,7 @@ pub use msr::UnknownMsrPolicy;
 pub use pci_host::{GpuConfig, PciDeviceReport, PciDevices, PciExtras, PciHost};
 pub use services::{IcChannel, IcKind, IcResults};
 pub use vm::{
-    BalloonControl, ConsoleInput, Ending, FrameSource, MAX_CPUS, NetBackendFactory, NetPump,
-    OfferProfile, ProbeResponderFactory, ProbeSpec, RunReport, ShutdownControl, Vm, VmConfig,
-    VmError, WakeCounts, probe_report_text,
+    BalloonControl, ConsoleInput, Ending, FrameSource, GuestDialect, MAX_CPUS, NetBackendFactory,
+    NetPump, OfferProfile, ProbeResponderFactory, ProbeSpec, RunReport, ShutdownControl, Vm,
+    VmConfig, VmError, WakeCounts, probe_report_text,
 };

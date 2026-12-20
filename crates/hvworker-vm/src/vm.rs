@@ -29,8 +29,8 @@ mod schedule;
 pub mod string_io;
 
 pub use config::{
-    LOWEST_CHIPSET_MMIO, NetBackendFactory, NetPump, ProbeResponderFactory, ProbeSpec, VmConfig,
-    ram_limit,
+    GuestDialect, LOWEST_CHIPSET_MMIO, NetBackendFactory, NetPump, ProbeResponderFactory,
+    ProbeSpec, VmConfig, ram_limit,
 };
 pub use controls::{BalloonControl, ConsoleInput, ShutdownControl};
 pub use error::VmError;

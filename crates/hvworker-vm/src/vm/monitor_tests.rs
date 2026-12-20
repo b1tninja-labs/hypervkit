@@ -1968,3 +1968,494 @@ fn a_net_backend_without_a_net_device_is_refused_before_a_partition_is_made_or_n
     );
     assert!(refused.is_err());
 }
+
+/// Monitor-level tests of the Windows-shaped dialect: the configured host, its offers and a scripted Windows guest through
+/// the real [`Monitor`] and [`hvworker_vmbus::Host`] in memory. The guest side is scripted from the findings, not observed:
+/// no Windows guest has run.
+mod dialect {
+    use super::*;
+    use crate::services::pipe_packet;
+    use crate::vm::GuestDialect;
+    use hvworker_hv::ic::{self, IcHeader, IcProfile, IcVersion};
+    use hvworker_netvsc::NetProfile;
+    use hvworker_vmbus::Ring;
+    use hvworker_vmbus::message::{InitiateContact, kind};
+
+    const V6_0: u32 = 6 << 16;
+    const V5_3: u32 = 5 << 16 | 3;
+
+    // Mixed-endian wire bytes written out from the GUID text in `docs/ghidra-icsvc-findings.md` section 2, not computed.
+    const HB_WIN: [u8; 16] = [
+        0x91, 0x9e, 0x14, 0xfd, 0xe0, 0x82, 0x7d, 0x4a, 0xaf, 0xa6, 0x2a, 0x41, 0x66, 0xcb, 0xd7,
+        0xc0,
+    ];
+    const TS_WIN: [u8; 16] = [
+        0x17, 0xce, 0xd1, 0x2d, 0x9e, 0x07, 0x3c, 0x40, 0xb3, 0x52, 0xa1, 0x92, 0x1e, 0xe2, 0x07,
+        0xee,
+    ];
+    const SD_WIN: [u8; 16] = [
+        0xf7, 0x0f, 0x65, 0xb6, 0xbc, 0x33, 0x40, 0x48, 0x80, 0x48, 0xe0, 0x67, 0x67, 0x86, 0xf3,
+        0x93,
+    ];
+    const KVP_WIN: [u8; 16] = [
+        0x19, 0xf9, 0x2f, 0x24, 0xdb, 0x07, 0x80, 0x41, 0x9c, 0x2e, 0xb8, 0x6c, 0xb6, 0x8c, 0x8c,
+        0x55,
+    ];
+    const RDV_CLASS: [u8; 16] = [
+        0xf4, 0xac, 0x6a, 0x27, 0x15, 0xac, 0x6c, 0x42, 0x98, 0xdd, 0x75, 0x21, 0xad, 0x3f, 0x01,
+        0xfe,
+    ];
+    const RDV_INSTANCE: [u8; 16] = [
+        0x9c, 0xe2, 0xbe, 0xf5, 0x41, 0x17, 0xad, 0x4a, 0xa4, 0xc2, 0x8f, 0xde, 0xdb, 0x46, 0xdc,
+        0xc2,
+    ];
+    // The class GUIDs, also written out (the Linux offers' classes are the Windows ones').
+    const HB_CLASS: [u8; 16] = [
+        0x39, 0x4f, 0x16, 0x57, 0x15, 0x91, 0x78, 0x4e, 0xab, 0x55, 0x38, 0x2f, 0x3b, 0xd5, 0x42,
+        0x2d,
+    ];
+    const TS_CLASS: [u8; 16] = [
+        0x30, 0xe6, 0x27, 0x95, 0xae, 0xd0, 0x7b, 0x49, 0xad, 0xce, 0xe8, 0x0a, 0xb0, 0x17, 0x5c,
+        0xaf,
+    ];
+    const SD_CLASS: [u8; 16] = [
+        0x31, 0x60, 0x0b, 0x0e, 0x13, 0x52, 0x34, 0x49, 0x81, 0x8b, 0x38, 0xd9, 0x0c, 0xed, 0x39,
+        0xdb,
+    ];
+    const KVP_CLASS: [u8; 16] = [
+        0xe7, 0xf4, 0xa0, 0xa9, 0x45, 0x5a, 0x96, 0x4d, 0xb8, 0x27, 0x8a, 0x84, 0x1e, 0x8c, 0x03,
+        0xe6,
+    ];
+
+    fn by_profile() -> VmConfig {
+        VmConfig {
+            offer_profile: crate::vm::OfferProfile::WindowsShaped,
+            ..VmConfig::default()
+        }
+    }
+
+    fn by_dialect() -> VmConfig {
+        VmConfig {
+            dialect: GuestDialect::Windows,
+            ..VmConfig::default()
+        }
+    }
+
+    fn contact_at(version: u32) -> Vec<u8> {
+        InitiateContact {
+            version,
+            target_vcpu: 0,
+            ..InitiateContact::default()
+        }
+        .to_message()
+    }
+
+    fn posted(hv: &Fake) -> Vec<HvMessage> {
+        hv.posts
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|p| HvMessage::from_bytes(&p.2).unwrap())
+            .collect()
+    }
+
+    /// The OFFER messages (the payloads) the monitor posts to a guest that connects at 5.3 and asks for the offers.
+    fn offers_for(config: &VmConfig) -> Vec<Vec<u8>> {
+        let hv = Fake::new(1);
+        let (mut m, _) = monitor(1);
+        m.configure_services(config);
+        offers_through(&mut m, &hv)
+    }
+
+    fn offers_through(m: &mut Monitor, hv: &Fake) -> Vec<Vec<u8>> {
+        guest_posts(m, hv, 0, &contact_at(V5_3));
+        guest_posts(m, hv, 0, &message::request_offers());
+        let messages = posted(hv);
+        let last = messages.last().unwrap();
+        assert_eq!(
+            message::message_kind(&last.payload),
+            Some(kind::ALL_OFFERS_DELIVERED)
+        );
+        messages
+            .into_iter()
+            .filter(|msg| message::message_kind(&msg.payload) == Some(kind::OFFER))
+            .map(|msg| msg.payload)
+            .collect()
+    }
+
+    /// An OFFER laid out from the field offsets alone (`docs/vmbus-observed.md`): no monitor, a dedicated interrupt and
+    /// connection id `0x10 + relid`.
+    fn golden_offer(class: [u8; 16], instance: [u8; 16], relid: u32) -> Vec<u8> {
+        let mut wire = vec![0u8; 0xc4];
+        wire[0] = 1;
+        wire[0x08..0x18].copy_from_slice(&class);
+        wire[0x18..0x28].copy_from_slice(&instance);
+        wire[0xb8..0xbc].copy_from_slice(&relid.to_le_bytes());
+        wire[0xbc] = 0xff;
+        wire[0xbe] = 1;
+        wire[0xc0..0xc4].copy_from_slice(&(0x10 + relid).to_le_bytes());
+        wire
+    }
+
+    fn relids_of(offers: &[Vec<u8>]) -> Vec<u32> {
+        offers
+            .iter()
+            .map(|o| u32::from_le_bytes(o[0xb8..0xbc].try_into().unwrap()))
+            .collect()
+    }
+
+    fn instances_of(offers: &[Vec<u8>]) -> Vec<[u8; 16]> {
+        offers
+            .iter()
+            .map(|o| o[0x18..0x28].try_into().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_windows_monitor_refuses_6_0_and_then_accepts_5_3_while_a_linux_monitor_accepts_6_0() {
+        for config in [by_profile(), by_dialect()] {
+            let hv = Fake::new(1);
+            let (mut m, _) = monitor(1);
+            m.configure_services(&config);
+            assert_eq!(m.host.version_ceiling(), Some((5, 3)));
+            guest_posts(&mut m, &hv, 0, &contact_at(V6_0));
+            let first = posted(&hv);
+            assert_eq!(first.len(), 1);
+            assert_eq!(
+                message::message_kind(&first[0].payload),
+                Some(VERSION_RESPONSE)
+            );
+            assert_eq!(first[0].payload[8], 0, "6.0 is refused");
+            assert_eq!(m.host.version(), None);
+            guest_posts(&mut m, &hv, 0, &contact_at(V5_3));
+            let second = posted(&hv);
+            assert_eq!(second.len(), 2);
+            assert_eq!(second[1].payload[8], 1, "5.3 is accepted");
+            assert_eq!(m.host.version(), Some(V5_3));
+        }
+        {
+            let hv = Fake::new(1);
+            let (mut m, _) = monitor(1);
+            m.configure_services(&VmConfig::default());
+            assert_eq!(m.host.version_ceiling(), None);
+            guest_posts(&mut m, &hv, 0, &contact_at(V6_0));
+            assert_eq!(posted(&hv)[0].payload[8], 1);
+            assert_eq!(m.host.version(), Some(V6_0));
+        }
+    }
+
+    #[test]
+    fn the_four_windows_offers_carry_the_guests_instance_guids_and_the_real_classes() {
+        let expected = [
+            golden_offer(HB_CLASS, HB_WIN, 1),
+            golden_offer(TS_CLASS, TS_WIN, 2),
+            golden_offer(SD_CLASS, SD_WIN, 3),
+            golden_offer(KVP_CLASS, KVP_WIN, 4),
+        ];
+        let by_profile = offers_for(&by_profile());
+        assert_eq!(by_profile, expected);
+        assert_eq!(by_profile, offers_for(&by_dialect()));
+        assert_eq!(instances_of(&by_profile), [HB_WIN, TS_WIN, SD_WIN, KVP_WIN]);
+    }
+
+    #[test]
+    fn the_rdv_offer_appears_only_when_asked_and_only_in_the_windows_dialect() {
+        assert_eq!(relids_of(&offers_for(&by_dialect())), [1, 2, 3, 4]);
+        let on = VmConfig {
+            offer_rdv: true,
+            ..by_dialect()
+        };
+        let offers = offers_for(&on);
+        assert_eq!(relids_of(&offers), [1, 2, 3, 4, 5]);
+        let rdv = &offers[4];
+        assert_eq!(rdv[0x08..0x18], RDV_CLASS);
+        assert_eq!(rdv[0x18..0x28], RDV_INSTANCE);
+        assert_eq!(rdv[0x38..0x3a], [0x10, 0x00], "pipe mode alone");
+        assert_eq!(rdv[0x3c..0x4c], RDV_INSTANCE);
+        // The profile field alone gives the same five; the Linux dialect ignores the switch.
+        let by_field = VmConfig {
+            offer_rdv: true,
+            ..by_profile()
+        };
+        assert_eq!(offers_for(&by_field), offers);
+        let linux = VmConfig {
+            offer_rdv: true,
+            ..VmConfig::default()
+        };
+        assert_eq!(relids_of(&offers_for(&linux)), [1, 2]);
+        // Every component disabled: the RDV offer stands alone.
+        let alone = VmConfig {
+            disabled_services: vec![
+                IcKind::Heartbeat,
+                IcKind::TimeSync,
+                IcKind::Shutdown,
+                IcKind::Kvp,
+            ],
+            ..on
+        };
+        assert_eq!(relids_of(&offers_for(&alone)), [5]);
+    }
+
+    #[test]
+    fn disabled_services_win_over_the_windows_defaults_and_the_switches() {
+        let config = VmConfig {
+            shutdown: true,
+            kvp: true,
+            disabled_services: vec![IcKind::Shutdown, IcKind::TimeSync],
+            ..by_dialect()
+        };
+        let offers = offers_for(&config);
+        assert_eq!(relids_of(&offers), [1, 4]);
+        assert_eq!(instances_of(&offers), [HB_WIN, KVP_WIN]);
+        let (mut m, _) = monitor(1);
+        m.configure_services(&config);
+        assert_eq!(
+            m.services.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            [IcKind::Heartbeat, IcKind::Kvp]
+        );
+    }
+
+    #[test]
+    fn the_linux_offers_are_the_golden_bytes_and_match_a_monitor_never_configured() {
+        let default = [
+            golden_offer(HB_CLASS, [0x11; 16], 1),
+            golden_offer(TS_CLASS, [0x22; 16], 2),
+        ];
+        assert_eq!(offers_for(&VmConfig::default()), default);
+        // The offers of a monitor that `configure_services` never touched are the same bytes.
+        let hv = Fake::new(1);
+        let (mut untouched, _) = monitor(1);
+        assert_eq!(offers_through(&mut untouched, &hv), default);
+        let all = VmConfig {
+            shutdown: true,
+            kvp: true,
+            ..VmConfig::default()
+        };
+        assert_eq!(
+            offers_for(&all),
+            [
+                default[0].clone(),
+                default[1].clone(),
+                golden_offer(SD_CLASS, [0x33; 16], 3),
+                golden_offer(KVP_CLASS, [0x44; 16], 4),
+            ]
+        );
+        // The Linux wire has the monitor-less dedicated-interrupt shape and a clear flags field.
+        assert_eq!(default[0][0xbc], 0xff);
+        assert_eq!(default[0][0xc0..0xc4], 0x11u32.to_le_bytes());
+        assert_eq!(default[0][0x38..0x3a], [0, 0]);
+    }
+
+    /// The guest writes an IC message to its send ring.
+    fn guest_writes(m: &mut Monitor, send: &Ring, msg_type: u16, payload: &[u8]) {
+        let mut header = IcHeader::request(msg_type, u16::try_from(payload.len()).unwrap(), 1);
+        header.flags = 5;
+        let message = ic::write_packet(&header, payload).unwrap();
+        assert!(send.write(&mut Mem(&mut m.memory), &pipe_packet(&message)));
+    }
+
+    /// The IC messages the host has written to the guest's receive ring since the last call.
+    fn host_wrote(m: &mut Monitor, recv: &Ring) -> Vec<(IcHeader, Vec<u8>)> {
+        recv.read(&mut Mem(&mut m.memory))
+            .iter()
+            .map(|packet| {
+                // 16 bytes of ring descriptor, then the 8-byte pipe header.
+                let body = &packet[24..];
+                let header = IcHeader::parse_prefix(body).unwrap();
+                let end = ic::HEADER_SIZE + usize::from(header.payload_size);
+                (header, body[ic::HEADER_SIZE..end].to_vec())
+            })
+            .collect()
+    }
+
+    /// A Windows guest connecting through the real monitor: negotiate the VMBus version, request and take the offers, open
+    /// the heartbeat channel, negotiate the IC framework and message versions and answer one heartbeat.
+    #[test]
+    fn a_scripted_windows_guest_negotiates_and_exchanges_a_heartbeat_through_the_monitor() {
+        let hv = Fake::new(1);
+        let (mut m, clock) = monitor(1);
+        m.configure_services(&by_dialect());
+        // VMBus: 6.0 is refused, 5.3 accepted, four offers and the end marker.
+        guest_posts(&mut m, &hv, 0, &contact_at(V6_0));
+        guest_posts(&mut m, &hv, 0, &contact_at(V5_3));
+        guest_posts(&mut m, &hv, 0, &message::request_offers());
+        let kinds: Vec<u32> = posted(&hv)
+            .iter()
+            .map(|msg| message::message_kind(&msg.payload).unwrap())
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                VERSION_RESPONSE,
+                VERSION_RESPONSE,
+                kind::OFFER,
+                kind::OFFER,
+                kind::OFFER,
+                kind::OFFER,
+                kind::ALL_OFFERS_DELIVERED
+            ]
+        );
+        // The guest takes the heartbeat offer (relid 1): a ring GPADL of 8 pages, then OPEN.
+        let pfns: Vec<u64> = (0x20..0x28).collect();
+        for payload in message::gpadl_messages(1, 0xe1, &pfns).unwrap() {
+            guest_posts(&mut m, &hv, 0, &payload);
+        }
+        guest_posts(&mut m, &hv, 0, &open(1, 0xe1, 0));
+        assert_eq!(m.channels.len(), 1);
+        assert_eq!(m.channels[0].profile(), IcProfile::WindowsShaped);
+        let (send, recv) = m.host.rings(1).unwrap();
+
+        // Nothing is written before the negotiation delay; then the host sends a 0.0 negotiation header and signals.
+        m.service(&hv, WakeReason::Timer);
+        assert!(host_wrote(&mut m, &recv).is_empty());
+        clock.advance(Duration::from_millis(400));
+        m.service(&hv, WakeReason::Timer);
+        assert_eq!(*hv.signals.lock().unwrap(), [(0, 2, 1)]);
+        let mut wrote = host_wrote(&mut m, &recv);
+        assert_eq!(wrote.len(), 1);
+        let (header, payload) = wrote.remove(0);
+        assert_eq!(header.msg_type, ic::NEGOTIATE_TYPE);
+        assert_eq!(
+            (header.frame, header.message),
+            (IcVersion::new(0, 0), IcVersion::new(0, 0)),
+            "the Windows guest drops a negotiation whose header versions are not 0.0"
+        );
+        let (frames, messages) = ic::negotiate::parse(&payload).unwrap();
+        assert_eq!(frames, [IcVersion::new(1, 0), IcVersion::new(3, 0)]);
+        assert_eq!(messages, [IcVersion::new(3, 0), IcVersion::new(4, 0)]);
+
+        // The guest picks the highest of each and replies.
+        let frame =
+            ic::negotiate::pick_highest(&frames, &[IcVersion::new(1, 0), IcVersion::new(3, 0)]);
+        let message = ic::negotiate::pick_highest(&messages, &[IcVersion::new(3, 0)]);
+        let (frame, message) = (frame.unwrap(), message.unwrap());
+        let reply = ic::negotiate::build(&[frame], &[message]).unwrap();
+        guest_writes(&mut m, &send, ic::NEGOTIATE_TYPE, &reply);
+        m.service(&hv, WakeReason::Timer);
+        assert_eq!(m.channels[0].stage, 2);
+
+        // The host's one heartbeat: the negotiated pair, 16 bytes, sequence 1, a state the Windows validator accepts.
+        let mut wrote = host_wrote(&mut m, &recv);
+        assert_eq!(wrote.len(), 1);
+        let (header, payload) = wrote.remove(0);
+        assert_eq!(header.msg_type, ic::heartbeat::MESSAGE_TYPE);
+        assert_eq!((header.frame, header.message), (frame, message));
+        assert_eq!(payload.len(), 16);
+        assert!(ic::heartbeat::is_valid_request_for(
+            IcProfile::WindowsShaped,
+            &payload
+        ));
+        assert_eq!(
+            ic::heartbeat::seq_for(IcProfile::WindowsShaped, &payload),
+            Ok(1)
+        );
+        // The Windows sequence steps by 2 (1, 3, 5), the Linux one by 1.
+        assert_eq!(
+            ic::heartbeat::next_seq(IcProfile::WindowsShaped, Some(1)),
+            3
+        );
+        assert_eq!(
+            ic::heartbeat::next_seq(IcProfile::LinuxObserved, Some(1)),
+            2
+        );
+
+        // The guest answers with request + 1 in 16 bytes.
+        let mut answer = vec![0u8; 16];
+        answer[..8].copy_from_slice(&2u64.to_le_bytes());
+        answer[8..12].copy_from_slice(&1u32.to_le_bytes());
+        guest_writes(&mut m, &send, ic::heartbeat::MESSAGE_TYPE, &answer);
+        m.service(&hv, WakeReason::Timer);
+        assert_eq!(m.channels[0].stage, 3);
+        assert_eq!(m.results.heartbeat_reply, Some(2));
+        assert_eq!(*hv.signals.lock().unwrap(), [(0, 2, 1), (0, 2, 1)]);
+    }
+
+    #[test]
+    fn the_linux_dialect_keeps_every_channel_on_the_linux_codec() {
+        let hv = Fake::new(1);
+        let (mut m, _) = monitor(1);
+        m.configure_services(&VmConfig::default());
+        open_heartbeat(&mut m, &hv);
+        assert_eq!(m.channels[0].profile(), IcProfile::LinuxObserved);
+        // Setting only `offer_profile` changes the offers and the ceiling, not the codec: the dialect does that.
+        let (mut by_field, _) = monitor(1);
+        by_field.configure_services(&by_profile());
+        open_heartbeat(&mut by_field, &Fake::new(1));
+        assert_eq!(by_field.channels[0].profile(), IcProfile::LinuxObserved);
+    }
+
+    #[test]
+    fn the_default_dialect_is_linux_and_every_layer_stays_on_its_linux_profile() {
+        assert_eq!(GuestDialect::default(), GuestDialect::Linux);
+        let config = VmConfig::default();
+        assert_eq!(config.dialect, GuestDialect::Linux);
+        assert_eq!(
+            config.effective_offer_profile(),
+            crate::vm::OfferProfile::LinuxObserved
+        );
+        assert_eq!(config.ic_profile(), IcProfile::LinuxObserved);
+        let d = GuestDialect::Linux;
+        assert_eq!(d.offer_profile(), crate::vm::OfferProfile::LinuxObserved);
+        assert_eq!(d.ic_profile(), IcProfile::LinuxObserved);
+        assert_eq!(d.stor_profile(), crate::storvsc::StorProfile::LinuxObserved);
+        assert_eq!(d.net_profile(), NetProfile::LinuxObserved);
+        // The existing field keeps working on its own.
+        assert_eq!(
+            by_profile().effective_offer_profile(),
+            crate::vm::OfferProfile::WindowsShaped
+        );
+        assert_eq!(by_profile().ic_profile(), IcProfile::LinuxObserved);
+    }
+
+    #[test]
+    fn the_windows_dialect_sets_all_four_profiles() {
+        let d = GuestDialect::Windows;
+        assert_eq!(d.offer_profile(), crate::vm::OfferProfile::WindowsShaped);
+        assert_eq!(d.ic_profile(), IcProfile::WindowsShaped);
+        assert_eq!(d.stor_profile(), crate::storvsc::StorProfile::WindowsShaped);
+        assert_eq!(d.net_profile(), NetProfile::WindowsShaped);
+        let config = by_dialect();
+        assert_eq!(
+            config.effective_offer_profile(),
+            crate::vm::OfferProfile::WindowsShaped
+        );
+        assert_eq!(config.ic_profile(), IcProfile::WindowsShaped);
+        // The dialect wins over a Linux `offer_profile` field left at its default.
+        assert_eq!(config.offer_profile, crate::vm::OfferProfile::LinuxObserved);
+    }
+
+    /// A 48-byte storage packet offering protocol version `version` (`QUERY_PROTOCOL_VERSION`, operation 9) as an in-band
+    /// guest packet.
+    fn stor_version_query(version: u16) -> hvworker_vmbus::probe::Packet {
+        let mut payload = vec![0u8; 48];
+        payload[0..4].copy_from_slice(&9u32.to_le_bytes());
+        payload[4..8].copy_from_slice(&1u32.to_le_bytes());
+        payload[12..14].copy_from_slice(&version.to_le_bytes());
+        let mut bytes = vec![0u8; 16 + payload.len()];
+        bytes[0..2].copy_from_slice(&6u16.to_le_bytes());
+        bytes[2..4].copy_from_slice(&2u16.to_le_bytes());
+        bytes[4..6].copy_from_slice(&u16::try_from(2 + payload.len() / 8).unwrap().to_le_bytes());
+        bytes[6..8].copy_from_slice(&1u16.to_le_bytes());
+        bytes[8..16].copy_from_slice(&1u64.to_le_bytes());
+        bytes[16..].copy_from_slice(&payload);
+        hvworker_vmbus::probe::Packet::from_bytes(0, bytes).unwrap()
+    }
+
+    #[test]
+    fn the_storage_factory_follows_the_dialect() {
+        use crate::storvsc::{STATUS_REVISION_MISMATCH, StorvscStats};
+        let shared = || Arc::new(Mutex::new(StorvscStats::default()));
+        let windows = by_dialect().storvsc_factory(shared()).make();
+        let linux = VmConfig::default().storvsc_factory(shared()).make();
+        let (mut windows, mut linux) = (windows, linux);
+        // A 48-byte first packet with a version the Windows guest would be refused: the Windows responder answers with the
+        // revision-mismatch status; the Linux one only knows 64-byte packets and answers nothing.
+        let replies = windows.on_packet(&stor_version_query(0x0a00));
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            u32::from_le_bytes(replies[0].payload[8..12].try_into().unwrap()),
+            STATUS_REVISION_MISMATCH
+        );
+        assert!(linux.on_packet(&stor_version_query(0x0a00)).is_empty());
+    }
+}

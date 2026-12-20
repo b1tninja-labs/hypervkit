@@ -1,5 +1,6 @@
 use super::*;
 use crate::clock::ManualClock;
+use hvworker_virtio::blk::{BlkError, BlockBackend};
 
 const BASE: i64 = 1_800_000_000;
 
@@ -308,4 +309,527 @@ fn the_rtc_update_ended_interrupt_comes_once_a_second_until_register_c_is_read()
     }
     assert_eq!(delivered, 3);
     assert!(clock.now() >= Duration::from_secs(2));
+}
+
+// ---- the legacy interrupt devices ------------------------------------------------------------------------------------
+
+mod legacy {
+    use super::*;
+    use hvworker_virtio::blk::MemBackend;
+    use std::sync::Mutex;
+
+    fn access(write: bool, size: u8) -> IoAccess {
+        IoAccess { write, size }
+    }
+
+    fn legacy_host(ide: Option<IdeBackend>) -> (ChipsetHost, Arc<ManualClock>) {
+        let clock = Arc::new(ManualClock::new());
+        let host = ChipsetHost::new(clock.clone(), BASE).with_legacy(ide, &[]);
+        (host, clock)
+    }
+
+    fn outb(h: &mut ChipsetHost, port: u16, value: u8) {
+        h.port_io(port, access(true, 1), u64::from(value));
+    }
+
+    fn inb(h: &mut ChipsetHost, port: u16) -> u8 {
+        (h.port_io(port, access(false, 1), 0) & 0xff) as u8
+    }
+
+    /// The usual PC/AT programming: master base 0x20, slave base 0x28, everything unmasked.
+    fn init_pic(h: &mut ChipsetHost) {
+        for (port, value) in [
+            (0x20, 0x11),
+            (0x21, 0x20),
+            (0x21, 0x04),
+            (0x21, 0x01),
+            (0xa0, 0x11),
+            (0xa1, 0x28),
+            (0xa1, 0x02),
+            (0xa1, 0x01),
+            (0x21, 0x00),
+            (0xa1, 0x00),
+        ] {
+            outb(h, port, value);
+        }
+    }
+
+    fn vectors(controls: &[InterruptControl]) -> Vec<u32> {
+        controls.iter().map(|c| c.vector).collect()
+    }
+
+    fn program_pit(h: &mut ChipsetHost, control: u8, count: u16) {
+        outb(h, 0x43, control);
+        outb(h, 0x40, (count & 0xff) as u8);
+        outb(h, 0x40, (count >> 8) as u8);
+    }
+
+    #[test]
+    fn without_with_legacy_nothing_here_is_claimed_and_the_report_has_no_legacy_part() {
+        let (mut h, clock) = host();
+        for port in [
+            0x20, 0x21, 0x40, 0x43, 0x3f8, 0x3ff, 0x1f0, 0x1f7, 0x3f6, 0xa0,
+        ] {
+            assert!(!h.claims_port_here(port), "{port:#x}");
+        }
+        assert!(h.claims_port_here(0x70));
+        assert!(!h.forwards_to_bus(0x43, access(true, 1)));
+        clock.advance(Duration::from_secs(5));
+        assert!(h.sync().is_empty());
+        assert_eq!(h.next_due(), None);
+        assert_eq!(h.report().legacy, None);
+        assert_eq!(h.push_com1_input(b"x"), 0);
+    }
+
+    #[test]
+    fn the_ide_ports_are_claimed_only_with_a_disk() {
+        let (h, _) = legacy_host(None);
+        for port in [
+            0x20, 0x21, 0xa0, 0xa1, 0x4d0, 0x4d1, 0x40, 0x43, 0x3f8, 0x3ff,
+        ] {
+            assert!(h.claims_port_here(port), "{port:#x}");
+        }
+        for port in [0x1f0, 0x1f7, 0x3f6, 0x42, 0x61, 0x41, 0x3f0, 0x400, 0x22] {
+            assert!(!h.claims_port_here(port), "{port:#x}");
+        }
+        let (h, _) = legacy_host(Some(IdeBackend::new(MemBackend::new(8))));
+        for port in [0x1f0, 0x1f1, 0x1f7, 0x3f6] {
+            assert!(h.claims_port_here(port), "{port:#x}");
+        }
+        assert!(!h.claims_port_here(0x1f8) && !h.claims_port_here(0x3f7));
+    }
+
+    #[test]
+    fn a_pit_rate_generator_and_a_square_wave_reach_the_guest_as_vector_0x20_through_the_pic() {
+        for control in [0x34u8, 0x36] {
+            let (mut h, clock) = legacy_host(None);
+            init_pic(&mut h);
+            program_pit(&mut h, control, 1193); // about 1 ms
+            assert!(h.sync().is_empty(), "nothing before the first period ends");
+            let due = h.next_due().expect("the PIT is armed");
+            assert!(
+                due >= Duration::from_micros(999),
+                "1193 ticks of 838 ns: {due:?}"
+            );
+            clock.advance(Duration::from_micros(1500));
+            let out = h.sync();
+            assert_eq!(vectors(&out), [0x20], "control {control:#x}");
+            assert_eq!(
+                (
+                    out[0].interrupt_type,
+                    out[0].trigger_mode,
+                    out[0].destination_mode,
+                    out[0].destination
+                ),
+                (
+                    InterruptType::Fixed,
+                    TriggerMode::Edge,
+                    DestinationMode::Physical,
+                    0
+                )
+            );
+            // The PIC holds IRQ 0 in service until the guest's EOI: more periods, no second vector.
+            clock.advance(Duration::from_millis(5));
+            assert!(h.sync().is_empty());
+            outb(&mut h, 0x20, 0x20); // non-specific EOI
+            assert_eq!(
+                vectors(&h.sync()),
+                [0x20],
+                "the pending edge follows the EOI"
+            );
+            let report = h.report().legacy.unwrap();
+            assert_eq!(report.pic_deliveries, 2);
+            assert_eq!(report.last_vector, Some(0x20));
+            assert_eq!(report.irq0_vector, Some(0x20));
+            assert!(
+                report.pit_edges >= 2 && report.pit_coalesced >= 1,
+                "{report:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_masked_or_uninitialised_pic_delivers_nothing() {
+        let (mut h, clock) = legacy_host(None);
+        program_pit(&mut h, 0x34, 1193);
+        clock.advance(Duration::from_millis(3));
+        assert!(h.sync().is_empty(), "every input is masked before ICW");
+        assert!(h.report().legacy.unwrap().pit_edges >= 1);
+        init_pic(&mut h);
+        outb(&mut h, 0x21, 0x01); // mask IRQ 0
+        clock.advance(Duration::from_millis(3));
+        assert!(h.sync().is_empty(), "masked");
+        outb(&mut h, 0x21, 0x00);
+        assert_eq!(vectors(&h.sync()), [0x20], "the edge latched while masked");
+    }
+
+    #[test]
+    fn a_pit_count_of_two_and_a_huge_clock_jump_cost_one_delivery_per_eoi() {
+        let (mut h, clock) = legacy_host(None);
+        init_pic(&mut h);
+        program_pit(&mut h, 0x34, 2);
+        clock.advance(Duration::from_secs(3600));
+        assert_eq!(vectors(&h.sync()), [0x20]);
+        assert!(h.sync().is_empty());
+        let report = h.report().legacy.unwrap();
+        assert_eq!(report.pic_deliveries, 1);
+        assert!(report.pit_coalesced > 1_000_000, "{report:?}");
+        // The wake-up is never closer than the floor, however fast the timer.
+        let due = h.next_due().unwrap();
+        assert!(due >= clock.now() + MIN_WAKE_INTERVAL, "{due:?}");
+    }
+
+    #[test]
+    fn com1_transmit_is_captured_and_the_status_register_says_the_transmitter_is_empty() {
+        let (mut h, _) = legacy_host(None);
+        for byte in *b"login: " {
+            outb(&mut h, 0x3f8, byte);
+        }
+        assert_eq!(inb(&mut h, 0x3fd) & 0x60, 0x60);
+        let report = h.report().legacy.unwrap();
+        assert_eq!(report.com1_output, b"login: ");
+        assert_eq!(report.com1_tx_total, 7);
+        assert_eq!(report.uart_accesses, 8);
+    }
+
+    #[test]
+    fn com1_receive_raises_irq4_as_vector_0x24_until_the_byte_is_read() {
+        let (mut h, _) = legacy_host(None);
+        init_pic(&mut h);
+        outb(&mut h, 0x3f9, 0x01); // IER: received data
+        outb(&mut h, 0x3fc, 0x08); // MCR: OUT2 gates the interrupt line
+        assert!(h.sync().is_empty());
+        assert_eq!(h.push_com1_input(b"ab"), 2);
+        assert_eq!(vectors(&h.sync()), [0x24]);
+        assert_eq!(inb(&mut h, 0x3fd) & 1, 1, "data ready");
+        outb(&mut h, 0x20, 0x20);
+        assert!(
+            h.sync().is_empty(),
+            "still one pending byte but the line is one edge"
+        );
+        assert_eq!(inb(&mut h, 0x3f8), b'a');
+        assert_eq!(inb(&mut h, 0x3f8), b'b');
+        assert!(h.sync().is_empty());
+        let report = h.report().legacy.unwrap();
+        assert_eq!(report.irq4_vector, Some(0x24));
+        assert_eq!(report.com1_input_accepted, 2);
+    }
+
+    #[test]
+    fn com1_input_from_the_config_is_there_at_start_and_a_flood_is_dropped_and_counted() {
+        let clock = Arc::new(ManualClock::new());
+        let big = vec![7u8; Uart16550Rx::INPUT_CAP + 100];
+        let mut h = ChipsetHost::new(clock, BASE).with_legacy(None, &big);
+        let report = h.report().legacy.unwrap();
+        assert!(report.com1_input_dropped >= 90, "{report:?}");
+        assert_eq!(
+            report.com1_input_accepted + report.com1_input_dropped,
+            big.len() as u64
+        );
+        assert!(report.com1_input_accepted <= (Uart16550Rx::INPUT_CAP + 16) as u64);
+        assert_eq!(
+            h.push_com1_input(&[1; 1000]),
+            0,
+            "the queue is full: nothing more is taken"
+        );
+        assert_eq!(inb(&mut h, 0x3f8), 7);
+    }
+
+    #[test]
+    fn port_0x43_writes_are_forwarded_to_the_bus_and_channel_zero_ignores_a_channel_two_command() {
+        let (mut h, clock) = legacy_host(None);
+        init_pic(&mut h);
+        program_pit(&mut h, 0x34, 1193);
+        // A channel-2 control word (select 2) and its count on 0x42, which the bus model owns.
+        assert!(h.forwards_to_bus(0x43, access(true, 1)));
+        assert!(
+            h.forwards_to_bus(0x43, access(true, 2)),
+            "any width, as before"
+        );
+        assert!(
+            !h.forwards_to_bus(0x43, access(false, 1)),
+            "a read is the chipset's alone"
+        );
+        assert!(!h.forwards_to_bus(0x40, access(true, 1)));
+        assert!(!h.forwards_to_bus(0x42, access(true, 1)));
+        assert!(!h.forwards_to_bus(0x61, access(true, 1)));
+        outb(&mut h, 0x43, 0xb0);
+        clock.advance(Duration::from_micros(1500));
+        assert_eq!(
+            vectors(&h.sync()),
+            [0x20],
+            "channel 0 is undisturbed by the channel-2 word"
+        );
+        let report = h.report().legacy.unwrap();
+        assert_eq!(report.pit_foreign, 1);
+        assert_eq!(report.pit_shared_writes, 2);
+        assert_eq!(inb(&mut h, 0x43), 0xff, "the control port reads all ones");
+        assert!(h.claims_port_here(0x43) && !h.claims_port_here(0x42) && !h.claims_port_here(0x61));
+    }
+
+    /// A disk shared with the test, to look at what the guest wrote.
+    #[derive(Clone)]
+    struct Shared(Arc<Mutex<MemBackend>>);
+
+    impl BlockBackend for Shared {
+        fn len_sectors(&self) -> u64 {
+            self.0.lock().unwrap().len_sectors()
+        }
+        fn read(&mut self, sector: u64, buf: &mut [u8]) -> Result<(), BlkError> {
+            self.0.lock().unwrap().read(sector, buf)
+        }
+        fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), BlkError> {
+            self.0.lock().unwrap().write(sector, data)
+        }
+        fn flush(&mut self) -> Result<(), BlkError> {
+            self.0.lock().unwrap().flush()
+        }
+    }
+
+    fn lba_command(h: &mut ChipsetHost, lba: u8, count: u8, command: u8) {
+        outb(h, 0x3f6, 0x00);
+        outb(h, 0x1f2, count);
+        outb(h, 0x1f3, lba);
+        outb(h, 0x1f4, 0);
+        outb(h, 0x1f5, 0);
+        outb(h, 0x1f6, 0xe0);
+        outb(h, 0x1f7, command);
+    }
+
+    #[test]
+    fn an_ide_sector_written_and_read_back_through_port_io_raises_irq14_as_vector_0x2e() {
+        let disk = Shared(Arc::new(Mutex::new(MemBackend::new(64))));
+        let (mut h, _) = legacy_host(Some(IdeBackend::new(disk.clone())));
+        init_pic(&mut h);
+        // Write sector 5 with word writes to the data port.
+        lba_command(&mut h, 5, 1, 0x30);
+        assert_eq!(inb(&mut h, 0x1f7) & 0x08, 0x08, "DRQ");
+        for word in 0..256u16 {
+            h.port_io(0x1f0, access(true, 2), u64::from(word ^ 0xa5a5));
+        }
+        let out = h.sync();
+        assert_eq!(
+            vectors(&out),
+            [0x2e],
+            "IRQ 14 is the slave's line 6: 0x28 + 6"
+        );
+        outb(&mut h, 0xa0, 0x20);
+        outb(&mut h, 0x20, 0x20);
+        assert_eq!(
+            inb(&mut h, 0x1f7) & 0x89,
+            0,
+            "status read: no DRQ, no ERR, not busy"
+        );
+        // The monitor syncs after every exit, so the line is seen to fall before the next command raises it.
+        assert!(h.sync().is_empty());
+        let mut stored = [0u8; 512];
+        disk.0.lock().unwrap().read(5, &mut stored).unwrap();
+        assert_eq!(stored[..4], [0xa5, 0xa5, 0xa4, 0xa5]);
+        // Read it back with dword reads (two words each).
+        lba_command(&mut h, 5, 1, 0x20);
+        let mut back = Vec::new();
+        for _ in 0..128 {
+            let v = u32::try_from(h.port_io(0x1f0, access(false, 4), 0)).unwrap();
+            back.extend_from_slice(&v.to_le_bytes());
+        }
+        assert_eq!(back, stored);
+        assert_eq!(vectors(&h.sync()), [0x2e]);
+        let report = h.report().legacy.unwrap();
+        assert_eq!(report.ide_irqs, 2);
+        assert_eq!(report.irq14_vector, Some(0x2e));
+        let ide = report.ide.unwrap();
+        assert_eq!((ide.sectors_written, ide.sectors_read), (1, 1));
+        assert!(report.ide_accesses >= 400, "{report:?}");
+    }
+
+    #[test]
+    fn an_ide_interrupt_is_one_edge_until_the_status_register_is_read_and_nien_silences_it() {
+        let (mut h, _) = legacy_host(Some(IdeBackend::new(MemBackend::new(8))));
+        init_pic(&mut h);
+        lba_command(&mut h, 0, 1, 0xec); // IDENTIFY
+        assert_eq!(vectors(&h.sync()), [0x2e]);
+        outb(&mut h, 0xa0, 0x20);
+        outb(&mut h, 0x20, 0x20);
+        for _ in 0..5 {
+            assert!(h.sync().is_empty(), "a held line is not a new edge");
+        }
+        // With nIEN set the line is not driven at all.
+        let _ = inb(&mut h, 0x1f7);
+        outb(&mut h, 0x3f6, 0x02);
+        lba_command(&mut h, 0, 1, 0xec);
+        outb(&mut h, 0x3f6, 0x02);
+        assert!(h.sync().is_empty());
+    }
+
+    #[test]
+    fn hostile_widths_on_byte_registers_are_refused_and_change_nothing() {
+        let (mut h, clock) = legacy_host(Some(IdeBackend::new(MemBackend::new(8))));
+        init_pic(&mut h);
+        outb(&mut h, 0x3ff, 0x5a); // scratch register
+        let before = h.report();
+        let mut refused = 0;
+        for port in [
+            0x20u16, 0x21, 0xa0, 0xa1, 0x4d0, 0x40, 0x43, 0x3f8, 0x3f9, 0x3fa, 0x3fb, 0x3fc, 0x3fd,
+            0x3ff, 0x1f1, 0x1f2, 0x1f7, 0x3f6,
+        ] {
+            for size in [2u8, 4] {
+                let read = h.port_io(port, access(false, size), 0x1122_3344_5566_7788);
+                assert_eq!(
+                    read,
+                    if size == 2 {
+                        0x1122_3344_5566_ffff
+                    } else {
+                        0xffff_ffff
+                    },
+                    "in {port:#x} width {size} reads all ones of the width"
+                );
+                assert_eq!(
+                    h.port_io(port, access(true, size), 0x1122_3344_5566_7788),
+                    0x1122_3344_5566_7788
+                );
+                refused += 2;
+            }
+        }
+        let after = h.report();
+        assert_eq!(after.refused - before.refused, refused);
+        let (b, a) = (before.legacy.unwrap(), after.legacy.unwrap());
+        assert_eq!(
+            (
+                b.pic_accesses,
+                b.pit_accesses,
+                b.uart_accesses,
+                b.ide_accesses
+            ),
+            (
+                a.pic_accesses,
+                a.pit_accesses,
+                a.uart_accesses,
+                a.ide_accesses
+            ),
+            "a refused access reaches no device"
+        );
+        assert_eq!(inb(&mut h, 0x3ff), 0x5a, "scratch survives a 16-bit write");
+        assert_eq!(inb(&mut h, 0x21), 0x00, "the mask survives a 16-bit write");
+        clock.advance(Duration::from_secs(1));
+        assert!(h.sync().is_empty());
+        assert_eq!(after.log.len().min(LOG_LIMIT), after.log.len());
+    }
+
+    #[test]
+    fn unknown_ports_and_a_flood_of_every_width_never_panic_and_stay_bounded() {
+        let (mut h, clock) = legacy_host(Some(IdeBackend::new(MemBackend::new(16))));
+        // A deterministic xorshift over ports near and on every claimed range.
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let ports = [
+            0x20u16, 0x21, 0xa0, 0xa1, 0x4d0, 0x4d1, 0x40, 0x41, 0x42, 0x43, 0x3f8, 0x3f9, 0x3fa,
+            0x3fb, 0x3fc, 0x3fd, 0x3fe, 0x3ff, 0x1ef, 0x1f0, 0x1f1, 0x1f2, 0x1f3, 0x1f4, 0x1f5,
+            0x1f6, 0x1f7, 0x1f8, 0x3f6, 0x3f7, 0x0000, 0xffff, 0x70, 0x71,
+        ];
+        let mut deliveries = 0usize;
+        let mut syncs = 0usize;
+        for i in 0..60_000u32 {
+            let r = next();
+            let port = ports[usize::try_from(r % ports.len() as u64).unwrap()];
+            let size = [1u8, 2, 4, 1][((r >> 16) % 4) as usize];
+            let write = (r >> 20) & 1 == 1;
+            h.port_io(port, access(write, size), next());
+            if i % 7 == 0 {
+                clock.advance(Duration::from_micros(next() % 5000));
+                syncs += 1;
+                deliveries += h.sync().len();
+            }
+            if i % 50 == 0 {
+                // A guest that ends interrupts keeps the lines moving.
+                outb(&mut h, 0x20, 0x20);
+                outb(&mut h, 0xa0, 0x20);
+            }
+        }
+        assert!(deliveries <= syncs * MAX_ACKS_PER_SYNC);
+        let report = h.report();
+        assert!(report.log.len() <= LOG_LIMIT);
+        assert!(report.legacy.unwrap().com1_output.len() <= COM1_OUTPUT_CAP);
+    }
+
+    #[test]
+    fn a_stream_of_transmitted_bytes_beyond_the_cap_is_counted_not_kept() {
+        let (mut h, _) = legacy_host(None);
+        let n = COM1_OUTPUT_CAP + 1000;
+        for _ in 0..n {
+            h.port_io(0x3f8, access(true, 1), u64::from(b'x'));
+        }
+        let report = h.report().legacy.unwrap();
+        assert_eq!(report.com1_output.len(), COM1_OUTPUT_CAP);
+        assert_eq!(report.com1_output_dropped, 1000);
+        assert_eq!(report.com1_tx_total, n as u64);
+    }
+
+    #[test]
+    fn serve_port_gives_a_0x43_write_to_both_pits_and_each_keeps_its_own_channel() {
+        use crate::bus::PortBus;
+        let (mut h, clock) = legacy_host(None);
+        let mut bus = PortBus::new(clock.clone());
+        init_pic(&mut h);
+        let put = |h: &mut ChipsetHost, bus: &mut PortBus, port: u16, value: u8| {
+            h.serve_port(bus, port, access(true, 1), u64::from(value))
+        };
+        // Channel 0 through the chipset, 1 ms; its port is not the bus's.
+        put(&mut h, &mut bus, 0x43, 0x34);
+        put(&mut h, &mut bus, 0x40, 0xa9);
+        put(&mut h, &mut bus, 0x40, 0x04);
+        // Channel 2: write only a low byte, then a new control word must restart the low/high toggle on the bus's model.
+        bus.write(0x42, 0x34); // 0x42 is the bus's alone
+        h.serve_port(&mut bus, 0x43, access(true, 1), 0xb0); // select 2, lo/hi, mode 0
+        bus.write(0x42, 0x10);
+        bus.write(0x42, 0x00);
+        // Latch the channel-2 count (select 2, access 0) and read it back through the bus.
+        h.serve_port(&mut bus, 0x43, access(true, 1), 0x80);
+        let low = bus.read(0x42, access(false, 1));
+        let high = bus.read(0x42, access(false, 1));
+        assert_eq!(
+            (high << 8) | low,
+            0x0010,
+            "the 0xb0 word reached the channel-2 model"
+        );
+        // Channel 0 was not disturbed by either.
+        clock.advance(Duration::from_micros(1500));
+        assert_eq!(vectors(&h.sync()), [0x20]);
+        assert_eq!(bus.counts().get(&0x43), Some(&3));
+        assert_eq!(bus.counts().get(&0x40), Some(&2));
+        // A read of 0x43 is the chipset's alone and is counted once.
+        let rax = h.serve_port(&mut bus, 0x43, access(false, 1), 0);
+        assert_eq!(rax & 0xff, 0xff);
+        assert_eq!(bus.counts().get(&0x43), Some(&4));
+        let report = h.report().legacy.unwrap();
+        assert_eq!((report.pit_shared_writes, report.pit_foreign), (3, 2));
+    }
+
+    #[test]
+    fn the_config_rules_for_the_legacy_fields() {
+        use crate::vm::VmConfig;
+        let mut c = VmConfig::default();
+        assert_eq!(c.check_legacy(), Ok(()));
+        c.legacy_irq = true;
+        assert!(c.check_legacy().unwrap_err().contains("chipset"));
+        c.chipset = true;
+        assert_eq!(c.check_legacy(), Ok(()));
+        c.ide = Some(IdeFactory::new(|| IdeBackend::new(MemBackend::new(1))));
+        assert_eq!(c.check_legacy(), Ok(()));
+        c.legacy_irq = false;
+        assert!(c.check_legacy().unwrap_err().contains("legacy_irq"));
+        c.ide = None;
+        c.com1_input = vec![1];
+        assert!(c.check_legacy().unwrap_err().contains("com1_input"));
+        let cloned = VmConfig {
+            ide: Some(IdeFactory::new(|| IdeBackend::new(MemBackend::new(2)))),
+            ..VmConfig::default()
+        };
+        let disk = cloned.clone().ide.unwrap().make();
+        assert_eq!(disk.len_sectors(), 2);
+    }
 }

@@ -19,18 +19,51 @@
 //! - A delivery the I/O APIC makes with a delivery mode `WHvRequestInterrupt` has no type for (SMI, `ExtINT`, reserved) is
 //!   counted and dropped; a level-triggered one then keeps its remote IRR set until an EOI for its vector arrives.
 //!
+//! # The legacy interrupt devices (opt-in)
+//!
+//! [`ChipsetHost::with_legacy`] adds, beside the three devices above, the 8254 channel 0 (`hvworker_chipset::pit`), the
+//! 8259 pair, a receive-capable 16550 at COM1 (ports 0x3F8 to 0x3FF, IRQ 4) and, when a backend is given, an ATA PIO disk
+//! on the legacy primary channel (ports 0x1F0 to 0x1F7 and 0x3F6, IRQ 14). Without the call nothing here changes: the ports
+//! stay with [`crate::PortBus`], [`ChipsetHost::claims_port_here`] is exactly [`ChipsetHost::claims_port`], and
+//! [`ChipsetHost::sync`] does what it did. The rules, all the author's own choices:
+//!
+//! - **Port 0x43 is shared.** `devices::Pit` (in [`crate::PortBus`]) serves channel 2 on 0x42 and 0x61, the new model channel 0
+//!   on 0x40; both see the control port. Every *write* to 0x43, of any width, reaches the old model exactly as before
+//!   ([`ChipsetHost::forwards_to_bus`] says so and the caller forwards it), which acts only on a control word that selects
+//!   channel 2 and ignores the rest; the new model acts only on a byte write that selects channel 0 or reads back channel 0,
+//!   and counts the others as foreign. A read of 0x43 is answered by the chipset (all ones, the port is write-only); 0x40
+//!   is the chipset's alone, 0x42 and 0x61 the bus's alone.
+//! - **Sizes.** Every register takes byte accesses only, except the IDE data port 0x1F0, which takes 1, 2 and 4 bytes. Any
+//!   other width is *refused* as the RTC's are: reads give all ones, writes are dropped, the access is counted.
+//! - **Interrupt delivery.** Each [`ChipsetHost::sync`] polls the PIT, drives IRQ 4 and IRQ 14 to the line levels of their
+//!   devices, then acknowledges the PIC until it has nothing deliverable (at most [`MAX_ACKS_PER_SYNC`]), and returns one
+//!   fixed, edge-triggered, physical-destination-0 request per vector acknowledged. The guest's EOI is the port write to the
+//!   PIC (0x20 or 0xA0), which the next sync follows. **These lines do not reach the I/O APIC pins**, and a delivery as a
+//!   fixed interrupt is a stand-in: a guest that stays in 8259 mode never writes the local APIC's EOI, so whether the
+//!   platform delivers the second interrupt of a vector is **unconfirmed** (the proper route is an `ExtINT` pending event,
+//!   which `hvworker-sys` has no type for).
+//! - **COM1 output** is kept in [`LegacyReport::com1_output`] (at most [`COM1_OUTPUT_CAP`] bytes, the rest counted in
+//!   [`LegacyReport::com1_output_dropped`]); nothing merges it into `RunReport::serial` yet.
+//! - **String I/O** (`ins` and `outs`) is not wired: see the `hurd.stringio` row and the report of this change.
+//!
 //! Level pins need the guest's EOI. `WHvRunVpExitReasonX64ApicEoi` ("an exit caused by an APIC EOI of a level-triggered
 //! interrupt", `WinHvPlatformDefs.h:2817`, `:3264-3273`, the context is the vector) exists, so [`ChipsetHost::eoi`] takes
 //! it. **Whether it arrives under this partition's xApic emulation, whether it needs a property, and whether `Rip` must be
 //! advanced for it have not been observed**: nothing in the Linux tests routes a level pin.
 
-use crate::bus::{IoAccess, merge_read};
+use crate::bus::{IoAccess, PortBus, merge_read};
 use crate::clock::Clock;
 use hvworker_chipset::hpet::{self, Hpet, HpetConfig, Route};
 use hvworker_chipset::ioapic::{self, Delivery, DeliveryMode, DestMode, IoApic, PINS, Trigger};
+use hvworker_chipset::pic::Pic8259;
+use hvworker_chipset::pit::{self, Pit8254};
 use hvworker_chipset::rtc::Rtc;
+use hvworker_chipset::uart::Uart16550Rx;
 use hvworker_chipset::{Clock as ChipsetClock, TimeSource};
 use hvworker_sys::{DestinationMode, InterruptControl, InterruptType, TriggerMode};
+use hvworker_virtio::ata::{self, AtaDisk, AtaStats};
+use hvworker_virtio::blk::{BlkError, BlockBackend};
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -50,6 +83,51 @@ const PIN_COUNT: u8 = 24;
 const _: () = assert!(PIN_COUNT as usize == PINS);
 /// Most log lines kept.
 const LOG_LIMIT: usize = 100;
+/// The most COM1 output bytes the legacy UART's capture keeps; the rest are counted, not kept (the host's choice, the
+/// same as the 4 MiB of the serial port on the bus).
+pub const COM1_OUTPUT_CAP: usize = 4 << 20;
+/// The most interrupt acknowledges one [`ChipsetHost::sync`] makes. A guest in the 8259's automatic-EOI mode could
+/// otherwise drain every pending line in one pass; with this cap the rest wait for the next sync.
+pub const MAX_ACKS_PER_SYNC: usize = 16;
+/// The PIC input the primary IDE channel drives.
+pub const IDE_IRQ: u8 = 14;
+/// The ISA lines of the legacy devices.
+const PIT_IRQ: u8 = 0;
+
+/// The disk behind the legacy IDE channel: any [`BlockBackend`] that can move between threads, behind one type so that
+/// [`ChipsetHost`] needs no type parameter.
+pub struct IdeBackend(Box<dyn BlockBackend + Send>);
+
+impl IdeBackend {
+    /// Wraps `backend`.
+    pub fn new(backend: impl BlockBackend + Send + 'static) -> Self {
+        Self(Box::new(backend))
+    }
+}
+
+impl fmt::Debug for IdeBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IdeBackend")
+    }
+}
+
+impl BlockBackend for IdeBackend {
+    fn len_sectors(&self) -> u64 {
+        self.0.len_sectors()
+    }
+    fn read(&mut self, sector: u64, buf: &mut [u8]) -> Result<(), BlkError> {
+        self.0.read(sector, buf)
+    }
+    fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), BlkError> {
+        self.0.write(sector, data)
+    }
+    fn flush(&mut self) -> Result<(), BlkError> {
+        self.0.flush()
+    }
+    fn read_only(&self) -> bool {
+        self.0.read_only()
+    }
+}
 
 /// The monitor clock as the chipset models read it.
 struct ModelClock(Arc<dyn Clock>);
@@ -80,6 +158,30 @@ impl TimeSource for WallTime {
 
     fn subsec_nanos(&self) -> u32 {
         u32::try_from(self.total_ns() % 1_000_000_000).unwrap_or(0)
+    }
+}
+
+/// Makes the [`IdeBackend`] of a `VmConfig` when the monitor is built: a factory rather than the backend so that the config
+/// stays `Clone` (every clone builds its own disk).
+#[derive(Clone)]
+pub struct IdeFactory(Arc<dyn Fn() -> IdeBackend + Send + Sync>);
+
+impl IdeFactory {
+    /// A factory from a closure that makes a fresh backend each time.
+    pub fn new(make: impl Fn() -> IdeBackend + Send + Sync + 'static) -> Self {
+        Self(Arc::new(make))
+    }
+
+    /// Makes one backend.
+    #[must_use]
+    pub fn make(&self) -> IdeBackend {
+        (self.0)()
+    }
+}
+
+impl fmt::Debug for IdeFactory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IdeFactory")
     }
 }
 
@@ -115,6 +217,53 @@ pub struct ChipsetReport {
     pub hpet_counter: u64,
     /// The first events, one line each.
     pub log: Vec<String>,
+    /// The legacy devices' counters; `None` unless [`ChipsetHost::with_legacy`] attached them.
+    pub legacy: Option<LegacyReport>,
+}
+
+/// What the legacy interrupt devices did (see the module documentation).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LegacyReport {
+    /// Port accesses served by the 8259 pair.
+    pub pic_accesses: u32,
+    /// Port accesses served by the PIT's channel 0 (0x40 and 0x43).
+    pub pit_accesses: u32,
+    /// Port accesses served by COM1.
+    pub uart_accesses: u32,
+    /// Port accesses served by the IDE channel.
+    pub ide_accesses: u32,
+    /// Writes to 0x43 the caller was told to forward to the channel-2 model on the bus.
+    pub pit_shared_writes: u32,
+    /// Interrupt vectors the PIC acknowledged and the host turned into platform requests.
+    pub pic_deliveries: u32,
+    /// The last vector acknowledged.
+    pub last_vector: Option<u8>,
+    /// The vector the PIC would answer for IRQ 0 now (`None` before it is initialised).
+    pub irq0_vector: Option<u8>,
+    /// The vector the PIC would answer for IRQ 4.
+    pub irq4_vector: Option<u8>,
+    /// The vector the PIC would answer for IRQ 14.
+    pub irq14_vector: Option<u8>,
+    /// Rising edges of the IDE interrupt line.
+    pub ide_irqs: u32,
+    /// Timer edges the PIT reported.
+    pub pit_edges: u64,
+    /// Period ends the PIT folded into an edge already pending.
+    pub pit_coalesced: u64,
+    /// Control words that did not select channel 0.
+    pub pit_foreign: u64,
+    /// Bytes the guest transmitted on COM1.
+    pub com1_tx_total: u64,
+    /// The transmitted bytes kept, at most [`COM1_OUTPUT_CAP`].
+    pub com1_output: Vec<u8>,
+    /// Transmitted bytes not kept for want of room.
+    pub com1_output_dropped: u64,
+    /// Input bytes the host queued for COM1.
+    pub com1_input_accepted: u64,
+    /// Input bytes refused because the queue was at `Uart16550Rx::INPUT_CAP`.
+    pub com1_input_dropped: u64,
+    /// The IDE model's counters; `None` when no disk is attached.
+    pub ide: Option<AtaStats>,
 }
 
 /// The I/O APIC, the HPET and the RTC, and the lines between them.
@@ -130,6 +279,40 @@ pub struct ChipsetHost {
     /// Clock time of the last [`ChipsetHost::sync`].
     last_sync: Duration,
     stats: ChipsetReport,
+    legacy: Option<Box<Legacy>>,
+}
+
+/// The opt-in legacy devices.
+struct Legacy {
+    pic: Pic8259,
+    pit: Pit8254,
+    uart: Uart16550Rx,
+    ide: Option<AtaDisk<IdeBackend>>,
+    ide_line: bool,
+    out: Vec<u8>,
+    out_dropped: u64,
+    counts: LegacyReport,
+}
+
+impl Legacy {
+    fn claims(&self, port: u16) -> bool {
+        Pic8259::claims(port)
+            || Pit8254::claims(port)
+            || Uart16550Rx::claims(port)
+            || (self.ide.is_some()
+                && matches!(port, ata::REG_DATA..=ata::REG_STATUS | ata::REG_ALT_STATUS))
+    }
+
+    /// Moves what the UART transmitted into the capture.
+    fn drain_tx(&mut self) {
+        for byte in self.uart.take_output() {
+            if self.out.len() < COM1_OUTPUT_CAP {
+                self.out.push(byte);
+            } else {
+                self.out_dropped = self.out_dropped.saturating_add(1);
+            }
+        }
+    }
 }
 
 impl ChipsetHost {
@@ -149,8 +332,75 @@ impl ChipsetHost {
             pending: Vec::new(),
             last_sync: Duration::ZERO,
             stats: ChipsetReport::default(),
+            legacy: None,
             clock,
         }
+    }
+
+    /// Attaches the legacy interrupt devices (see the module documentation): the PIT's channel 0, the 8259 pair and COM1,
+    /// and, when `ide` is given, an ATA disk on the primary channel. `com1_input` is queued for the guest to read (what does
+    /// not fit in `Uart16550Rx::INPUT_CAP` is counted as dropped).
+    #[must_use]
+    pub fn with_legacy(mut self, ide: Option<IdeBackend>, com1_input: &[u8]) -> Self {
+        let model_clock: Arc<dyn ChipsetClock> = Arc::new(ModelClock(self.clock.clone()));
+        let mut uart = Uart16550Rx::new();
+        uart.push_input_slice(com1_input);
+        self.legacy = Some(Box::new(Legacy {
+            pic: Pic8259::new(),
+            pit: Pit8254::new(model_clock),
+            uart,
+            ide: ide.map(AtaDisk::new),
+            ide_line: false,
+            out: Vec::new(),
+            out_dropped: 0,
+            counts: LegacyReport::default(),
+        }));
+        self
+    }
+
+    /// Queues console input for the guest to read on COM1; returns how many bytes were accepted (all of them unless the
+    /// queue is full, 0 when no legacy devices are attached). The interrupt follows at the next [`ChipsetHost::sync`].
+    pub fn push_com1_input(&mut self, bytes: &[u8]) -> usize {
+        self.legacy
+            .as_mut()
+            .map_or(0, |l| l.uart.push_input_slice(bytes))
+    }
+
+    /// Whether `port` is the chipset's on this host: the RTC's, and the legacy devices' when attached (the IDE ports only
+    /// with a disk). Without [`ChipsetHost::with_legacy`] this is [`ChipsetHost::claims_port`].
+    #[must_use]
+    pub fn claims_port_here(&self, port: u16) -> bool {
+        Self::claims_port(port) || self.legacy.as_ref().is_some_and(|l| l.claims(port))
+    }
+
+    /// The monitor's entry for a port exit the chipset owns ([`ChipsetHost::claims_port_here`]): counts the access on `bus`
+    /// once, serves it ([`ChipsetHost::port_io`]) and, for a write to the shared control port 0x43, gives the same write
+    /// to the channel-2 model on `bus` as well. Returns the new `rax`.
+    pub fn serve_port(&mut self, bus: &mut PortBus, port: u16, access: IoAccess, rax: u64) -> u64 {
+        bus.count(port);
+        if self.forwards_to_bus(port, access) {
+            bus.write_sized(
+                port,
+                access.size,
+                u32::try_from(rax & 0xffff_ffff).unwrap_or(0),
+            );
+        }
+        self.port_io(port, access, rax)
+    }
+
+    /// Whether an access to `port` must also be given to the port bus: a write to the PIT's control port 0x43 when the
+    /// legacy devices are attached, because channel 2 lives there (the sharing rule is in the module documentation). The
+    /// caller performs that write with `PortBus::write_sized` and counts the access once.
+    #[must_use]
+    pub fn forwards_to_bus(&mut self, port: u16, access: IoAccess) -> bool {
+        let Some(legacy) = self.legacy.as_mut() else {
+            return false;
+        };
+        let forward = access.write && port == pit::CONTROL;
+        if forward {
+            legacy.counts.pit_shared_writes = legacy.counts.pit_shared_writes.saturating_add(1);
+        }
+        forward
     }
 
     /// Whether `gpa` is in the page of the I/O APIC or of the HPET.
@@ -247,19 +497,14 @@ impl ChipsetHost {
         false
     }
 
-    /// An `in` or `out` on the RTC's ports against `rax`; returns the new `rax`. Only byte accesses are served.
+    /// An `in` or `out` on the chipset's ports against `rax`; returns the new `rax`. The RTC takes byte accesses only; the
+    /// legacy devices' rules (when attached) are in the module documentation.
     pub fn port_io(&mut self, port: u16, access: IoAccess, rax: u64) -> u64 {
+        if self.legacy.as_ref().is_some_and(|l| l.claims(port)) {
+            return self.legacy_port_io(port, access, rax);
+        }
         if access.size != 1 {
-            self.refuse(
-                if access.write { "out" } else { "in" },
-                u64::from(port),
-                usize::from(access.size),
-            );
-            return if access.write {
-                rax
-            } else {
-                merge_read(rax, access.mask(), access)
-            };
+            return self.refuse_port(port, access, rax);
         }
         self.stats.rtc_accesses += 1;
         if access.write {
@@ -267,6 +512,76 @@ impl ChipsetHost {
             rax
         } else {
             let value = self.rtc.read(port).map_or(access.mask(), u32::from);
+            merge_read(rax, value, access)
+        }
+    }
+
+    /// A refused port access: a read gives all ones of the width, a write is dropped.
+    fn refuse_port(&mut self, port: u16, access: IoAccess, rax: u64) -> u64 {
+        self.refuse(
+            if access.write { "out" } else { "in" },
+            u64::from(port),
+            usize::from(access.size),
+        );
+        if access.write {
+            rax
+        } else {
+            merge_read(rax, access.mask(), access)
+        }
+    }
+
+    fn legacy_port_io(&mut self, port: u16, access: IoAccess, rax: u64) -> u64 {
+        let wide_ok = port == ata::REG_DATA && matches!(access.size, 1 | 2 | 4);
+        if access.size != 1 && !wide_ok {
+            return self.refuse_port(port, access, rax);
+        }
+        let Some(l) = self.legacy.as_mut() else {
+            return rax;
+        };
+        let byte = rax.to_le_bytes()[0];
+        let value: u32 = if Pic8259::claims(port) {
+            l.counts.pic_accesses = l.counts.pic_accesses.saturating_add(1);
+            if access.write {
+                l.pic.io_write(port, byte);
+                0
+            } else {
+                u32::from(l.pic.io_read(port).unwrap_or(0xff))
+            }
+        } else if Pit8254::claims(port) {
+            l.counts.pit_accesses = l.counts.pit_accesses.saturating_add(1);
+            if access.write {
+                l.pit.io_write(port, byte);
+                0
+            } else {
+                u32::from(l.pit.io_read(port).unwrap_or(0xff))
+            }
+        } else if Uart16550Rx::claims(port) {
+            l.counts.uart_accesses = l.counts.uart_accesses.saturating_add(1);
+            if access.write {
+                l.uart.io_write(port, byte);
+                l.drain_tx();
+                0
+            } else {
+                u32::from(l.uart.io_read(port).unwrap_or(0xff))
+            }
+        } else if let Some(disk) = l.ide.as_mut() {
+            l.counts.ide_accesses = l.counts.ide_accesses.saturating_add(1);
+            if access.write {
+                disk.port_write(
+                    port,
+                    access.size,
+                    u32::try_from(rax & u64::from(access.mask())).unwrap_or(0),
+                );
+                0
+            } else {
+                disk.port_read(port, access.size)
+            }
+        } else {
+            0xff
+        };
+        if access.write {
+            rax
+        } else {
             merge_read(rax, value, access)
         }
     }
@@ -373,7 +688,47 @@ impl ChipsetHost {
             };
             self.queue(delivery);
         }
+        self.sync_legacy();
         std::mem::take(&mut self.pending)
+    }
+
+    /// Polls the legacy devices, drives their lines into the PIC and turns what the PIC acknowledges into platform requests.
+    fn sync_legacy(&mut self) {
+        let Some(l) = self.legacy.as_mut() else {
+            return;
+        };
+        l.pit.poll_into(&mut l.pic);
+        l.uart.sync_irq(&mut l.pic);
+        if let Some(disk) = l.ide.as_ref() {
+            let level = disk.irq_pending();
+            if level {
+                l.pic.raise_irq(IDE_IRQ);
+            } else {
+                l.pic.lower_irq(IDE_IRQ);
+            }
+            if level && !l.ide_line {
+                l.counts.ide_irqs = l.counts.ide_irqs.saturating_add(1);
+            }
+            l.ide_line = level;
+        }
+        for _ in 0..MAX_ACKS_PER_SYNC {
+            if !l.pic.intr_pending() {
+                break;
+            }
+            let Some(vector) = l.pic.acknowledge() else {
+                break;
+            };
+            l.counts.pic_deliveries = l.counts.pic_deliveries.saturating_add(1);
+            l.counts.last_vector = Some(vector);
+            self.pending.push(InterruptControl {
+                interrupt_type: InterruptType::Fixed,
+                destination_mode: DestinationMode::Physical,
+                trigger_mode: TriggerMode::Edge,
+                target_vtl: 0,
+                destination: 0,
+                vector: u32::from(vector),
+            });
+        }
     }
 
     /// The guest's end of interrupt for `vector` (an `ApicEoi` exit). Clears the remote IRR of the level entries with that
@@ -407,6 +762,9 @@ impl ChipsetHost {
                 consider(now + Duration::from_nanos(rel));
             }
         }
+        if let Some(at) = self.legacy.as_ref().and_then(|l| l.pit.next_deadline_ns()) {
+            consider(Duration::from_nanos(at));
+        }
         best.map(|at| at.max(self.last_sync + MIN_WAKE_INTERVAL))
     }
 
@@ -419,6 +777,22 @@ impl ChipsetHost {
             .filter(|(_, entry)| entry & (1 << 16) == 0)
             .collect();
         report.hpet_counter = self.hpet.counter();
+        report.legacy = self.legacy.as_ref().map(|l| {
+            let mut r = l.counts.clone();
+            r.irq0_vector = l.pic.vector_for_irq(PIT_IRQ);
+            r.irq4_vector = l.pic.vector_for_irq(Uart16550Rx::IRQ);
+            r.irq14_vector = l.pic.vector_for_irq(IDE_IRQ);
+            r.pit_edges = l.pit.edges();
+            r.pit_coalesced = l.pit.coalesced();
+            r.pit_foreign = l.pit.foreign_commands();
+            r.com1_tx_total = l.uart.tx_total();
+            r.com1_output.clone_from(&l.out);
+            r.com1_output_dropped = l.out_dropped.saturating_add(l.uart.tx_dropped());
+            r.com1_input_accepted = l.uart.input_accepted();
+            r.com1_input_dropped = l.uart.input_dropped();
+            r.ide = l.ide.as_ref().map(AtaDisk::stats);
+            r
+        });
         report
     }
 }

@@ -4,11 +4,15 @@
 use super::Vm;
 use super::VmError;
 use super::offers::OfferProfile;
+use crate::chipset_host::IdeFactory;
 use crate::msr::UnknownMsrPolicy;
 #[cfg(doc)]
 use crate::pci_host::PciHost;
 use crate::pci_host::{BoxedNetBackend, PciDevices, PciExtras};
 use crate::services::IcKind;
+use crate::storvsc::{StorProfile, StorvscResponder, StorvscStats};
+use hvworker_hv::ic::IcProfile;
+use hvworker_netvsc::{NetProfile, NetvscLink, NetvscResponder, NetvscStats};
 pub use hvworker_vmbus::probe_spec::{ProbeResponderFactory, ProbeSpec};
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -71,6 +75,11 @@ pub struct VmConfig {
     /// has no further effect. A guest that never opens an offered channel does not stall the run, and neither does a
     /// channel that is not offered.
     pub disabled_services: Vec<IcKind>,
+    /// One switch for the guest the monitor is shaped for: [`GuestDialect::Linux`] (the default, every byte as before) or
+    /// [`GuestDialect::Windows`], which selects [`OfferProfile::WindowsShaped`] (over `offer_profile`), gives every
+    /// integration channel the monitor opens [`IcProfile::WindowsShaped`], and is the profile
+    /// [`VmConfig::storvsc_factory`] and [`VmConfig::netvsc_factory`] build their responders with.
+    pub dialect: GuestDialect,
     /// Offer the shutdown integration component (relid 3). Once its channel is negotiated the host sends one shutdown
     /// request (flags 0, reason 0) when [`Vm::request_shutdown`]'s handle is used or [`VmConfig::shutdown_after`] has passed.
     pub shutdown: bool,
@@ -89,6 +98,18 @@ pub struct VmConfig {
     /// specification, which is not in the `primarysource` catalogue, so a guest does not discover the HPET (see
     /// [`crate::chipset_host`]). Off by default; with it off the ACPI bytes and every device are as before.
     pub chipset: bool,
+    /// Attach the legacy interrupt devices to the chipset: the 8254's channel 0 (ports 0x40 and 0x43, shared with the
+    /// channel-2 model on the bus), the 8259 pair (0x20, 0x21, 0xA0, 0xA1, 0x4D0, 0x4D1) and a receive-capable 16550 at COM1
+    /// (0x3F8 to 0x3FF, IRQ 4, replacing the transmit-only one on the bus). **Needs [`VmConfig::chipset`]** (the boot is
+    /// refused otherwise). Off by default; with it off every port is answered as before. The rules, and what is
+    /// unconfirmed, are in [`crate::chipset_host`].
+    pub legacy_irq: bool,
+    /// Bytes queued for the guest to read on the legacy COM1 at start. Needs [`VmConfig::legacy_irq`]. Empty by default.
+    pub com1_input: Vec<u8>,
+    /// Attach an ATA PIO disk at the legacy primary IDE ports (0x1F0 to 0x1F7 and 0x3F6, IRQ 14) over the backend the factory
+    /// makes. **Needs [`VmConfig::legacy_irq`]** (the interrupt goes through the 8259) and [`VmConfig::chipset`]. `None`
+    /// (the default) leaves those ports unanswered, as before.
+    pub ide: Option<IdeFactory>,
     /// VMBus probe channels to offer, after the integration components (relids from the next free one up, in this order).
     /// Each is a channel the host accepts and records and, without a responder, never writes to
     /// (`hvworker_vmbus::probe`). Empty by default; empty, the offers and every other behaviour are as before.
@@ -111,6 +132,57 @@ pub struct VmConfig {
     /// What the monitor does with an MSR access its table does not cover: [`UnknownMsrPolicy::Fault`] (inject `#GP`, the
     /// default) or [`UnknownMsrPolicy::ReadZeroWriteIgnore`] (an experiment: the guest sees the MSR as present and zero).
     pub unknown_msr: UnknownMsrPolicy,
+}
+
+/// Which guest the monitor and its responders are shaped for: the one place that picks the `Linux` or `Windows` profile of
+/// every layer that has one. The Windows dialect is **unconfirmed**: no Windows guest has run against any of its profiles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GuestDialect {
+    /// [`OfferProfile::LinuxObserved`], [`IcProfile::LinuxObserved`], [`StorProfile::LinuxObserved`] and
+    /// [`NetProfile::LinuxObserved`]: the bytes the Linux runs recorded. The default.
+    #[default]
+    Linux,
+    /// [`OfferProfile::WindowsShaped`], [`IcProfile::WindowsShaped`], [`StorProfile::WindowsShaped`] and
+    /// [`NetProfile::WindowsShaped`].
+    Windows,
+}
+
+impl GuestDialect {
+    /// The offer profile of this dialect.
+    #[must_use]
+    pub const fn offer_profile(self) -> OfferProfile {
+        match self {
+            Self::Linux => OfferProfile::LinuxObserved,
+            Self::Windows => OfferProfile::WindowsShaped,
+        }
+    }
+
+    /// The integration-component codec profile of this dialect.
+    #[must_use]
+    pub const fn ic_profile(self) -> IcProfile {
+        match self {
+            Self::Linux => IcProfile::LinuxObserved,
+            Self::Windows => IcProfile::WindowsShaped,
+        }
+    }
+
+    /// The storage responder profile of this dialect.
+    #[must_use]
+    pub const fn stor_profile(self) -> StorProfile {
+        match self {
+            Self::Linux => StorProfile::LinuxObserved,
+            Self::Windows => StorProfile::WindowsShaped,
+        }
+    }
+
+    /// The network responder profile of this dialect.
+    #[must_use]
+    pub const fn net_profile(self) -> NetProfile {
+        match self {
+            Self::Linux => NetProfile::LinuxObserved,
+            Self::Windows => NetProfile::WindowsShaped,
+        }
+    }
 }
 
 /// Makes the [`BoxedNetBackend`] of a [`VmConfig`] when the [`Vm`] is created: a factory rather than the backend so that
@@ -171,6 +243,59 @@ impl fmt::Debug for NetPump {
 }
 
 impl VmConfig {
+    /// Why the legacy-device fields cannot be honoured, if they cannot: each needs the one before it.
+    ///
+    /// # Errors
+    ///
+    /// A message naming the field that is set without what it needs.
+    pub fn check_legacy(&self) -> Result<(), String> {
+        if self.legacy_irq && !self.chipset {
+            return Err("legacy_irq needs chipset".to_owned());
+        }
+        if self.ide.is_some() && !self.legacy_irq {
+            return Err(
+                "an ide disk needs legacy_irq (its interrupt goes through the 8259)".to_owned(),
+            );
+        }
+        if !self.com1_input.is_empty() && !self.legacy_irq {
+            return Err("com1_input needs legacy_irq".to_owned());
+        }
+        Ok(())
+    }
+
+    /// The offer profile in force: [`GuestDialect::Windows`] gives [`OfferProfile::WindowsShaped`] whatever
+    /// [`VmConfig::offer_profile`] says; with [`GuestDialect::Linux`] it is `offer_profile`, so a configuration that sets
+    /// only that field behaves as before.
+    #[must_use]
+    pub fn effective_offer_profile(&self) -> OfferProfile {
+        match self.dialect {
+            GuestDialect::Windows => OfferProfile::WindowsShaped,
+            GuestDialect::Linux => self.offer_profile,
+        }
+    }
+
+    /// The codec profile the integration channels the monitor opens speak (that of [`VmConfig::dialect`]).
+    #[must_use]
+    pub fn ic_profile(&self) -> IcProfile {
+        self.dialect.ic_profile()
+    }
+
+    /// A factory of storage responders in the profile of [`VmConfig::dialect`], for a [`ProbeSpec`].
+    #[must_use]
+    pub fn storvsc_factory(&self, shared: Arc<Mutex<StorvscStats>>) -> ProbeResponderFactory {
+        StorvscResponder::factory_with_profile(self.dialect.stor_profile(), shared)
+    }
+
+    /// A factory of network responders in the profile of [`VmConfig::dialect`], for a [`ProbeSpec`].
+    #[must_use]
+    pub fn netvsc_factory(
+        &self,
+        link: NetvscLink,
+        shared: Arc<Mutex<NetvscStats>>,
+    ) -> ProbeResponderFactory {
+        NetvscResponder::factory_with_profile(self.dialect.net_profile(), link, shared)
+    }
+
     /// The PCI devices this configuration asks for (the console, the network device and the balloon; the GPU is in
     /// [`VmConfig::extras`]). [`Vm::boot_linux_with_config`] builds its [`PciHost`] from this and `extras`.
     #[must_use]

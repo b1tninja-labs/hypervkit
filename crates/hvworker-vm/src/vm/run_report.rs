@@ -320,6 +320,28 @@ impl RunReport {
                 "chipset i/o apic entries (pin, raw, unmasked): {:x?}",
                 chipset.ioapic_entries
             );
+            if let Some(legacy) = &chipset.legacy {
+                let _ = writeln!(
+                    out,
+                    "chipset legacy: pic {} pit {} uart {} ide {} (port 0x43 shared writes {}) pic deliveries {} (last vector {:x?}) pit edges {} coalesced {} foreign {} ide irqs {} com1 tx {} kept {} dropped {} rx accepted {} dropped {}",
+                    legacy.pic_accesses,
+                    legacy.pit_accesses,
+                    legacy.uart_accesses,
+                    legacy.ide_accesses,
+                    legacy.pit_shared_writes,
+                    legacy.pic_deliveries,
+                    legacy.last_vector,
+                    legacy.pit_edges,
+                    legacy.pit_coalesced,
+                    legacy.pit_foreign,
+                    legacy.ide_irqs,
+                    legacy.com1_tx_total,
+                    legacy.com1_output.len(),
+                    legacy.com1_output_dropped,
+                    legacy.com1_input_accepted,
+                    legacy.com1_input_dropped
+                );
+            }
             for line in &chipset.log {
                 let _ = writeln!(out, "chipset: {line}");
             }

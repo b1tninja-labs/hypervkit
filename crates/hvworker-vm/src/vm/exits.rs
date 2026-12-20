@@ -240,9 +240,8 @@ impl Monitor {
     ) -> Result<(), HResult> {
         let access = IoAccess::decode(exit.union_words[2]);
         let rax = match (self.pci.as_mut(), self.chipset.as_mut()) {
-            (_, Some(chipset)) if ChipsetHost::claims_port(exit.port) => {
-                self.bus.count(exit.port);
-                chipset.port_io(exit.port, access, exit.union_words[4])
+            (_, Some(chipset)) if chipset.claims_port_here(exit.port) => {
+                chipset.serve_port(&mut self.bus, exit.port, access, exit.union_words[4])
             }
             (Some(pci), _) if PciHost::claims_port(exit.port) => {
                 self.bus.count(exit.port);

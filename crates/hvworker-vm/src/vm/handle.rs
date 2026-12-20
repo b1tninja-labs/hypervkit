@@ -146,6 +146,7 @@ impl Vm {
             return Err(VmError::InvalidProcessorCount(cpus));
         }
         check_ram(ram, config)?;
+        config.check_legacy().map_err(VmError::Pci)?;
         if hypervisor_present() != Ok(true) {
             return Err(VmError::NoHypervisor);
         }
@@ -248,9 +249,20 @@ impl Vm {
             )
             .map_err(platform("WHvSetVirtualProcessorRegisters"))?;
 
-        let chipset = config
-            .chipset
-            .then(|| ChipsetHost::new(clock.clone(), wall_seconds()));
+        let chipset = config.chipset.then(|| {
+            let host = ChipsetHost::new(clock.clone(), wall_seconds());
+            if config.legacy_irq {
+                host.with_legacy(
+                    config
+                        .ide
+                        .as_ref()
+                        .map(crate::chipset_host::IdeFactory::make),
+                    &config.com1_input,
+                )
+            } else {
+                host
+            }
+        });
         let mut monitor = Monitor::new(memory, clock, u32::from(cpus));
         monitor.chipset = chipset;
         monitor.bus.set_sleep_regs(SleepRegs::new(
