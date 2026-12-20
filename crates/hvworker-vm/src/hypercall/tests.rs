@@ -213,3 +213,16 @@ fn only_the_first_sixteen_calls_are_logged() {
     assert!(handler.log()[0].starts_with("control 0x1005d rdx 0x11 input []"));
     assert_eq!(handler.counts().get(&0x5d), Some(&40));
 }
+
+#[test]
+fn a_hypercall_counter_saturates_instead_of_wrapping() {
+    let memory = SparseMemory::new();
+    let mut handler = HypercallHandler::new();
+    let mut host = host();
+    handler.counts.insert(HV_POST_MESSAGE, u32::MAX);
+    handler.counts.insert(HV_SIGNAL_EVENT, u32::MAX);
+    handler.handle(FAST_SIGNAL, 0, &memory, &mut host);
+    handler.handle(SLOW_POST, 0x10 << 12, &memory, &mut host);
+    assert_eq!(handler.counts().get(&HV_POST_MESSAGE), Some(&u32::MAX));
+    assert_eq!(handler.counts().get(&HV_SIGNAL_EVENT), Some(&u32::MAX));
+}

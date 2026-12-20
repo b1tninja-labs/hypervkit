@@ -180,6 +180,23 @@ fn run(options: &RunOptions) -> ExitCode {
     ExitCode::from(cli::exit_code(&report.ending))
 }
 
+/// The most the boot planner can place: it refuses RAM above 4 GiB (`hvworker_boot` `plan_core`), so no kernel or initramfs
+/// file larger than that can ever be loaded. The host's choice, not an observed value.
+const MAX_LINUX_INPUT_BYTES: u64 = 4 << 30;
+
+/// The largest `--kernel` or `--initrd` file that is read: the guest's RAM, and never more than [`MAX_LINUX_INPUT_BYTES`].
+/// A file over it could not be placed, so it is refused before it is read.
+fn linux_input_cap(options: &RunOptions) -> u64 {
+    cli::mem_bytes(options).min(MAX_LINUX_INPUT_BYTES)
+}
+
+/// Reads the file at `path` under `cap` bytes (the length is checked first, and the read is bounded as well). The error names
+/// the flag, never the path.
+fn read_linux_file(path: &Path, cap: u64, flag: &str) -> Result<Vec<u8>, cli::UsageError> {
+    hvworker_vm::vm::multiboot_boot::read_file_capped(path, cap)
+        .map_err(|e| cli::UsageError(format!("{flag} {e}")))
+}
+
 /// The Linux kernel and initrd bytes of `options`, or the exit code of the usage error that stopped it.
 fn read_linux_inputs(options: &RunOptions) -> Result<(Vec<u8>, Vec<u8>), ExitCode> {
     let exists = |p: &Path| p.is_file();
@@ -190,14 +207,10 @@ fn read_linux_inputs(options: &RunOptions) -> Result<(Vec<u8>, Vec<u8>), ExitCod
     if let Err(error) = cli::check_initrd(&options.initrd, exists) {
         return Err(usage_failure(&error));
     }
-    let kernel = match std::fs::read(&kernel_path) {
+    let cap = linux_input_cap(options);
+    let kernel = match read_linux_file(&kernel_path, cap, "--kernel") {
         Ok(bytes) => bytes,
-        Err(error) => {
-            return Err(usage_failure(&cli::UsageError(format!(
-                "cannot read {}: {error}",
-                kernel_path.display()
-            ))));
-        }
+        Err(error) => return Err(usage_failure(&error)),
     };
     let initrd = match &options.initrd {
         InitrdSource::None => Vec::new(),
@@ -207,14 +220,9 @@ fn read_linux_inputs(options: &RunOptions) -> Result<(Vec<u8>, Vec<u8>), ExitCod
         InitrdSource::BuiltinKvpDaemon => {
             kvp_daemon_initrd_for(options.kvp_daemon_seconds.unwrap_or(KVP_DAEMON_SECONDS))
         }
-        InitrdSource::Path(path) => match std::fs::read(path) {
+        InitrdSource::Path(path) => match read_linux_file(path, cap, "--initrd") {
             Ok(bytes) => bytes,
-            Err(error) => {
-                return Err(usage_failure(&cli::UsageError(format!(
-                    "cannot read {}: {error}",
-                    path.display()
-                ))));
-            }
+            Err(error) => return Err(usage_failure(&error)),
         },
     };
     Ok((kernel, initrd))
@@ -367,5 +375,45 @@ mod tests {
         );
         let config = vm_config(&options(&["--unknown-msr", "read-zero-write-ignore"]), None);
         assert_eq!(config.unknown_msr, UnknownMsrPolicy::ReadZeroWriteIgnore);
+    }
+
+    /// A scratch directory for one test, removed on drop.
+    struct Scratch(std::path::PathBuf);
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("hvw-main-{tag}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_linux_input_over_the_cap_is_refused_by_flag_before_it_is_read() {
+        let dir = Scratch::new("cap");
+        let path = dir.0.join("secret-kernel-name.bin");
+        std::fs::write(&path, [7u8; 17]).unwrap();
+        let e = read_linux_file(&path, 16, "--kernel").unwrap_err().0;
+        assert_eq!(e, "--kernel larger than the cap");
+        assert!(!e.contains("secret"), "{e}");
+        assert_eq!(read_linux_file(&path, 17, "--initrd").unwrap(), [7u8; 17]);
+        let missing = dir.0.join("secret-missing");
+        let e = read_linux_file(&missing, 16, "--initrd").unwrap_err().0;
+        assert!(e.starts_with("--initrd cannot be read"), "{e}");
+        assert!(!e.contains("secret"), "{e}");
+    }
+
+    #[test]
+    fn the_linux_input_cap_is_the_guest_ram_within_the_planners_four_gib() {
+        let o = options(&["--mem-mib", "64"]);
+        assert_eq!(linux_input_cap(&o), 64 << 20);
+        let o = options(&["--mem-mib", "4076"]);
+        assert_eq!(linux_input_cap(&o), 4076 << 20);
+        assert!(linux_input_cap(&o) <= MAX_LINUX_INPUT_BYTES);
+        assert_eq!(MAX_LINUX_INPUT_BYTES, 4 << 30);
     }
 }

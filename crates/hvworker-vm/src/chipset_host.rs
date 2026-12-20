@@ -478,7 +478,7 @@ impl ChipsetHost {
     }
 
     fn refuse(&mut self, what: &str, at: u64, size: usize) {
-        self.stats.refused += 1;
+        self.stats.refused = self.stats.refused.saturating_add(1);
         self.note(format!("refused {what} of {size} bytes at {at:#x}"));
     }
 
@@ -497,7 +497,7 @@ impl ChipsetHost {
                 self.refuse("read", gpa, size);
                 return Some(ones);
             }
-            self.stats.ioapic_accesses += 1;
+            self.stats.ioapic_accesses = self.stats.ioapic_accesses.saturating_add(1);
             return Some(u64::from(self.ioapic.mmio_read(off, size)) & ones);
         }
         if Self::in_page(HPET_BASE, gpa) {
@@ -506,7 +506,7 @@ impl ChipsetHost {
                 self.refuse("read", gpa, size);
                 return Some(ones);
             }
-            self.stats.hpet_accesses += 1;
+            self.stats.hpet_accesses = self.stats.hpet_accesses.saturating_add(1);
             return Some(self.hpet.mmio_read(off, size) & ones);
         }
         None
@@ -527,7 +527,7 @@ impl ChipsetHost {
                 self.refuse("write", gpa, size);
                 return true;
             }
-            self.stats.ioapic_accesses += 1;
+            self.stats.ioapic_accesses = self.stats.ioapic_accesses.saturating_add(1);
             let released = self
                 .ioapic
                 .mmio_write(off, size, u32::try_from(value).unwrap_or(0));
@@ -542,7 +542,7 @@ impl ChipsetHost {
                 self.refuse("write", gpa, size);
                 return true;
             }
-            self.stats.hpet_accesses += 1;
+            self.stats.hpet_accesses = self.stats.hpet_accesses.saturating_add(1);
             self.hpet.mmio_write(off, size, value);
             return true;
         }
@@ -558,7 +558,7 @@ impl ChipsetHost {
         if access.size != 1 {
             return self.refuse_port(port, access, rax);
         }
-        self.stats.rtc_accesses += 1;
+        self.stats.rtc_accesses = self.stats.rtc_accesses.saturating_add(1);
         if access.write {
             self.rtc.write(port, rax.to_le_bytes()[0]);
             rax
@@ -646,15 +646,15 @@ impl ChipsetHost {
 
     fn queue(&mut self, delivery: Delivery) {
         let Some(control) = to_control(&delivery) else {
-            self.stats.dropped += 1;
+            self.stats.dropped = self.stats.dropped.saturating_add(1);
             self.note(format!(
                 "delivery {delivery:?} has no platform type; dropped"
             ));
             return;
         };
-        self.stats.ioapic_deliveries += 1;
+        self.stats.ioapic_deliveries = self.stats.ioapic_deliveries.saturating_add(1);
         if delivery.trigger == Trigger::Level {
-            self.stats.level_deliveries += 1;
+            self.stats.level_deliveries = self.stats.level_deliveries.saturating_add(1);
         }
         if self.stats.ioapic_deliveries <= 20 {
             self.note(format!(
@@ -668,7 +668,7 @@ impl ChipsetHost {
     /// Raises `pin` for one edge and lowers it again.
     fn pulse(&mut self, pin: u8) {
         if usize::from(pin) >= PINS {
-            self.stats.dropped += 1;
+            self.stats.dropped = self.stats.dropped.saturating_add(1);
             self.note(format!("an edge for pin {pin}, which the I/O APIC lacks"));
             return;
         }
@@ -686,7 +686,7 @@ impl ChipsetHost {
         self.last_sync = now;
         let model_now = u64::try_from(now.as_nanos()).unwrap_or(u64::MAX);
         for fire in self.hpet.advance_to(model_now) {
-            self.stats.hpet_fires += 1;
+            self.stats.hpet_fires = self.stats.hpet_fires.saturating_add(1);
             if fire.level {
                 continue; // the line follows the status bits, below
             }
@@ -694,10 +694,10 @@ impl ChipsetHost {
                 Route::IoApicPin(pin) | Route::Legacy(pin) => self.pulse(pin),
                 Route::Fsb { address, data } => {
                     if let Some(control) = InterruptControl::from_msi(u64::from(address), data) {
-                        self.stats.hpet_messages += 1;
+                        self.stats.hpet_messages = self.stats.hpet_messages.saturating_add(1);
                         self.pending.push(control);
                     } else {
-                        self.stats.dropped += 1;
+                        self.stats.dropped = self.stats.dropped.saturating_add(1);
                         self.note(format!(
                             "hpet message {address:#x}/{data:#x} does not decode; dropped"
                         ));
@@ -786,7 +786,7 @@ impl ChipsetHost {
     /// The guest's end of interrupt for `vector` (an `ApicEoi` exit). Clears the remote IRR of the level entries with that
     /// vector; the next [`ChipsetHost::sync`] delivers any whose line is still high.
     pub fn eoi(&mut self, vector: u8) {
-        self.stats.eois += 1;
+        self.stats.eois = self.stats.eois.saturating_add(1);
         if let Some(delivery) = self.ioapic.eoi(vector) {
             self.queue(delivery);
         }
@@ -794,7 +794,7 @@ impl ChipsetHost {
 
     /// Counts an interrupt the platform refused.
     pub fn request_failed(&mut self, control: &InterruptControl, why: &str) {
-        self.stats.request_failures += 1;
+        self.stats.request_failures = self.stats.request_failures.saturating_add(1);
         self.note(format!("request_interrupt {control:?} failed: {why}"));
     }
 

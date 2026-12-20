@@ -280,7 +280,7 @@ impl Device {
         let event = each!(&mut self.kind, d => d.bar_write(offset, size, value, mem));
         if let MmioEvent::QueueNotify(q) = event {
             if let Some(count) = self.notifies.get_mut(usize::from(q)) {
-                *count += 1;
+                *count = count.saturating_add(1);
             }
         }
         event
@@ -666,7 +666,7 @@ impl PciHost {
             }
         }
         for _ in 0..intx {
-            self.dropped += 1;
+            self.dropped = self.dropped.saturating_add(1);
             self.note("INTx requested (not delivered: no I/O APIC)".to_string());
         }
         out
@@ -674,9 +674,9 @@ impl PciHost {
 
     /// Counts a delivered message against the device with index `device`.
     pub fn count_delivered(&mut self, device: usize) {
-        self.delivered += 1;
+        self.delivered = self.delivered.saturating_add(1);
         if let Some(slot) = self.slots.get_mut(device) {
-            slot.delivered += 1;
+            slot.delivered = slot.delivered.saturating_add(1);
         }
     }
 

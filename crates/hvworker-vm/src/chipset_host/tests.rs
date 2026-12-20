@@ -1022,3 +1022,45 @@ mod survivors3 {
         assert_eq!(h.report().dropped, 1);
     }
 }
+
+#[test]
+fn the_guest_driven_counters_saturate_instead_of_wrapping() {
+    let (mut h, _) = host();
+    h.stats.ioapic_accesses = u32::MAX;
+    h.stats.hpet_accesses = u32::MAX;
+    h.stats.rtc_accesses = u32::MAX;
+    h.stats.refused = u32::MAX;
+    h.stats.eois = u32::MAX;
+    h.stats.request_failures = u32::MAX;
+    h.stats.dropped = u32::MAX;
+    h.stats.ioapic_deliveries = u32::MAX;
+    h.stats.level_deliveries = u32::MAX;
+    h.stats.hpet_fires = u32::MAX;
+    h.stats.hpet_messages = u32::MAX;
+    // One more of each access the guest can make.
+    assert!(h.mmio_read(IOAPIC_BASE, 4).is_some());
+    assert!(h.mmio_write(IOAPIC_BASE, 4, 0));
+    assert!(h.mmio_read(HPET_BASE, 4).is_some());
+    assert!(h.mmio_write(HPET_BASE + 0x10, 4, 0));
+    h.port_io(0x70, WRITE1, 0);
+    h.mmio_read(IOAPIC_BASE, 3); // a hostile size: refused
+    h.eoi(0x40);
+    h.request_failed(
+        &InterruptControl::from_msi(0xFEE0_0000, 0x40).unwrap(),
+        "test",
+    );
+    // A pin the I/O APIC lacks, and a routed edge: dropped and delivered.
+    h.pulse(255);
+    route(&mut h, 3, 0x41, true);
+    h.pulse(3);
+    let s = &h.stats;
+    assert_eq!(s.ioapic_accesses, u32::MAX);
+    assert_eq!(s.hpet_accesses, u32::MAX);
+    assert_eq!(s.rtc_accesses, u32::MAX);
+    assert_eq!(s.refused, u32::MAX);
+    assert_eq!(s.eois, u32::MAX);
+    assert_eq!(s.request_failures, u32::MAX);
+    assert_eq!(s.dropped, u32::MAX);
+    assert_eq!(s.ioapic_deliveries, u32::MAX);
+    assert_eq!(s.level_deliveries, u32::MAX);
+}

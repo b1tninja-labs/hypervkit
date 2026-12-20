@@ -92,7 +92,8 @@ impl HypercallHandler {
     ) -> HypercallOutcome {
         let code = call_code(control);
         let fast = is_fast(control);
-        *self.counts.entry(code).or_default() += 1;
+        let count = self.counts.entry(code).or_default();
+        *count = count.saturating_add(1);
         if self.log.len() < LOG_LIMIT {
             let input = if fast {
                 Vec::new()

@@ -41,6 +41,12 @@ pub const OPEN_REFUSED: u32 = u32::MAX;
 /// [`GPADL_FAILED`]. The host's choice; the prototype guests use a handful.
 pub const MAX_GPADLS: usize = 256;
 
+/// Most bytes the GPADL table holds in all: the page frame numbers of the completed GPADLs (8 bytes each) and, for a GPADL
+/// whose range bytes have not all arrived, the length its header declared. A header that would take the table past it is
+/// answered with [`GPADL_FAILED`] and not kept. The host's choice, below what [`MAX_GPADLS`] full GPADLs of 8,190 frame
+/// numbers would take (16,773,120 bytes); the prototype guests use a handful of pages.
+pub const MAX_GPADL_BYTES: usize = 8 << 20;
+
 /// Most channels the host tracks as open at once (the guest chooses the relids). An OPEN for a new relid beyond this
 /// is answered with [`OPEN_REFUSED`]. The host's choice.
 pub const MAX_CHANNELS: usize = 256;
@@ -135,8 +141,20 @@ struct Gpadl {
     relid: u32,
     range_len: usize,
     range_count: u16,
+    /// The range bytes received so far; emptied (and its allocation freed) once they are parsed.
     data: Vec<u8>,
     pfns: Option<Vec<u64>>,
+    /// The ranges did not parse. A failed GPADL is answered and never kept.
+    failed: bool,
+}
+
+impl Gpadl {
+    /// What the entry holds against [`MAX_GPADL_BYTES`]: its frame numbers once parsed, else the length it declared.
+    fn held_bytes(&self) -> usize {
+        self.pfns
+            .as_ref()
+            .map_or(self.range_len, |p| p.len().saturating_mul(8))
+    }
 }
 
 /// The GPADLs a probe's responder may name: those created for the probe's own channel, except that channel's ring
@@ -504,13 +522,7 @@ impl Host {
                 out.push(message::all_offers_delivered());
                 out
             }
-            GuestMessage::GpadlHeader(h) => {
-                let replies = self.gpadl_header(&h);
-                if !replies.is_empty() {
-                    self.note_probe_gpadl(h.gpadl);
-                }
-                replies
-            }
+            GuestMessage::GpadlHeader(h) => self.gpadl_header(&h),
             GuestMessage::GpadlBody(b) => {
                 let relid = self.gpadls.get(&b.gpadl).map_or(0, |g| g.relid);
                 match self.gpadls.get_mut(&b.gpadl) {
@@ -521,6 +533,10 @@ impl Host {
                             Self::finish_gpadl(g, relid, b.gpadl).into_iter().collect();
                         if !reply.is_empty() {
                             self.note_probe_gpadl(b.gpadl);
+                            // A GPADL whose ranges did not parse has been answered and is not kept.
+                            if self.gpadls.get(&b.gpadl).is_some_and(|g| g.failed) {
+                                self.gpadls.remove(&b.gpadl);
+                            }
                         }
                         reply
                     }
@@ -647,6 +663,12 @@ impl Host {
         }
     }
 
+    fn note_probe_failed(&mut self, relid: u32, gpadl: u32) {
+        if let Some(p) = self.probes.get_mut(&relid) {
+            p.note_gpadl(gpadl, false, 0);
+        }
+    }
+
     fn gpadl_header(&mut self, h: &GpadlHeader) -> Vec<Vec<u8>> {
         if self.rescinded.contains(&h.relid) {
             self.late.gpadls_refused_rescinded += 1;
@@ -662,24 +684,58 @@ impl Host {
             range_count: h.range_count,
             data: h.data[..h.data.len().min(range_len)].to_vec(),
             pfns: None,
+            failed: false,
         };
         let reply = Self::finish_gpadl(&mut g, h.relid, h.gpadl);
+        // A header for a handle in use replaces it, whatever the outcome: the old entry's bytes are not counted against the
+        // new one.
+        self.gpadls.remove(&h.gpadl);
+        if g.failed {
+            // Answered, noted for the probe, and not kept: a guest cannot fill the table with dead entries.
+            self.note_probe_failed(h.relid, h.gpadl);
+            return reply.into_iter().collect();
+        }
+        if self.gpadl_bytes().saturating_add(g.held_bytes()) > MAX_GPADL_BYTES {
+            return vec![message::gpadl_created(h.relid, h.gpadl, GPADL_FAILED)];
+        }
+        let complete = reply.is_some();
         self.gpadls.insert(h.gpadl, g);
+        if complete {
+            self.note_probe_gpadl(h.gpadl);
+        }
         reply.into_iter().collect()
     }
 
-    /// If all the range bytes have arrived, parses them and answers GPADL_CREATED.
+    /// If all the range bytes have arrived, parses them and answers GPADL_CREATED. The raw bytes are dropped once parsed.
     fn finish_gpadl(g: &mut Gpadl, relid: u32, gpadl: u32) -> Option<Vec<u8>> {
         if g.data.len() < g.range_len {
             return None;
         }
-        match parse_ranges(&g.data, g.range_count) {
-            Some(pfns) => {
-                g.pfns = Some(pfns);
-                Some(message::gpadl_created(relid, gpadl, 0))
-            }
-            None => Some(message::gpadl_created(relid, gpadl, GPADL_FAILED)),
+        let parsed = parse_ranges(&g.data, g.range_count);
+        g.data = Vec::new();
+        if let Some(mut pfns) = parsed {
+            pfns.shrink_to_fit();
+            g.pfns = Some(pfns);
+            Some(message::gpadl_created(relid, gpadl, 0))
+        } else {
+            g.failed = true;
+            Some(message::gpadl_created(relid, gpadl, GPADL_FAILED))
         }
+    }
+
+    /// The bytes the table holds, as counted against [`MAX_GPADL_BYTES`].
+    #[must_use]
+    pub fn gpadl_bytes(&self) -> usize {
+        self.gpadls
+            .values()
+            .map(Gpadl::held_bytes)
+            .fold(0, usize::saturating_add)
+    }
+
+    /// How many GPADLs the table holds (completed or still waiting for range bytes; a failed one is never held).
+    #[must_use]
+    pub fn gpadl_count(&self) -> usize {
+        self.gpadls.len()
     }
 }
 
@@ -776,6 +832,19 @@ mod tests {
         assert_eq!(parse_all(&out).len(), 1);
         assert_eq!(out[0].payload, message::gpadl_created(1, 0xe0001, 0));
         assert_eq!(h.gpadl_pfns(0xe0001), Some(&pfns[..]));
+    }
+
+    #[test]
+    fn the_raw_range_bytes_are_freed_once_they_are_parsed() {
+        let mut h = host();
+        let pfns: Vec<u64> = (0x1000..0x1000 + 1000).collect();
+        for m in gpadl_messages(1, 9, &pfns).unwrap() {
+            h.handle(&m);
+        }
+        let g = &h.gpadls[&9];
+        assert_eq!(g.data.capacity(), 0);
+        assert_eq!(g.pfns.as_ref().unwrap().capacity(), pfns.len());
+        assert_eq!(h.gpadl_bytes(), pfns.len() * 8);
     }
 
     #[test]

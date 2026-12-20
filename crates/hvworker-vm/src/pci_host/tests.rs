@@ -974,3 +974,13 @@ fn a_caller_supplied_net_backend_replaces_the_echo() {
     assert_eq!(rig.counters().counter("transmitted"), 1);
     assert!(rig.host.net_frames().is_empty(), "no echo record");
 }
+
+#[test]
+fn the_delivered_counters_saturate_instead_of_wrapping() {
+    let mut host = all_devices();
+    host.delivered = u32::MAX;
+    host.slots[0].delivered = u32::MAX;
+    host.count_delivered(0);
+    assert_eq!(host.delivered, u32::MAX);
+    assert_eq!(host.slots[0].delivered, u32::MAX);
+}

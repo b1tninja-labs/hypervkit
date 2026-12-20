@@ -21,7 +21,6 @@ use hvworker_virtio::blk::{BlkError, BlockBackend, ReadOnlyMemBackend, SECTOR};
 use hvworker_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
 pub use hvworker_vmbus::probe_spec::{ProbeResponderFactory, ProbeSpec};
 use std::fmt;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -214,8 +213,13 @@ pub enum WindowsDiskError {
     Empty,
     /// The size is not a whole number of 512-byte sectors.
     NotWholeSectors(u64),
-    /// The path is not a regular file (a directory, a device).
+    /// The path is not a regular file (a directory, or a link whose target is not one).
     NotAFile,
+    /// The path names a network share (`\\server\share`, `\\?\UNC\...`), or resolves to one through a link, a junction
+    /// or a mapped drive. Refused so that opening the disk never makes Windows authenticate to another machine.
+    NetworkPath,
+    /// The path names a device or a stream rather than a file (`\\.\`, `\\?\GLOBALROOT`, `NUL`, `CON`, `name:stream`).
+    DevicePath,
     /// The file could not be opened or measured; the kind of the I/O error.
     Io(std::io::ErrorKind),
 }
@@ -229,6 +233,12 @@ impl fmt::Display for WindowsDiskError {
                 "the disk image is {n} bytes, not a whole number of {SECTOR}-byte sectors"
             ),
             Self::NotAFile => f.write_str("the disk image is not a regular file"),
+            Self::NetworkPath => {
+                f.write_str("the disk image is on a network path, which is refused")
+            }
+            Self::DevicePath => {
+                f.write_str("the disk image names a device or a stream, which is refused")
+            }
             Self::Io(kind) => write!(f, "the disk image cannot be read: {kind}"),
         }
     }
@@ -272,18 +282,30 @@ impl WindowsDisk {
     }
 
     /// A disk over the file at `path`, opened read-only (never created, truncated or written) and read on demand. The path
-    /// is not kept.
+    /// is not kept and not in any error.
+    ///
+    /// The path is refused, before the file system is touched, when it names a network share or a device
+    /// (by the text of the path alone); it is then resolved (links and junctions followed) and the resolved path is held to the same
+    /// rule, so a link to a share or a device is refused too, and a link to a regular local file is accepted. The file is
+    /// opened with the share mode `FILE_SHARE_READ` on Windows: for as long as the disk lives another process can read the
+    /// image but cannot open it for writing (it gets a sharing violation), and a file another process already has open for
+    /// writing cannot be opened here, so the image cannot change under the guest.
     ///
     /// # Errors
     ///
-    /// [`WindowsDiskError`]: not a regular file, empty, not a whole number of sectors, or an I/O error opening it.
+    /// [`WindowsDiskError`]: a network or device path, not a regular file, empty, not a whole number of sectors, or an I/O
+    /// error opening it.
     pub fn from_file(path: &Path) -> Result<Self, WindowsDiskError> {
-        // A directory cannot be opened as a file on every platform, so the kind is looked at first and again on the handle.
-        let kind = std::fs::metadata(path).map_err(|e| WindowsDiskError::Io(e.kind()))?;
+        path_policy(path)?;
+        // Resolve links, junctions and mapped drives, and judge what the path really is. The resolved path is the one opened,
+        // so a link swapped in after the check is not followed.
+        let resolved = std::fs::canonicalize(path).map_err(|e| WindowsDiskError::Io(e.kind()))?;
+        path_policy(&resolved)?;
+        let kind = std::fs::metadata(&resolved).map_err(|e| WindowsDiskError::Io(e.kind()))?;
         if !kind.is_file() {
             return Err(WindowsDiskError::NotAFile);
         }
-        let file = std::fs::File::open(path).map_err(|e| WindowsDiskError::Io(e.kind()))?;
+        let file = open_shared_read(&resolved).map_err(|e| WindowsDiskError::Io(e.kind()))?;
         let meta = file
             .metadata()
             .map_err(|e| WindowsDiskError::Io(e.kind()))?;
@@ -340,7 +362,117 @@ fn check_image_len(len: u64) -> Result<(), WindowsDiskError> {
     }
 }
 
-/// A file read on demand. Each read seeks first, so backends that share one handle do not depend on its cursor.
+/// The share mode of the disk image: other processes may read it, none may write it (`FILE_SHARE_READ`).
+#[cfg(windows)]
+const SHARE_READ_ONLY: u32 = 1;
+
+fn open_shared_read(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(SHARE_READ_ONLY);
+    }
+    options.open(path)
+}
+
+/// The names Windows resolves to a device in every directory.
+const RESERVED_DEVICE_NAMES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+
+fn is_reserved_device_name(component: &str) -> bool {
+    // `NUL.txt` is the device too: the name is what comes before the first dot.
+    let stem = component
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    if RESERVED_DEVICE_NAMES.contains(&upper.as_str()) {
+        return true;
+    }
+    let bytes = upper.as_bytes();
+    bytes.len() == 4
+        && (upper.starts_with("COM") || upper.starts_with("LPT"))
+        && bytes[3].is_ascii_digit()
+}
+
+/// The syntactic policy of a disk path, judged on the text alone (no file system access, no network access): a network
+/// path is [`WindowsDiskError::NetworkPath`]; a device namespace path, a reserved device name or a stream name is
+/// [`WindowsDiskError::DevicePath`]. Forward slashes count as backslashes. The only `\\?\` form accepted is the extended
+/// form of a drive letter path (`\\?\C:\...`).
+///
+/// # Errors
+///
+/// As above.
+fn path_policy(path: &Path) -> Result<(), WindowsDiskError> {
+    let text = path.to_string_lossy().replace('/', "\\");
+    let rest = if let Some(after) = text.strip_prefix("\\\\") {
+        let lower = after.to_ascii_lowercase();
+        if let Some(verbatim) = lower.strip_prefix("?\\") {
+            if verbatim.starts_with("unc\\") || verbatim == "unc" {
+                return Err(WindowsDiskError::NetworkPath);
+            }
+            let bytes = verbatim.as_bytes();
+            let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+            if !drive || bytes.get(2).is_some_and(|&b| b != b'\\') {
+                return Err(WindowsDiskError::DevicePath);
+            }
+            &after[2..]
+        } else if lower.starts_with(".\\") || lower == "." || lower.starts_with('?') {
+            return Err(WindowsDiskError::DevicePath);
+        } else {
+            return Err(WindowsDiskError::NetworkPath);
+        }
+    } else if text.starts_with("\\??\\") {
+        return Err(WindowsDiskError::DevicePath);
+    } else {
+        text.as_str()
+    };
+    // A drive prefix is the one colon a path may have.
+    let bytes = rest.as_bytes();
+    let tail = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        &rest[2..]
+    } else {
+        rest
+    };
+    if tail.contains(':') {
+        return Err(WindowsDiskError::DevicePath);
+    }
+    if tail.split('\\').any(is_reserved_device_name) {
+        return Err(WindowsDiskError::DevicePath);
+    }
+    Ok(())
+}
+
+/// Reads exactly `buf.len()` bytes at `offset` without touching a cursor that anyone else could share.
+#[cfg(any(windows, unix))]
+fn read_exact_at(file: &std::fs::File, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        #[cfg(windows)]
+        let n = std::os::windows::fs::FileExt::seek_read(file, buf, offset);
+        #[cfg(unix)]
+        let n = std::os::unix::fs::FileExt::read_at(file, buf, offset);
+        match n {
+            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => {
+                buf = &mut buf[n..];
+                offset += n as u64;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, unix)))]
+fn read_exact_at(_file: &std::fs::File, _buf: &mut [u8], _offset: u64) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// A file read on demand. Each read is positional (`seek_read`), so backends that share one handle share no cursor and
+/// concurrent reads cannot interleave.
 struct ReadOnlyFile {
     file: Arc<std::fs::File>,
     sectors: u64,
@@ -358,10 +490,7 @@ impl BlockBackend for ReadOnlyFile {
         {
             return Err(BlkError::OutOfRange);
         }
-        let mut file: &std::fs::File = &self.file;
-        file.seek(SeekFrom::Start(sector * SECTOR as u64))
-            .map_err(|_| BlkError::Io)?;
-        file.read_exact(buf).map_err(|_| BlkError::Io)
+        read_exact_at(&self.file, buf, sector * SECTOR as u64).map_err(|_| BlkError::Io)
     }
     fn write(&mut self, _sector: u64, _data: &[u8]) -> Result<(), BlkError> {
         Err(BlkError::Io)
