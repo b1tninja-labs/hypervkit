@@ -1,0 +1,22 @@
+[package]
+name = "hvworker-viewer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+description = "hvworker-viewer: an optional Win32 window that shows a PPM written by hvworker --fb-snapshot; not part of the hvworker workspace"
+publish = false
+
+# This crate is deliberately NOT a member of the hvworker workspace (the root Cargo.toml lists it in `exclude`): it
+# needs `unsafe` for the Win32 calls and the workspace forbids it. The empty table below makes it its own workspace
+# root with its own Cargo.lock. Build it with `cargo build --manifest-path crates/hvworker-viewer/Cargo.toml`.
+[workspace]
+
+# `unsafe_code` is denied here and allowed only on the `win32` module (src/main.rs); `ppm` has none.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }

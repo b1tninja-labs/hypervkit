@@ -594,3 +594,8 @@ procedure. The doc comment of `queue.rs::full` cites those two.
   available index. It now ends with the same full fence as `push_used` (also when the store faults). Test:
   `set_no_notify_fences_after_the_flags_store` (trace: store, `seqcst`). As before, the store-load reordering itself cannot be provoked
   on x86; the test pins the access order.
+
+
+## Optional window viewer (2026-12-19)
+
+The owner approved a window viewer that may use `unsafe`, kept out of the default build: `crates/hvworker-viewer` (H1 for the snapshot file only, not for the live sink). It is excluded from the workspace (root `Cargo.toml` `exclude`, its own `[workspace]` and `Cargo.lock`), has no third-party dependency and shows a P6 PPM from `--fb-snapshot`, optionally re-reading it with `--watch`. How to build and run it, what it accepts and its exit codes are in `crates/hvworker-viewer/README.md`. It does not answer question 4 for a live view of a running partition.
