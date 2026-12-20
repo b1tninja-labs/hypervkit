@@ -3,10 +3,12 @@
 #[cfg(doc)]
 use super::Vm;
 use super::VmError;
+use super::offers::OfferProfile;
 use crate::msr::UnknownMsrPolicy;
 #[cfg(doc)]
 use crate::pci_host::PciHost;
 use crate::pci_host::{BoxedNetBackend, PciDevices, PciExtras};
+use crate::services::IcKind;
 pub use hvworker_vmbus::probe_spec::{ProbeResponderFactory, ProbeSpec};
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -56,6 +58,13 @@ pub struct VmConfig {
     /// A balloon target the monitor sets the moment the balloon driver reaches DRIVER_OK, so that the driver learns of
     /// it through a configuration-change interrupt after probe. Needs `balloon`.
     pub balloon_target_pages: Option<u32>,
+    /// Which integration components are offered before the switches below: [`OfferProfile::LinuxObserved`] (the default, the
+    /// set offered before profiles existed) or [`OfferProfile::WindowsShaped`].
+    pub offer_profile: OfferProfile,
+    /// Integration components never to offer, whatever the profile and the switches say. Empty by default; a repeated entry
+    /// has no further effect. A guest that never opens an offered channel does not stall the run, and neither does a
+    /// channel that is not offered.
+    pub disabled_services: Vec<IcKind>,
     /// Offer the shutdown integration component (relid 3). Once its channel is negotiated the host sends one shutdown
     /// request (flags 0, reason 0) when [`Vm::request_shutdown`]'s handle is used or [`VmConfig::shutdown_after`] has passed.
     pub shutdown: bool,

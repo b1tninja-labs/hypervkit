@@ -701,6 +701,27 @@ fn the_config_picks_which_services_are_offered_after_heartbeat_and_time_sync() {
 }
 
 #[test]
+fn offered_services_the_guest_never_opens_leave_the_servicing_pass_idle() {
+    let hv = Fake::new(1);
+    let (mut m, _) = monitor(1);
+    m.configure_services(&VmConfig {
+        offer_profile: crate::vm::OfferProfile::WindowsShaped,
+        ..VmConfig::default()
+    });
+    assert_eq!(m.services.len(), 4);
+    m.service_channels(&hv);
+    assert!(m.channels.is_empty());
+    // A host with every component disabled is equally idle.
+    m.configure_services(&VmConfig {
+        disabled_services: vec![IcKind::Heartbeat, IcKind::TimeSync],
+        ..VmConfig::default()
+    });
+    assert!(m.services.is_empty());
+    m.service_channels(&hv);
+    assert!(m.channels.is_empty());
+}
+
+#[test]
 fn a_shutdown_request_waits_for_a_shutdown_channel_and_is_then_handed_to_it() {
     let hv = Fake::new(1);
     let (mut m, _) = monitor(1);

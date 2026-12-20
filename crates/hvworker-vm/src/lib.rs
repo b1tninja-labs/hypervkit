@@ -40,6 +40,6 @@ pub use pci_host::{GpuConfig, PciDeviceReport, PciDevices, PciExtras, PciHost};
 pub use services::{IcChannel, IcKind, IcResults};
 pub use vm::{
     BalloonControl, ConsoleInput, Ending, FrameSource, MAX_CPUS, NetBackendFactory, NetPump,
-    ProbeResponderFactory, ProbeSpec, RunReport, ShutdownControl, Vm, VmConfig, VmError,
-    WakeCounts, probe_report_text,
+    OfferProfile, ProbeResponderFactory, ProbeSpec, RunReport, ShutdownControl, Vm, VmConfig,
+    VmError, WakeCounts, probe_report_text,
 };
