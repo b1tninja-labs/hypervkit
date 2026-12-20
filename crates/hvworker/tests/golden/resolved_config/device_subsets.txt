@@ -1,0 +1,514 @@
+# The 512 subsets of nine device switches: result, devices, memory limit. Generated.
+
+000 [] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=false net_flag=false framebuffer=None gpu=None ram_limit_mib=4076 cmdline_tty0=false
+001 [console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=false net_flag=false framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+002 [net] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+003 [console net] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+004 [net-switch] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+005 [console net-switch] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+006 [net net-switch] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+007 [console net net-switch] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+008 [net-peer] -> usage error: --net-peer needs --net-switch
+009 [console net-peer] -> usage error: --net-peer needs --net-switch
+010 [net net-peer] -> usage error: --net-peer needs --net-switch
+011 [console net net-peer] -> usage error: --net-peer needs --net-switch
+012 [net-switch net-peer] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+013 [console net-switch net-peer] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+014 [net net-switch net-peer] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+015 [console net net-switch net-peer] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+016 [balloon] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=false net_flag=false framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+017 [console balloon] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=false net_flag=false framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+018 [net balloon] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+019 [console net balloon] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+020 [net-switch balloon] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+021 [console net-switch balloon] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+022 [net net-switch balloon] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+023 [console net net-switch balloon] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+024 [net-peer balloon] -> usage error: --net-peer needs --net-switch
+025 [console net-peer balloon] -> usage error: --net-peer needs --net-switch
+026 [net net-peer balloon] -> usage error: --net-peer needs --net-switch
+027 [console net net-peer balloon] -> usage error: --net-peer needs --net-switch
+028 [net-switch net-peer balloon] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+029 [console net-switch net-peer balloon] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+030 [net net-switch net-peer balloon] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+031 [console net net-switch net-peer balloon] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+032 [gpu] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+033 [console gpu] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+034 [net gpu] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+035 [console net gpu] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+036 [net-switch gpu] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+037 [console net-switch gpu] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+038 [net net-switch gpu] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+039 [console net net-switch gpu] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+040 [net-peer gpu] -> usage error: --net-peer needs --net-switch
+041 [console net-peer gpu] -> usage error: --net-peer needs --net-switch
+042 [net net-peer gpu] -> usage error: --net-peer needs --net-switch
+043 [console net net-peer gpu] -> usage error: --net-peer needs --net-switch
+044 [net-switch net-peer gpu] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+045 [console net-switch net-peer gpu] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+046 [net net-switch net-peer gpu] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+047 [console net net-switch net-peer gpu] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+048 [balloon gpu] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+049 [console balloon gpu] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+050 [net balloon gpu] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+051 [console net balloon gpu] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+052 [net-switch balloon gpu] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+053 [console net-switch balloon gpu] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+054 [net net-switch balloon gpu] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+055 [console net net-switch balloon gpu] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+056 [net-peer balloon gpu] -> usage error: --net-peer needs --net-switch
+057 [console net-peer balloon gpu] -> usage error: --net-peer needs --net-switch
+058 [net net-peer balloon gpu] -> usage error: --net-peer needs --net-switch
+059 [console net net-peer balloon gpu] -> usage error: --net-peer needs --net-switch
+060 [net-switch net-peer balloon gpu] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+061 [console net-switch net-peer balloon gpu] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+062 [net net-switch net-peer balloon gpu] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+063 [console net net-switch net-peer balloon gpu] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+064 [framebuffer] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=false net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=4076 cmdline_tty0=true
+065 [console framebuffer] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=false net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+066 [net framebuffer] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+067 [console net framebuffer] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+068 [net-switch framebuffer] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+069 [console net-switch framebuffer] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+070 [net net-switch framebuffer] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+071 [console net net-switch framebuffer] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+072 [net-peer framebuffer] -> usage error: --net-peer needs --net-switch
+073 [console net-peer framebuffer] -> usage error: --net-peer needs --net-switch
+074 [net net-peer framebuffer] -> usage error: --net-peer needs --net-switch
+075 [console net net-peer framebuffer] -> usage error: --net-peer needs --net-switch
+076 [net-switch net-peer framebuffer] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+077 [console net-switch net-peer framebuffer] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+078 [net net-switch net-peer framebuffer] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+079 [console net net-switch net-peer framebuffer] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+080 [balloon framebuffer] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=false net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+081 [console balloon framebuffer] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=false net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+082 [net balloon framebuffer] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+083 [console net balloon framebuffer] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+084 [net-switch balloon framebuffer] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+085 [console net-switch balloon framebuffer] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+086 [net net-switch balloon framebuffer] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+087 [console net net-switch balloon framebuffer] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+088 [net-peer balloon framebuffer] -> usage error: --net-peer needs --net-switch
+089 [console net-peer balloon framebuffer] -> usage error: --net-peer needs --net-switch
+090 [net net-peer balloon framebuffer] -> usage error: --net-peer needs --net-switch
+091 [console net net-peer balloon framebuffer] -> usage error: --net-peer needs --net-switch
+092 [net-switch net-peer balloon framebuffer] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+093 [console net-switch net-peer balloon framebuffer] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+094 [net net-switch net-peer balloon framebuffer] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+095 [console net net-switch net-peer balloon framebuffer] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+096 [gpu framebuffer] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+097 [console gpu framebuffer] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+098 [net gpu framebuffer] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+099 [console net gpu framebuffer] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+100 [net-switch gpu framebuffer] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+101 [console net-switch gpu framebuffer] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+102 [net net-switch gpu framebuffer] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+103 [console net net-switch gpu framebuffer] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+104 [net-peer gpu framebuffer] -> usage error: --net-peer needs --net-switch
+105 [console net-peer gpu framebuffer] -> usage error: --net-peer needs --net-switch
+106 [net net-peer gpu framebuffer] -> usage error: --net-peer needs --net-switch
+107 [console net net-peer gpu framebuffer] -> usage error: --net-peer needs --net-switch
+108 [net-switch net-peer gpu framebuffer] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+109 [console net-switch net-peer gpu framebuffer] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+110 [net net-switch net-peer gpu framebuffer] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+111 [console net net-switch net-peer gpu framebuffer] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+112 [balloon gpu framebuffer] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+113 [console balloon gpu framebuffer] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+114 [net balloon gpu framebuffer] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+115 [console net balloon gpu framebuffer] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+116 [net-switch balloon gpu framebuffer] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+117 [console net-switch balloon gpu framebuffer] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+118 [net net-switch balloon gpu framebuffer] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+119 [console net net-switch balloon gpu framebuffer] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+120 [net-peer balloon gpu framebuffer] -> usage error: --net-peer needs --net-switch
+121 [console net-peer balloon gpu framebuffer] -> usage error: --net-peer needs --net-switch
+122 [net net-peer balloon gpu framebuffer] -> usage error: --net-peer needs --net-switch
+123 [console net net-peer balloon gpu framebuffer] -> usage error: --net-peer needs --net-switch
+124 [net-switch net-peer balloon gpu framebuffer] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+125 [console net-switch net-peer balloon gpu framebuffer] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+126 [net net-switch net-peer balloon gpu framebuffer] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+127 [console net net-switch net-peer balloon gpu framebuffer] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+128 [fb-snapshot] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+129 [console fb-snapshot] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+130 [net fb-snapshot] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+131 [console net fb-snapshot] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+132 [net-switch fb-snapshot] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+133 [console net-switch fb-snapshot] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+134 [net net-switch fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+135 [console net net-switch fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+136 [net-peer fb-snapshot] -> usage error: --net-peer needs --net-switch
+137 [console net-peer fb-snapshot] -> usage error: --net-peer needs --net-switch
+138 [net net-peer fb-snapshot] -> usage error: --net-peer needs --net-switch
+139 [console net net-peer fb-snapshot] -> usage error: --net-peer needs --net-switch
+140 [net-switch net-peer fb-snapshot] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+141 [console net-switch net-peer fb-snapshot] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+142 [net net-switch net-peer fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+143 [console net net-switch net-peer fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+144 [balloon fb-snapshot] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+145 [console balloon fb-snapshot] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+146 [net balloon fb-snapshot] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+147 [console net balloon fb-snapshot] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+148 [net-switch balloon fb-snapshot] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+149 [console net-switch balloon fb-snapshot] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+150 [net net-switch balloon fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+151 [console net net-switch balloon fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+152 [net-peer balloon fb-snapshot] -> usage error: --net-peer needs --net-switch
+153 [console net-peer balloon fb-snapshot] -> usage error: --net-peer needs --net-switch
+154 [net net-peer balloon fb-snapshot] -> usage error: --net-peer needs --net-switch
+155 [console net net-peer balloon fb-snapshot] -> usage error: --net-peer needs --net-switch
+156 [net-switch net-peer balloon fb-snapshot] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+157 [console net-switch net-peer balloon fb-snapshot] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+158 [net net-switch net-peer balloon fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+159 [console net net-switch net-peer balloon fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+160 [gpu fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+161 [console gpu fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+162 [net gpu fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+163 [console net gpu fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+164 [net-switch gpu fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+165 [console net-switch gpu fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+166 [net net-switch gpu fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+167 [console net net-switch gpu fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+168 [net-peer gpu fb-snapshot] -> usage error: --net-peer needs --net-switch
+169 [console net-peer gpu fb-snapshot] -> usage error: --net-peer needs --net-switch
+170 [net net-peer gpu fb-snapshot] -> usage error: --net-peer needs --net-switch
+171 [console net net-peer gpu fb-snapshot] -> usage error: --net-peer needs --net-switch
+172 [net-switch net-peer gpu fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+173 [console net-switch net-peer gpu fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+174 [net net-switch net-peer gpu fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+175 [console net net-switch net-peer gpu fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+176 [balloon gpu fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+177 [console balloon gpu fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+178 [net balloon gpu fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+179 [console net balloon gpu fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+180 [net-switch balloon gpu fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+181 [console net-switch balloon gpu fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+182 [net net-switch balloon gpu fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+183 [console net net-switch balloon gpu fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+184 [net-peer balloon gpu fb-snapshot] -> usage error: --net-peer needs --net-switch
+185 [console net-peer balloon gpu fb-snapshot] -> usage error: --net-peer needs --net-switch
+186 [net net-peer balloon gpu fb-snapshot] -> usage error: --net-peer needs --net-switch
+187 [console net net-peer balloon gpu fb-snapshot] -> usage error: --net-peer needs --net-switch
+188 [net-switch net-peer balloon gpu fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+189 [console net-switch net-peer balloon gpu fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+190 [net net-switch net-peer balloon gpu fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+191 [console net net-switch net-peer balloon gpu fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+192 [framebuffer fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=false net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=4076 cmdline_tty0=true
+193 [console framebuffer fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=false net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+194 [net framebuffer fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+195 [console net framebuffer fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+196 [net-switch framebuffer fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+197 [console net-switch framebuffer fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+198 [net net-switch framebuffer fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+199 [console net net-switch framebuffer fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+200 [net-peer framebuffer fb-snapshot] -> usage error: --net-peer needs --net-switch
+201 [console net-peer framebuffer fb-snapshot] -> usage error: --net-peer needs --net-switch
+202 [net net-peer framebuffer fb-snapshot] -> usage error: --net-peer needs --net-switch
+203 [console net net-peer framebuffer fb-snapshot] -> usage error: --net-peer needs --net-switch
+204 [net-switch net-peer framebuffer fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+205 [console net-switch net-peer framebuffer fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+206 [net net-switch net-peer framebuffer fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+207 [console net net-switch net-peer framebuffer fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+208 [balloon framebuffer fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=false net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+209 [console balloon framebuffer fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=false net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+210 [net balloon framebuffer fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+211 [console net balloon framebuffer fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+212 [net-switch balloon framebuffer fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+213 [console net-switch balloon framebuffer fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+214 [net net-switch balloon framebuffer fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+215 [console net net-switch balloon framebuffer fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+216 [net-peer balloon framebuffer fb-snapshot] -> usage error: --net-peer needs --net-switch
+217 [console net-peer balloon framebuffer fb-snapshot] -> usage error: --net-peer needs --net-switch
+218 [net net-peer balloon framebuffer fb-snapshot] -> usage error: --net-peer needs --net-switch
+219 [console net net-peer balloon framebuffer fb-snapshot] -> usage error: --net-peer needs --net-switch
+220 [net-switch net-peer balloon framebuffer fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+221 [console net-switch net-peer balloon framebuffer fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+222 [net net-switch net-peer balloon framebuffer fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+223 [console net net-switch net-peer balloon framebuffer fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+224 [gpu framebuffer fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+225 [console gpu framebuffer fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+226 [net gpu framebuffer fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+227 [console net gpu framebuffer fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+228 [net-switch gpu framebuffer fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+229 [console net-switch gpu framebuffer fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+230 [net net-switch gpu framebuffer fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+231 [console net net-switch gpu framebuffer fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+232 [net-peer gpu framebuffer fb-snapshot] -> usage error: --net-peer needs --net-switch
+233 [console net-peer gpu framebuffer fb-snapshot] -> usage error: --net-peer needs --net-switch
+234 [net net-peer gpu framebuffer fb-snapshot] -> usage error: --net-peer needs --net-switch
+235 [console net net-peer gpu framebuffer fb-snapshot] -> usage error: --net-peer needs --net-switch
+236 [net-switch net-peer gpu framebuffer fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+237 [console net-switch net-peer gpu framebuffer fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+238 [net net-switch net-peer gpu framebuffer fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+239 [console net net-switch net-peer gpu framebuffer fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+240 [balloon gpu framebuffer fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+241 [console balloon gpu framebuffer fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+242 [net balloon gpu framebuffer fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+243 [console net balloon gpu framebuffer fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+244 [net-switch balloon gpu framebuffer fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+245 [console net-switch balloon gpu framebuffer fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+246 [net net-switch balloon gpu framebuffer fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+247 [console net net-switch balloon gpu framebuffer fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+248 [net-peer balloon gpu framebuffer fb-snapshot] -> usage error: --net-peer needs --net-switch
+249 [console net-peer balloon gpu framebuffer fb-snapshot] -> usage error: --net-peer needs --net-switch
+250 [net net-peer balloon gpu framebuffer fb-snapshot] -> usage error: --net-peer needs --net-switch
+251 [console net net-peer balloon gpu framebuffer fb-snapshot] -> usage error: --net-peer needs --net-switch
+252 [net-switch net-peer balloon gpu framebuffer fb-snapshot] -> ok pci=PciDevices { console: false, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+253 [console net-switch net-peer balloon gpu framebuffer fb-snapshot] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+254 [net net-switch net-peer balloon gpu framebuffer fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+255 [console net net-switch net-peer balloon gpu framebuffer fb-snapshot] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+256 [stdin-console] -> usage error: --stdin-console needs --console
+257 [console stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=false net_flag=false framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+258 [net stdin-console] -> usage error: --stdin-console needs --console
+259 [console net stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+260 [net-switch stdin-console] -> usage error: --stdin-console needs --console
+261 [console net-switch stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+262 [net net-switch stdin-console] -> usage error: --stdin-console needs --console
+263 [console net net-switch stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+264 [net-peer stdin-console] -> usage error: --stdin-console needs --console
+265 [console net-peer stdin-console] -> usage error: --net-peer needs --net-switch
+266 [net net-peer stdin-console] -> usage error: --stdin-console needs --console
+267 [console net net-peer stdin-console] -> usage error: --net-peer needs --net-switch
+268 [net-switch net-peer stdin-console] -> usage error: --stdin-console needs --console
+269 [console net-switch net-peer stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+270 [net net-switch net-peer stdin-console] -> usage error: --stdin-console needs --console
+271 [console net net-switch net-peer stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+272 [balloon stdin-console] -> usage error: --stdin-console needs --console
+273 [console balloon stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=false net_flag=false framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+274 [net balloon stdin-console] -> usage error: --stdin-console needs --console
+275 [console net balloon stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+276 [net-switch balloon stdin-console] -> usage error: --stdin-console needs --console
+277 [console net-switch balloon stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+278 [net net-switch balloon stdin-console] -> usage error: --stdin-console needs --console
+279 [console net net-switch balloon stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+280 [net-peer balloon stdin-console] -> usage error: --stdin-console needs --console
+281 [console net-peer balloon stdin-console] -> usage error: --net-peer needs --net-switch
+282 [net net-peer balloon stdin-console] -> usage error: --stdin-console needs --console
+283 [console net net-peer balloon stdin-console] -> usage error: --net-peer needs --net-switch
+284 [net-switch net-peer balloon stdin-console] -> usage error: --stdin-console needs --console
+285 [console net-switch net-peer balloon stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=None gpu=None ram_limit_mib=3072 cmdline_tty0=false
+286 [net net-switch net-peer balloon stdin-console] -> usage error: --stdin-console needs --console
+287 [console net net-switch net-peer balloon stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+288 [gpu stdin-console] -> usage error: --stdin-console needs --console
+289 [console gpu stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+290 [net gpu stdin-console] -> usage error: --stdin-console needs --console
+291 [console net gpu stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+292 [net-switch gpu stdin-console] -> usage error: --stdin-console needs --console
+293 [console net-switch gpu stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+294 [net net-switch gpu stdin-console] -> usage error: --stdin-console needs --console
+295 [console net net-switch gpu stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+296 [net-peer gpu stdin-console] -> usage error: --stdin-console needs --console
+297 [console net-peer gpu stdin-console] -> usage error: --net-peer needs --net-switch
+298 [net net-peer gpu stdin-console] -> usage error: --stdin-console needs --console
+299 [console net net-peer gpu stdin-console] -> usage error: --net-peer needs --net-switch
+300 [net-switch net-peer gpu stdin-console] -> usage error: --stdin-console needs --console
+301 [console net-switch net-peer gpu stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+302 [net net-switch net-peer gpu stdin-console] -> usage error: --stdin-console needs --console
+303 [console net net-switch net-peer gpu stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+304 [balloon gpu stdin-console] -> usage error: --stdin-console needs --console
+305 [console balloon gpu stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+306 [net balloon gpu stdin-console] -> usage error: --stdin-console needs --console
+307 [console net balloon gpu stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+308 [net-switch balloon gpu stdin-console] -> usage error: --stdin-console needs --console
+309 [console net-switch balloon gpu stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+310 [net net-switch balloon gpu stdin-console] -> usage error: --stdin-console needs --console
+311 [console net net-switch balloon gpu stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+312 [net-peer balloon gpu stdin-console] -> usage error: --stdin-console needs --console
+313 [console net-peer balloon gpu stdin-console] -> usage error: --net-peer needs --net-switch
+314 [net net-peer balloon gpu stdin-console] -> usage error: --stdin-console needs --console
+315 [console net net-peer balloon gpu stdin-console] -> usage error: --net-peer needs --net-switch
+316 [net-switch net-peer balloon gpu stdin-console] -> usage error: --stdin-console needs --console
+317 [console net-switch net-peer balloon gpu stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+318 [net net-switch net-peer balloon gpu stdin-console] -> usage error: --stdin-console needs --console
+319 [console net net-switch net-peer balloon gpu stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+320 [framebuffer stdin-console] -> usage error: --stdin-console needs --console
+321 [console framebuffer stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=false net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+322 [net framebuffer stdin-console] -> usage error: --stdin-console needs --console
+323 [console net framebuffer stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+324 [net-switch framebuffer stdin-console] -> usage error: --stdin-console needs --console
+325 [console net-switch framebuffer stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+326 [net net-switch framebuffer stdin-console] -> usage error: --stdin-console needs --console
+327 [console net net-switch framebuffer stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+328 [net-peer framebuffer stdin-console] -> usage error: --stdin-console needs --console
+329 [console net-peer framebuffer stdin-console] -> usage error: --net-peer needs --net-switch
+330 [net net-peer framebuffer stdin-console] -> usage error: --stdin-console needs --console
+331 [console net net-peer framebuffer stdin-console] -> usage error: --net-peer needs --net-switch
+332 [net-switch net-peer framebuffer stdin-console] -> usage error: --stdin-console needs --console
+333 [console net-switch net-peer framebuffer stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+334 [net net-switch net-peer framebuffer stdin-console] -> usage error: --stdin-console needs --console
+335 [console net net-switch net-peer framebuffer stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+336 [balloon framebuffer stdin-console] -> usage error: --stdin-console needs --console
+337 [console balloon framebuffer stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=false net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+338 [net balloon framebuffer stdin-console] -> usage error: --stdin-console needs --console
+339 [console net balloon framebuffer stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+340 [net-switch balloon framebuffer stdin-console] -> usage error: --stdin-console needs --console
+341 [console net-switch balloon framebuffer stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+342 [net net-switch balloon framebuffer stdin-console] -> usage error: --stdin-console needs --console
+343 [console net net-switch balloon framebuffer stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+344 [net-peer balloon framebuffer stdin-console] -> usage error: --stdin-console needs --console
+345 [console net-peer balloon framebuffer stdin-console] -> usage error: --net-peer needs --net-switch
+346 [net net-peer balloon framebuffer stdin-console] -> usage error: --stdin-console needs --console
+347 [console net net-peer balloon framebuffer stdin-console] -> usage error: --net-peer needs --net-switch
+348 [net-switch net-peer balloon framebuffer stdin-console] -> usage error: --stdin-console needs --console
+349 [console net-switch net-peer balloon framebuffer stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+350 [net net-switch net-peer balloon framebuffer stdin-console] -> usage error: --stdin-console needs --console
+351 [console net net-switch net-peer balloon framebuffer stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+352 [gpu framebuffer stdin-console] -> usage error: --stdin-console needs --console
+353 [console gpu framebuffer stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+354 [net gpu framebuffer stdin-console] -> usage error: --stdin-console needs --console
+355 [console net gpu framebuffer stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+356 [net-switch gpu framebuffer stdin-console] -> usage error: --stdin-console needs --console
+357 [console net-switch gpu framebuffer stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+358 [net net-switch gpu framebuffer stdin-console] -> usage error: --stdin-console needs --console
+359 [console net net-switch gpu framebuffer stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+360 [net-peer gpu framebuffer stdin-console] -> usage error: --stdin-console needs --console
+361 [console net-peer gpu framebuffer stdin-console] -> usage error: --net-peer needs --net-switch
+362 [net net-peer gpu framebuffer stdin-console] -> usage error: --stdin-console needs --console
+363 [console net net-peer gpu framebuffer stdin-console] -> usage error: --net-peer needs --net-switch
+364 [net-switch net-peer gpu framebuffer stdin-console] -> usage error: --stdin-console needs --console
+365 [console net-switch net-peer gpu framebuffer stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+366 [net net-switch net-peer gpu framebuffer stdin-console] -> usage error: --stdin-console needs --console
+367 [console net net-switch net-peer gpu framebuffer stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+368 [balloon gpu framebuffer stdin-console] -> usage error: --stdin-console needs --console
+369 [console balloon gpu framebuffer stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+370 [net balloon gpu framebuffer stdin-console] -> usage error: --stdin-console needs --console
+371 [console net balloon gpu framebuffer stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+372 [net-switch balloon gpu framebuffer stdin-console] -> usage error: --stdin-console needs --console
+373 [console net-switch balloon gpu framebuffer stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+374 [net net-switch balloon gpu framebuffer stdin-console] -> usage error: --stdin-console needs --console
+375 [console net net-switch balloon gpu framebuffer stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+376 [net-peer balloon gpu framebuffer stdin-console] -> usage error: --stdin-console needs --console
+377 [console net-peer balloon gpu framebuffer stdin-console] -> usage error: --net-peer needs --net-switch
+378 [net net-peer balloon gpu framebuffer stdin-console] -> usage error: --stdin-console needs --console
+379 [console net net-peer balloon gpu framebuffer stdin-console] -> usage error: --net-peer needs --net-switch
+380 [net-switch net-peer balloon gpu framebuffer stdin-console] -> usage error: --stdin-console needs --console
+381 [console net-switch net-peer balloon gpu framebuffer stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+382 [net net-switch net-peer balloon gpu framebuffer stdin-console] -> usage error: --stdin-console needs --console
+383 [console net net-switch net-peer balloon gpu framebuffer stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+384 [fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+385 [console fb-snapshot stdin-console] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+386 [net fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+387 [console net fb-snapshot stdin-console] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+388 [net-switch fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+389 [console net-switch fb-snapshot stdin-console] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+390 [net net-switch fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+391 [console net net-switch fb-snapshot stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+392 [net-peer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+393 [console net-peer fb-snapshot stdin-console] -> usage error: --net-peer needs --net-switch
+394 [net net-peer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+395 [console net net-peer fb-snapshot stdin-console] -> usage error: --net-peer needs --net-switch
+396 [net-switch net-peer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+397 [console net-switch net-peer fb-snapshot stdin-console] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+398 [net net-switch net-peer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+399 [console net net-switch net-peer fb-snapshot stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+400 [balloon fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+401 [console balloon fb-snapshot stdin-console] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+402 [net balloon fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+403 [console net balloon fb-snapshot stdin-console] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+404 [net-switch balloon fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+405 [console net-switch balloon fb-snapshot stdin-console] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+406 [net net-switch balloon fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+407 [console net net-switch balloon fb-snapshot stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+408 [net-peer balloon fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+409 [console net-peer balloon fb-snapshot stdin-console] -> usage error: --net-peer needs --net-switch
+410 [net net-peer balloon fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+411 [console net net-peer balloon fb-snapshot stdin-console] -> usage error: --net-peer needs --net-switch
+412 [net-switch net-peer balloon fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+413 [console net-switch net-peer balloon fb-snapshot stdin-console] -> usage error: --fb-snapshot needs --framebuffer or --gpu
+414 [net net-switch net-peer balloon fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+415 [console net net-switch net-peer balloon fb-snapshot stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+416 [gpu fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+417 [console gpu fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+418 [net gpu fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+419 [console net gpu fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+420 [net-switch gpu fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+421 [console net-switch gpu fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+422 [net net-switch gpu fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+423 [console net net-switch gpu fb-snapshot stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+424 [net-peer gpu fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+425 [console net-peer gpu fb-snapshot stdin-console] -> usage error: --net-peer needs --net-switch
+426 [net net-peer gpu fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+427 [console net net-peer gpu fb-snapshot stdin-console] -> usage error: --net-peer needs --net-switch
+428 [net-switch net-peer gpu fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+429 [console net-switch net-peer gpu fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+430 [net net-switch net-peer gpu fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+431 [console net net-switch net-peer gpu fb-snapshot stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+432 [balloon gpu fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+433 [console balloon gpu fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+434 [net balloon gpu fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+435 [console net balloon gpu fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+436 [net-switch balloon gpu fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+437 [console net-switch balloon gpu fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+438 [net net-switch balloon gpu fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+439 [console net net-switch balloon gpu fb-snapshot stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+440 [net-peer balloon gpu fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+441 [console net-peer balloon gpu fb-snapshot stdin-console] -> usage error: --net-peer needs --net-switch
+442 [net net-peer balloon gpu fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+443 [console net net-peer balloon gpu fb-snapshot stdin-console] -> usage error: --net-peer needs --net-switch
+444 [net-switch net-peer balloon gpu fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+445 [console net-switch net-peer balloon gpu fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=None gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=false
+446 [net net-switch net-peer balloon gpu fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+447 [console net net-switch net-peer balloon gpu fb-snapshot stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+448 [framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+449 [console framebuffer fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=false net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+450 [net framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+451 [console net framebuffer fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+452 [net-switch framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+453 [console net-switch framebuffer fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+454 [net net-switch framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+455 [console net net-switch framebuffer fb-snapshot stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+456 [net-peer framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+457 [console net-peer framebuffer fb-snapshot stdin-console] -> usage error: --net-peer needs --net-switch
+458 [net net-peer framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+459 [console net net-peer framebuffer fb-snapshot stdin-console] -> usage error: --net-peer needs --net-switch
+460 [net-switch net-peer framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+461 [console net-switch net-peer framebuffer fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+462 [net net-switch net-peer framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+463 [console net net-switch net-peer framebuffer fb-snapshot stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+464 [balloon framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+465 [console balloon framebuffer fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=false net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+466 [net balloon framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+467 [console net balloon framebuffer fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+468 [net-switch balloon framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+469 [console net-switch balloon framebuffer fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+470 [net net-switch balloon framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+471 [console net net-switch balloon framebuffer fb-snapshot stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+472 [net-peer balloon framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+473 [console net-peer balloon framebuffer fb-snapshot stdin-console] -> usage error: --net-peer needs --net-switch
+474 [net net-peer balloon framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+475 [console net net-peer balloon framebuffer fb-snapshot stdin-console] -> usage error: --net-peer needs --net-switch
+476 [net-switch net-peer balloon framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+477 [console net-switch net-peer balloon framebuffer fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=false net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=None ram_limit_mib=3072 cmdline_tty0=true
+478 [net net-switch net-peer balloon framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+479 [console net net-switch net-peer balloon framebuffer fb-snapshot stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+480 [gpu framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+481 [console gpu framebuffer fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+482 [net gpu framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+483 [console net gpu framebuffer fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+484 [net-switch gpu framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+485 [console net-switch gpu framebuffer fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+486 [net net-switch gpu framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+487 [console net net-switch gpu framebuffer fb-snapshot stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+488 [net-peer gpu framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+489 [console net-peer gpu framebuffer fb-snapshot stdin-console] -> usage error: --net-peer needs --net-switch
+490 [net net-peer gpu framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+491 [console net net-peer gpu framebuffer fb-snapshot stdin-console] -> usage error: --net-peer needs --net-switch
+492 [net-switch net-peer gpu framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+493 [console net-switch net-peer gpu framebuffer fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: false, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+494 [net net-switch net-peer gpu framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+495 [console net net-switch net-peer gpu framebuffer fb-snapshot stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+496 [balloon gpu framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+497 [console balloon gpu framebuffer fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: false, balloon: true, balloon_target_pages: None } extras_any=true net_flag=false framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+498 [net balloon gpu framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+499 [console net balloon gpu framebuffer fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+500 [net-switch balloon gpu framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+501 [console net-switch balloon gpu framebuffer fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+502 [net net-switch balloon gpu framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+503 [console net net-switch balloon gpu framebuffer fb-snapshot stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
+504 [net-peer balloon gpu framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+505 [console net-peer balloon gpu framebuffer fb-snapshot stdin-console] -> usage error: --net-peer needs --net-switch
+506 [net net-peer balloon gpu framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+507 [console net net-peer balloon gpu framebuffer fb-snapshot stdin-console] -> usage error: --net-peer needs --net-switch
+508 [net-switch net-peer balloon gpu framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+509 [console net-switch net-peer balloon gpu framebuffer fb-snapshot stdin-console] -> ok pci=PciDevices { console: true, console_input: [], console_reply: [], net: true, balloon: true, balloon_target_pages: None } extras_any=true net_flag=true framebuffer=Some(FbConfig { width: 800, height: 600 }) gpu=Some(GpuConfig { width: 1024, height: 768 }) ram_limit_mib=3072 cmdline_tty0=true
+510 [net net-switch net-peer balloon gpu framebuffer fb-snapshot stdin-console] -> usage error: --stdin-console needs --console
+511 [console net net-switch net-peer balloon gpu framebuffer fb-snapshot stdin-console] -> usage error: --net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)
