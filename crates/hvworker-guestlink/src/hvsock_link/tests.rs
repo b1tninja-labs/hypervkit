@@ -347,7 +347,7 @@ fn an_abrupt_close_inside_a_frame_fails_the_channel_and_is_not_a_hang() {
     assert_eq!(e.kind(), ErrorKind::ConnectionReset);
     assert_eq!(
         c.ch.state(),
-        ChannelState::Closed(CloseCause::Guest(CloseReason::Reset))
+        ChannelState::Closed(CloseCause::Carrier(CarrierEnd::Reset))
     );
     assert!(!c.ch.state().eq(&ChannelState::Established));
     // the reset dropped the half frame with the buffers: the caller sees the failure, never a short frame
@@ -378,11 +378,11 @@ fn a_clean_close_differs_from_an_abrupt_one() {
     c.ch.shutdown().unwrap();
     assert_eq!(
         c.ch.state(),
-        ChannelState::Closed(CloseCause::Guest(CloseReason::Shutdown))
+        ChannelState::Closed(CloseCause::Carrier(CarrierEnd::Clean))
     );
     assert_ne!(
         c.ch.state(),
-        ChannelState::Closed(CloseCause::Guest(CloseReason::Reset))
+        ChannelState::Closed(CloseCause::Carrier(CarrierEnd::Reset))
     );
     assert_eq!(c.ch.read(100).unwrap(), None);
     assert_eq!(peer.recv(id, 10).unwrap(), b"x");
@@ -518,7 +518,7 @@ fn a_refusing_peer_gives_connection_refused() {
     );
     assert_eq!(
         ch.state(),
-        ChannelState::Closed(CloseCause::Guest(CloseReason::Refused))
+        ChannelState::Closed(CloseCause::Carrier(CarrierEnd::Refused))
     );
     drop(ch);
     assert!(
@@ -577,7 +577,7 @@ fn an_oversize_data_event_resets_the_channel_with_a_protocol_cause() {
     assert!(matches!(err, HvSockError::Conn(HvError::Oversize { .. })));
     assert_eq!(
         ch.state(),
-        ChannelState::Closed(CloseCause::Guest(CloseReason::Protocol))
+        ChannelState::Closed(CloseCause::Carrier(CarrierEnd::Violation))
     );
     assert_eq!(ch.read(10).unwrap_err().kind(), ErrorKind::ConnectionReset);
     assert_eq!(link.stats().violations, 1);

@@ -18,13 +18,33 @@ pub enum CloseCause {
     /// `shutdown_timeout` once the local side was finished or the relay had asked for a clean disconnect
     /// (`RelayConfig`); the relay sent RST.
     Timeout,
+    /// A carrier that is not virtio-vsock (the Hyper-V socket link) ended the connection; the end is described in
+    /// the carrier's own terms ([`CarrierEnd`]) instead of a vsock [`CloseReason`] it never had.
+    Carrier(CarrierEnd),
+}
+
+/// How a connection of a carrier other than virtio-vsock ended. A cancel by the local side and a connect timeout
+/// have their own [`CloseCause`] variants ([`CloseCause::Local`], [`CloseCause::Timeout`]) and are not repeated here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CarrierEnd {
+    /// Both sides closed gracefully; buffered data from the peer is still delivered.
+    Clean,
+    /// The peer closed abruptly, or went away before the connection opened.
+    Reset,
+    /// The peer refused the connection.
+    Refused,
+    /// The peer broke the carrier's protocol (out of order, oversize, over budget) and the connection was reset.
+    Violation,
 }
 
 impl CloseCause {
     /// True when the stream ended cleanly: buffered data from the guest is still delivered before end of stream.
     #[must_use]
     pub fn is_clean(self) -> bool {
-        matches!(self, Self::Guest(CloseReason::Shutdown))
+        matches!(
+            self,
+            Self::Guest(CloseReason::Shutdown) | Self::Carrier(CarrierEnd::Clean)
+        )
     }
 }
 

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use hvworker_virtio::vsock::{CloseReason, ConnId, ConnInfo, ConnState, VsockBackend, VsockError};
 
-use crate::channel::{ChannelState, CloseCause, GuestChannel, GuestLink};
+use crate::channel::{CarrierEnd, ChannelState, CloseCause, GuestChannel, GuestLink};
 use crate::pipe::{CHUNK, Job, Phase, Pipe, Shared, lock};
 use crate::waker::Waker;
 
@@ -522,13 +522,14 @@ struct PipeChannel {
 
 fn end_error(c: CloseCause) -> Error {
     let kind = match c {
-        CloseCause::Guest(CloseReason::Refused) | CloseCause::Connect(_) => {
-            ErrorKind::ConnectionRefused
-        }
-        CloseCause::Guest(CloseReason::Shutdown) | CloseCause::Local | CloseCause::Shutdown => {
-            ErrorKind::BrokenPipe
-        }
-        CloseCause::Guest(_) => ErrorKind::ConnectionReset,
+        CloseCause::Guest(CloseReason::Refused)
+        | CloseCause::Connect(_)
+        | CloseCause::Carrier(CarrierEnd::Refused) => ErrorKind::ConnectionRefused,
+        CloseCause::Guest(CloseReason::Shutdown)
+        | CloseCause::Carrier(CarrierEnd::Clean)
+        | CloseCause::Local
+        | CloseCause::Shutdown => ErrorKind::BrokenPipe,
+        CloseCause::Guest(_) | CloseCause::Carrier(_) => ErrorKind::ConnectionReset,
         CloseCause::Timeout => ErrorKind::TimedOut,
     };
     Error::new(kind, format!("{c:?}"))

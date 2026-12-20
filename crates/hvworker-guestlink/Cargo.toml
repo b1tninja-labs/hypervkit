@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 hvworker-virtio = { path = "../hvworker-virtio" }
+hvworker-vmbus = { path = "../hvworker-vmbus" }
 
 [lints]
 workspace = true

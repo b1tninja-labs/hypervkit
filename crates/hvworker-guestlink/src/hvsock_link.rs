@@ -16,9 +16,9 @@
 //! id is any 16-byte id, `docs/ghidra-hvsocket-findings.md` section 5); [`HvSockLink::allow_template`] uses the
 //! optional port template, which is unconfirmed for Windows guests.
 //!
-//! A [`CloseCause`] has no Hyper-V socket variant (that is `channel.rs`, not touched here). Causes map onto the
-//! existing ones: a clean close is `Guest(Shutdown)`, an abrupt close `Guest(Reset)`, a peer protocol violation
-//! `Guest(Protocol)`, a refusal `Guest(Refused)`, a local cancel `Local` and a connect timeout `Timeout`.
+//! Causes map onto [`CloseCause`] as follows: a clean close is `Carrier(Clean)`, an abrupt close `Carrier(Reset)`, a
+//! peer protocol violation `Carrier(Violation)`, a refusal `Carrier(Refused)`, a local cancel `Local` and a connect
+//! timeout `Timeout`. None of them is a virtio-vsock [`CloseReason`] in disguise.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hvworker_virtio::vsock::CloseReason;
 
-use crate::channel::{ChannelState, CloseCause, GuestChannel, GuestLink};
+use crate::channel::{CarrierEnd, ChannelState, CloseCause, GuestChannel, GuestLink};
 use crate::hvsock::{
     Cause, Event, Half, HvConfig, HvConn, HvError, ServiceId, State, port_to_service_id,
 };
@@ -156,9 +156,9 @@ fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
 #[must_use]
 pub fn close_cause(cause: Cause) -> CloseCause {
     match cause {
-        Cause::Clean => CloseCause::Guest(CloseReason::Shutdown),
-        Cause::Reset => CloseCause::Guest(CloseReason::Reset),
-        Cause::Violation => CloseCause::Guest(CloseReason::Protocol),
+        Cause::Clean => CloseCause::Carrier(CarrierEnd::Clean),
+        Cause::Reset => CloseCause::Carrier(CarrierEnd::Reset),
+        Cause::Violation => CloseCause::Carrier(CarrierEnd::Violation),
         Cause::Cancelled => CloseCause::Local,
         Cause::Timeout => CloseCause::Timeout,
     }
@@ -166,13 +166,14 @@ pub fn close_cause(cause: Cause) -> CloseCause {
 
 fn end_error(c: CloseCause) -> Error {
     let kind = match c {
-        CloseCause::Guest(CloseReason::Refused) | CloseCause::Connect(_) => {
-            ErrorKind::ConnectionRefused
-        }
-        CloseCause::Guest(CloseReason::Shutdown) | CloseCause::Local | CloseCause::Shutdown => {
-            ErrorKind::BrokenPipe
-        }
-        CloseCause::Guest(_) => ErrorKind::ConnectionReset,
+        CloseCause::Guest(CloseReason::Refused)
+        | CloseCause::Connect(_)
+        | CloseCause::Carrier(CarrierEnd::Refused) => ErrorKind::ConnectionRefused,
+        CloseCause::Guest(CloseReason::Shutdown)
+        | CloseCause::Carrier(CarrierEnd::Clean)
+        | CloseCause::Local
+        | CloseCause::Shutdown => ErrorKind::BrokenPipe,
+        CloseCause::Guest(_) | CloseCause::Carrier(_) => ErrorKind::ConnectionReset,
         CloseCause::Timeout => ErrorKind::TimedOut,
     };
     Error::new(kind, format!("{c:?}"))
@@ -181,7 +182,7 @@ fn end_error(c: CloseCause) -> Error {
 fn state_end(state: State) -> Option<CloseCause> {
     match state {
         State::Closed(c) => Some(close_cause(c)),
-        State::Refused => Some(CloseCause::Guest(CloseReason::Refused)),
+        State::Refused => Some(CloseCause::Carrier(CarrierEnd::Refused)),
         _ => None,
     }
 }
