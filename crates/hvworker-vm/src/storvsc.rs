@@ -83,7 +83,19 @@
 //!   `scsi_status` 2, fixed-format sense 0x70 of 18 bytes). It is a builder: no command in this file produces it.
 //!
 //! [`enumerate_bus_packet`] builds the unsolicited `ENUMERATE_BUS` packet for adding a disk after boot. It is a
-//! builder only and is not wired to anything.
+//! builder only and is not wired to anything. It stays an in-band type-6 packet: a host-initiated packet is never a
+//! completion, and the guest queues it to its packet callback.
+//!
+//! Three further rules of [`StorProfile::WindowsShaped`] come from `docs/ghidra-vmbkmcl-findings.md` (also a decompile;
+//! no Windows guest has run): a reply to a synchronous guest request is a **completion** (type `0xb`, flags 0, the
+//! request's transaction id), because the guest library completes a pending request only with a type `0xb` packet and
+//! sends any type 6 packet to its unsolicited-packet callback (F8, F9, V1); a reply is sent **only** when the request
+//! carried the completion-requested flag (bit 0) and a non-zero transaction id, because a completion for an id that
+//! is not pending is a protocol fault in the guest (F10, V3), and a request without them is counted in
+//! [`StorvscStats::dropped_no_completion`] and changes no state; and a reply whose payload (padded to 8) is above the
+//! channel's maximum packet size, [`MAX_PACKET_LEN`] (0x40, F15), is refused and counted in
+//! [`StorvscStats::refused_oversize`] (V11). [`StorProfile::LinuxObserved`] keeps type 6, flags 0 and
+//! no gate, byte for byte.
 //!
 //! # Bounds
 //!
@@ -142,6 +154,11 @@ pub enum StorProfile {
 /// The status of a refused protocol version (`STATUS_REVISION_MISMATCH` by memory of the NTSTATUS list; the value is
 /// from the decompile). The Windows guest then offers its next version.
 pub const STATUS_REVISION_MISMATCH: u32 = 0xC000_0059;
+
+/// The channel's maximum packet size under [`StorProfile::WindowsShaped`] (`VmbChannelInitSetMaximumPacketSize`, F15 of
+/// `docs/ghidra-vmbkmcl-findings.md`; read from a decompile): the guest rejects a host packet whose payload, padding
+/// included, is larger.
+pub const MAX_PACKET_LEN: usize = 0x40;
 
 /// The packet size before a version is accepted (Windows: the oldest layout).
 pub const INITIAL_PACKET_LEN: usize = 48;
@@ -424,6 +441,14 @@ pub struct StorvscStats {
     pub refused_version: u64,
     /// The version the guest offered most recently (`major_minor`), 0 if none.
     pub last_version_offered: u16,
+    /// Requests that got no reply because they lacked the completion-requested flag or carried transaction id 0
+    /// ([`StorProfile::WindowsShaped`] only). Counted in [`StorvscStats::dropped`]; they change no state.
+    pub dropped_no_completion: u64,
+    /// Replies refused for a payload above [`StorvscResponder::max_packet_len`] ([`StorProfile::WindowsShaped`]
+    /// only). The reply was already counted in the outcome counter of its operation (`begin_init`, ...), so this
+    /// counter is **not** part of [`StorvscStats::dropped`] and the sum `replies() + dropped()` exceeds the packet count
+    /// by it.
+    pub refused_oversize: u64,
 }
 
 impl StorvscStats {
@@ -444,6 +469,7 @@ impl StorvscStats {
             .saturating_add(self.dropped_length)
             .saturating_add(self.dropped_srb)
             .saturating_add(self.dropped_other_operation)
+            .saturating_add(self.dropped_no_completion)
     }
 }
 
@@ -461,6 +487,8 @@ pub struct StorvscResponder {
     packet_len: usize,
     /// Windows profile: the version served, 0 if none.
     negotiated_version: u16,
+    /// Windows profile: the largest reply payload (padded to 8) that is sent.
+    max_packet_len: usize,
 }
 
 /// [`GuestWrite`] over the probe's bounded memory access.
@@ -493,6 +521,7 @@ impl Default for StorvscResponder {
             max_transfer_bytes: MAX_TRANSFER_BYTES,
             packet_len: INITIAL_PACKET_LEN,
             negotiated_version: 0,
+            max_packet_len: MAX_PACKET_LEN,
         }
     }
 }
@@ -536,6 +565,20 @@ impl StorvscResponder {
         }
         self.max_transfer_bytes = value;
         Ok(self)
+    }
+
+    /// Lowers the largest reply payload a [`StorProfile::WindowsShaped`] responder sends (default [`MAX_PACKET_LEN`]);
+    /// a larger value is clamped to it. For tests of the size guard.
+    #[must_use]
+    pub fn with_max_packet_len(mut self, len: usize) -> Self {
+        self.max_packet_len = len.min(MAX_PACKET_LEN);
+        self
+    }
+
+    /// The largest reply payload sent under [`StorProfile::WindowsShaped`].
+    #[must_use]
+    pub fn max_packet_len(&self) -> usize {
+        self.max_packet_len
     }
 
     /// The profile.
@@ -598,12 +641,46 @@ impl StorvscResponder {
         writer: Option<&mut dyn GuestWrite>,
     ) -> Option<Reply> {
         let profile = self.profile;
+        if self.refuses_without_completion(packet) {
+            return None;
+        }
         let reply = writer.and_then(|memory| answer_srb_for(&packet.bytes, memory, profile));
         match &reply {
             Some(_) => bump(&mut self.stats.answered_srb),
             None => bump(&mut self.stats.dropped_srb),
         }
         reply
+    }
+
+    /// [`StorProfile::WindowsShaped`]: a request nobody waits for (no completion-requested flag, or transaction id 0)
+    /// gets no reply and no state change; counts it and returns `true`.
+    fn refuses_without_completion(&mut self, packet: &Packet) -> bool {
+        if self.profile == StorProfile::WindowsShaped
+            && (!packet.completion_requested() || packet.transaction_id == 0)
+        {
+            bump(&mut self.stats.dropped_no_completion);
+            return true;
+        }
+        false
+    }
+
+    /// The reply as it goes out: a completion (type `0xb`, flags 0) under [`StorProfile::WindowsShaped`], and `None`
+    /// (counted) when its payload is above the maximum packet size; unchanged under [`StorProfile::LinuxObserved`].
+    fn finish(&mut self, reply: Option<Reply>) -> Vec<Reply> {
+        let Some(mut reply) = reply else {
+            return Vec::new();
+        };
+        if self.profile == StorProfile::WindowsShaped {
+            if reply.payload.len().div_ceil(8).saturating_mul(8) > self.max_packet_len {
+                bump(&mut self.stats.refused_oversize);
+                return Vec::new();
+            }
+            if reply.packet_type == PacketKind::Inband.raw() {
+                reply.packet_type = PacketKind::Completion.raw();
+                reply.flags = 0;
+            }
+        }
+        vec![reply]
     }
 
     /// The counters so far.
@@ -668,6 +745,16 @@ impl StorvscResponder {
         }
         // `expected` is at least 48, so the operation and the version field are present.
         let operation = operation?;
+        if matches!(
+            operation,
+            op::BEGIN_INITIALIZATION
+                | op::END_INITIALIZATION
+                | op::QUERY_PROTOCOL_VERSION
+                | op::QUERY_PROPERTIES
+        ) && self.refuses_without_completion(packet)
+        {
+            return None;
+        }
         let mut reply = vec![0u8; expected];
         reply[0..4].copy_from_slice(&op::COMPLETE_IO.to_le_bytes());
         // flags (4..8) and status (8..12) stay 0.
@@ -717,8 +804,9 @@ impl ProbeResponder for StorvscResponder {
             stored.as_mut().map(|w| w.as_mut() as &mut dyn GuestWrite),
         );
         self.guest_write = stored;
+        let out = self.finish(reply);
         self.publish();
-        reply.into_iter().collect()
+        out
     }
 
     fn on_packet_with_memory(
@@ -730,8 +818,9 @@ impl ProbeResponder for StorvscResponder {
             return self.on_packet(packet);
         }
         let reply = self.handle(packet, Some(&mut ProbeWrite(memory)));
+        let out = self.finish(reply);
         self.publish();
-        reply.into_iter().collect()
+        out
     }
 }
 

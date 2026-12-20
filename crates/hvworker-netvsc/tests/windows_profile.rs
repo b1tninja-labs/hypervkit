@@ -8,7 +8,7 @@
     clippy::many_single_char_names
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hvworker_netvsc::{
     MAC, NetProfile, NetvscResponder, RNDIS_MAX_PACKETS, STATUS_BUFFER_TOO_SHORT,
@@ -802,4 +802,312 @@ fn seeded_fuzz_of_the_windows_profile_never_panics_and_keeps_the_accounting() {
         0,
         "every answer section was freed again"
     );
+}
+
+// ---- Completion packets, the completion-requested gate and the size guard (docs/ghidra-vmbkmcl-findings.md) ----
+
+/// A guest packet like [`packet`] with explicit descriptor flags.
+fn packet_flags(kind: u16, txid: u64, flags: u16, payload: &[u8]) -> Packet {
+    let mut p = packet(kind, txid, payload);
+    p.flags = flags;
+    p.bytes[6..8].copy_from_slice(&flags.to_le_bytes());
+    p
+}
+
+/// A model of the receive side of the Windows guest's `VMBus` library (`FUN_140005dd0`, from a decompile; **not** a
+/// Windows guest): only a type `0xb` packet whose id (low 32 bits) is pending completes a request; types 6, 7 and 9
+/// go to the unsolicited-packet callback; a completion of an id that is not pending, a type outside {6, 7, 9, 0xb} and
+/// a payload above `max` are faults.
+#[derive(Debug)]
+struct GuestLib {
+    max: usize,
+    next_id: u32,
+    pending: BTreeSet<u32>,
+    completed: Vec<(u32, Vec<u8>)>,
+    callback: Vec<(u16, u64)>,
+    faults: Vec<String>,
+}
+
+impl GuestLib {
+    fn new(max: usize) -> Self {
+        Self {
+            max,
+            next_id: 0,
+            pending: BTreeSet::new(),
+            completed: Vec::new(),
+            callback: Vec::new(),
+            faults: Vec::new(),
+        }
+    }
+
+    /// A synchronous request: a small non-zero id, flags 1.
+    fn request(&mut self, payload: &[u8]) -> Packet {
+        self.next_id += 1;
+        self.pending.insert(self.next_id);
+        packet(6, u64::from(self.next_id), payload)
+    }
+
+    fn receive(&mut self, reply: &Reply) {
+        if reply.payload.len().div_ceil(8) * 8 > self.max {
+            self.faults.push("payload above the maximum".into());
+            return;
+        }
+        match reply.packet_type {
+            0xb => {
+                let id = reply.transaction_id as u32;
+                if self.pending.remove(&id) {
+                    self.completed.push((id, reply.payload.clone()));
+                } else {
+                    self.faults
+                        .push(format!("completion of id {id}, not pending"));
+                }
+            }
+            6 | 7 | 9 => self
+                .callback
+                .push((reply.packet_type, reply.transaction_id)),
+            other => self.faults.push(format!("type {other}")),
+        }
+    }
+}
+
+/// The NVSP handshake of the Windows guest through the model: `INIT`, then `RECV_BUF` and `SEND_BUF`; each must complete.
+fn nvsp_handshake(w: &mut World) -> Result<GuestLib, String> {
+    let mut g = GuestLib::new(0x8008);
+    let steps = [
+        ("INIT", nvsp(28, &[(0, 1), (4, 0x60001), (8, 0x60001)])),
+        (
+            "RECV_BUF",
+            nvsp(
+                40,
+                &[(0, 0x65), (4, RECV_HANDLE), (8, u32::from(WINDOWS_BUF_ID))],
+            ),
+        ),
+        ("SEND_BUF", nvsp(40, &[(0, 0x68), (4, SEND_HANDLE)])),
+    ];
+    for (name, payload) in steps {
+        let p = g.request(&payload);
+        for r in w.send(&p) {
+            g.receive(&r);
+        }
+        if let Some(f) = g.faults.first() {
+            return Err(format!("{name}: {f}"));
+        }
+        if !g.pending.is_empty() {
+            return Err(format!("{name}: never completed"));
+        }
+    }
+    Ok(g)
+}
+
+#[test]
+fn the_nvsp_handshake_completes_through_the_guest_model_under_both_profiles() {
+    // The responder always answered with type 0xb, so this passes under both profiles: the difference is the gate.
+    for profile in [NetProfile::LinuxObserved, NetProfile::WindowsShaped] {
+        let mut w = World::bare(profile);
+        let g = nvsp_handshake(&mut w).expect("completes");
+        assert_eq!(g.completed.len(), 3);
+        assert!(g.faults.is_empty() && g.callback.is_empty());
+        for (_, payload) in &g.completed {
+            assert_eq!(payload.len(), 40);
+        }
+    }
+}
+
+#[test]
+fn an_init_nobody_waits_for_faults_the_guest_under_linux_and_is_not_answered_under_windows() {
+    // INIT with no completion flag (id 0): the Linux responder replies, which the guest library treats as a
+    // completion of an id that is not pending (a protocol fault); the Windows profile sends nothing.
+    let init = nvsp(28, &[(0, 1), (4, 0x60001), (8, 0x60001)]);
+    for (flags, txid) in [(0u16, 0u64), (0, 5), (1, 0), (0xfffe, 7)] {
+        let mut linux = World::bare(NetProfile::LinuxObserved);
+        let mut g = GuestLib::new(0x8008);
+        for r in linux.send(&packet_flags(6, txid, flags, &init)) {
+            g.receive(&r);
+        }
+        // Nothing was pending, so the Linux reply is a completion of an id that is not pending.
+        assert_eq!(g.faults.len(), 1, "flags {flags:#x} txid {txid}");
+        let mut win = World::bare(NetProfile::WindowsShaped);
+        let out = win.send(&packet_flags(6, txid, flags, &init));
+        assert!(out.is_empty(), "flags {flags:#x} txid {txid}");
+        let s = win.r.stats();
+        assert_eq!((s.dropped_no_completion, s.init_accepted), (1, 0));
+        assert_eq!(s.last_init_range, (0, 0), "no state was taken from it");
+        assert_eq!(s.accounted(), s.packets);
+    }
+}
+
+#[test]
+fn recv_buf_and_send_buf_without_a_completion_change_no_state_under_windows() {
+    let mut w = World::bare(NetProfile::WindowsShaped);
+    let recv = nvsp(40, &[(0, 0x65), (4, RECV_HANDLE), (8, 1)]);
+    let send = nvsp(40, &[(0, 0x68), (4, SEND_HANDLE)]);
+    assert_eq!(w.send(&packet_flags(6, 3, 0, &recv)), []);
+    assert_eq!(w.send(&packet_flags(6, 0, 1, &send)), []);
+    assert_eq!((w.r.recv_gpadl(), w.r.send_gpadl()), (None, None));
+    let s = w.r.stats();
+    assert_eq!((s.dropped_no_completion, s.recv_buf, s.send_buf), (2, 0, 0));
+    // With the flag and an id they are answered and take effect.
+    assert_eq!(w.send(&packet_flags(6, 3, 1, &recv)).len(), 1);
+    assert_eq!(w.send(&packet_flags(6, 4, 1, &send)).len(), 1);
+    assert_eq!(
+        (w.r.recv_gpadl(), w.r.send_gpadl()),
+        (Some(RECV_HANDLE), Some(SEND_HANDLE))
+    );
+    // Linux: the same packets without the flag are answered, as before.
+    let mut l = World::bare(NetProfile::LinuxObserved);
+    assert_eq!(l.send(&packet_flags(6, 0, 0, &recv)).len(), 1);
+    assert_eq!(l.r.stats().dropped_no_completion, 0);
+}
+
+#[test]
+fn a_control_packet_with_id_zero_gets_no_completion_under_windows_but_host_packets_stay_type_7() {
+    let mut w = World::ready(NetProfile::WindowsShaped, WINDOWS_BUF_ID);
+    let rndis = query(1, OID_MEDIA, 4);
+    assert!(w.mem.write(REQ_PFN * 4096, &rndis));
+    let ctl = nvsp(40, &[(0, 0x6b), (4, 1), (8, 0xffff_ffff)]);
+    let mut packet0 = gpa_direct(0, &[(rndis.len() as u32, 0, &[REQ_PFN])], &ctl);
+    // A type-9 packet with flag bit 0 set and id 0: the answer is still published (type 7, host-initiated), but there
+    // is no type 0xb completion.
+    let out = w.send(&packet0);
+    assert_eq!(out.len(), 1);
+    assert_eq!((out[0].packet_type, out[0].flags), (7, 1));
+    let done = packet(0xb, out[0].transaction_id, &nvsp(8, &[(0, 0x6c), (4, 1)]));
+    let _ = w.send(&done);
+    // Flag clear and an id: the same.
+    packet0.flags = 0;
+    packet0.bytes[6..8].copy_from_slice(&0u16.to_le_bytes());
+    packet0.transaction_id = 9;
+    packet0.bytes[8..16].copy_from_slice(&9u64.to_le_bytes());
+    let out = w.send(&packet0);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].packet_type, 7);
+    let _ = w.send(&packet(
+        0xb,
+        out[0].transaction_id,
+        &nvsp(8, &[(0, 0x6c), (4, 1)]),
+    ));
+    let s = w.r.stats();
+    assert_eq!(s.rndis_answered, 2, "answered, with no type 0xb completion");
+    assert_eq!(s.accounted(), s.packets);
+}
+
+#[test]
+fn the_scripted_windows_probe_fails_under_linux_observed() {
+    // The whole probe (INIT through KEEPALIVE) completes under the Windows profile (the first test of this file) and
+    // is refused at the first missing piece under the Linux one.
+    let mut w = World::bare(NetProfile::LinuxObserved);
+    assert!(windows_probe(&mut w, |l| l).is_err());
+    let mut w = World::bare(NetProfile::WindowsShaped);
+    assert!(windows_probe(&mut w, |l| l).is_ok());
+}
+
+#[test]
+fn a_host_packet_above_the_maximum_is_refused_and_counted_under_windows_only() {
+    // The unconfirmed default (0x8008) is far above every packet the responder builds.
+    assert_eq!(hvworker_netvsc::NETVSC_MAX_PACKET_UNCONFIRMED, 0x8008);
+    let init = nvsp(28, &[(0, 1), (4, 0x60001), (8, 0x60001)]);
+    let mut w = World::bare(NetProfile::WindowsShaped);
+    assert_eq!(w.send(&packet(6, 1, &init)).len(), 1);
+    assert_eq!(w.r.stats().refused_oversize, 0);
+    // With the limit pulled under the 40-byte reply, the completion is refused (not sent) and counted.
+    for limit in [0usize, 8, 32, 39] {
+        let mut w = World::bare(NetProfile::WindowsShaped);
+        w.r = NetvscResponder::new()
+            .with_profile(NetProfile::WindowsShaped)
+            .with_max_packet_len(limit);
+        assert!(w.send(&packet(6, 1, &init)).is_empty(), "limit {limit}");
+        assert_eq!(w.r.stats().refused_oversize, 1);
+    }
+    // 40 fits exactly; a larger value is clamped, not trusted.
+    let mut w = World::bare(NetProfile::WindowsShaped);
+    w.r = NetvscResponder::new()
+        .with_profile(NetProfile::WindowsShaped)
+        .with_max_packet_len(40);
+    assert_eq!(w.send(&packet(6, 1, &init)).len(), 1);
+    // A type-7 host packet is measured by what follows its 16-byte transfer header: it is refused at 32, sent at 40.
+    for (limit, sent) in [(32usize, 0usize), (40, 1)] {
+        let mut w = World::ready(NetProfile::WindowsShaped, WINDOWS_BUF_ID);
+        w.r = NetvscResponder::new()
+            .with_profile(NetProfile::WindowsShaped)
+            .with_max_packet_len(limit);
+        let _ = w.send(&packet(
+            6,
+            1,
+            &nvsp(40, &[(0, 0x65), (4, RECV_HANDLE), (8, 1)]),
+        ));
+        let rndis = query(1, OID_MEDIA, 4);
+        assert!(w.mem.write(REQ_PFN * 4096, &rndis));
+        let ctl = nvsp(40, &[(0, 0x6b), (4, 1), (8, 0xffff_ffff)]);
+        let out = w.send(&gpa_direct(5, &[(rndis.len() as u32, 0, &[REQ_PFN])], &ctl));
+        assert_eq!(
+            out.iter().filter(|r| r.packet_type == 7).count(),
+            sent,
+            "limit {limit}"
+        );
+    }
+    // The Linux profile has no guard.
+    let mut l = World::bare(NetProfile::LinuxObserved);
+    l.r = NetvscResponder::new().with_max_packet_len(8);
+    assert_eq!(l.send(&packet(6, 1, &init)).len(), 1);
+    assert_eq!(l.r.stats().refused_oversize, 0);
+}
+
+#[test]
+fn hostile_flags_and_ids_never_panic_and_replies_are_completions_of_the_request() {
+    let mut w = World::bare(NetProfile::WindowsShaped);
+    // Every flags value, with an id and without.
+    for flags in 0..=u16::MAX {
+        let out = w.send(&packet_flags(
+            6,
+            1,
+            flags,
+            &nvsp(28, &[(0, 1), (4, 0x60001), (8, 0x60001)]),
+        ));
+        assert_eq!(out.len(), usize::from(flags & 1 != 0), "flags {flags:#x}");
+        if let Some(r) = out.first() {
+            assert_eq!((r.packet_type, r.flags, r.transaction_id), (0xb, 0, 1));
+        }
+    }
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let mut w = World::bare(NetProfile::WindowsShaped);
+    for _ in 0..6000 {
+        let len = [0usize, 4, 8, 12, 28, 40, 48][(next() % 7) as usize];
+        let mut payload: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+        if len >= 4 {
+            let kinds = [
+                1u32,
+                0x7d,
+                0x64,
+                0x65,
+                0x68,
+                0x69,
+                0x6b,
+                0x66,
+                0,
+                0xffff_ffff,
+            ];
+            let k = kinds[(next() % kinds.len() as u64) as usize];
+            payload[0..4].copy_from_slice(&k.to_le_bytes());
+        }
+        let txid = [0u64, 1, u64::MAX, next()][(next() % 4) as usize];
+        let flags = (next() & 0xffff) as u16;
+        let out = w.send(&packet_flags(6, txid, flags, &payload));
+        for r in &out {
+            assert!(
+                flags & 1 != 0 && txid != 0,
+                "reply to a request nobody awaits"
+            );
+            assert_eq!((r.packet_type, r.flags, r.transaction_id), (0xb, 0, txid));
+            assert!(r.payload.len() <= 40);
+        }
+    }
+    let s = w.r.stats();
+    assert_eq!(s.accounted(), s.packets);
+    assert!(s.dropped_no_completion > 50);
 }

@@ -72,6 +72,13 @@ pub struct NetvscStats {
     pub dropped_length: u64,
     /// Inband packets with an NVSP type not listed above.
     pub dropped_other_type: u64,
+    /// Synchronous requests (`INIT`, `RECV_BUF`, `SEND_BUF`) that got no reply and changed no state because they
+    /// lacked the completion-requested flag or carried transaction id 0 (`NetProfile::WindowsShaped` only). Counted in
+    /// [`NetvscStats::dropped`].
+    pub dropped_no_completion: u64,
+    /// Host packets refused for a payload above the maximum packet size (`NetProfile::WindowsShaped` only). They were
+    /// already counted in their outcome counter, so this one is **not** part of [`NetvscStats::accounted`].
+    pub refused_oversize: u64,
     /// The GPADL handle of the most recent `RECV_BUF`, 0 if none.
     pub last_recv_gpadl: u32,
     /// The GPADL handle of the most recent `SEND_BUF`, 0 if none.
@@ -142,6 +149,7 @@ impl NetvscStats {
             .saturating_add(self.dropped_kind)
             .saturating_add(self.dropped_length)
             .saturating_add(self.dropped_other_type)
+            .saturating_add(self.dropped_no_completion)
     }
 
     /// Every packet is exactly one of: replied, silently accepted, a guest completion, or dropped.

@@ -8,11 +8,11 @@ use super::data::{DataError, parse_rndis_data, rndis_packet_msg};
 use super::messages::{completion, init_c, keepalive_c, query_c, reset_c, set_c};
 use super::{
     FrameSink, HOST_TXID_BASE, InjectRefused, MAC, MAX_DATA_MESSAGE, MAX_DATA_RANGE_PAGES,
-    MAX_DATA_RANGES, MAX_RANGE_PAGES, MAX_RANGES, MAX_RNDIS_REQUEST, NETWORK_CLASS, NVSP_REPLY_LEN,
-    NVSP_STATUS_FAIL, NVSP_VERSION_6_1, NetProfile, NetvscLink, NetvscStats, RECV_RING_PAGES,
-    RECV_SECTION_COUNT, RECV_SECTION_RING, RECV_SECTION_SIZE, RNDIS_MAX_PACKETS,
-    RNDIS_MAX_PACKETS_WINDOWS, RNDIS_PACKET_HEADER, SEND_SECTION_SIZE, STATUS_BUFFER_TOO_SHORT,
-    STATUS_NOT_SUPPORTED, bump, le32, nvsp, rndis, u32_at,
+    MAX_DATA_RANGES, MAX_RANGE_PAGES, MAX_RANGES, MAX_RNDIS_REQUEST, NETVSC_MAX_PACKET_UNCONFIRMED,
+    NETWORK_CLASS, NVSP_REPLY_LEN, NVSP_STATUS_FAIL, NVSP_VERSION_6_1, NetProfile, NetvscLink,
+    NetvscStats, RECV_RING_PAGES, RECV_SECTION_COUNT, RECV_SECTION_RING, RECV_SECTION_SIZE,
+    RNDIS_MAX_PACKETS, RNDIS_MAX_PACKETS_WINDOWS, RNDIS_PACKET_HEADER, SEND_SECTION_SIZE,
+    STATUS_BUFFER_TOO_SHORT, STATUS_NOT_SUPPORTED, bump, le32, nvsp, rndis, u32_at,
 };
 use hvworker_vmbus::probe_spec::{ProbeResponderFactory, ProbeSpec};
 
@@ -70,6 +70,8 @@ pub struct NetvscResponder {
     sink: Option<Box<dyn FrameSink>>,
     link: NetvscLink,
     profile: NetProfile,
+    /// Test override of [`NETVSC_MAX_PACKET_UNCONFIRMED`].
+    max_packet_override: Option<usize>,
 }
 
 impl NetvscResponder {
@@ -129,6 +131,14 @@ impl NetvscResponder {
     #[must_use]
     pub fn with_profile(mut self, profile: NetProfile) -> Self {
         self.profile = profile;
+        self
+    }
+
+    /// Lowers the largest host packet payload a [`NetProfile::WindowsShaped`] responder sends (default
+    /// [`NETVSC_MAX_PACKET_UNCONFIRMED`]; a larger value is clamped to it). For tests of the size guard.
+    #[must_use]
+    pub fn with_max_packet_len(mut self, len: usize) -> Self {
+        self.max_packet_override = Some(len.min(NETVSC_MAX_PACKET_UNCONFIRMED));
         self
     }
 
@@ -223,16 +233,49 @@ impl NetvscResponder {
 
     fn handle(&mut self, packet: &Packet, memory: Option<&mut ProbeMemory<'_>>) -> Vec<Reply> {
         bump(&mut self.stats.packets);
-        if packet.kind() == PacketKind::GpaDirect {
+        let replies = if packet.kind() == PacketKind::GpaDirect {
             // `rndis` counts its own outcome; without memory nothing can be read.
-            return if let Some(memory) = memory {
+            if let Some(memory) = memory {
                 self.rndis(packet, memory)
             } else {
                 bump(&mut self.stats.rndis_dropped);
                 Vec::new()
-            };
+            }
+        } else {
+            self.handle_other(packet, memory).into_iter().collect()
+        };
+        self.within_max_packet(replies)
+    }
+
+    /// Whether the guest waits for a completion of `packet`: the flag is set and, under
+    /// [`NetProfile::WindowsShaped`], the transaction id is not 0 (a completion of an id that is not pending is a
+    /// protocol fault in the Windows guest library, `docs/ghidra-vmbkmcl-findings.md` F10).
+    fn wants_completion(&self, packet: &Packet) -> bool {
+        packet.completion_requested()
+            && (self.profile != NetProfile::WindowsShaped || packet.transaction_id != 0)
+    }
+
+    /// [`NetProfile::WindowsShaped`]: drops (and counts) every reply whose payload, padding included, is above the
+    /// maximum packet size. A type-7 packet's payload is what follows its 16 bytes of transfer-page header and range.
+    /// Other profiles keep every reply.
+    fn within_max_packet(&mut self, replies: Vec<Reply>) -> Vec<Reply> {
+        if self.profile != NetProfile::WindowsShaped {
+            return replies;
         }
-        self.handle_other(packet, memory).into_iter().collect()
+        let max = self
+            .max_packet_override
+            .unwrap_or(NETVSC_MAX_PACKET_UNCONFIRMED);
+        let mut kept = Vec::with_capacity(replies.len());
+        for reply in replies {
+            let header = if reply.packet_type == 7 { 16 } else { 0 };
+            let len = reply.payload.len().saturating_sub(header);
+            if len.div_ceil(8).saturating_mul(8) > max {
+                bump(&mut self.stats.refused_oversize);
+            } else {
+                kept.push(reply);
+            }
+        }
+        kept
     }
 
     /// Forgets the receive buffer and every section in flight (INIT, a revoke, a refused or replaced RECV_BUF).
@@ -313,6 +356,20 @@ impl NetvscResponder {
         ))
     }
 
+    /// [`NetProfile::WindowsShaped`]: a synchronous request (`INIT`, `RECV_BUF`, `SEND_BUF`) nobody waits for gets no
+    /// reply and changes no state; counts it and returns `true`.
+    fn refuses_unawaited(&mut self, kind: u32, packet: &Packet) -> bool {
+        let synchronous = matches!(kind, nvsp::INIT | nvsp::SEND_RECV_BUF | nvsp::SEND_SEND_BUF);
+        if synchronous
+            && self.profile == NetProfile::WindowsShaped
+            && !self.wants_completion(packet)
+        {
+            bump(&mut self.stats.dropped_no_completion);
+            return true;
+        }
+        false
+    }
+
     fn handle_other(
         &mut self,
         packet: &Packet,
@@ -338,6 +395,9 @@ impl NetvscResponder {
             return None;
         };
         let txid = packet.transaction_id;
+        if self.refuses_unawaited(kind, packet) {
+            return None;
+        }
         match kind {
             nvsp::INIT => {
                 let (Some(min), Some(max)) = (u32_at(payload, 4), u32_at(payload, 8)) else {
@@ -367,7 +427,7 @@ impl NetvscResponder {
                 // A frame placed in a send-buffer section: read and handed to the sink if it is well formed; either
                 // way the packet is completed, if the guest asked for a completion.
                 self.inband_data(packet, memory.as_deref_mut());
-                if packet.completion_requested() {
+                if self.wants_completion(packet) {
                     bump(&mut self.stats.data_completed);
                     Some(completion(
                         txid,
@@ -585,8 +645,8 @@ impl NetvscResponder {
     }
 
     /// The `{0x6c, 1}` completion of a guest packet, if it asked for one.
-    fn ack(packet: &Packet) -> Option<Reply> {
-        packet.completion_requested().then(|| {
+    fn ack(&self, packet: &Packet) -> Option<Reply> {
+        self.wants_completion(packet).then(|| {
             completion(
                 packet.transaction_id,
                 &[(0, nvsp::SEND_RNDIS_PKT_COMPLETE), (4, 1)],
@@ -610,7 +670,7 @@ impl NetvscResponder {
     /// `completions_not_requested`, `rndis_error_completed` or `rndis_dropped`. A failure still completes the guest's
     /// packet (if it asked), so its send path does not fill up.
     fn rndis(&mut self, packet: &Packet, memory: &mut ProbeMemory<'_>) -> Vec<Reply> {
-        let ack = Self::ack(packet);
+        let ack = self.ack(packet);
         let nvsp = packet.payload();
         if u32_at(nvsp, 0) != Some(nvsp::SEND_RNDIS_PKT) || nvsp.len() < 12 {
             bump(&mut self.stats.rndis_bad_layout);
@@ -877,6 +937,7 @@ impl ProbeResponder for NetvscResponder {
 
     fn on_poll(&mut self, memory: &mut ProbeMemory<'_>) -> Vec<Reply> {
         let replies = self.originate(memory);
+        let replies = self.within_max_packet(replies);
         self.publish();
         replies
     }

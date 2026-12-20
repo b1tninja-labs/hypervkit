@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::*;
 
 /// A guest-style packet: type `kind`, offset 2, length `2 + payload.len()/8` (payload padded to 8), flags 1.
@@ -938,4 +940,342 @@ fn hostile_packets_never_panic_and_no_reply_exceeds_64_bytes() {
         assert_eq!(s.replies() + s.dropped(), sent);
         assert!(r.packet_len() == 48 || r.packet_len() == 64);
     }
+}
+
+// ---- Completion packets, the completion-requested gate and the size guard (docs/ghidra-vmbkmcl-findings.md) ----
+
+/// A guest packet like [`packet`] with explicit descriptor flags.
+fn packet_flags(kind: u16, txid: u64, flags: u16, payload: &[u8]) -> Packet {
+    let mut p = packet(kind, txid, payload);
+    p.flags = flags;
+    p.bytes[6..8].copy_from_slice(&flags.to_le_bytes());
+    p
+}
+
+/// A model of the receive side of the Windows guest's VMBus library (`FUN_140005dd0`, from a decompile; **not** a
+/// Windows guest): a table of pending transaction ids. Only a type `0xb` packet whose id (low 32 bits) is pending
+/// completes a request; types 6, 7 and 9 are never matched and go to the unsolicited-packet callback; a completion for
+/// an id that is not pending, a type outside {6, 7, 9, 0xb} and a payload above the channel maximum are faults.
+#[derive(Debug, Default)]
+struct GuestLib {
+    next_id: u32,
+    pending: BTreeMap<u32, usize>,
+    /// (id, reply payload) of completed requests.
+    completed: Vec<(u32, Vec<u8>)>,
+    /// Host packets queued to the packet callback (type, txid).
+    callback: Vec<(u16, u64)>,
+    faults: Vec<String>,
+}
+
+impl GuestLib {
+    /// Sends a synchronous request of `payload`: allocates a small non-zero id, as `0x140010cc4` does.
+    fn request(&mut self, payload: &[u8]) -> Packet {
+        self.next_id += 1;
+        self.pending.insert(self.next_id, payload.len());
+        packet(6, u64::from(self.next_id), payload)
+    }
+
+    fn receive(&mut self, reply: &Reply) {
+        if reply.payload.len().div_ceil(8) * 8 > MAX_PACKET_LEN {
+            self.faults
+                .push("payload above the maximum packet size".into());
+            return;
+        }
+        match reply.packet_type {
+            0xb => {
+                // The flags of a completion are not examined; the id is truncated to 32 bits.
+                let id = u32::try_from(reply.transaction_id & 0xffff_ffff).unwrap_or(0);
+                if self.pending.remove(&id).is_some() {
+                    self.completed.push((id, reply.payload.clone()));
+                } else {
+                    self.faults
+                        .push(format!("completion of id {id} which is not pending"));
+                }
+            }
+            6 | 7 | 9 => self
+                .callback
+                .push((reply.packet_type, reply.transaction_id)),
+            other => self.faults.push(format!("type {other}")),
+        }
+    }
+
+    fn deliver(&mut self, replies: &[Reply]) {
+        for r in replies {
+            self.receive(r);
+        }
+    }
+}
+
+fn reply_of(packet_type: u16, flags: u16, txid: u64, len: usize) -> Reply {
+    Reply {
+        packet_type,
+        flags,
+        transaction_id: txid,
+        payload: vec![0; len],
+    }
+}
+
+#[test]
+fn guest_model_completes_only_type_0xb_with_a_pending_id_and_ignores_flags() {
+    for flags in [0u16, 1, 0xffff] {
+        let mut g = GuestLib::default();
+        let p = g.request(&[0; 48]);
+        g.receive(&reply_of(0xb, flags, p.transaction_id, 48));
+        assert_eq!(g.completed.len(), 1, "flags {flags:#x}");
+        assert!(g.pending.is_empty() && g.faults.is_empty());
+    }
+    // Type 6 with the pending id never completes it (it is an unsolicited packet); neither do 7 and 9.
+    for kind in [6u16, 7, 9] {
+        let mut g = GuestLib::default();
+        let p = g.request(&[0; 48]);
+        g.receive(&reply_of(kind, 0, p.transaction_id, 48));
+        assert!(g.completed.is_empty(), "type {kind}");
+        assert_eq!(g.pending.len(), 1, "the request keeps waiting");
+        assert_eq!(g.callback.len(), 1);
+    }
+    // A completion for an id that is not pending, a second completion, id 0, and an unknown type are faults.
+    let mut g = GuestLib::default();
+    let p = g.request(&[0; 48]);
+    g.receive(&reply_of(0xb, 0, 99, 48));
+    g.receive(&reply_of(0xb, 0, 0, 48));
+    g.receive(&reply_of(8, 0, p.transaction_id, 48));
+    g.receive(&reply_of(0xb, 0, p.transaction_id, 48));
+    g.receive(&reply_of(0xb, 0, p.transaction_id, 48));
+    assert_eq!(g.completed.len(), 1);
+    assert_eq!(g.faults.len(), 4);
+    // The id is truncated to 32 bits: the upper half is ignored.
+    let mut g = GuestLib::default();
+    let p = g.request(&[0; 48]);
+    g.receive(&reply_of(0xb, 0, (7 << 32) | p.transaction_id, 48));
+    assert_eq!(g.completed.len(), 1);
+    // A payload above the maximum is a fault, completion or not.
+    let mut g = GuestLib::default();
+    let p = g.request(&[0; 48]);
+    g.receive(&reply_of(0xb, 0, p.transaction_id, 72));
+    assert_eq!((g.completed.len(), g.faults.len()), (0, 1));
+}
+
+#[test]
+#[allow(clippy::many_single_char_names)]
+fn windows_handshake_replies_are_completions_and_linux_keeps_type_6() {
+    let requests = [
+        (op::BEGIN_INITIALIZATION, 48usize, 0u16),
+        (op::QUERY_PROTOCOL_VERSION, 48, 0x0602),
+        (op::QUERY_PROPERTIES, 64, 0),
+        (op::END_INITIALIZATION, 64, 0),
+    ];
+    let mut w = win();
+    let mut l = StorvscResponder::new();
+    for (i, (operation, len, version)) in requests.into_iter().enumerate() {
+        let txid = 0x10 + i as u64;
+        let p = packet(6, txid, &vstor_len(len, operation, version));
+        let r = w.on_packet(&p);
+        assert_eq!(r.len(), 1, "op {operation}");
+        assert_eq!(
+            (r[0].packet_type, r[0].flags, r[0].transaction_id),
+            (0xb, 0, txid),
+            "op {operation}"
+        );
+        assert_eq!(r[0].payload.len(), len);
+        // The Linux responder, given a 64-byte packet, answers in-band type 6 (V1: documented, unchanged).
+        let lr = l.on_packet(&packet(6, txid, &vstor_len(64, operation, version)));
+        assert_eq!(
+            (lr[0].packet_type, lr[0].flags, lr[0].transaction_id),
+            (6, 0, txid)
+        );
+    }
+}
+
+#[test]
+#[allow(clippy::many_single_char_names)]
+fn a_windows_request_without_the_completion_flag_or_with_txid_zero_gets_no_reply() {
+    let mut r = win();
+    // Flag clear: nothing, whatever the id, and no state change (the negotiation does not move).
+    for flags in [0u16, 2, 0x100, 0xfffe] {
+        assert!(
+            r.on_packet(&packet_flags(6, 5, flags, &vstor_len(48, 9, 0x0602)))
+                .is_empty(),
+            "flags {flags:#x}"
+        );
+    }
+    // Flag set, id 0: nothing.
+    assert!(
+        r.on_packet(&packet_flags(6, 0, 1, &vstor_len(48, 9, 0x0602)))
+            .is_empty()
+    );
+    assert_eq!((r.negotiated_version(), r.packet_len()), (0, 48));
+    let s = r.stats();
+    assert_eq!(s.dropped_no_completion, 5);
+    assert_eq!((s.query_version, s.replies()), (0, 0));
+    assert_eq!(s.replies() + s.dropped(), s.packets);
+    // Bit 0 set with any other bits is a request that wants its completion.
+    assert_eq!(
+        r.on_packet(&packet_flags(6, 5, 0xffff, &vstor_len(48, 9, 0x0602)))
+            .len(),
+        1
+    );
+    assert_eq!(r.negotiated_version(), 0x0602);
+    // EXECUTE_SRB through the gate too, with a writer.
+    let mut v = srb(&[0x12, 0, 0, 0, 0x24, 0], 1);
+    v[24..28].copy_from_slice(&36u32.to_le_bytes());
+    let mut p = Packet::from_bytes(0, gpa_direct(1, 36, 0, &[0x10], &v)).unwrap();
+    let mut w = win().with_guest_write(Box::new(|_: u64, _: &[u8]| true));
+    assert_eq!(w.on_packet(&p).len(), 1);
+    p.flags = 0;
+    assert!(w.on_packet(&p).is_empty());
+    p.flags = 1;
+    p.transaction_id = 0;
+    assert!(w.on_packet(&p).is_empty());
+    assert_eq!(w.stats().dropped_no_completion, 2);
+    assert_eq!(w.stats().answered_srb, 1);
+    // The Linux profile is unchanged: it answers a request without the flag.
+    let mut l = StorvscResponder::new();
+    assert_eq!(
+        l.on_packet(&packet_flags(6, 0, 0, &vstor(7, 0))).len(),
+        1,
+        "Linux replies whatever the flags"
+    );
+    assert_eq!(l.stats().dropped_no_completion, 0);
+}
+
+/// Drives the scripted Windows `storvsc.sys` handshake (`docs/ghidra-storvsc-findings.md`: BEGIN at 48 bytes, the
+/// version offers newest first, QUERY_PROPERTIES and END at 64) through the guest-library model. `Err` names the
+/// step that never completed or faulted.
+fn windows_handshake(r: &mut StorvscResponder) -> Result<GuestLib, String> {
+    let mut g = GuestLib::default();
+    let mut step = |g: &mut GuestLib, name: &str, payload: Vec<u8>| -> Result<Vec<u8>, String> {
+        let p = g.request(&payload);
+        g.deliver(&r.on_packet(&p));
+        if let Some(f) = g.faults.first() {
+            return Err(format!("{name}: fault: {f}"));
+        }
+        match g.completed.last() {
+            Some((id, reply)) if u64::from(*id) == p.transaction_id => Ok(reply.clone()),
+            _ => Err(format!("{name}: never completed")),
+        }
+    };
+    step(&mut g, "BEGIN", vstor_len(48, op::BEGIN_INITIALIZATION, 0))?;
+    // 0x0A00 is refused with the mismatch status, then 0x0602 is served.
+    let refused = step(&mut g, "VERSION 0x0A00", vstor_len(48, 9, 0x0a00))?;
+    if status_of_bytes(&refused) != STATUS_REVISION_MISMATCH {
+        return Err("0x0A00 not refused".into());
+    }
+    let served = step(&mut g, "VERSION 0x0602", vstor_len(48, 9, 0x0602))?;
+    if status_of_bytes(&served) != 0 || served.len() != 48 {
+        return Err("0x0602 not served".into());
+    }
+    let props = step(&mut g, "PROPERTIES", vstor_len(64, op::QUERY_PROPERTIES, 0))?;
+    if props.len() != 64 || u32::from_le_bytes(props[24..28].try_into().unwrap()) == 0 {
+        return Err("bad properties".into());
+    }
+    step(&mut g, "END", vstor_len(64, op::END_INITIALIZATION, 0))?;
+    Ok(g)
+}
+
+fn status_of_bytes(p: &[u8]) -> u32 {
+    u32::from_le_bytes(p[8..12].try_into().unwrap())
+}
+
+#[test]
+fn the_scripted_windows_handshake_completes_under_the_windows_profile_and_fails_under_linux() {
+    let g = windows_handshake(&mut win()).expect("the Windows-shaped responder completes");
+    assert_eq!(g.completed.len(), 5);
+    assert!(g.pending.is_empty() && g.faults.is_empty() && g.callback.is_empty());
+    // LinuxObserved drops the 48-byte BEGIN: the first request never completes.
+    assert_eq!(
+        windows_handshake(&mut StorvscResponder::new()).unwrap_err(),
+        "BEGIN: never completed"
+    );
+    // Even with the 64-byte packets Linux accepts, its type-6 reply is an unsolicited packet to the guest library, so
+    // the request keeps waiting: the difference the completion type makes.
+    let mut l = StorvscResponder::new();
+    let mut g = GuestLib::default();
+    let p = g.request(&vstor(op::BEGIN_INITIALIZATION, 0));
+    g.deliver(&l.on_packet(&p));
+    assert!(g.completed.is_empty());
+    assert_eq!(g.pending.len(), 1);
+    assert_eq!(g.callback, [(6, p.transaction_id)]);
+}
+
+#[test]
+#[allow(clippy::many_single_char_names)]
+fn an_oversized_reply_is_refused_and_counted_never_sent() {
+    // The default limit is the channel's 0x40, and every real reply fits.
+    assert_eq!(win().max_packet_len(), 0x40);
+    assert_eq!(win().with_max_packet_len(0x1000).max_packet_len(), 0x40);
+    // A 48-byte reply does not fit a limit of 40: refused, counted, state of the negotiation still moved.
+    let mut r = win().with_max_packet_len(40);
+    assert!(r.on_packet(&packet(6, 1, &vstor_len(48, 7, 0))).is_empty());
+    let s = r.stats();
+    assert_eq!(s.refused_oversize, 1);
+    // A limit of 47 is padded the other way: 48 is above it, 47 rounds nothing.
+    let mut r = win().with_max_packet_len(48);
+    assert_eq!(r.on_packet(&packet(6, 1, &vstor_len(48, 7, 0))).len(), 1);
+    assert_eq!(r.stats().refused_oversize, 0);
+    // The Linux profile has no guard.
+    let mut l = StorvscResponder::new().with_max_packet_len(8);
+    assert_eq!(l.on_packet(&packet(6, 1, &vstor(7, 0))).len(), 1);
+    assert_eq!(l.stats().refused_oversize, 0);
+    // The ENUMERATE_BUS builder is a host-initiated in-band packet, as before, and fits the maximum.
+    let e = enumerate_bus_packet();
+    assert_eq!((e.packet_type, e.flags), (6, 0));
+    assert!(e.payload.len() <= MAX_PACKET_LEN);
+    let mut g = GuestLib::default();
+    g.receive(&e);
+    assert_eq!(g.callback, [(6, 0)]);
+    assert!(g.faults.is_empty());
+    // Every reply the Windows profile can build fits the model's limit.
+    assert!(check_condition_reply(1, 5, 0x25, 0).payload.len() <= MAX_PACKET_LEN);
+}
+
+#[test]
+fn duplicate_ids_garbage_flags_and_random_packets_keep_the_windows_rules() {
+    // Duplicate transaction ids: each request is answered, each reply echoes the id; the host keeps no id table.
+    let mut r = win();
+    for _ in 0..3 {
+        let a = r.on_packet(&packet(6, 0x77, &vstor_len(48, 7, 0)));
+        assert_eq!((a[0].packet_type, a[0].transaction_id), (0xb, 0x77));
+    }
+    // Every flags value: a reply exactly when bit 0 is set.
+    for flags in 0..=u16::MAX {
+        let mut r = win();
+        let out = r.on_packet(&packet_flags(6, 9, flags, &vstor_len(48, 8, 0)));
+        assert_eq!(out.len(), usize::from(flags & 1 != 0), "flags {flags:#x}");
+    }
+    // Seeded fuzz: never a panic; every reply is a completion with the request's id, within the maximum; replies only
+    // to requests with bit 0 and a non-zero id; the counters add up.
+    let mut seed = 0x1357_9bdf_2468_ace0_u64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let mut r = win();
+    let mut sent = 0u64;
+    for _ in 0..6000 {
+        let len = [0usize, 4, 40, 48, 48, 64, 64, 72][usize::try_from(next() % 8).unwrap()];
+        let mut payload: Vec<u8> = (0..len).map(|_| next().to_le_bytes()[0]).collect();
+        if len >= 4 {
+            let ops = [7u32, 8, 9, 10, 3, 0xb, 0];
+            let o = ops[usize::try_from(next() % 7).unwrap()];
+            payload[0..4].copy_from_slice(&o.to_le_bytes());
+        }
+        let txid = [0u64, 1, u64::MAX, next()][usize::try_from(next() % 4).unwrap()];
+        let flags = u16::try_from(next() & 0xffff).unwrap();
+        let p = packet_flags(6, txid, flags, &payload);
+        let out = r.on_packet(&p);
+        sent += 1;
+        assert!(out.len() <= 1);
+        for reply in &out {
+            assert!(flags & 1 != 0 && txid != 0);
+            assert_eq!((reply.packet_type, reply.flags), (0xb, 0));
+            assert_eq!(reply.transaction_id, txid);
+            assert!(reply.payload.len() <= MAX_PACKET_LEN);
+        }
+    }
+    let s = r.stats();
+    assert_eq!(s.packets, sent);
+    assert_eq!(s.replies() + s.dropped(), sent);
+    assert!(s.dropped_no_completion > 50 && s.replies() > 50, "{s:?}");
 }

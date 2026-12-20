@@ -141,6 +141,12 @@ pub const NETWORK_CLASS: [u8; 16] = [
 pub const NVSP_VERSION_6_1: u32 = 0x0006_0001;
 /// Bytes of every reply payload (the guest copies 40).
 pub const NVSP_REPLY_LEN: usize = 40;
+/// The most payload bytes (padding included) of one host packet that [`NetProfile::WindowsShaped`] sends. **Unconfirmed**:
+/// `docs/ghidra-vmbkmcl-findings.md` F15 saw `VmbChannelInitSetMaximumPacketSize` called with `0x8008` at one of the two
+/// netvsc channel set-up sites and could not read the argument at the other (confidence medium). The responder's own
+/// packets are 40 bytes, so the guard never fires in practice; a longer reply is refused and counted in
+/// [`NetvscStats::refused_oversize`].
+pub const NETVSC_MAX_PACKET_UNCONFIRMED: usize = 0x8008;
 /// `sub_alloc_size` of the `RECV_BUF_COMPLETE` section. **Chosen.**
 pub const RECV_SECTION_SIZE: u32 = 1728;
 /// `num_sub_allocs` of the `RECV_BUF_COMPLETE` section. **Chosen.**
