@@ -1,0 +1,247 @@
+//! String port I/O (`ins`, `outs`, with or without `rep`), as a pure function over a memory trait and a port-device trait.
+//!
+//! The WHP exit context for a port access carries the instruction's decoded form: `WHV_X64_IO_PORT_ACCESS_INFO` has
+//! `IsWrite` (bit 0), `AccessSize` (bits 1 to 3), `StringOp` (bit 4) and `RepPrefix` (bit 5)
+//! `[sdk: WinHvPlatformDefs.h:2945-2954]`, and `WHV_X64_IO_PORT_ACCESS_CONTEXT` carries `PortNumber`, `Rax`, `Rcx`,
+//! `Rsi`, `Rdi` and the `Ds` and `Es` segment registers `[sdk: WinHvPlatformDefs.h:2963-2980]`. Windows SDK
+//! 10.0.26100.0, read in place 2026-12-19 (`docs/sources.md` S9). The direction flag is not in that context: it is
+//! `RFLAGS` bit 10, which the caller reads from the register file.
+//!
+//! This module is the arithmetic only. It is **not** called from the exit loop yet; see `docs/hurd-plan.md` R3.
+//!
+//! # Contract
+//!
+//! * `ins` stores the port's value at `Es:rdi + ...`, `outs` loads from `Ds:rsi + ...` (the caller may substitute a
+//!   segment override for `outs` and passes the resulting base). The caller supplies the segment **base** and the
+//!   address width in effect; limits and access rights are not checked here.
+//! * Addresses handed to the memory trait are `base + offset` as given. Whether that is a guest physical address is
+//!   the caller's concern (with paging off it is; with paging on a translation is needed, **unconfirmed** whether the
+//!   Hurd needs it).
+//! * An element is refused with [`StringIoStatus::OffsetWrap`] when its offset would pass the top of the address width
+//!   (or below zero with the direction flag set) instead of wrapping silently.
+//! * At most [`MAX_STRING_ELEMENTS`] elements move per call. A larger `rep` count ends in
+//!   [`StringIoStatus::CapReached`] with `rcx` holding what remains; the caller leaves `RIP` where it is and the
+//!   guest re-executes the instruction, which is how the hardware itself resumes an interrupted `rep`. Whether WHP
+//!   accepts a partial completion that way (registers written, `RIP` unchanged) is **unconfirmed**.
+//! * Elements completed before a fault stay completed and the returned registers reflect them.
+
+/// The most elements one call moves. The host's choice, not an observed value: 4096 elements of at most 4 bytes is
+/// 16 KiB per exit. The caller should count each [`StringIoStatus::CapReached`] in the run report.
+pub const MAX_STRING_ELEMENTS: u64 = 4096;
+
+/// The width of the address used by the string instruction (the `0x67` prefix and the code segment's default size
+/// decide it). It also decides how much of `rcx`, `rsi` and `rdi` is read and written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddrWidth {
+    /// `cx`, `si`, `di`: the upper 48 bits of each register are left alone.
+    Bits16,
+    /// `ecx`, `esi`, `edi`: a write zero-extends into the 64-bit register.
+    Bits32,
+    /// `rcx`, `rsi`, `rdi`.
+    Bits64,
+}
+
+impl AddrWidth {
+    fn mask(self) -> u64 {
+        match self {
+            Self::Bits16 => 0xffff,
+            Self::Bits32 => 0xffff_ffff,
+            Self::Bits64 => u64::MAX,
+        }
+    }
+
+    /// The register after the instruction wrote `value` (already masked) into the low part of `old`.
+    fn merge(self, old: u64, value: u64) -> u64 {
+        match self {
+            Self::Bits16 => (old & !0xffff) | (value & 0xffff),
+            Self::Bits32 | Self::Bits64 => value & self.mask(),
+        }
+    }
+}
+
+/// One string I/O exit, as the context and the register file give it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StringIoRequest {
+    /// The port (`PortNumber`).
+    pub port: u16,
+    /// `outs` when true (`IsWrite`), `ins` when false.
+    pub write: bool,
+    /// Element width in bytes: 1, 2 or 4 (`AccessSize`).
+    pub size: u8,
+    /// `RepPrefix`. Without it exactly one element moves and `rcx` is neither read nor written.
+    pub rep: bool,
+    /// `RFLAGS.DF`: the index registers step down when set.
+    pub df: bool,
+    /// The address width in effect.
+    pub addr_width: AddrWidth,
+    /// `Rcx` as the exit reported it.
+    pub rcx: u64,
+    /// `Rsi` as the exit reported it.
+    pub rsi: u64,
+    /// `Rdi` as the exit reported it.
+    pub rdi: u64,
+    /// The base of `Ds` (or the override segment) for `outs`, of `Es` for `ins`.
+    pub seg_base: u64,
+}
+
+/// Why a string I/O call stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StringIoStatus {
+    /// The instruction is finished: advance `RIP`.
+    Complete,
+    /// [`MAX_STRING_ELEMENTS`] moved and more remain: write the registers back and do **not** advance `RIP`.
+    CapReached,
+    /// The next element's offset would wrap the address width; nothing at that element was touched. The caller
+    /// should treat it as a general-protection fault (the processor would fault on a segment limit) or end the run.
+    OffsetWrap,
+    /// Guest memory refused the access at `addr`. The caller should inject a page fault or end the run. For an `ins`
+    /// the port was already read for that element, so `device_read_lost` is true and that value is gone.
+    MemoryFault {
+        /// The address handed to the memory trait.
+        addr: u64,
+        /// True for `ins` (the device read had happened).
+        device_read_lost: bool,
+    },
+    /// The element size is not 1, 2 or 4; nothing was done.
+    BadSize,
+}
+
+/// The result of a string I/O call: the registers to write back and how many elements moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StringIoOutcome {
+    /// New `Rcx` (unchanged without `rep`).
+    pub rcx: u64,
+    /// New `Rsi` (unchanged for `ins`).
+    pub rsi: u64,
+    /// New `Rdi` (unchanged for `outs`).
+    pub rdi: u64,
+    /// Elements moved by this call.
+    pub done: u64,
+    /// Why the call stopped.
+    pub status: StringIoStatus,
+}
+
+/// A refused guest-memory access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemFault;
+
+/// Guest memory as the string instruction sees it.
+pub trait StringMemory {
+    /// Reads `out.len()` bytes at `addr`.
+    ///
+    /// # Errors
+    /// [`MemFault`] when any byte is outside guest memory.
+    fn read(&mut self, addr: u64, out: &mut [u8]) -> Result<(), MemFault>;
+    /// Writes `data` at `addr`.
+    ///
+    /// # Errors
+    /// [`MemFault`] when any byte is outside guest memory; nothing is written.
+    fn write(&mut self, addr: u64, data: &[u8]) -> Result<(), MemFault>;
+}
+
+/// The device behind the port.
+pub trait StringPort {
+    /// An `in` of `size` bytes from `port`.
+    fn port_in(&mut self, port: u16, size: u8) -> u32;
+    /// An `out` of `size` bytes (the low bytes of `value`) to `port`.
+    fn port_out(&mut self, port: u16, size: u8, value: u32);
+}
+
+/// Performs one string I/O exit; see the module contract. Never loops more than [`MAX_STRING_ELEMENTS`] times and
+/// never panics, whatever the guest put in the registers.
+pub fn run_string_io(
+    req: &StringIoRequest,
+    mem: &mut dyn StringMemory,
+    dev: &mut dyn StringPort,
+) -> StringIoOutcome {
+    let width = req.addr_width;
+    let mask = width.mask();
+    let mut out = StringIoOutcome {
+        rcx: req.rcx,
+        rsi: req.rsi,
+        rdi: req.rdi,
+        done: 0,
+        status: StringIoStatus::Complete,
+    };
+    if !matches!(req.size, 1 | 2 | 4) {
+        out.status = StringIoStatus::BadSize;
+        return out;
+    }
+    let size = u64::from(req.size);
+    let wanted = if req.rep { req.rcx & mask } else { 1 };
+    let take = wanted.min(MAX_STRING_ELEMENTS);
+    // The index register in use, as an offset within the address width.
+    let mut offset = (if req.write { req.rsi } else { req.rdi }) & mask;
+    let mut wrapped = false;
+    let mut done = 0u64;
+    let mut status = StringIoStatus::Complete;
+    while done < take {
+        // The element occupies offset..offset + size and must lie inside the address width.
+        let end_ok = offset.checked_add(size - 1).is_some_and(|e| e <= mask);
+        let addr = req.seg_base.checked_add(offset);
+        let addr = match addr {
+            Some(a) if !wrapped && end_ok && a.checked_add(size - 1).is_some() => a,
+            _ => {
+                status = StringIoStatus::OffsetWrap;
+                break;
+            }
+        };
+        let mut buf = [0u8; 4];
+        let bytes = &mut buf[..usize::from(req.size)];
+        if req.write {
+            if mem.read(addr, bytes).is_err() {
+                status = StringIoStatus::MemoryFault {
+                    addr,
+                    device_read_lost: false,
+                };
+                break;
+            }
+            let value = u32::from_le_bytes(buf);
+            dev.port_out(req.port, req.size, value);
+        } else {
+            let value = dev.port_in(req.port, req.size);
+            let all = value.to_le_bytes();
+            let bytes = &all[..usize::from(req.size)];
+            if mem.write(addr, bytes).is_err() {
+                status = StringIoStatus::MemoryFault {
+                    addr,
+                    device_read_lost: true,
+                };
+                break;
+            }
+        }
+        done += 1;
+        let next = if req.df {
+            offset.checked_sub(size)
+        } else {
+            offset.checked_add(size).filter(|n| *n <= mask)
+        };
+        if let Some(n) = next {
+            offset = n;
+        } else {
+            wrapped = true;
+            offset = if req.df {
+                offset.wrapping_sub(size)
+            } else {
+                offset.wrapping_add(size)
+            } & mask;
+        }
+    }
+    if status == StringIoStatus::Complete && take < wanted {
+        status = StringIoStatus::CapReached;
+    }
+    if req.write {
+        out.rsi = width.merge(req.rsi, offset);
+    } else {
+        out.rdi = width.merge(req.rdi, offset);
+    }
+    if req.rep {
+        out.rcx = width.merge(req.rcx, wanted - done);
+    }
+    out.done = done;
+    out.status = status;
+    out
+}
+
+#[cfg(test)]
+mod tests;

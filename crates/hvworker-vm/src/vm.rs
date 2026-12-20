@@ -26,6 +26,7 @@ mod platform;
 mod run_loop;
 mod run_report;
 mod schedule;
+pub mod string_io;
 
 pub use config::{
     LOWEST_CHIPSET_MMIO, NetBackendFactory, NetPump, ProbeResponderFactory, ProbeSpec, VmConfig,
@@ -36,7 +37,10 @@ pub use error::VmError;
 pub use handle::{FrameSource, Vm};
 use hypervisor::Hypervisor;
 use monitor::{Monitor, Step, WakeReason};
-pub use offers::{HEARTBEAT_INSTANCE, KVP_INSTANCE, SHUTDOWN_INSTANCE, TIMESYNC_INSTANCE};
+pub use offers::{
+    HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE, TIMESYNC_INSTANCE,
+    VmbusVersion,
+};
 use platform::{Mem, slot_kind};
 use run_loop::{Request, next_rip};
 pub use run_report::{ChannelSummary, Ending, RunReport, WakeCounts, probe_report_text};
