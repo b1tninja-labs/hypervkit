@@ -474,9 +474,8 @@ fn hurd_rehearsal_tick_rate_against_the_rtc_seconds() {
     for (run, hlt) in rates {
         // A PC gives 100 in both cases. While the guest runs the monitor delivers every tick (measured 100 in six runs).
         assert!((97..=103).contains(&run), "running: {run}");
-        // GAP 1 (docs/hurd-rehearsal-real-run-2026-12-20.md): while the guest is halted only about 65 to 70 arrive (measured
-        // 66, 69, 70, then 66, 66, 66), the rest are coalesced. This pins the observation; when the monitor's wait is fixed
-        // the bound becomes 97..=103 like the running case.
-        assert!((50..=85).contains(&hlt), "halted: {hlt}");
+        // Gap 1 is fixed (docs/pit-rate-2026-12-20.md): a legacy-irq run holds a 1 ms system timer period, so the halted
+        // guest gets its 100 Hz (it measured 65 to 70 with the default 15.6 ms period).
+        assert!((95..=105).contains(&hlt), "halted: {hlt}");
     }
 }

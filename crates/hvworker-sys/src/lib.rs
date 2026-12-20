@@ -264,6 +264,7 @@ pub mod mmio_decode;
 mod msr;
 mod regs;
 mod run;
+mod timer_resolution;
 mod translate;
 mod xsave;
 pub use capabilities::{
@@ -296,6 +297,7 @@ pub use run::{
     EXIT_MEMORY_ACCESS, ExitContext, GuestMemory, MemoryAccess, RegisterValue, Run, SegmentInfo,
     reg,
 };
+pub use timer_resolution::TimerResolution;
 pub use translate::{TranslateFlags, TranslateResult, Translation};
 pub use xsave::XSAVE_MIN_SIZE;
 

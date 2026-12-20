@@ -1013,6 +1013,13 @@ impl ChipsetHost {
         self.note(format!("request_interrupt {control:?} failed: {why}"));
     }
 
+    /// Whether the legacy PC devices (the 8254 among them) are attached: a run that wants its timeouts finer than the
+    /// system timer period (`run_vps`).
+    #[must_use]
+    pub fn has_legacy(&self) -> bool {
+        self.legacy.is_some()
+    }
+
     /// The monitor-clock time at which the chipset next needs a [`ChipsetHost::sync`] without an exit to cause it: the
     /// earliest armed HPET timer, or the RTC's next enabled event unless it is already requesting an interrupt. Never closer
     /// than [`MIN_WAKE_INTERVAL`] after the last sync. `None` when nothing is armed.

@@ -1,7 +1,8 @@
 //! The processor threads and the monitor's loop over them: what a thread sends, what the monitor answers, and [`run_vps`].
 
 use super::{Ending, Hypervisor, Monitor, Step, WakeReason};
-use hvworker_sys::{ExitContext, Run};
+use crate::chipset_host::ChipsetHost;
+use hvworker_sys::{ExitContext, Run, TimerResolution};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -10,6 +11,19 @@ use std::time::{Duration, Instant};
 /// processor mode outside a memory-access exit, so a 32-bit guest's wrap at 2^32 is not modelled here.
 pub(super) fn next_rip(exit: &ExitContext) -> Option<u64> {
     exit.rip.checked_add(u64::from(exit.instruction_length))
+}
+
+/// The system timer period a legacy-irq run holds: 1 ms, the finest `timeBeginPeriod` grants (the PIT's 10 ms edges then
+/// wake the monitor within about a millisecond).
+const FINE_TIMER_PERIOD: Duration = Duration::from_millis(1);
+
+/// Whether the run needs waits finer than the system timer period: only one with the legacy PC devices (the PIT), which is
+/// what `--legacy-irq` attaches. A Linux guest and every other run keep the default period.
+fn wants_fine_timer(monitor: &Monitor) -> bool {
+    monitor
+        .chipset
+        .as_ref()
+        .is_some_and(ChipsetHost::has_legacy)
 }
 
 /// A message to the monitor: from a processor thread, or from a [`ConsoleInput`].
@@ -97,6 +111,10 @@ pub(super) fn run_vps(
     started: Instant,
     deadline: Duration,
 ) -> Ending {
+    // A legacy-irq run waits for the next PIT edge, 10 ms apart at 100 Hz: with the system's default 15.6 ms timer period the
+    // wait overshoots and a halted guest gets about 65 Hz (`docs/pit-rate-2026-12-20.md`). The finer period is held for
+    // this run only and given back at its end; every other run keeps the default.
+    let _fine_timer = wants_fine_timer(monitor).then(|| TimerResolution::begin(FINE_TIMER_PERIOD));
     let stop = AtomicBool::new(false);
     let cpus = monitor.cpus;
     let requests = monitor.requests.clone();
@@ -204,5 +222,42 @@ pub(super) fn run_vps(
 pub(super) fn send_reply(answers: &[mpsc::Sender<Reply>], vp: u32, reply: Reply) {
     if let Some(answer) = usize::try_from(vp).ok().and_then(|at| answers.get(at)) {
         let _ = answer.send(reply);
+    }
+}
+
+#[cfg(test)]
+mod timer_tests {
+    use super::wants_fine_timer;
+    use crate::chipset_host::ChipsetHost;
+    use crate::clock::ManualClock;
+    use crate::vm::Monitor;
+    use hvworker_sys::GuestMemory;
+    use std::sync::Arc;
+
+    fn monitor(chipset: Option<fn(Arc<ManualClock>) -> ChipsetHost>) -> Monitor {
+        let clock = Arc::new(ManualClock::new());
+        let mut m = Monitor::new(GuestMemory::new(1 << 16).unwrap(), clock.clone(), 1);
+        m.chipset = chipset.map(|make| make(clock));
+        m
+    }
+
+    #[test]
+    fn a_run_without_a_chipset_keeps_the_default_timer_period() {
+        assert!(!wants_fine_timer(&monitor(None)));
+    }
+
+    #[test]
+    fn a_run_with_the_chipset_but_no_legacy_devices_keeps_the_default_timer_period() {
+        // A Linux guest: no PIT, so its timing and transcripts must not change.
+        assert!(!wants_fine_timer(&monitor(Some(|c| ChipsetHost::new(
+            c, 0
+        )))));
+    }
+
+    #[test]
+    fn a_legacy_run_holds_the_fine_timer_period() {
+        assert!(wants_fine_timer(&monitor(Some(|c| {
+            ChipsetHost::new(c, 0).with_legacy(None, &[])
+        }))));
     }
 }
