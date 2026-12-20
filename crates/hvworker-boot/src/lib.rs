@@ -16,3 +16,4 @@ pub mod elf;
 pub mod loader;
 pub mod multiboot;
 pub mod setup;
+pub mod smp_tables;
