@@ -327,7 +327,7 @@ fn set_features_is_accepted_and_ignored() {
 
 #[test]
 fn unknown_commands_abort() {
-    for cmd in [0x00u8, 0x08, 0x25, 0x91, 0xC4, 0xE7, 0xFF] {
+    for cmd in [0x00u8, 0x08, 0x25, 0xE7, 0xFF] {
         let mut d = disk(1);
         d.write_reg(REG_STATUS, cmd);
         assert_eq!(st(&mut d), ST_DRDY | ST_DSC | ST_ERR, "{cmd:#x}");
@@ -337,12 +337,15 @@ fn unknown_commands_abort() {
 }
 
 #[test]
-fn chs_addressing_aborts() {
+fn chs_addressing_reads_the_sector_the_translation_names() {
+    // The power-on task file is cylinder 0, head 0, sector 1: CHS sector 1 is LBA 0 (this used to abort).
     let mut d = disk(4);
     d.write_reg(REG_COUNT, 1);
     d.write_reg(REG_DRIVE, 0xA0);
     d.write_reg(REG_STATUS, CMD_READ);
-    assert_eq!(d.read_reg(REG_ERROR), ER_ABRT);
+    assert_eq!(d.read_reg(REG_ERROR), 0);
+    assert_eq!(read_sector(&mut d), &pattern(4)[..SECTOR]);
+    assert_eq!(d.stats().chs_commands, 1);
 }
 
 #[test]

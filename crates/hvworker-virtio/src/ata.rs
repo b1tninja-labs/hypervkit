@@ -15,11 +15,32 @@
 //! * status bits `BSY` 0x80, `DRDY` 0x40, `DSC` 0x10, `DRQ` 0x08, `ERR` 0x01; error bits `UNC` 0x40, `IDNF` 0x10,
 //!   `ABRT` 0x04;
 //! * commands `IDENTIFY DEVICE` 0xEC, `READ SECTORS` 0x20, `READ SECTORS EXT` 0x24, `WRITE SECTORS` 0x30,
-//!   `WRITE SECTORS EXT` 0x34 and `SET FEATURES` 0xEF (accepted and ignored); every other command aborts with
-//!   `ERR` and `ABRT`;
+//!   `WRITE SECTORS EXT` 0x34, `READ MULTIPLE` 0xC4, `WRITE MULTIPLE` 0xC5, `SET MULTIPLE MODE` 0xC6,
+//!   `INITIALIZE DEVICE PARAMETERS` 0x91 and `SET FEATURES` 0xEF (accepted and ignored); every other command
+//!   aborts with `ERR` and `ABRT`;
+//! * multiple mode (unconfirmed, from memory/libata): `SET MULTIPLE MODE` takes the block size from the sector
+//!   count register and accepts 1, 2, 4, 8 or 16 only (0 and every other value abort with `ABRT`, and the
+//!   previous setting stays); `READ MULTIPLE` and `WRITE MULTIPLE` abort with `ABRT` until a size was set; the
+//!   interrupt is raised once per block of that many sectors (the last block of a command may be shorter)
+//!   instead of once per sector; the data port keeps `DRQ` across the sectors of a block. A reset (`SRST`
+//!   released) clears the setting. `IDENTIFY` word 47 reports the maximum (0x8010: bit 15 set as libata checks
+//!   it, 16 in the low byte) and word 59 the current setting (bit 8 valid, size in the low byte), all
+//!   unconfirmed;
 //! * 28-bit addressing (sector count 0 means 256) and 48-bit addressing (the 16-bit registers are written twice,
 //!   previous value kept; sector count 0 means 65 536; `HOB` selects the previous values on read);
-//! * CHS addressing (drive/head bit 6 clear) is not modelled: it aborts;
+//! * CHS addressing (drive/head bit 6 clear; unconfirmed, from memory/libata): sector number in the LBA low
+//!   register (1 based), cylinder in LBA mid (low) and LBA high (high), head in drive/head bits 3..0. The
+//!   translation is `lba = (cylinder * heads + head) * sectors_per_track + (sector - 1)` over the *current*
+//!   geometry ([`Geometry`]), which is the default one (the one IDENTIFY words 1, 3 and 6 report) until an
+//!   `INITIALIZE DEVICE PARAMETERS` replaces it. A sector number of 0 or above the sectors per track, a head
+//!   at or above the heads, a cylinder at or above the cylinders, or a transfer that would run past the
+//!   cylinders or the end of the disk fails with `IDNF`; the 48-bit commands abort in CHS mode. A transfer
+//!   that starts in range continues linearly (the next sector after the last one of a head is sector 1 of the
+//!   next head), which is the same as the LBA sequence;
+//! * `INITIALIZE DEVICE PARAMETERS` (unconfirmed, from memory/libata): heads = drive/head bits 3..0 plus 1,
+//!   sectors per track = the sector count register (0 aborts with `ABRT`), cylinders = the disk's sectors
+//!   divided by heads times sectors per track, at most 65 535. The values are recorded and reported in
+//!   `IDENTIFY` words 54 to 58; bit 6 of the drive/head register is not examined;
 //! * device 1 is absent: with it selected every register reads zero, the data port reads zero and commands are
 //!   ignored; the state of device 0 is kept and resumes when device 0 is selected again;
 //! * a command written while a transfer is in progress (`DRQ` set) or while `SRST` is held is ignored and
@@ -86,6 +107,16 @@ pub const CMD_WRITE: u8 = 0x30;
 pub const CMD_WRITE_EXT: u8 = 0x34;
 /// `SET FEATURES`.
 pub const CMD_SET_FEATURES: u8 = 0xEF;
+/// `READ MULTIPLE` (unconfirmed, from memory/libata).
+pub const CMD_READ_MULTIPLE: u8 = 0xC4;
+/// `WRITE MULTIPLE` (unconfirmed, from memory/libata).
+pub const CMD_WRITE_MULTIPLE: u8 = 0xC5;
+/// `SET MULTIPLE MODE` (unconfirmed, from memory/libata).
+pub const CMD_SET_MULTIPLE: u8 = 0xC6;
+/// `INITIALIZE DEVICE PARAMETERS` (unconfirmed, from memory/libata).
+pub const CMD_INIT_PARAMS: u8 = 0x91;
+/// The largest multiple-mode block size the model accepts, in sectors (unconfirmed: the model's own bound).
+pub const MAX_MULTIPLE: u8 = 16;
 
 /// Device control `nIEN`.
 pub const CTL_NIEN: u8 = 0x02;
@@ -95,6 +126,58 @@ pub const CTL_SRST: u8 = 0x04;
 pub const CTL_HOB: u8 = 0x80;
 
 const WORDS: usize = SECTOR / 2;
+/// The default translation: the cylinders, heads and sectors per track of `IDENTIFY` words 1, 3 and 6
+/// (unconfirmed: the usual values for a large disk).
+pub const DEFAULT_GEOMETRY: Geometry = Geometry {
+    cylinders: 16_383,
+    heads: 16,
+    sectors: 63,
+};
+
+/// A CHS translation (unconfirmed, from memory/libata). Every field is at least 1 for a geometry the disk
+/// itself builds, except `cylinders`, which is 0 for a disk smaller than one cylinder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Geometry {
+    /// Number of cylinders.
+    pub cylinders: u32,
+    /// Number of heads (1 to 16 for the drive/head register).
+    pub heads: u32,
+    /// Sectors per track (1 to 255 for the sector count register).
+    pub sectors: u32,
+}
+
+impl Geometry {
+    /// The number of sectors the geometry spans.
+    pub fn total(&self) -> u64 {
+        u64::from(self.cylinders) * u64::from(self.heads) * u64::from(self.sectors)
+    }
+
+    /// The LBA of cylinder `c`, head `h`, sector `s` (1 based), or `None` when any is out of range.
+    pub fn to_lba(&self, c: u32, h: u32, s: u32) -> Option<u64> {
+        if c >= self.cylinders || h >= self.heads || s == 0 || s > self.sectors {
+            return None;
+        }
+        Some(
+            (u64::from(c) * u64::from(self.heads) + u64::from(h)) * u64::from(self.sectors)
+                + u64::from(s - 1),
+        )
+    }
+
+    /// The `(cylinder, head, sector)` of `lba`, or `None` when it is past the geometry.
+    pub fn from_lba(&self, lba: u64) -> Option<(u32, u32, u32)> {
+        if self.sectors == 0 || self.heads == 0 || lba >= self.total() {
+            return None;
+        }
+        let spt = u64::from(self.sectors);
+        let heads = u64::from(self.heads);
+        let s = u32::try_from(lba % spt).ok()? + 1;
+        let track = lba / spt;
+        let h = u32::try_from(track % heads).ok()?;
+        let c = u32::try_from(track / heads).ok()?;
+        Some((c, h, s))
+    }
+}
+
 /// The most sectors one command can ask for (`READ SECTORS EXT` with a count of 0).
 pub const MAX_SECTORS_PER_COMMAND: u32 = 65_536;
 /// The largest capacity the 28-bit commands can address, in sectors.
@@ -121,6 +204,28 @@ pub struct AtaStats {
     pub ignored_writes: u64,
     /// Resets completed (the `SRST` bit going from set to clear).
     pub resets: u64,
+    /// `READ MULTIPLE` commands accepted and started.
+    pub read_multiple: u64,
+    /// `WRITE MULTIPLE` commands accepted and started.
+    pub write_multiple: u64,
+    /// `READ MULTIPLE` and `WRITE MULTIPLE` refused with `ABRT` because no block size was set.
+    pub multiple_unset: u64,
+    /// `SET MULTIPLE MODE` commands that set a size.
+    pub set_multiple: u64,
+    /// `SET MULTIPLE MODE` commands refused (a size of 0, not a power of two, or above [`MAX_MULTIPLE`]).
+    pub set_multiple_refused: u64,
+    /// `INITIALIZE DEVICE PARAMETERS` commands accepted and recorded.
+    pub init_params: u64,
+    /// `INITIALIZE DEVICE PARAMETERS` commands refused (sectors per track 0).
+    pub init_params_refused: u64,
+    /// Read and write commands that used CHS addressing and were translated.
+    pub chs_commands: u64,
+    /// CHS commands that failed with `IDNF` (a coordinate or the transfer out of range).
+    pub chs_out_of_range: u64,
+    /// 48-bit commands refused with `ABRT` because the drive/head register selected CHS.
+    pub chs_ext_refused: u64,
+    /// Interrupts raised for a block of a multiple-mode transfer (counted once per block).
+    pub multiple_blocks: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +264,14 @@ pub struct AtaDisk<B> {
     buf: [u8; SECTOR],
     pos: usize,
     stats: AtaStats,
+    /// The current CHS translation (`IDENTIFY` words 54 to 56).
+    geometry: Geometry,
+    /// The multiple-mode block size set by `SET MULTIPLE MODE`; 0 when unset.
+    multiple: u8,
+    /// The sectors per interrupt of the transfer in progress (1 for the single-sector commands).
+    blk: u8,
+    /// The sectors of the current block already moved.
+    blk_pos: u8,
 }
 
 const SIGNATURE: [[u8; 2]; 4] = [[1, 0], [1, 0], [0, 0], [0, 0]];
@@ -187,6 +300,10 @@ impl<B: BlockBackend> AtaDisk<B> {
             buf: [0; SECTOR],
             pos: 0,
             stats: AtaStats::default(),
+            geometry: DEFAULT_GEOMETRY,
+            multiple: 0,
+            blk: 1,
+            blk_pos: 0,
         }
     }
 
@@ -208,6 +325,16 @@ impl<B: BlockBackend> AtaDisk<B> {
     /// Whether the interrupt line is asserted: an interrupt is pending and `nIEN` is clear.
     pub fn irq_pending(&self) -> bool {
         self.intrq && self.control & CTL_NIEN == 0
+    }
+
+    /// The multiple-mode block size, 0 when none was set.
+    pub fn multiple_sectors(&self) -> u8 {
+        self.multiple
+    }
+
+    /// The current CHS translation.
+    pub fn geometry(&self) -> Geometry {
+        self.geometry
     }
 
     /// Whether a data transfer is in progress (`DRQ` set on device 0).
@@ -333,6 +460,10 @@ impl<B: BlockBackend> AtaDisk<B> {
             self.drive = 0xA0;
             self.error = 0x01;
             self.err = false;
+            self.geometry = DEFAULT_GEOMETRY;
+            self.multiple = 0;
+            self.blk = 1;
+            self.blk_pos = 0;
             self.stats.resets = self.stats.resets.saturating_add(1);
         }
     }
@@ -363,17 +494,60 @@ impl<B: BlockBackend> AtaDisk<B> {
                 self.pos = 0;
                 self.intrq = true;
             }
-            CMD_READ | CMD_READ_EXT => self.start_read(cmd == CMD_READ_EXT),
-            CMD_WRITE | CMD_WRITE_EXT => self.start_write(cmd == CMD_WRITE_EXT),
+            CMD_READ | CMD_READ_EXT => self.start_read(cmd == CMD_READ_EXT, 1),
+            CMD_WRITE | CMD_WRITE_EXT => self.start_write(cmd == CMD_WRITE_EXT, 1),
+            CMD_READ_MULTIPLE | CMD_WRITE_MULTIPLE => {
+                if self.multiple == 0 {
+                    self.stats.multiple_unset = self.stats.multiple_unset.saturating_add(1);
+                    self.fail(ER_ABRT);
+                } else if cmd == CMD_READ_MULTIPLE {
+                    self.stats.read_multiple = self.stats.read_multiple.saturating_add(1);
+                    self.start_read(false, self.multiple);
+                } else {
+                    self.stats.write_multiple = self.stats.write_multiple.saturating_add(1);
+                    self.start_write(false, self.multiple);
+                }
+            }
+            CMD_SET_MULTIPLE => {
+                let n = self.tf[0][0];
+                if n != 0 && n <= MAX_MULTIPLE && n.is_power_of_two() {
+                    self.multiple = n;
+                    self.stats.set_multiple = self.stats.set_multiple.saturating_add(1);
+                    self.intrq = true;
+                } else {
+                    self.stats.set_multiple_refused =
+                        self.stats.set_multiple_refused.saturating_add(1);
+                    self.fail(ER_ABRT);
+                }
+            }
+            CMD_INIT_PARAMS => {
+                let spt = u32::from(self.tf[0][0]);
+                if spt == 0 {
+                    self.stats.init_params_refused =
+                        self.stats.init_params_refused.saturating_add(1);
+                    self.fail(ER_ABRT);
+                } else {
+                    let heads = u32::from(self.drive & 0x0F) + 1;
+                    let cyl = (self.backend.len_sectors() / (u64::from(heads) * u64::from(spt)))
+                        .min(65_535);
+                    self.geometry = Geometry {
+                        cylinders: cyl as u32,
+                        heads,
+                        sectors: spt,
+                    };
+                    self.stats.init_params = self.stats.init_params.saturating_add(1);
+                    self.intrq = true;
+                }
+            }
             CMD_SET_FEATURES => self.intrq = true,
             _ => self.fail(ER_ABRT),
         }
     }
 
     /// The start sector and sector count the task file describes, or the error the command ends with.
-    fn range(&self, ext: bool) -> Result<(u64, u32), u8> {
+    fn range(&mut self, ext: bool) -> Result<(u64, u32), u8> {
         if self.drive & 0x40 == 0 {
-            return Err(ER_ABRT); // CHS is not modelled
+            return self.range_chs(ext);
         }
         let r = |i: usize, h: usize| u64::from(self.tf[i][h]);
         let (lba, count) = if ext {
@@ -397,10 +571,39 @@ impl<B: BlockBackend> AtaDisk<B> {
         Ok((lba, count))
     }
 
-    fn start_read(&mut self, ext: bool) {
+    /// [`AtaDisk::range`] for a CHS task file.
+    fn range_chs(&mut self, ext: bool) -> Result<(u64, u32), u8> {
+        if ext {
+            self.stats.chs_ext_refused = self.stats.chs_ext_refused.saturating_add(1);
+            return Err(ER_ABRT);
+        }
+        let g = self.geometry;
+        let sector = u32::from(self.tf[1][0]);
+        let cyl = u32::from(self.tf[2][0]) | u32::from(self.tf[3][0]) << 8;
+        let head = u32::from(self.drive & 0x0F);
+        let count = match self.tf[0][0] {
+            0 => 256u32,
+            c => u32::from(c),
+        };
+        let fits = g.to_lba(cyl, head, sector).and_then(|lba| {
+            let end = lba.checked_add(u64::from(count))?;
+            (end <= g.total() && end <= self.backend.len_sectors()).then_some(lba)
+        });
+        if let Some(lba) = fits {
+            self.stats.chs_commands = self.stats.chs_commands.saturating_add(1);
+            Ok((lba, count))
+        } else {
+            self.stats.chs_out_of_range = self.stats.chs_out_of_range.saturating_add(1);
+            Err(ER_IDNF)
+        }
+    }
+
+    fn start_read(&mut self, ext: bool, blk: u8) {
         match self.range(ext) {
             Err(e) => self.fail(e),
             Ok((lba, count)) => {
+                self.blk = blk;
+                self.blk_pos = 0;
                 self.xfer = Xfer::Read {
                     next: lba,
                     left: count,
@@ -421,14 +624,19 @@ impl<B: BlockBackend> AtaDisk<B> {
             return;
         }
         self.pos = 0;
-        self.intrq = true;
+        if self.blk_pos == 0 {
+            self.intrq = true; // one interrupt per block, as the block's first sector is ready
+            if self.blk > 1 {
+                self.stats.multiple_blocks = self.stats.multiple_blocks.saturating_add(1);
+            }
+        }
         self.xfer = Xfer::Read {
             next: next.saturating_add(1),
             left: left - 1,
         };
     }
 
-    fn start_write(&mut self, ext: bool) {
+    fn start_write(&mut self, ext: bool, blk: u8) {
         if self.backend.read_only() {
             self.fail(ER_ABRT);
             return;
@@ -436,6 +644,8 @@ impl<B: BlockBackend> AtaDisk<B> {
         match self.range(ext) {
             Err(e) => self.fail(e),
             Ok((lba, count)) => {
+                self.blk = blk;
+                self.blk_pos = 0;
                 self.xfer = Xfer::Write { lba, left: count };
                 self.pos = 0;
                 // no interrupt for the first sector of a write
@@ -461,7 +671,17 @@ impl<B: BlockBackend> AtaDisk<B> {
         if self.pos == WORDS {
             self.pos = 0;
             match self.xfer {
-                Xfer::Read { left, .. } if left > 0 => self.next_read_sector(),
+                Xfer::Read { left, .. } => {
+                    self.blk_pos += 1;
+                    if self.blk_pos >= self.blk {
+                        self.blk_pos = 0;
+                    }
+                    if left > 0 {
+                        self.next_read_sector();
+                    } else {
+                        self.xfer = Xfer::Idle;
+                    }
+                }
                 _ => self.xfer = Xfer::Idle,
             }
         }
@@ -491,7 +711,14 @@ impl<B: BlockBackend> AtaDisk<B> {
             self.fail(ER_ABRT);
             return;
         }
-        self.intrq = true;
+        self.blk_pos += 1;
+        if self.blk_pos >= self.blk || left == 1 {
+            self.blk_pos = 0;
+            self.intrq = true; // one interrupt per block, or at the end of the command
+            if self.blk > 1 {
+                self.stats.multiple_blocks = self.stats.multiple_blocks.saturating_add(1);
+            }
+        }
         if left > 1 {
             self.xfer = Xfer::Write {
                 lba: lba.saturating_add(1),
@@ -506,21 +733,25 @@ impl<B: BlockBackend> AtaDisk<B> {
         let mut w = [0u16; WORDS];
         let sectors = self.backend.len_sectors();
         w[0] = 0x0040;
-        let (cyl, heads, spt) = (16_383u16, 16u16, 63u16);
-        w[1] = cyl;
-        w[3] = heads;
-        w[6] = spt;
+        w[1] = clamp16(DEFAULT_GEOMETRY.cylinders);
+        w[3] = clamp16(DEFAULT_GEOMETRY.heads);
+        w[6] = clamp16(DEFAULT_GEOMETRY.sectors);
         put_string(&mut w[10..20], &self.serial);
         put_string(&mut w[23..27], "0.1");
         put_string(&mut w[27..47], &self.model);
+        w[47] = 0x8000 | u16::from(MAX_MULTIPLE); // unconfirmed, from memory/libata
         w[49] = 0x0200; // LBA supported, no DMA
         w[53] = 0x0001;
-        w[54] = cyl;
-        w[55] = heads;
-        w[56] = spt;
-        let chs = u32::from(cyl) * u32::from(heads) * u32::from(spt);
-        w[57] = (chs & 0xFFFF) as u16;
-        w[58] = (chs >> 16) as u16;
+        let g = self.geometry;
+        w[54] = clamp16(g.cylinders); // at most 65 535 by construction
+        w[55] = clamp16(g.heads);
+        w[56] = clamp16(g.sectors);
+        let chs = u32::try_from(g.total()).unwrap_or(u32::MAX); // at most 65 535 * 16 * 255, which fits
+        w[57] = clamp16(chs & 0xFFFF);
+        w[58] = clamp16(chs >> 16);
+        if self.multiple != 0 {
+            w[59] = 0x0100 | u16::from(self.multiple); // unconfirmed, from memory/libata
+        }
         let lba28 = u32::try_from(sectors.min(LBA28_LIMIT - 1)).unwrap_or(u32::MAX);
         w[60] = (lba28 & 0xFFFF) as u16;
         w[61] = (lba28 >> 16) as u16;
@@ -536,6 +767,11 @@ impl<B: BlockBackend> AtaDisk<B> {
             self.buf[i * 2 + 1] = b[1];
         }
     }
+}
+
+/// `v` as a word, saturating (the callers pass values that fit).
+fn clamp16(v: u32) -> u16 {
+    u16::try_from(v).unwrap_or(u16::MAX)
 }
 
 /// An ATA string: two characters per word, first character in the high byte, padded with spaces.
