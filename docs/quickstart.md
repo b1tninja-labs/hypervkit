@@ -362,7 +362,9 @@ peer was not exercised on a guest.
 
 ## Build configuration
 
-- **MSRV.** The workspace declares `rust-version = "1.85"` and CI has an `msrv` job that builds and tests on 1.85 (`docs/msrv.md`).
+- **MSRV.** The workspace declares `rust-version = "1.85"` and CI has an `msrv` job that runs `cargo +1.85 check --workspace --all-targets` (and the
+  same for `crates/hvworker-viewer`); the `+1.85` matters because `rust-toolchain.toml` pins `stable`. Clippy runs on stable only, since 1.85 clippy
+  fails on lints newer than it. CI has never run on GitHub (unproven); `.github/workflows/ci.yml` says so (`docs/msrv.md`).
   The code therefore uses no `let` chains (`if a && let Some(x) = ..`, stable only from a later release) and no library item
   newer than 1.85 (`cast_unsigned` and `cast_signed`, for one, are 1.87): nest the `if let` instead.
 - **No Cargo features.** No crate here has a `[features]` table, so the default build is the only build; there is no

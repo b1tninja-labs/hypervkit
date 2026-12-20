@@ -5,14 +5,19 @@
   cargo fmt --check; cargo clippy --all-targets -D warnings; cargo test (non-ignored only);
   cargo doc --no-deps with RUSTDOCFLAGS='-D warnings' for that child only.
   Never runs ignored (partition) tests. No network use beyond what cargo itself needs.
+  With -IncludeViewer, then the same four gates for crates/hvworker-viewer (excluded from the workspace,
+  own Cargo.lock) through --manifest-path, plus a build of it.
 .PARAMETER Package
   Restrict every step to these packages (-p). Default: the whole workspace.
+.PARAMETER IncludeViewer
+  Also gate crates/hvworker-viewer, which is not a workspace member. The viewer steps always cover the
+  whole viewer crate, whatever -Package says.
 .EXAMPLE
   scripts\gate.ps1
   scripts\gate.ps1 -Package hvworker-pci
 #>
 [CmdletBinding()]
-param([string[]]$Package)
+param([string[]]$Package, [switch]$IncludeViewer)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -36,6 +41,17 @@ $steps = @(
     @{ Name = 'test';   Args = @('test') + $scope },
     @{ Name = 'doc';    Args = @('doc') + $scope + @('--no-deps'); Env = @{ RUSTDOCFLAGS = '-D warnings' } }
 )
+
+if ($IncludeViewer) {
+    $vm = @('--manifest-path', 'crates/hvworker-viewer/Cargo.toml')
+    $steps += @(
+        @{ Name = 'viewer fmt';    Args = @('fmt', '--check') + $vm },
+        @{ Name = 'viewer clippy'; Args = @('clippy') + $vm + @('--all-targets', '--', '-D', 'warnings') },
+        @{ Name = 'viewer test';   Args = @('test') + $vm },
+        @{ Name = 'viewer doc';    Args = @('doc') + $vm + @('--no-deps'); Env = @{ RUSTDOCFLAGS = '-D warnings' } },
+        @{ Name = 'viewer build';  Args = @('build') + $vm }
+    )
+}
 
 $results = @()
 $failed = $false
@@ -61,5 +77,5 @@ foreach ($s in $steps) {
 Write-Host "`n== gate summary"
 $results | Format-Table -AutoSize | Out-String | Write-Host
 if ($failed) { exit 1 }
-Write-Host "gate: all four steps passed." -ForegroundColor Green
+Write-Host "gate: all $($steps.Count) steps passed." -ForegroundColor Green
 exit 0

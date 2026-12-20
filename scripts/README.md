@@ -12,6 +12,14 @@ and `git rev-parse --show-toplevel` agree).
 
     scripts\gate.ps1
     scripts\gate.ps1 -Package hvworker-pci          # restricts every step with -p
+    scripts\gate.ps1 -IncludeViewer                 # also fmt, clippy, test, doc and build of crates/hvworker-viewer
+
+`-IncludeViewer` adds five steps for `crates/hvworker-viewer`, which is excluded from the workspace (own `Cargo.lock`, `unsafe` allowed in
+`win32.rs` only) and so is never reached by the workspace steps: the same `fmt --check`, `clippy --all-targets -- -D warnings`, `test`, `doc --no-deps`
+(with `-D warnings`) and `build`, each with `--manifest-path crates/hvworker-viewer/Cargo.toml`. It is off by default, so the default is still the four gates.
+The script starts no partition and runs no ignored test. The MSRV check (`cargo +1.85 check --workspace --all-targets`) is not in the script; CI runs it.
+The `-IncludeViewer` path was parse-checked but the script was not run for this change (another agent had uncommitted edits in the tree); the same cargo
+commands each exited 0 on a `git archive HEAD` copy of 45b61ee.
 
 Exit codes: 0 all passed, 1 a step failed, 2 wrong directory.
 

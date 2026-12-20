@@ -4,3 +4,4 @@
 
 # demo boot logs (scripts/demo-boot.ps1)
 /docs/demo/
+/crates/hvworker-viewer/target
