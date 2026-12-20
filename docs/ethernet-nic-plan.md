@@ -561,3 +561,8 @@ frames ...`, only when `drop_not_for_us` is above zero:
 regression run (`--net-switch --net-peer <ip>`; the owner starts it); read the `net peer: not-for-us` line, where a `0x86dd` type to a
 `33:33:..` destination would be IPv6 multicast (neighbor or router discovery) and `0x0806` a unicast ARP to another MAC. Unconfirmed
 until a run prints it.
+
+## 19. Two guests on one switch (2026-12-19)
+
+Pointer only: `docs/two-guests-2026-12-19.md`. Two partitions in one process were tried; the second partition's `WHvMapGpaRange` is refused
+while the first holds a mapping, so no two-guest network run was possible. The switch ledger of such a run was not measured.
