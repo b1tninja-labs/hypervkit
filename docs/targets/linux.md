@@ -244,8 +244,8 @@ The differences, and the answers Linux gives:
 
 | Topic | Windows says | Legacy says | Linux answer |
 |---|---|---|---|
-| Axes (section 7.1) | boot method (`LinuxDirect`, `Multiboot`, `Firmware`) x dialect x opt-in devices; a `HypervisorSurface` axis only if Path P is built | a machine `Profile {Direct, LegacyPc, VmbusOnly}` on top, `GuestDialect` nested and meaningless for `LegacyPc` | Compatible with three axes, **boot method x dialect x machine profile** (Windows' `Firmware` is one more boot value, legacy's `LegacyPc` one more profile value). **Conflict to settle:** legacy nests the dialect under the profile; Windows and this document keep them orthogonal. Linux prefers orthogonal: a Linux guest may run `Direct` or `VmbusOnly`, so the profile cannot imply the dialect. |
-| Does Linux want a named dialect? (Windows Q5) | asks | asks | **No.** `GuestDialect::Linux` stays the default arm; a preset constructor `TargetProfile::linux()` names it in code and docs without adding an enum value. |
+| Axes (sections 7.2 and 7.3) | boot method (`LinuxDirect`, `Multiboot`, `Firmware`) x dialect x opt-in devices; a `HypervisorSurface` axis only if Path P is built | a machine `Profile {Direct, LegacyPc, VmbusOnly}` on top, `GuestDialect` nested and meaningless for `LegacyPc` | Compatible if the profile keeps `boot`, `interface` (the dialect) and the machine slots as separate fields (7.3) (Windows' `Firmware` is one more boot value, legacy's `LegacyPc` one more profile value). **Conflict to settle:** legacy nests the dialect under the profile; Windows and this document keep them orthogonal. Linux prefers orthogonal: a Linux guest may run `Direct` or `VmbusOnly`, so the profile cannot imply the dialect. |
+| Does Linux want a named dialect? (Windows Q5) | asks | asks | **No.** `GuestDialect::Linux` stays the default arm; a preset constructor `MachineProfile::linux()` names it in code and docs without adding an enum value. |
 | One `dialect.rs` with `fn profiles(GuestDialect) -> ProfileSet` | proposes, with a test that the Linux set equals the all-default set | | **Agree.** It is the check `the_default_configuration_s_factories_play_the_linux_bytes` already makes, in one place. |
 | Boot module split | | `hvworker-boot::linux` (bzImage and the ACPI build for Linux) beside `::multiboot` | Agree on bzImage / multiboot. **Disagree** that ACPI is Linux's: Windows wants an ACPI profile L and legacy a legacy FADT, so `acpi` and `smp_tables` stay shared at the top, one builder with named variants (Windows Q3, legacy 12.2). |
 | Chipset ownership | I/O APIC, HPET, RTC shared | an `apic` namespace shared, a `pc` namespace legacy | **Agree.** Linux consumes `apic` (`VmConfig::chipset`) and nothing in `pc`. |
@@ -258,7 +258,7 @@ The differences, and the answers Linux gives:
 | Which Linux rows Windows needs before rung B5 (Windows Q9) | asks | | **None is a hard prerequisite.** What Linux can give shared code that no other target can: `arch.vsp-rebind`, a periodic IC engine run and VP-aware delivery (E4, E5), because they test shared code against a real guest that exists. The virtio balloon, vsock and console attach do not rehearse Windows rows. |
 | Run envelope (Windows Q8) | one two-tier ask | | **Agree.** Linux E5 needs 4 vCPUs and E1 a root file; Linux would join the same ask. |
 | Report stability (Windows Q6) | new sections print only when non-zero; counters saturate | | **Agree**; it is invariant 4 here. |
-| `VmConfig` shape (legacy 12.1, Windows 7.2) | `dialect.rs` | one validation function per profile | **Compatible with 7.3** (sub-structs by owner): each sub-struct gets a validation function, and the profile table says which may combine. |
+| `VmConfig` shape (legacy 12.1, Windows 7.2) | `dialect.rs` | one validation function per profile | **Compatible with 7.3**: `MachineProfile::resolve` is the one validation function. |
 | String-MMIO and the wide decoder (legacy Q5) | | one design, whose document? | Linux has no opinion on ownership and does not use string MMIO; it asks that the decoder stay **one** decoder. |
 
 New questions Linux adds:
@@ -271,97 +271,201 @@ New questions Linux adds:
 - **Q11 (all).** One owner for the post-merge Linux boot (Q7 above): Linux proposes that it keeps the short checklist in this file and
   asks the owner for one run after the next shared-code wave.
 
-## 7. RFC: organising the code base per target (proposal, **not applied**)
+## 7. RFC: layering the code base and selecting it by machine profile (proposal, **not applied**)
 
-Status: for the Windows and legacy sessions to respond to. Nothing here is a decision. The shape of the problem: three targets share one
-monitor; each added its own boolean knobs to a flat `VmConfig` of about 40 public fields (`console`, `net`, `chipset`, `legacy_irq`,
-`ide`, `windows_disk`, `windows_display`, `windows_frequency_msrs`, `multiboot`, `multiboot_smp_tables`, ...), and a dialect enum that
-means "Windows or not" while Multiboot is selected by a different mechanism (an `Option`). The protection of the Linux path is a
-convention that each field defaults off plus one test.
+**This is the main deliverable of the document.** Status: for the Windows and legacy sessions and the owner to respond to; nothing here is
+a decision and no file was changed. Requested by the owner (via the coordinating session): splitting work by target forces the project to
+layer its machine and platform configurations on purpose, instead of letting each target add booleans.
 
-### 7.1 Three axes, named once
+### 7.1 What is wrong today, measured
 
-The architecture review (AR5) already named machine profiles. This RFC separates three axes that are tangled today:
+- `VmConfig` is one flat struct of about 40 public fields (`crates/hvworker-vm/src/vm/config.rs`, 988 lines). Target identity is spread
+  over `dialect: GuestDialect`, `multiboot: Option<_>`, `legacy_irq`, `legacy_pc`, `ide`, `chipset`, `windows_*` and `extras`.
+- "What does this run turn on" is answered by reading validation code: `check_multiboot`, `check_multiboot_smp`, `check_legacy`,
+  `check_windows` and the `effective_*_profile` methods, all in `config.rs`. Target-specific branching is concentrated, not everywhere: a
+  count of `GuestDialect::Windows`, `multiboot.is_some`, `legacy_irq` sites outside tests is 31 in `config.rs`, 15 in `cli.rs`, and 1 to 2 in
+  each of `main.rs`, `handle.rs`, `run_report.rs`, `monitor.rs`, `extint.rs`, `clock_mask.rs` and `chipset_host.rs`. That concentration is
+  what makes a clean migration possible.
+- The dependency graph is already layered in practice (read from the manifests, 2026-12-20): leaf model crates (`-sys`, `-hv`, `-vmbus`,
+  `-boot`, `-pci`, `-chipset`, `-netswitch`) depend on nothing in the workspace; `-virtio` depends on `-pci`; `-netvsc` on `-vmbus`;
+  `-netport` on `-netswitch`, `-virtio`, `-netvsc`; `-netpeer` on `-netport`; `-guestlink` on `-virtio` and `-vmbus`; and `hvworker-vm` is the
+  one assembly point (it depends on `-sys`, `-boot`, `-hv`, `-vmbus`, `-netvsc`, `-pci`, `-chipset`, `-virtio`). `hvworker` (CLI) depends on
+  `-sys`, `-vm`, `-netport`, `-netpeer`. No leaf depends upward. The RFC keeps that and names it.
+- What is **not** layered: inside `hvworker-vm`, the monitor, the target glue and the device wiring share modules (`chipset_host.rs`, 1119
+  lines, holds Linux-observed devices and legacy PC devices; `pci_host.rs` mixes the bus with console/net/balloon/GPU wiring). Profile
+  enums live in four different crates (`IcProfile` in `-hv`, `NetProfile` in `-netvsc`, `AtaCompat` in `-virtio`, `StorProfile`,
+  `HypercallProfile`, `OfferProfile`, `GuestDialect` in `-vm`).
 
-1. **Boot protocol:** `BzImage` (default) or `Multiboot` (today `VmConfig::multiboot: Option<MultibootBoot>`). Decided by what the user
-   passes (`--kernel` vs `--multiboot-kernel`), so it is already mutually exclusive in the CLI.
-2. **Guest dialect:** `Linux` (default) or `Windows` (today `GuestDialect`), choosing the per-layer profiles. Unchanged. A third value for
-   Hurd is **not** proposed: Hurd is a Multiboot guest using Linux-independent legacy devices, not a Hyper-V dialect (the legacy session's
-   call).
-3. **Machine profile:** `Direct` (today), `LegacyPci` (PCI host, chipset, virtio), `VmbusOnly`, plus the legacy target's own `LegacyPc`
-   (8259, PIT, 8042, IDE) as a candidate. Replaces the unrelated booleans `chipset`, `legacy_irq`, `legacy_pc` and the PCI-extras flags
-   over time. `device_combinations.rs` already parses the rules and would parse the profile.
+### 7.2 The layers
 
-A run is the triple, and the rule "a field outside the active triple is a usage error" (already how `--windows-disk` and `--ide-disk`
-behave) becomes a table instead of scattered checks.
+Five layers. Each is a set of modules or crates with one reason to change; a lower layer never names a higher one.
 
-### 7.2 Profile enums, not cargo features
+| Layer | Contents today (where it lives) | Reason to change |
+|---|---|---|
+| **L0 Platform binding** | `hvworker-sys`: WHP partition, vCPU, run loop and exits, interrupt injection, MSR action list, decoders, `final_path` | the host OS API |
+| **L1 Shared core** | `hvworker-vm`: guest memory, `Hypervisor` trait, vCPU threads and the exit dispatcher (`vm::{monitor, run_loop, exits, handle, schedule, hypervisor}`), port bus (`bus`), MMIO bridge and wide decoder (`mmio_bridge`), the 16550 transmit and console plumbing (`devices`, `follow`), `RunReport` and every cap and counter; **backend traits** `BlockBackend` (`-virtio::blk`), `NetBackend`, `FrameSink`; **backends** (to be built): the one read-only `FileBackend`, the in-process switch (`-netswitch`, `-netport`, `-netpeer`) | the monitor's mechanics; almost never |
+| **L2 Platform layer** (what a PC-like machine is made of, independent of guest OS) | **boot**: `hvworker-boot::{setup, boot}` (bzImage), `{multiboot, elf, loader, bootinfo}` (Multiboot), later firmware; **tables**: `acpi`, `smp_tables`, (SMBIOS, none); **interrupt controllers**: local APIC (WHP), `hvworker-chipset::{ioapic, pic}`, `vm::extint` (PIC injection); **timers**: `pit`, `hpet`, `hvworker-hv::reftime`, STIMER (unbuilt); **clock and power**: `rtc`, `cmos_map`, `pcmisc`, PM/reset; **bus**: `hvworker-pci` | which machine we pretend to be |
+| **L3 Guest-interface layer** (how the guest talks to the host) | **Hyper-V**: CPUID/MSR/hypercall surface (`hvworker-hv`, `vm::{hypercall, clock_mask, msr}`), `hvworker-vmbus`, IC (`hvworker-hv::ic` and the engine), `storvsc`, `hvworker-netvsc`, `synthdev`, `hvworker-guestlink`'s hvsock side. **virtio**: `hvworker-virtio` transport and devices, `PciHost`. **Legacy PC devices**: `ata`, `uart::Uart16550Rx`, `i8042`, `dma`, `vga`, string I/O | what the guest's drivers expect |
+| **L4 Machine profile** (new) | a declarative value that **selects** one implementation per slot of L2 and L3 and a device list; presets `linux()`, `windows()`, `hurd()`; the validation that today is `check_*` | what a "target" is |
+| **L5 Front end** | `hvworker` CLI, tests, scripts | how a person or test asks |
 
-**Do not** gate target code behind cargo features. Reasons: the golden tests need both arms compiled in the same test binary (the Linux
-bytes are the default **of the same build** that contains the Windows arm); a feature matrix multiplies the four gates and the MSRV check;
-and runtime opt-in is already the invariant. Keep the pattern, tighten it:
+Three observations that justify the split. (1) `chipset` mixes L2 (I/O APIC, HPET, RTC: Linux and Windows use them) with L3 legacy devices
+(`i8042`, `dma`, `vga`, `ata`: the legacy target only); the layer, not the crate, is what to name. (2) The Hyper-V surface is **L3 and
+optional**: Windows Path P (the Windows document, 7.1) and a legacy guest that does not want the Hyper-V CPUID leaves (legacy question 4)
+are both "L3 guest interface: none", which a flat dialect cannot say. (3) "Boot" is L2 and has three implementations already (bzImage,
+Multiboot, and a firmware one the Windows plan needs); it is selected, not branched on.
 
-- a `TargetProfile` struct in `hvworker-vm::vm::config` holding `(boot, dialect, machine)`, built by one constructor per target with named
-  presets (`TargetProfile::linux()`, `::windows()`, `::hurd()`), where `linux()` is `Default`;
-- each profile enum documented with a one-line "default arm is frozen; a new behaviour is a new arm or a default-off field";
-- a lint-like test (`linux_golden`'s `the_default_configuration_has_every_windows_and_legacy_knob_off`, generalised) that enumerates
-  every `VmConfig` field and fails when a new one is added without a stated default and a target tag.
+### 7.3 The machine profile (L4)
 
-Cargo features remain right for what they are already used for (the excluded viewer; none else). A `--features` axis would be revisited
-only if a target pulled in a heavy dependency, which none does.
+A `MachineProfile` is **data**: a struct of enums and small structs, no behaviour of its own, built in code by presets and checked by one
+function. It replaces the flat booleans, which stay as CLI spellings.
 
-### 7.3 `VmConfig` into sub-structs by owner
-
-Group the flat fields without changing behaviour (a mechanical move with the old field names kept as accessors for one release, as AR
-question 1 did for `probe`):
-
-```
-VmConfig {
-    common:   CommonConfig    // cpus, memory, timeout, console, follow, unknown_msr, kvp/shutdown, ...
-    machine:  MachineProfile  // Direct | LegacyPci | VmbusOnly | LegacyPc
-    dialect:  GuestDialect    // Linux | Windows
-    boot:     BootKind        // BzImage | Multiboot(MultibootBoot)
-    linux:    LinuxOptions    // probe, hvc0-of-record, framebuffer, gpu, net switch wiring, balloon
-    windows:  WindowsOptions  // disk, display, netvsc pad, clock features, offer_rdv, host policy
-    legacy:   LegacyOptions   // legacy_irq, ide + compat, smp_tables, com1
+```rust
+// hvworker-vm::machine  (a module first; a crate only if a second consumer needs it)
+pub struct MachineProfile {
+    pub name: &'static str,                 // "linux", "windows", "hurd": for reports and docs only
+    pub boot: BootSpec,                     // BzImage{..} | Multiboot{..} | Firmware{..}
+    pub tables: TableSpec,                  // Acpi{variant, ioapic, pci, mcfg, pm} | Mp+Acpi{..} | None
+    pub irq: IrqSpec,                       // Lapic{xapic} + {ioapic: bool, pic: PicInject | Off}
+    pub timers: TimerSpec,                  // pit, hpet, reference_tsc, stimer, frequency_msrs, tsc_hz
+    pub clock: ClockPolicy,                 // rtc: Off|Host|Fixed, guest_time: Never|Source(..)  (W15 lives here)
+    pub interface: InterfaceSpec,           // HyperV{dialect: GuestDialect, ic_engine, host_policy, hypercalls} | None
+    pub devices: Vec<DeviceSpec>,           // console, virtio-net, virtio-gpu, balloon, ide(disk,compat), storvsc(disk), netvsc, hid ...
+    pub limits: Limits,                     // cpus, memory, timeout, unknown_msr policy
 }
 ```
 
-Ownership follows: a field in `windows` is the Windows session's to change and the Linux golden must not move. `common` is shared and
-changed only by agreement. Neutral capabilities (E2's clock features) live in `common` with target aliases.
+Rules for the type:
 
-### 7.4 Module layout
+1. **Presets are the only place a target is named.** `MachineProfile::linux()`, `::windows()`, `::hurd()`, each a pure function, each with a
+   unit test. No other code compares `profile.name`; the monitor and the devices consume **slots**, never a target name. (Today the same
+   decision is made by `if dialect == Windows` at 31 sites in `config.rs`; after the move it is made once, when the profile is built.)
+2. **Validation is one function** `MachineProfile::resolve() -> Result<ResolvedMachine, ProfileError>`, which is today's `check_multiboot`,
+   `check_multiboot_smp`, `check_legacy`, `check_windows`, `check_ram` and `effective_*_profile`, moved, with the usage-error strings
+   unchanged (they are pinned by `linux_golden_cli.rs` and the CLI tests). `ResolvedMachine` is what `Vm::new` takes; an unresolved profile
+   cannot start a run.
+3. **A slot has a default, and the default is the Linux arm.** Every enum in the profile derives `Default` as the arm the Linux runs
+   recorded. `MachineProfile::default()` equals `MachineProfile::linux()` minus devices.
+4. **Overrides, not forks.** A CLI flag is `profile.with(|p| ...)`: it changes one slot of a preset and nothing else (`--ide-disk`
+   appends a `DeviceSpec::Ide`; `--legacy-irq` sets `irq.pic` and `tables`). Every flag keeps its name and its "needs" rule, which becomes
+   a `ProfileError` variant.
+5. **Orthogonality.** `interface` and `boot` are independent slots: Windows Path P is `windows()` with `interface = None`; a Linux
+   `VmbusOnly` machine is `linux()` with `tables.pci = false` and `devices` limited to VMBus classes; the legacy `LegacyPc` machine is
+   `hurd()` with `interface = None` only if gnumach needs it (legacy question 4), otherwise unchanged.
 
-- `hvworker-vm/src/vm/config.rs` splits along the sub-structs (`config/common.rs`, `linux.rs`, `windows.rs`, `legacy.rs`); `GuestDialect`
-  moves to `config/dialect.rs`.
-- Profile enums stay beside their code (they are layered, not target-owned), but each file's first doc line states which target owns each
-  arm.
-- `hvworker-boot`: group `bzimage` (setup, boot, `screen_info`) and `multiboot` (elf, loader, bootinfo, multiboot, entry) as two
-  submodules; `acpi` and `smp_tables` stay shared at the top. This is a rename of paths, not of items.
-- `hvworker-vm/tests`: a directory per target (`tests/linux/`, `tests/windows/`, `tests/legacy/`), and the shared `survivors*` /
-  `fuzz*` files stay at the top. Partition tests keep their names so `scripts/run-guest-tests.ps1` (which scans named files) is only
-  re-pointed.
-- `crates/hvworker/src/cli`: group `--help` by target (a flag's section is its owner), and keep every old help line verbatim for the
-  Linux section (`linux_golden_cli.rs`).
-- Run documents: `docs/runs/` and a table in each `docs/targets/*.md` listing the latest run per ignored test; the 2026-12-20 run
-  documents stay where they are.
-- **ROADMAP:** a `Target` column (`linux` / `windows` / `legacy` / `core`) beside Status. The existing ids (`win.*`, `hurd.*`) already
-  carry it for two targets; Linux rows would use `linux.*` and the old unprefixed rows (`guest.linux`, `ic.*`, `dev.*`) get a tag, not a
-  rename (a rename would break the ids that documents and commit messages already cite).
+### 7.4 What a Linux machine profile contains by default
 
-### 7.5 What this RFC deliberately does not do
+`MachineProfile::linux()` is the **description of today's default run**; it adds no behaviour. Each line names the evidence and the field
+that exists now.
 
-It does not move a crate, add a crate, or split `hvworker-vm` (the architecture and organisation reviews cover that, and the crate count
-is already 15). It does not touch the CLI's flag names. It does not decide Hurd's place beyond "not a dialect". It changes no default.
+| Slot | Default value | Today's field and evidence |
+|---|---|---|
+| `boot` | `BzImage`: 64-bit entry, `type_of_loader` 0xFF, kernel from `--kernel` (a path or `wsl`), optional initramfs, `DEFAULT_CMDLINE` (`earlycon=uart8250,io,0x3f8,115200 console=ttyS0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000 loglevel=8 rdinit=/init`) | `cli::DEFAULT_CMDLINE`; `guest.linux` |
+| `tables` | ACPI rev 2: RSDP, XSDT, FADT rev 6 hardware-reduced with sleep control at 0x608 and `\_S5_`, MADT (one local APIC per vCPU), DSDT with `Device(VMBS)`; PCI bridge and MCFG **only when a PCI device is configured**; I/O APIC and `PNP0B00` RTC only with `chipset` | `hvworker-boot::acpi::build_with_pm`; `boot.pci`; `dev.chipset.attach` |
+| `irq` | WHP local APIC in xApic mode (emulated), no I/O APIC, no 8259; MSI-X through `WHvRequestInterrupt` for virtio-pci | `sys.interrupt`; `legacy_irq` false |
+| `timers` | no PIT tick, no HPET table, no frequency MSRs, no reference TSC page (feature mask 0x4005ff, exits 0x420); the clock comes from the Hyper-V MSR clocksource and the command line's `tsc_early_khz` / `lpj` | `guest.linux`; `hv.freqmsr` `[part]`. **This is the slot E2 changes.** |
+| `clock` | no RTC unless `chipset`; guest time never supplied (`guest_clock` None; W15) | `VmConfig::guest_clock`, `dev.chipset.attach` |
+| `interface` | `HyperV { dialect: Linux }`: `OfferProfile::LinuxObserved`, `IcProfile::LinuxObserved`, `StorProfile::LinuxObserved` (absent target), `NetProfile::LinuxObserved`, `HypercallProfile::LinuxObserved`; offers: heartbeat, time sync, shutdown, KVP (opt-in), plus probe channels on request; IC engine off; `HostPolicy::OFF`; VMBus version ceiling none | `GuestDialect::Linux`; `win.dialect` |
+| `devices` | **console on `ttyS0` only** (the 16550 at 0x3F8) and nothing else; opt-in list: `virtio-console` (`--console`), `virtio-net` (`--net`, `--net-switch`), `balloon`, `gpu` (`--gpu`), boot framebuffer (`--framebuffer`), `netvsc` probe, `storvsc` absent target, `kvp` daemon initramfs | `VmConfig::{console, net, balloon, extras, framebuffer, probe}` |
+| `limits` | 1 vCPU, 256 MiB, 60 s, `unknown_msr = Fault` (`--unknown-msr` to change); `ram_limit` 0xC000_0000 with a PCI device else 0xFEC0_0000 | `cli` defaults, `ram_limit` |
 
-### 7.6 Risks and how Linux would check them
+A named variant is a preset with a slot changed, not a new type: `linux().with_pci_console()` (what `--console` does), `linux().vmbus_only()`
+(proposed, no PCI bridge), `linux().with_chipset()`. Anything outside this table is **not** in the Linux default; in particular the
+Linux profile never contains a Windows or legacy slot value. A test pins it: `linux_profile_equals_the_default_configuration`, which
+compares `MachineProfile::linux()` with `VmConfig::default()` converted, and which subsumes
+`the_default_configuration_has_every_windows_and_legacy_knob_off`.
 
-- A mechanical `VmConfig` move touches a file other agents are editing today (`config.rs` is modified in the working tree). It should
-  land as one commit by one owner after the three target documents settle, with `linux_golden.rs` and `linux_golden_cli.rs` unchanged.
-- A neutral capability field (E2) that is named in a Linux flag is a **new default-off field**; the Linux golden for "every knob off" gains
-  one line, which is the intended signal.
-- After the move, run the Linux partition set once (owner's word) and record it as the new baseline, because the last Linux run
-  predates 20+ commits of shared-code changes (L-G9).
+### 7.5 What moves where
+
+Moves are of paths and ownership, **not of behaviour**, and are ordered by risk in 7.7.
+
+| Item | From | To | Why |
+|---|---|---|---|
+| `GuestDialect`, `OfferProfile`, `HypercallProfile`, `StorProfile` | `hvworker-vm` (config, offers, hypercall, storvsc) | `hvworker-vm::machine::interface` (re-exported at the old paths) | the interface slot is one thing |
+| `IcProfile`, `NetProfile`, `AtaCompat` | their crates | **stay**; `machine` imports them | a profile is a statement about a wire format, kept with the wire format (Windows 7.2) |
+| `VmConfig` flat fields | `vm/config.rs` | `MachineProfile` + `VmConfig { profile, run: RunOptions }`; old field names kept as `#[deprecated]` accessors for one wave | 7.3 |
+| `check_*`, `effective_*` | `VmConfig` methods | `MachineProfile::resolve` | one validation point |
+| target decisions in `cli.rs` (15 sites) | CLI parse | preset choice + `with(..)` overrides | one place names a target |
+| `chipset_host.rs` (1119 lines) | one file | `platform/{ioapic_host, rtc_host, pit_host, pic_host}.rs` + `guest_iface/legacy_pc.rs`; the dispatcher `chipset_host` keeps its port-routing role | L2 vs L3, and so Linux does not read legacy files |
+| `pci_host.rs` | bus + device wiring | bus (L2, `platform/pci_host.rs`), device attach (L3, `guest_iface/virtio_attach.rs`) | the bus is the platform, the devices are the interface |
+| `vm::multiboot_boot`, `multiboot_entry`, `extint`, `mmio_string`, `string_io` | `hvworker-vm` | `platform/boot_multiboot.rs`, `platform/extint.rs`, `guest_iface/legacy_pc/` | target ownership visible in the path |
+| `hvworker-boot` | flat | `bzimage/` and `multiboot/` submodules, `acpi` and `smp_tables` top-level shared with named variants | Linux, Windows and legacy all need a table builder |
+| ATA PIO model | `hvworker-virtio::ata` | stays until a second consumer (legacy, Windows AHCI) wants a `hvworker-storage` crate | not yet |
+| profile of devices | booleans | `DeviceSpec` list | adding a device is adding a variant, not a field |
+| tests | `hvworker-vm/tests/*.rs` flat | `tests/linux/`, `tests/windows/`, `tests/legacy/` plus shared `survivors*`/`fuzz*`; `scripts/run-guest-tests.ps1` re-pointed to the new paths | the script scans named files |
+
+`hvworker-vm` keeps its name and stays the assembly crate; new top-level modules `platform`, `guest_iface`, `machine` are directories inside it.
+Extracting `platform` or `guest_iface` into their own crates is **not** proposed: the cost (circular `Vm` references, the report) buys nothing
+while there is one assembly point (the organisation review reached the same view for other splits).
+
+### 7.6 Dependency rules (enforceable)
+
+1. **Downward only:** L5 → L4 → L3 and L2 → L1 → L0. A leaf model crate never depends on `hvworker-vm` or on a crate in a higher layer.
+2. **No sideways edges inside L3:** `hv/vmbus/ic`, `virtio`, and `legacy PC devices` do not depend on one another. They meet only at L1 traits
+   (`GuestMemory`, `BlockBackend`, `NetBackend`, `FrameSink`, `ProbeResponder`, `Clock`) and at the L4 profile. (`hvworker-netport`
+   depends on both `-virtio` and `-netvsc` today: that is the **one** existing sideways edge, an adapter crate, and is allowed as such: an
+   adapter may depend on two L3 crates, nothing may depend on an adapter except L4.)
+3. **L2 does not know the guest OS.** `acpi`, `smp_tables` and the chipset models never read `GuestDialect`; they take explicit parameters
+   (the builder already does).
+4. **L1 never names a target.** The monitor takes `ResolvedMachine` slots. A `match` on a target name outside `machine::presets` and the
+   CLI is a review failure. (Check: a test or a grep in `scripts/gate.ps1` that rejects `GuestDialect::` outside the allow-listed files.)
+5. **Only `hvworker-sys` holds `unsafe`.** Unchanged.
+6. **Every L3 profile default is its Linux-observed arm**, and a new arm is added, never an existing one edited.
+7. **New report output is conditional** (non-zero); new counters saturate; each new cap has a counter and a test that fails first.
+8. **Tests may cross layers; code may not.** `linux_golden` imports L1 to L3; no production module does.
+
+### 7.7 Migration path that keeps `linux_golden` byte-identical
+
+Each step is one commit, passes the four gates, and **leaves `linux_golden.rs` and `linux_golden_cli.rs` untouched** (the only allowed edit
+to either is the final step's one added line). The test of each step is "the two golden files and the CLI tests still pass without edit".
+Run after step 6 (owner's word): one Linux boot, recorded as the new baseline.
+
+0. **Freeze.** Land the three target documents; agree 7.1 to 7.6 (owner). Wait for the working-tree edits in `config.rs`, `cli.rs`,
+   `handle.rs`, `multiboot_boot.rs` to land: this migration must not start while three agents edit those files.
+1. **Name the profile, move nothing.** Add `hvworker-vm::machine` with `MachineProfile`, `BootSpec`, ... as a **read-only view built from
+   an existing `VmConfig`** (`impl From<&VmConfig> for MachineProfile`), and the presets `linux()`, `windows()`, `hurd()` as functions.
+   Add tests: `linux_profile_equals_the_default_configuration` and one per preset. No production code uses it yet. Risk: none.
+2. **One resolver.** Move `check_*` and `effective_*` behind `MachineProfile::resolve`, with `VmConfig::check_*` delegating; usage-error
+   strings byte-identical (the CLI tests pin them). Risk: a message changes: caught by the CLI tests.
+3. **Flip the direction.** `VmConfig` becomes `{ profile: MachineProfile, run: RunOptions }`; the old fields become accessors. `Vm::new`
+   takes `ResolvedMachine`. The golden constructors (`VmConfig::default()` in `linux_golden.rs`) keep compiling through
+   `Default`. Risk: field-access sites; mitigated by keeping the accessors, one wave.
+4. **CLI through presets.** `cli.rs` chooses the preset (`--guest-dialect`, `--multiboot-kernel`) and applies overrides; flag names and
+   help text unchanged (`linux_golden_cli.rs`).
+5. **Move modules** (7.5), one per commit, path moves with `pub use` at the old path so no test import changes: `chipset_host`,
+   `pci_host`, then the legacy modules. Risk: `git mv` plus re-exports only.
+6. **Enforce.** Add the dependency checks of 7.6 (rule 4 as a gate grep; rule 1 as a `cargo metadata` check in `scripts/gate.ps1`). Then
+   one partition run of the Linux default (owner's word) as the new baseline.
+7. **New capabilities land as slots:** E2's `timers.frequency_msrs` neutral field, E1's `DeviceSpec::Block`, `vm.profile`'s `VmbusOnly`,
+   Windows' `Firmware` boot and Path P `interface = None`, legacy's `LegacyPc` machine. Each adds one `linux_golden` line only if it adds a
+   knob to the default profile (and "off" lines are the intended signal).
+
+A mutation check on the new `resolve` and on `linux_profile_equals_the_default_configuration` (break one default, watch it fail) is part of
+step 1 and 2, in keeping with the project's rule that a test that cannot fail is not a test.
+
+### 7.8 Choices considered and rejected
+
+- **Cargo features per target.** Rejected (all three documents agree): the golden tests must see the Windows and legacy code to prove it is inert,
+  and a feature matrix multiplies the four gates, the MSRV check and the mutation audits. Features remain right only for a heavy optional
+  dependency, which none is.
+- **A crate per layer.** Rejected for now: `Vm` is the assembly point and the report spans all layers; the manifests already enforce
+  rule 1 for leaf crates. Revisit if a second assembly point (a supervisor, `ctl.plane`) appears.
+- **A trait object per slot (`dyn Platform`).** Rejected: enums and plain structs keep the profile `Clone`, comparable and printable, which
+  is what the golden test needs. A trait is used only where a backend already is one.
+- **A named "Linux" dialect value.** Rejected (6.5): the default arm of each enum is the Linux arm; the name lives on the preset.
+- **Nesting the dialect under the machine profile (legacy's 12.1).** Rejected in favour of orthogonal slots (6.5); a legacy machine's
+  `interface` is just `None` or `HyperV{..}`.
+
+### 7.9 Risks
+
+- The migration touches files other agents are editing today; it needs a quiet tree and one owner (7.7 step 0).
+- `VmConfig` is `Clone` and built by about a hundred tests; the accessors keep them compiling, but a mass edit of tests is the likely
+  cost of step 3 and should be a separate commit from any behaviour.
+- A profile that is too expressive hides what a run does; mitigate by printing the **resolved profile** as the first lines of the verbose
+  report (conditional, so the default report stays golden) and by keeping presets few.
+- Layers named in prose drift unless a check exists: the two checks of step 6 are not optional.
+- Nothing here has been prototyped; the line counts and the manifest dependencies were read on 2026-12-20, but the proposed signatures have
+  not been compiled.
 
 ## 8. Open owner questions (Linux target)
 
@@ -374,4 +478,4 @@ is already 15). It does not touch the CLI's flag names. It does not decide Hurd'
 5. **`hv_balloon`:** offer it (AR8) or keep virtio-balloon only.
 6. **Unknown-MSR policy** and vendor gating.
 7. **Two partitions:** two processes or not at all (affects any Linux guest-to-guest network test).
-8. **Section 7:** whether to adopt the three-axis `TargetProfile` and the `VmConfig` sub-structs, and who lands the move.
+8. **Section 7 (the main RFC):** whether to adopt the layers, the `MachineProfile` and the migration of 7.7, and who lands it once the tree is quiet.
