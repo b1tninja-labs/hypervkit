@@ -811,7 +811,15 @@ pub fn check_input_path(path: &Path) -> Result<(), ReadCapError> {
 }
 
 /// Opens the input file `path` under the policy of [`read_file_capped`].
+///
+/// A link whose own data names a network path is refused **before** the open that would follow it, so that Windows never
+/// contacts that server ([`hvworker_sys::link_points_to_network`]: the link is read, not followed). Anything that check
+/// cannot answer (a missing file, no right to read the link) is left to the open, which reports it as before.
 fn open_input(path: &Path) -> Result<std::fs::File, ReadCapError> {
+    super::config::path_policy(path).map_err(ReadCapError::from)?;
+    if hvworker_sys::link_points_to_network(path).unwrap_or(false) {
+        return Err(ReadCapError::NetworkPath);
+    }
     super::config::open_judged(path).map_err(ReadCapError::from)
 }
 

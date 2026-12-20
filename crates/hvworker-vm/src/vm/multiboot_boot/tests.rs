@@ -470,6 +470,26 @@ fn a_missing_file_or_a_directory_is_refused_without_naming_it() {
     );
 }
 
+/// F15 residual: a link whose target is a share is refused as a network path **before** it is followed. The target does
+/// not exist and cannot be reached, so a follow would end in `NotFound` or a wait, never in `NetworkPath`. Needs the right
+/// to create a symbolic link; without it the test says so and returns (the read of the link itself is covered, with a
+/// junction and with built reparse data, in `hvworker-sys`).
+#[cfg(windows)]
+#[test]
+fn a_link_to_a_share_is_refused_as_a_network_path_before_it_is_followed() {
+    let dir = std::env::temp_dir().join(format!("hvworker-mb-link-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let link = dir.join("to-share");
+    let made = std::os::windows::fs::symlink_file(r"\\hvworker-no-such-host.invalid\s\k", &link);
+    let got = made.is_ok().then(|| read_file_capped(&link, 10));
+    let _ = std::fs::remove_dir_all(&dir);
+    let Some(got) = got else {
+        eprintln!("skipped: no right to create a symbolic link");
+        return;
+    };
+    assert_eq!(got, Err(ReadCapError::NetworkPath));
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The host memory adapter.
 // ---------------------------------------------------------------------------------------------------------------------

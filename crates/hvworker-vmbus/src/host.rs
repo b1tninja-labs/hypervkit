@@ -741,6 +741,8 @@ impl Host {
 
     fn gpadl_header(&mut self, h: &GpadlHeader) -> Vec<Vec<u8>> {
         if self.rescinded.contains(&h.relid) {
+            // Like every other refusal of a header, this replaces whatever the handle held.
+            self.gpadls.remove(&h.gpadl);
             self.late.gpadls_refused_rescinded += 1;
             return vec![message::gpadl_created(h.relid, h.gpadl, GPADL_FAILED)];
         }

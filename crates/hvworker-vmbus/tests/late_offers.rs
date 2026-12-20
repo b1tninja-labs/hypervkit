@@ -146,6 +146,26 @@ fn rescind_queues_the_message_closes_the_channel_and_holds_the_relid_until_relea
 }
 
 #[test]
+fn a_header_for_a_rescinded_relid_replaces_an_older_gpadl_of_the_same_handle() {
+    let mut h = requested();
+    let late = h.offer_late(CLASS, [3; 16]).unwrap();
+    h.take_pending();
+    let pfns: Vec<u64> = (0x9000..0x9008).collect();
+    // The handle is held, complete, for the live relid 1.
+    for m in message::gpadl_messages(1, 0xa7, &pfns).unwrap() {
+        h.handle(&m);
+    }
+    assert!(h.gpadl_pfns(0xa7).is_some());
+    h.rescind(late).unwrap();
+    // A header for the same handle under the rescinded relid is refused and the old entry goes with it.
+    let g = h.handle(&message::gpadl_messages(late, 0xa7, &pfns).unwrap()[0]);
+    assert_eq!(g[0].payload, message::gpadl_created(late, 0xa7, u32::MAX));
+    assert!(h.gpadl_pfns(0xa7).is_none());
+    assert_eq!(h.gpadl_count(), 0);
+    assert_eq!(h.late_stats().gpadls_refused_rescinded, 1);
+}
+
+#[test]
 fn the_guest_may_close_and_tear_down_before_or_after_the_rescind_in_any_order() {
     let mut h = requested();
     let late = h.offer_late(CLASS, [3; 16]).unwrap();

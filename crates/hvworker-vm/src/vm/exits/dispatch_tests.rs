@@ -519,6 +519,42 @@ fn a_refused_msi_is_counted_as_dropped_and_noted() {
     assert_eq!(m.report(Ending::Deadline, Duration::ZERO).msi_dropped, 1);
 }
 
+/// Row 8, the other drop site: a message whose address is outside the local APIC window does not decode as an x86 MSI.
+/// It is counted as dropped and noted, the platform is not asked, and the next good message is still delivered.
+#[test]
+fn an_undecodable_msi_is_counted_as_dropped_and_noted_without_asking_the_platform() {
+    let hv = Rig::new();
+    let (mut m, _) = monitor_with_balloon_msi();
+    let table = MEM64_BASE + 0x4000;
+    // Point vector 0 at ordinary memory instead of the APIC window.
+    assert!(
+        m.pci
+            .as_mut()
+            .unwrap()
+            .mmio_write(table, 4, 0x0010_0000, &mut m.memory)
+    );
+    raise_msi(&mut m, 5);
+    assert_eq!(m.handle_exit(&hv, 0, &out_port(0x80, 1, 0)), Step::Continue);
+    let pci = m.pci.as_ref().unwrap();
+    assert_eq!((pci.dropped, pci.delivered), (1, 0));
+    assert!(hv.interrupt_vectors().is_empty(), "no request was made");
+    let notes: Vec<_> = pci
+        .log()
+        .iter()
+        .filter(|line| line.contains("does not decode; dropped"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{:?}", pci.log());
+    assert_eq!(m.report(Ending::Deadline, Duration::ZERO).msi_dropped, 1);
+    // Restore the address: the next message is delivered and the drop count stays.
+    let pci = m.pci.as_mut().unwrap();
+    assert!(pci.mmio_write(table, 4, MSI_ADDRESS & 0xffff_ffff, &mut m.memory));
+    raise_msi(&mut m, 6);
+    assert_eq!(m.handle_exit(&hv, 0, &out_port(0x80, 1, 0)), Step::Continue);
+    let pci = m.pci.as_ref().unwrap();
+    assert_eq!((pci.dropped, pci.delivered), (1, 1));
+    assert_eq!(hv.interrupt_vectors(), [MSI_VECTOR]);
+}
+
 // ---- rows 9 and 10: claims and counts ----------------------------------------------------------------------------
 
 /// Row 9.
