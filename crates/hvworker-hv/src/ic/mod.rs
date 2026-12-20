@@ -320,5 +320,7 @@ pub mod guest_service;
 /// Windows-shaped sample (confirmed by decompile, findings section 5) and a `ClockSource`. No Windows guest has run.
 pub mod timesync;
 
+pub mod engine;
+
 #[cfg(test)]
 mod tests;
