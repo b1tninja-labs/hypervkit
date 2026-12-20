@@ -11,4 +11,6 @@
 
 pub mod acpi;
 pub mod boot;
+pub mod elf;
+pub mod multiboot;
 pub mod setup;
