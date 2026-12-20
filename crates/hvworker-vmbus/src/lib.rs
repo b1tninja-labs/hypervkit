@@ -17,8 +17,8 @@ pub mod ring;
 pub mod synic;
 
 pub use host::{
-    Host, LateOfferError, LateStats, MAX_OFFERS, MAX_PENDING_HOST_MESSAGES, OpenChannel,
-    RescindError,
+    GpadlLimits, GpadlStats, Host, LateOfferError, LateStats, MAX_INCOMPLETE_GPADL_AGE,
+    MAX_INCOMPLETE_GPADLS, MAX_OFFERS, MAX_PENDING_HOST_MESSAGES, OpenChannel, RescindError,
 };
 pub use message::{GuestMessage, HostMessage};
 pub use probe::{

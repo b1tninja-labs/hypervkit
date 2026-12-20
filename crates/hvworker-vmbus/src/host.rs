@@ -51,6 +51,18 @@ pub const MAX_GPADL_BYTES: usize = 8 << 20;
 /// is answered with [`OPEN_REFUSED`]. The host's choice.
 pub const MAX_CHANNELS: usize = 256;
 
+/// The most GPADLs the host holds at once whose range bytes have not all arrived (a header was received and the bodies
+/// that complete it were not). A header that would make one more is answered [`GPADL_FAILED`] and not kept, and counted
+/// in [`GpadlStats::incomplete_refused`]. The host's choice, not an observed value: a guest sends a header and its bodies
+/// back to back, so the Linux transcripts never hold more than one.
+pub const MAX_INCOMPLETE_GPADLS: usize = 128;
+
+/// How many guest messages (every call of [`Host::handle`] counts one, whatever it carries) a half-built GPADL may wait
+/// for its last body before it is dropped and counted in [`GpadlStats::incomplete_expired`]. A poll or operation count,
+/// not a clock: the crate has none. The host's choice: a full GPADL is under twenty messages, so this leaves a guest that
+/// interleaves other traffic a wide margin.
+pub const MAX_INCOMPLETE_GPADL_AGE: u64 = 4096;
+
 /// Most offers a host holds at once through [`Host::offer_late`] and [`Host::offer_probe_late`]: live offers plus
 /// rescinded relids still waiting for the guest's RELID_RELEASED. A late offer beyond this is refused with
 /// [`LateOfferError::OfferTableFull`]. A guest that never releases a rescinded relid therefore pins its slot, which is
@@ -129,6 +141,35 @@ pub struct LateStats {
     pub gpadls_refused_rescinded: u64,
 }
 
+/// The bounds on half-built GPADLs; see [`Host::with_gpadl_limits`]. The default is [`MAX_INCOMPLETE_GPADLS`] and
+/// [`MAX_INCOMPLETE_GPADL_AGE`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpadlLimits {
+    /// Most GPADLs whose range bytes are still arriving.
+    pub max_incomplete: usize,
+    /// Messages handled after its header that a half-built GPADL survives.
+    pub max_age: u64,
+}
+
+impl Default for GpadlLimits {
+    fn default() -> Self {
+        Self {
+            max_incomplete: MAX_INCOMPLETE_GPADLS,
+            max_age: MAX_INCOMPLETE_GPADL_AGE,
+        }
+    }
+}
+
+/// Counters of the half-built GPADL bounds; nothing is dropped silently. Not reset by an UNLOAD.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpadlStats {
+    /// Headers refused because [`GpadlLimits::max_incomplete`] half-built GPADLs were already held.
+    pub incomplete_refused: u64,
+    /// Half-built GPADLs dropped for waiting longer than [`GpadlLimits::max_age`] messages. The guest is not told: the
+    /// header was never answered, and a body for the dropped handle is ignored like one for an unknown handle.
+    pub incomplete_expired: u64,
+}
+
 /// A channel the guest has opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenChannel {
@@ -144,6 +185,8 @@ struct Gpadl {
     /// The range bytes received so far; emptied (and its allocation freed) once they are parsed.
     data: Vec<u8>,
     pfns: Option<Vec<u64>>,
+    /// The host's message count when the header arrived (see [`Host::handle`]).
+    born: u64,
     /// The ranges did not parse. A failed GPADL is answered and never kept.
     failed: bool,
 }
@@ -195,6 +238,10 @@ pub struct Host {
     /// Late OFFER and RESCIND messages waiting for [`Host::take_pending`], oldest first.
     pending: VecDeque<HvMessage>,
     late: LateStats,
+    gpadl_limits: GpadlLimits,
+    gpadl_stats: GpadlStats,
+    /// Messages handled so far: the clock of the half-built GPADL bound. Saturates.
+    messages_handled: u64,
     /// Highest version the host accepts; `None` leaves [`SUPPORTED_VERSIONS`] alone.
     version_ceiling: Option<(u16, u16)>,
 }
@@ -225,6 +272,27 @@ impl Host {
     #[must_use]
     pub fn version_ceiling(&self) -> Option<(u16, u16)> {
         self.version_ceiling
+    }
+
+    /// Replaces the bounds on half-built GPADLs (`max_incomplete` of 0 refuses every GPADL that does not arrive whole;
+    /// a `max_age` of 0 drops a half-built one at the next message). The defaults are generous; see
+    /// [`MAX_INCOMPLETE_GPADLS`] and [`MAX_INCOMPLETE_GPADL_AGE`].
+    #[must_use]
+    pub fn with_gpadl_limits(mut self, limits: GpadlLimits) -> Self {
+        self.gpadl_limits = limits;
+        self
+    }
+
+    /// The bounds set with [`Host::with_gpadl_limits`].
+    #[must_use]
+    pub fn gpadl_limits(&self) -> GpadlLimits {
+        self.gpadl_limits
+    }
+
+    /// Counters of the half-built GPADL bounds.
+    #[must_use]
+    pub fn gpadl_stats(&self) -> GpadlStats {
+        self.gpadl_stats
     }
 
     /// The version the guest negotiated, if it has.
@@ -509,6 +577,8 @@ impl Host {
     /// Handles one guest channel message (the payload of its HvPostMessage) and returns the SynIC messages to post,
     /// in order. Unparseable or unhandled messages produce nothing.
     pub fn handle(&mut self, message: &[u8]) -> Vec<HvMessage> {
+        self.messages_handled = self.messages_handled.saturating_add(1);
+        self.expire_incomplete_gpadls();
         let Some(parsed) = GuestMessage::parse(message) else {
             return Vec::new();
         };
@@ -684,6 +754,7 @@ impl Host {
             range_count: h.range_count,
             data: h.data[..h.data.len().min(range_len)].to_vec(),
             pfns: None,
+            born: self.messages_handled,
             failed: false,
         };
         let reply = Self::finish_gpadl(&mut g, h.relid, h.gpadl);
@@ -699,6 +770,11 @@ impl Host {
             return vec![message::gpadl_created(h.relid, h.gpadl, GPADL_FAILED)];
         }
         let complete = reply.is_some();
+        if !complete && self.incomplete_gpadl_count() >= self.gpadl_limits.max_incomplete {
+            self.gpadl_stats.incomplete_refused =
+                self.gpadl_stats.incomplete_refused.saturating_add(1);
+            return vec![message::gpadl_created(h.relid, h.gpadl, GPADL_FAILED)];
+        }
         self.gpadls.insert(h.gpadl, g);
         if complete {
             self.note_probe_gpadl(h.gpadl);
@@ -730,6 +806,23 @@ impl Host {
             .values()
             .map(Gpadl::held_bytes)
             .fold(0, usize::saturating_add)
+    }
+
+    /// Drops the half-built GPADLs that have waited more than `max_age` messages.
+    fn expire_incomplete_gpadls(&mut self) {
+        let (now, max_age) = (self.messages_handled, self.gpadl_limits.max_age);
+        let before = self.gpadls.len();
+        self.gpadls
+            .retain(|_, g| g.pfns.is_some() || now.saturating_sub(g.born) <= max_age);
+        let dropped = (before - self.gpadls.len()) as u64;
+        self.gpadl_stats.incomplete_expired =
+            self.gpadl_stats.incomplete_expired.saturating_add(dropped);
+    }
+
+    /// How many GPADLs the table holds whose range bytes have not all arrived.
+    #[must_use]
+    pub fn incomplete_gpadl_count(&self) -> usize {
+        self.gpadls.values().filter(|g| g.pfns.is_none()).count()
     }
 
     /// How many GPADLs the table holds (completed or still waiting for range bytes; a failed one is never held).
