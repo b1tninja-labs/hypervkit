@@ -186,6 +186,9 @@ impl RunReport {
         // ---- mmio_string: begin (own block) ----
         out.push_str(&self.mmio_string_text());
         // ---- mmio_string: end ----
+        // ---- vmbus_host_stats: begin (own block) ----
+        out.push_str(&self.vmbus_host_stats_text());
+        // ---- vmbus_host_stats: end ----
         for device in &self.pci_devices {
             // The GPU has some twenty counters, nearly all zero in a healthy run: the short report names only the
             // non-zero ones (the long report has them all).

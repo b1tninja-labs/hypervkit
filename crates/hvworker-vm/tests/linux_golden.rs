@@ -1209,6 +1209,8 @@ fn base_report(probe_log: Vec<ProbeRecord>, probe_stats: ProbeStats) -> RunRepor
         mmio_refusals: std::collections::BTreeMap::default(), // @head-only
         hypercall_dispositions: BTreeMap::new(),              // @head-only
         mmio_string_elements: 0,                              // @head-only
+        vmbus_late: hvworker_vmbus::LateStats::default(),     // @head-only
+        vmbus_gpadl: hvworker_vmbus::GpadlStats::default(),   // @head-only
     }
 }
 

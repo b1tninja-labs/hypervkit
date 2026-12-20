@@ -5,7 +5,7 @@
 //!
 //! | code | meaning |
 //! |---|---|
-//! | 0 | success: the guest ran until the deadline, halted or powered off, or `info` / `--help` printed |
+//! | 0 | success: the guest ran until the deadline, halted, powered off or asked for a reset, or `info` / `--help` printed |
 //! | 2 | usage error: bad or missing argument, unreadable file |
 //! | 3 | boot error: the partition could not be built or started |
 //! | 4 | the run ended in a failed run call or an exit the monitor does not handle |
@@ -1623,7 +1623,9 @@ pub fn check_initrd(
 pub fn exit_code(ending: &hvworker_vm::Ending) -> u8 {
     use hvworker_vm::Ending;
     match ending {
-        Ending::Deadline | Ending::Halt { .. } | Ending::GuestPoweredOff => EXIT_OK,
+        Ending::Deadline | Ending::Halt { .. } | Ending::GuestPoweredOff | Ending::GuestReset => {
+            EXIT_OK
+        }
         Ending::Failed(_) | Ending::Unhandled(_) => EXIT_UNHANDLED,
     }
 }

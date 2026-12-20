@@ -315,6 +315,8 @@ mod tests {
             display: None,
             mmio_refusals: BTreeMap::new(),
             mmio_string_elements: 0,
+            vmbus_late: hvworker_vmbus::LateStats::default(),
+            vmbus_gpadl: hvworker_vmbus::GpadlStats::default(),
         };
         assert_eq!(report.hypercalls(0x5d), 4);
         assert_eq!(report.hypercalls(0x5c), 0);

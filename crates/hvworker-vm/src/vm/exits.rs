@@ -112,6 +112,16 @@ impl Monitor {
         if exit.reason == EXIT_IO_PORT && self.bus.pm1a_powered_off() {
             return Step::End(Ending::GuestPoweredOff);
         }
+        // The 8042 command 0xFE and port 0x92 bit 0 are I/O port writes, so the exit that wrote one is the one to end on.
+        // `pc_reset_requested` is false without the legacy PC devices: Linux and every other path never gets here.
+        if exit.reason == EXIT_IO_PORT
+            && self
+                .chipset
+                .as_ref()
+                .is_some_and(ChipsetHost::pc_reset_requested)
+        {
+            return Step::End(Ending::GuestReset);
+        }
         self.deliver_msi(hv);
         self.deliver_chipset(hv);
         self.deliver_extint(hv, Some(vp));

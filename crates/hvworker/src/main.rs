@@ -197,6 +197,9 @@ fn run(options: &RunOptions) -> ExitCode {
     if report.ending == Ending::GuestPoweredOff {
         println!("guest powered off");
     }
+    if report.ending == Ending::GuestReset {
+        println!("guest reset");
+    }
     ExitCode::from(cli::exit_code(&report.ending))
 }
 

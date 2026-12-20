@@ -53,6 +53,10 @@ fn sample() -> RunReport {
         // ---- mmio_string: begin (own block) ----
         mmio_string_elements: 0,
         // ---- mmio_string: end ----
+        // ---- vmbus_host_stats: begin (own block) ----
+        vmbus_late: hvworker_vmbus::LateStats::default(),
+        vmbus_gpadl: hvworker_vmbus::GpadlStats::default(),
+        // ---- vmbus_host_stats: end ----
     };
     r.exits = 5;
     r.vp_exits = vec![5];
@@ -669,3 +673,54 @@ fn a_guest_that_issued_every_call_code_gets_a_bounded_summary_with_an_other_line
     );
 }
 // ---- hypercall summary cap (F19): end ----
+
+// ---- storvsc unexpected addresses: own block ----
+#[test]
+fn the_storvsc_unexpected_address_block_is_printed_in_every_form_only_when_non_zero() {
+    let quiet = with_windows(sample());
+    for text in [
+        quiet.summary(),
+        quiet.verbose_summary(),
+        quiet.diagnostics(),
+    ] {
+        assert!(!text.contains("storvsc unexpected addresses"), "{text}");
+    }
+    let mut r = with_windows(sample());
+    r.windows_disk.as_mut().unwrap().storvsc.unexpected_address = 3;
+    let block = "--- storvsc unexpected addresses ---\nexecute_srb requests with path_id >= 8, target_id >= 2 or lun 0xFF: 3\n--- end storvsc unexpected addresses ---\n";
+    for text in [r.summary(), r.verbose_summary(), r.diagnostics()] {
+        assert_eq!(text.matches(block).count(), 1, "{text}");
+    }
+    // The disk line stays directly above its verbose detail; the block follows the detail.
+    let long = r.verbose_summary();
+    assert!(long.contains("windows disk storvsc: StorvscStats {"));
+    let (detail, after) = long.split_once("windows disk: DiskStats").unwrap();
+    assert!(!detail.contains("storvsc unexpected addresses"));
+    assert!(after.contains(block));
+}
+
+// ---- vmbus host counters: own block ----
+#[test]
+fn the_vmbus_host_counters_are_printed_in_every_form_only_when_non_zero() {
+    let quiet = sample();
+    assert_eq!(quiet.vmbus_host_stats_text(), "");
+    assert_eq!(quiet.summary(), SAMPLE_SUMMARY);
+    assert_eq!(quiet.verbose_summary(), SAMPLE_VERBOSE);
+    let mut late = sample();
+    late.vmbus_late.stray_releases = 2;
+    let mut gpadl = sample();
+    gpadl.vmbus_gpadl.incomplete_expired = 5;
+    for (r, want) in [
+        (&late, "stray releases 2, gpadls"),
+        (&gpadl, "incomplete gpadls refused 0, expired 5\n"),
+    ] {
+        assert!(
+            r.vmbus_host_stats_text()
+                .starts_with("vmbus host: late offers 0")
+        );
+        for text in [r.summary(), r.verbose_summary(), r.diagnostics()] {
+            assert_eq!(text.matches("vmbus host: ").count(), 1, "{text}");
+            assert!(text.contains(want), "{text}");
+        }
+    }
+}

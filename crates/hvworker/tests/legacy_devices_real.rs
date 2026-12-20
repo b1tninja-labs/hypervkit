@@ -197,8 +197,7 @@ fn kernel() -> Vec<u8> {
     in_port(&mut a, "com2=", 0x2F9);
     in_port(&mut a, "lpt=", 0x379);
 
-    // The reset pulse: the host records it and the guest keeps running.
-    out_port(&mut a, 0x64, 0xFE);
+    // The reset pulse is not sent here: with `--legacy-irq` it ends the run (`guest_reset_real.rs`).
     a.say("alive\n", "k_alive");
     a.say("END\n", "k_end");
     a.call("power_off");
@@ -289,10 +288,10 @@ fn legacy_devices_answer_the_probes_of_a_mach_class_kernel_with_legacy_irq() {
     for key in ["fdc0=", "fdc4=", "com2=", "lpt="] {
         assert_eq!(g(key), Some(0xFF), "{key}");
     }
-    // The reset pulse was recorded, not performed.
+    // No reset was requested (the pulse of 0xFE is exercised in `guest_reset_real.rs`).
     assert!(out.stdout.contains("alive\n"), "{}", out.stdout);
     assert!(out.stderr.contains("legacy pc: kbc"), "{}", out.stderr);
-    assert!(out.stderr.contains("reset requests 1"), "{}", out.stderr);
+    assert!(out.stderr.contains("reset requests 0"), "{}", out.stderr);
 }
 
 #[test]

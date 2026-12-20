@@ -588,3 +588,92 @@ fn a_target_equal_to_the_cpu_count_is_out_of_range() {
     assert_eq!(m.clamp_vp(2), 0);
     assert_eq!(m.clamp_vp(u32::MAX), 0);
 }
+
+// ---- guest reset: the legacy PC's 8042 command 0xFE and port 0x92 bit 0 ---------------------------------------------
+
+fn legacy_pc_monitor() -> Monitor {
+    let (mut m, clock) = monitor(1);
+    m.chipset = Some(
+        ChipsetHost::new(clock, 1_800_000_000)
+            .with_legacy(None, &[])
+            .with_legacy_pc(64 << 20),
+    );
+    m
+}
+
+#[test]
+fn the_8042_reset_command_ends_the_run_at_the_exit_that_wrote_it() {
+    let hv = Rig::new();
+    let mut m = legacy_pc_monitor();
+    assert_eq!(m.handle_exit(&hv, 0, &out_port(0x80, 1, 0)), Step::Continue);
+    // Another 8042 command is not a reset.
+    assert_eq!(
+        m.handle_exit(&hv, 0, &out_port(0x64, 1, 0xDD)),
+        Step::Continue
+    );
+    assert_eq!(
+        m.handle_exit(&hv, 0, &out_port(0x64, 1, 0xFE)),
+        Step::End(Ending::GuestReset)
+    );
+}
+
+#[test]
+fn port_92_bit_0_ends_the_run_and_the_a20_bit_alone_does_not() {
+    let hv = Rig::new();
+    let mut m = legacy_pc_monitor();
+    assert_eq!(
+        m.handle_exit(&hv, 0, &out_port(0x92, 1, 0x02)),
+        Step::Continue
+    );
+    assert_eq!(
+        m.handle_exit(&hv, 0, &out_port(0x92, 1, 0x03)),
+        Step::End(Ending::GuestReset)
+    );
+}
+
+#[test]
+fn without_the_legacy_pc_devices_a_reset_write_does_not_end_the_run() {
+    let hv = Rig::new();
+    for with_chipset in [false, true] {
+        let mut m = if with_chipset {
+            chipset_monitor(1).0
+        } else {
+            monitor(1).0
+        };
+        assert_eq!(
+            m.handle_exit(&hv, 0, &out_port(0x64, 1, 0xFE)),
+            Step::Continue
+        );
+        assert_eq!(
+            m.handle_exit(&hv, 0, &out_port(0x92, 1, 0x01)),
+            Step::Continue
+        );
+    }
+}
+
+#[test]
+fn a_reset_ends_only_on_a_port_exit_and_power_off_wins_when_both_are_set() {
+    let hv = Rig::new();
+    let mut m = legacy_pc_monitor();
+    m.bus.set_pm1a(Pm1a::new(0x600, 0x604, 5));
+    assert_eq!(
+        m.handle_exit(&hv, 0, &out_port(0x64, 1, 0xFE)),
+        Step::End(Ending::GuestReset)
+    );
+    // A memory exit with the request already recorded continues; the next port exit reports it again.
+    assert_eq!(
+        m.handle_exit(&hv, 0, &mmio_load(IOAPIC_BASE + 0x10)),
+        Step::Continue
+    );
+    let off = out_port(0x604, 2, 1 << 13 | 5 << 10);
+    assert_eq!(
+        m.handle_exit(&hv, 0, &off),
+        Step::End(Ending::GuestPoweredOff)
+    );
+}
+
+#[test]
+fn the_reset_ending_prints_and_differs_from_a_power_off() {
+    assert_eq!(Ending::GuestReset.to_string(), "guest reset");
+    assert_ne!(Ending::GuestReset, Ending::GuestPoweredOff);
+}

@@ -2,6 +2,8 @@
 
 #[cfg(doc)]
 use super::{MAX_OUTBOX, MAX_VMBUS_LOG_LINES, Vm, VmConfig};
+#[cfg(doc)]
+use crate::chipset_host::ChipsetHost;
 use crate::chipset_host::ChipsetReport;
 use crate::msr::MsrReport;
 use crate::pci_host::PciDeviceReport;
@@ -18,6 +20,7 @@ use hvworker_netvsc::NetvscStats;
 #[cfg(doc)]
 use hvworker_vmbus::probe::{MAX_PROBE_BYTES, MAX_PROBE_EVENTS, MAX_PROBE_PACKETS};
 use hvworker_vmbus::probe::{ProbeRecord, ProbeStats};
+use hvworker_vmbus::{GpadlStats, LateStats};
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 use std::time::Duration;
@@ -32,6 +35,10 @@ pub enum Ending {
     /// or `reboot: System halted` (from the kernel's `kernel_power_off` and `kernel_halt`), needed because a halted
     /// processor with interrupts off produces no exit under the hypervisor's local APIC emulation (`docs/vmbus-observed.md`).
     GuestPoweredOff,
+    /// The guest asked the legacy PC platform for a reset: the 8042 command `0xFE` or bit 0 of system control port A (0x92).
+    /// Only a run with the legacy PC devices ([`ChipsetHost::with_legacy_pc`]) can end this way. The monitor does not
+    /// restart the guest; the run ends at the exit that wrote the request, as it does for a power-off.
+    GuestReset,
     /// The guest executed `hlt` with interrupts it cannot take.
     Halt {
         /// The instruction pointer at the halt.
@@ -48,6 +55,7 @@ impl fmt::Display for Ending {
         match self {
             Self::Deadline => write!(f, "deadline"),
             Self::GuestPoweredOff => write!(f, "guest powered off"),
+            Self::GuestReset => write!(f, "guest reset"),
             Self::Halt { rip } => write!(f, "halt at rip {rip:#x}"),
             Self::Failed(why) => write!(f, "run failed: {why}"),
             Self::Unhandled(exit) => write!(f, "unhandled exit {exit}"),
@@ -265,6 +273,12 @@ pub struct RunReport {
     /// Elements moved by emulated string MMIO (`movs` and `stos` between a device window and guest RAM); 0 in a run with none.
     pub mmio_string_elements: u64,
     // ---- mmio_string: end ----
+    // ---- vmbus_host_stats: begin (own block) ----
+    /// The VMBus host's counters of the late-offer and rescind paths (`Host::late_stats`); all zero in a run that used none.
+    pub vmbus_late: LateStats,
+    /// The VMBus host's counters of the half-built GPADL bounds (`Host::gpadl_stats`); all zero in a run that hit none.
+    pub vmbus_gpadl: GpadlStats,
+    // ---- vmbus_host_stats: end ----
 }
 
 /// The one report line of the engine (`None` when it did not run).
@@ -324,6 +338,11 @@ pub fn windows_report_text(report: &RunReport, verbose: bool) -> String {
         if verbose {
             let _ = writeln!(text, "windows disk storvsc: {s:?}");
             let _ = writeln!(text, "windows disk: {d:?}");
+        }
+        // Its own block, only once the Windows driver's never-sent addresses were seen: the short and the long report both
+        // carry it (`StorvscStats::unexpected_address_block`).
+        if let Some(block) = s.unexpected_address_block() {
+            text.push_str(&block);
         }
     }
     if let Some(n) = &report.windows_netvsc {
@@ -537,6 +556,34 @@ impl RunReport {
 }
 // ---- mmio_string: end ----
 
+// ---- vmbus_host_stats: begin (own block) ----
+impl RunReport {
+    /// One line with the VMBus host's late-offer, rescind and half-built-GPADL counters, and the empty string while every one
+    /// of them is zero (so a report prints exactly what it printed before for a run that touched none).
+    #[must_use]
+    pub fn vmbus_host_stats_text(&self) -> String {
+        if self.vmbus_late == LateStats::default() && self.vmbus_gpadl == GpadlStats::default() {
+            return String::new();
+        }
+        let (l, g) = (&self.vmbus_late, &self.vmbus_gpadl);
+        format!(
+            "vmbus host: late offers {} (queued {}, refused {}), rescinds {} (refused {}), relids released {}, offers declined {}, stray releases {}, gpadls refused for a rescinded relid {}; incomplete gpadls refused {}, expired {}\n",
+            l.late_offers,
+            l.late_offers_queued,
+            l.late_offers_refused,
+            l.rescinds,
+            l.rescinds_refused,
+            l.relids_released,
+            l.offers_declined,
+            l.stray_releases,
+            l.gpadls_refused_rescinded,
+            g.incomplete_refused,
+            g.incomplete_expired
+        )
+    }
+}
+// ---- vmbus_host_stats: end ----
+
 impl RunReport {
     /// The serial output as text (invalid UTF-8 is replaced).
     #[must_use]
@@ -614,6 +661,9 @@ impl RunReport {
         // ---- mmio_string: begin (own block) ----
         out.push_str(&self.mmio_string_text());
         // ---- mmio_string: end ----
+        // ---- vmbus_host_stats: begin (own block) ----
+        out.push_str(&self.vmbus_host_stats_text());
+        // ---- vmbus_host_stats: end ----
         for line in &self.pci_log {
             let _ = writeln!(out, "pci: {line}");
         }

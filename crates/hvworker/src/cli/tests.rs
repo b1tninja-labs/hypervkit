@@ -648,6 +648,7 @@ fn help_mentions_exit_codes() {
 fn exit_code_of_an_ending() {
     use hvworker_vm::Ending;
     assert_eq!(exit_code(&Ending::GuestPoweredOff), EXIT_OK);
+    assert_eq!(exit_code(&Ending::GuestReset), EXIT_OK);
     assert_eq!(exit_code(&Ending::Deadline), EXIT_OK);
     assert_eq!(exit_code(&Ending::Halt { rip: 1 }), EXIT_OK);
     assert_eq!(exit_code(&Ending::Failed("x".into())), EXIT_UNHANDLED);
