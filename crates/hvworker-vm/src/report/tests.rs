@@ -44,9 +44,15 @@ fn sample() -> RunReport {
         windows_disk: None,
         windows_netvsc: None,
         display: None,
+        // ---- hypercall_profile: begin (own block) ----
+        hypercall_dispositions: std::collections::BTreeMap::new(),
+        // ---- hypercall_profile: end ----
         // ---- mmio_refusals: begin (own block) ----
         mmio_refusals: std::collections::BTreeMap::new(),
         // ---- mmio_refusals: end ----
+        // ---- mmio_string: begin (own block) ----
+        mmio_string_elements: 0,
+        // ---- mmio_string: end ----
     };
     r.exits = 5;
     r.vp_exits = vec![5];
@@ -525,4 +531,101 @@ fn the_windows_clock_line_is_printed_only_when_a_clock_flag_is_set() {
         "windows clock: frequency msrs true reference tsc true; synthetic feature mask 0x400fff\n"
     );
 }
+
+#[test]
+fn the_tsc_hz_line_is_printed_only_when_tsc_hz_is_set_and_names_the_requested_value() {
+    use crate::vm::{VmConfig, windows_clock_text, windows_tsc_hz_text};
+    assert_eq!(windows_tsc_hz_text(&VmConfig::default()), "");
+    let frequency = VmConfig {
+        windows_frequency_msrs: true,
+        ..VmConfig::default()
+    };
+    assert_eq!(windows_tsc_hz_text(&frequency), "");
+    let given = VmConfig {
+        tsc_hz: Some(2_995_200_000),
+        ..frequency.clone()
+    };
+    assert_eq!(
+        windows_tsc_hz_text(&given),
+        "windows clock: tsc hz 2995200000\n"
+    );
+    // The existing line is untouched by the new field.
+    assert_eq!(windows_clock_text(&given), windows_clock_text(&frequency));
+}
 // ---- windows_clock report: end ----
+
+// ---- ide_compat: begin ----
+#[test]
+fn the_ide_compat_line_appears_only_for_legacy() {
+    use hvworker_virtio::ata::AtaCompat;
+    let mut r = sample();
+    let with = |compat| crate::ChipsetReport {
+        legacy: Some(crate::LegacyReport {
+            ide_compat: compat,
+            ..crate::LegacyReport::default()
+        }),
+        ..crate::ChipsetReport::default()
+    };
+    r.chipset = Some(with(AtaCompat::Strict));
+    let strict = r.diagnostics();
+    assert!(!strict.contains("chipset ide"), "{strict}");
+    r.chipset = Some(with(AtaCompat::Legacy));
+    let legacy = r.diagnostics();
+    assert!(legacy.contains("chipset ide: compat legacy"), "{legacy}");
+    // Nothing else changes: removing the one line gives the strict text.
+    let without: Vec<&str> = legacy
+        .lines()
+        .filter(|l| !l.starts_with("chipset ide: "))
+        .collect();
+    assert_eq!(without, strict.lines().collect::<Vec<_>>());
+}
+// ---- ide_compat: end ----
+
+// ---- hypercall_profile report: begin (own block) ----
+#[test]
+fn the_hypercall_disposition_lines_appear_only_when_a_call_was_stubbed_or_refused() {
+    use crate::hypercall::Disposition;
+    // Empty: the golden reports are untouched and the helper prints nothing.
+    assert_eq!(sample().hypercall_dispositions_text(), "");
+    assert_eq!(sample().summary(), SAMPLE_SUMMARY);
+    assert_eq!(sample().verbose_summary(), SAMPLE_VERBOSE);
+    let mut r = sample();
+    r.hypercall_dispositions
+        .insert((0x46, Disposition::Refused), 3);
+    r.hypercall_dispositions
+        .insert((0x5c, Disposition::Stubbed), 1);
+    let text = "hypercalls: 0x46 x3 (refused)\nhypercalls: 0x5c x1 (stubbed)\n";
+    assert_eq!(r.hypercall_dispositions_text(), text);
+    assert!(r.summary().contains(text), "{}", r.summary());
+    assert!(
+        r.verbose_summary().contains(text),
+        "{}",
+        r.verbose_summary()
+    );
+    // Nothing else changed.
+    assert_eq!(r.summary().replace(text, ""), SAMPLE_SUMMARY);
+    assert_eq!(r.verbose_summary().replace(text, ""), SAMPLE_VERBOSE);
+}
+
+#[test]
+fn the_effective_hypercall_profile_follows_the_dialect() {
+    use crate::hypercall::HypercallProfile::{LinuxObserved, WindowsShaped};
+    use crate::vm::{GuestDialect, VmConfig};
+    assert_eq!(
+        VmConfig::default().effective_hypercall_profile(),
+        LinuxObserved
+    );
+    let windows = VmConfig {
+        dialect: GuestDialect::Windows,
+        ..VmConfig::default()
+    };
+    assert_eq!(windows.effective_hypercall_profile(), WindowsShaped);
+    assert_eq!(windows.check_windows(), Ok(()));
+    // The field alone, without the Windows dialect, is refused and does not reach the program.
+    let field_only = VmConfig {
+        hypercall_profile: WindowsShaped,
+        ..VmConfig::default()
+    };
+    assert!(field_only.check_windows().is_err());
+}
+// ---- hypercall_profile report: end ----

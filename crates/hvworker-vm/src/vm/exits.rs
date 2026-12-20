@@ -2,6 +2,7 @@
 //! the exits leave to deliver.
 
 use super::mmio_bridge::{self, BridgeError, MmioDevice};
+use super::mmio_string::{self, StringExit};
 use super::string_io::{StringMemory, StringPort, answer_string_io};
 use super::{EXIT_APIC_EOI, Ending, Hypervisor, Mem, Monitor, Step, next_rip};
 use crate::bus::{IoAccess, PortBus};
@@ -26,7 +27,7 @@ impl Monitor {
             .ok()
             .and_then(|at| self.vp_exits.get_mut(at))
         {
-            *count += 1;
+            *count = count.saturating_add(1);
         }
         self.post_next(hv, vp, "");
         // The instruction pointer the guest resumes at. A value the processor could not have (past 2^64, or an MSR
@@ -129,7 +130,7 @@ impl Monitor {
         };
         for (device, message) in pci.take_messages() {
             let Some(control) = InterruptControl::from_msi(message.address, message.data) else {
-                pci.dropped += 1;
+                pci.dropped = pci.dropped.saturating_add(1);
                 pci.note(format!(
                     "msi {:#x}/{:#x} does not decode; dropped",
                     message.address, message.data
@@ -147,7 +148,7 @@ impl Monitor {
                     }
                 }
                 Err(error) => {
-                    pci.dropped += 1;
+                    pci.dropped = pci.dropped.saturating_add(1);
                     pci.note(format!("request_interrupt {control:?} failed: {error:?}"));
                 }
             }
@@ -175,10 +176,11 @@ impl Monitor {
         }
         let bytes = access.instruction();
         if bytes.is_empty() {
-            *self
+            let count = self
                 .mmio_refusals
                 .entry(BridgeError::NoInstructionBytes.reason())
-                .or_default() += 1;
+                .or_default();
+            *count = count.saturating_add(1);
             return Err(format!(
                 "memory access at {:#x} came with no instruction bytes",
                 access.gpa
@@ -200,7 +202,17 @@ impl Monitor {
         let done = match outcome {
             Ok(done) => done,
             Err(why) => {
-                *self.mmio_refusals.entry(why.reason()).or_default() += 1;
+                // A `movs` or `stos` against a device window (32- and 16-bit code, paging off) is emulated; any other
+                // refusal, and every other string instruction, goes on to the counting below unchanged.
+                if mmio_string::is_string_refusal(&why) {
+                    match self.mmio_string_exit(hv, vp, &access, exit.rip, &file) {
+                        StringExit::NotApplicable => {}
+                        StringExit::Answered(done) => return Ok(done),
+                        StringExit::Refused(text) => return Err(text),
+                    }
+                }
+                let count = self.mmio_refusals.entry(why.reason()).or_default();
+                *count = count.saturating_add(1);
                 return Err(match why {
                     BridgeError::NoDeviceForLoad { .. } => {
                         format!("no BAR decodes the read at {:#x}", access.gpa)

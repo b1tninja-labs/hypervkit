@@ -6,6 +6,7 @@ use super::VmError;
 use super::multiboot_boot::MultibootBoot;
 use super::offers::OfferProfile;
 use crate::chipset_host::IdeFactory;
+use crate::hypercall::HypercallProfile;
 use crate::msr::UnknownMsrPolicy;
 #[cfg(doc)]
 use crate::pci_host::PciHost;
@@ -17,6 +18,7 @@ use hvworker_hv::ic::IcProfile;
 use hvworker_hv::ic::engine::EngineConfig;
 use hvworker_hv::ic::timesync::ClockSource;
 use hvworker_netvsc::{NetProfile, NetvscLink, NetvscResponder, NetvscStats, RECV_SECTION_SIZE};
+use hvworker_virtio::ata::AtaCompat;
 use hvworker_virtio::blk::{BlkError, BlockBackend, ReadOnlyMemBackend, SECTOR};
 use hvworker_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
 pub use hvworker_vmbus::probe_spec::{ProbeResponderFactory, ProbeSpec};
@@ -117,6 +119,10 @@ pub struct VmConfig {
     /// makes. **Needs [`VmConfig::legacy_irq`]** (the interrupt goes through the 8259) and [`VmConfig::chipset`]. `None`
     /// (the default) leaves those ports unanswered, as before.
     pub ide: Option<IdeFactory>,
+    /// How many commands beyond the core set the IDE disk answers ([`AtaCompat`], unconfirmed, from memory). `Strict` (the
+    /// default) aborts every command outside the core set, as before this field existed; `Legacy` also completes an older
+    /// driver's probe commands. Needs [`VmConfig::ide`] when it is `Legacy`.
+    pub ide_compat: AtaCompat,
     /// VMBus probe channels to offer, after the integration components (relids from the next free one up, in this order).
     /// Each is a channel the host accepts and records and, without a responder, never writes to
     /// (`hvworker_vmbus::probe`). Empty by default; empty, the offers and every other behaviour are as before.
@@ -187,6 +193,12 @@ pub struct VmConfig {
     /// Windows enables the page (MSR `0x4000_0021`) only if leaf `0x4000_0003` EAX bits 1 and 9 are both set (K20), and
     /// boots without it. Nothing in the monitor serves the page; WHP would.
     pub windows_reference_tsc: bool,
+    /// The processor (TSC) clock, in Hz, to set as partition property `ProcessorClockFrequency` (0x1007) when
+    /// [`VmConfig::windows_frequency_msrs`] is set. `None` (the default) means the host's own value, read through
+    /// `WHvGetCapability(ProcessorClockFrequency)`; the boot is refused if that cannot be read. **Needs
+    /// `windows_frequency_msrs`**, and must lie in `MIN_PROCESSOR_CLOCK_HZ` to `MAX_PROCESSOR_CLOCK_HZ` of `hvworker-sys`.
+    /// The unit (Hz) is **unconfirmed** by the header.
+    pub tsc_hz: Option<u64>,
     // ---- windows_clock: end ----
     // ---- multiboot: begin (own block) ----
     /// Boot a Multiboot kernel and modules instead of a Linux bzImage (see [`MultibootBoot`]; entered with
@@ -195,6 +207,13 @@ pub struct VmConfig {
     /// ([`VmConfig::check_multiboot`]). **Unverified**: no partition has run this.
     pub multiboot: Option<MultibootBoot>,
     // ---- multiboot: end ----
+    // ---- hypercall_profile: begin (own block) ----
+    /// The hypercall dispatcher's profile ([`HypercallProfile`]). [`HypercallProfile::LinuxObserved`] by default.
+    /// [`GuestDialect::Windows`] gives [`HypercallProfile::WindowsShaped`] whatever this says
+    /// ([`VmConfig::effective_hypercall_profile`]); setting it to `WindowsShaped` under the Linux dialect is refused
+    /// ([`VmConfig::check_windows`]).
+    pub hypercall_profile: HypercallProfile,
+    // ---- hypercall_profile: end ----
 }
 
 /// The instance GUID bytes of the synthetic SCSI channel [`VmConfig::windows_disk`] offers. **Chosen**: a `--probe` may not
@@ -733,6 +752,9 @@ impl VmConfig {
                 "an ide disk needs legacy_irq (its interrupt goes through the 8259)".to_owned(),
             );
         }
+        if self.ide_compat != AtaCompat::Strict && self.ide.is_none() {
+            return Err("ide_compat other than Strict needs an ide disk".to_owned());
+        }
         if !self.com1_input.is_empty() && !self.legacy_irq {
             return Err("com1_input needs legacy_irq".to_owned());
         }
@@ -780,7 +802,24 @@ impl VmConfig {
         if self.windows_reference_tsc && !windows {
             return Err("windows_reference_tsc needs dialect Windows".to_owned());
         }
+        if let Some(hz) = self.tsc_hz {
+            if !self.windows_frequency_msrs {
+                return Err("tsc_hz needs windows_frequency_msrs".to_owned());
+            }
+            if !hvworker_sys::processor_clock_hz_is_valid(hz) {
+                return Err(format!(
+                    "tsc_hz {hz} is outside {} to {} Hz",
+                    hvworker_sys::MIN_PROCESSOR_CLOCK_HZ,
+                    hvworker_sys::MAX_PROCESSOR_CLOCK_HZ
+                ));
+            }
+        }
         // ---- windows_clock check: end ----
+        // ---- hypercall_profile check: begin ----
+        if self.hypercall_profile == HypercallProfile::WindowsShaped && !windows {
+            return Err("hypercall_profile WindowsShaped needs dialect Windows".to_owned());
+        }
+        // ---- hypercall_profile check: end ----
         Ok(())
     }
 
@@ -794,6 +833,18 @@ impl VmConfig {
             GuestDialect::Linux => self.offer_profile,
         }
     }
+
+    // ---- hypercall_profile: begin (own block) ----
+    /// The hypercall profile in force: [`GuestDialect::Windows`] gives [`HypercallProfile::WindowsShaped`] whatever
+    /// [`VmConfig::hypercall_profile`] says; with [`GuestDialect::Linux`] it is `hypercall_profile`.
+    #[must_use]
+    pub fn effective_hypercall_profile(&self) -> HypercallProfile {
+        match self.dialect {
+            GuestDialect::Windows => HypercallProfile::WindowsShaped,
+            GuestDialect::Linux => self.hypercall_profile,
+        }
+    }
+    // ---- hypercall_profile: end ----
 
     /// The codec profile the integration channels the monitor opens speak (that of [`VmConfig::dialect`]).
     #[must_use]

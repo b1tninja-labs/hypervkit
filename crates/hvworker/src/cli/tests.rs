@@ -1729,4 +1729,142 @@ fn the_windows_clock_flags_are_refused_without_the_windows_dialect_and_when_repe
         assert!(e.contains(want), "{args:?}: {e}");
     }
 }
+
+#[test]
+fn tsc_hz_reaches_the_config_only_with_the_frequency_flag_and_in_range() {
+    let base = ["--kernel", "k", "--guest-dialect", "windows"];
+    let with = |extra: &[&str]| {
+        let mut all = base.to_vec();
+        all.extend_from_slice(extra);
+        run(&all)
+    };
+    assert_eq!(run(&["--kernel", "k"]).unwrap().tsc_hz, None);
+    assert_eq!(with(&["--windows-frequency-msrs"]).unwrap().tsc_hz, None);
+    let o = with(&["--windows-frequency-msrs", "--tsc-hz", "2995200000"]).unwrap();
+    assert_eq!(o.tsc_hz, Some(2_995_200_000));
+    let c = device_config(&o);
+    assert_eq!(c.tsc_hz, Some(2_995_200_000));
+    assert!(c.check_windows().is_ok());
+    let table: &[(&[&str], &str)] = &[
+        (
+            &["--tsc-hz", "3000000000"],
+            "--tsc-hz needs --windows-frequency-msrs",
+        ),
+        (
+            &["--windows-reference-tsc", "--tsc-hz", "3000000000"],
+            "--tsc-hz needs --windows-frequency-msrs",
+        ),
+        (
+            &["--windows-frequency-msrs", "--tsc-hz", "0"],
+            "--tsc-hz: 0 is outside 100000000 to 10000000000",
+        ),
+        (
+            &["--windows-frequency-msrs", "--tsc-hz", "3000000"],
+            "--tsc-hz: 3000000 is outside",
+        ),
+        (
+            &["--windows-frequency-msrs", "--tsc-hz", "10000000001"],
+            "--tsc-hz: 10000000001 is outside",
+        ),
+        (
+            &["--windows-frequency-msrs", "--tsc-hz", "fast"],
+            "--tsc-hz: \"fast\" is not a number",
+        ),
+        (
+            &["--windows-frequency-msrs", "--tsc-hz"],
+            "--tsc-hz needs a value",
+        ),
+        (
+            &[
+                "--windows-frequency-msrs",
+                "--tsc-hz",
+                "3000000000",
+                "--tsc-hz",
+                "3000000000",
+            ],
+            "--tsc-hz given twice",
+        ),
+    ];
+    for (extra, want) in table {
+        let mut all = base.to_vec();
+        all.extend_from_slice(extra);
+        let e = err(&all);
+        assert!(e.contains(want), "{extra:?}: {e}");
+    }
+    // Without the Windows dialect the frequency flag is refused first, and --tsc-hz does not change that.
+    let e = err(&[
+        "--kernel",
+        "k",
+        "--windows-frequency-msrs",
+        "--tsc-hz",
+        "3000000000",
+    ]);
+    assert!(
+        e.contains("--windows-frequency-msrs needs --guest-dialect windows"),
+        "{e}"
+    );
+}
 // ---- windows_clock: end ----
+
+// ---- ide_compat: begin ----
+const MB_IDE: &[&str] = &[
+    "--multiboot-kernel",
+    "k",
+    "--legacy-irq",
+    "--ide-disk",
+    "d.img",
+];
+
+#[test]
+fn ide_compat_is_strict_unless_legacy_is_given_and_reaches_the_config() {
+    let o = run(MB_IDE).unwrap();
+    assert_eq!(o.ide_compat, AtaCompat::Strict);
+    assert_eq!(device_config(&o).ide_compat, AtaCompat::Strict);
+    for (value, want) in [
+        ("strict", AtaCompat::Strict),
+        ("LEGACY", AtaCompat::Legacy),
+        ("legacy", AtaCompat::Legacy),
+    ] {
+        let mut args = MB_IDE.to_vec();
+        args.extend(["--ide-compat", value]);
+        let o = run(&args).unwrap();
+        assert_eq!(o.ide_compat, want, "{value}");
+        assert_eq!(device_config(&o).ide_compat, want, "{value}");
+    }
+}
+
+#[test]
+fn ide_compat_is_refused_without_a_disk_with_a_bad_value_or_twice() {
+    let mut bad = MB_IDE.to_vec();
+    bad.extend(["--ide-compat", "lax"]);
+    assert!(err(&bad).contains("--ide-compat: \"lax\" is not a level"));
+    let mut empty = MB_IDE.to_vec();
+    empty.extend(["--ide-compat", ""]);
+    assert!(err(&empty).contains("is not a level"));
+    let mut twice = MB_IDE.to_vec();
+    twice.extend(["--ide-compat", "legacy", "--ide-compat", "strict"]);
+    assert!(err(&twice).contains("--ide-compat given twice"));
+    for args in [
+        &["--ide-compat", "legacy"][..],
+        &["--kernel", "k", "--ide-compat", "strict"][..],
+        &["--multiboot-kernel", "k", "--ide-compat", "legacy"][..],
+        &[
+            "--multiboot-kernel",
+            "k",
+            "--legacy-irq",
+            "--ide-compat",
+            "legacy",
+        ][..],
+    ] {
+        assert_eq!(err(args), "--ide-compat needs --ide-disk", "{args:?}");
+    }
+    assert!(err(&["--ide-compat"]).contains("--ide-compat needs a value"));
+}
+
+#[test]
+fn the_help_text_describes_ide_compat() {
+    let help = help_text();
+    assert!(help.contains("    --ide-compat <strict|legacy>"), "{help}");
+    assert!(help.contains("Needs --ide-disk"), "{help}");
+}
+// ---- ide_compat: end ----

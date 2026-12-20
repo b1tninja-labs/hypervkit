@@ -682,3 +682,419 @@ fn the_refusal_counters_appear_in_the_report_only_when_there_was_one() {
         cleared.summary()
     );
 }
+
+// ---- saturating_counters: begin ----
+#[test]
+fn the_per_vp_exit_count_saturates_instead_of_overflowing() {
+    let hv = Hv::new();
+    let mut m = monitor();
+    m.vp_exits[0] = u32::MAX - 1;
+    let bytes = [0x8b, 0x00];
+    for _ in 0..3 {
+        let _ = m.handle_exit(
+            &hv,
+            0,
+            &exit(CodeMode::Bits64, 0x1000, &bytes, false, IOAPIC_BASE),
+        );
+    }
+    assert_eq!(m.vp_exits[0], u32::MAX);
+}
+
+#[test]
+fn the_refusal_counters_saturate_both_where_they_are_counted() {
+    let hv = Hv::new();
+    let mut m = monitor();
+    // No instruction bytes.
+    m.mmio_refusals.insert("no instruction bytes", u64::MAX);
+    let step = m.handle_exit(
+        &hv,
+        0,
+        &exit_with_count(CodeMode::Bits64, 0, &[], 0, false, IOAPIC_BASE),
+    );
+    assert!(ended(&step).contains("no instruction bytes"), "{step:?}");
+    assert_eq!(m.mmio_refusals.get("no instruction bytes"), Some(&u64::MAX));
+    // A decoder refusal (a lock prefix).
+    let why = "lock prefix";
+    m.mmio_refusals.insert(why, u64::MAX);
+    let step = m.handle_exit(
+        &hv,
+        0,
+        &exit(
+            CodeMode::Bits64,
+            0x1000,
+            &[0xf0, 0x89, 0x08],
+            true,
+            IOAPIC_BASE,
+        ),
+    );
+    assert!(ended(&step).contains("not decoded"), "{step:?}");
+    assert_eq!(m.mmio_refusals.get(why), Some(&u64::MAX));
+}
+
+/// The MSI path's `pci.dropped` needs a device that raises an undecodable message, which no test rig builds, so it is
+/// held by a scan: no guest-driven counter in the exit handlers is incremented with a plain `+= 1`.
+#[test]
+fn no_guest_driven_counter_in_the_exit_handlers_uses_a_plain_increment() {
+    let source = include_str!("../exits.rs");
+    for (n, line) in source.lines().enumerate() {
+        assert!(!line.contains("+= 1"), "exits.rs line {}: {line}", n + 1);
+    }
+}
+// ---- saturating_counters: end ----
+
+// ---- mmio_string: begin ----
+// String MMIO (`movs`, `stos` against a device window) through the memory arm: the pure logic is tested in
+// `vm/mmio_string/tests.rs`; these tests drive the hook with a scripted register file.
+
+/// A hypervisor with named registers: the general-purpose file, `RFLAGS`, `CR0` and segment bases. Records register writes.
+struct StringHv {
+    regs: [u64; 16],
+    rflags: u64,
+    cr0: u64,
+    es_base: u64,
+    ds_base: u64,
+    /// `get_registers` calls allowed before it starts failing.
+    reads_allowed: Mutex<u32>,
+    writes: Mutex<Vec<Write>>,
+}
+
+impl StringHv {
+    fn new() -> Self {
+        Self {
+            regs: [0; 16],
+            rflags: 0x2,
+            cr0: 1,
+            es_base: 0,
+            ds_base: 0,
+            reads_allowed: Mutex::new(u32::MAX),
+            writes: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn writes(&self) -> Vec<Write> {
+        self.writes.lock().unwrap().clone()
+    }
+}
+
+impl Hypervisor for StringHv {
+    fn run_once(&self, _vp: u32) -> Result<Run, HResult> {
+        Err(HResult(-1))
+    }
+    fn cancel(&self, _vp: u32) {}
+    fn set_registers(&self, _vp: u32, registers: &[(u32, RegisterValue)]) -> Result<(), HResult> {
+        self.writes
+            .lock()
+            .unwrap()
+            .push(registers.iter().map(|r| (r.0, r.1.as_u64())).collect());
+        Ok(())
+    }
+    fn post_synic_message(&self, _vp: u32, _sint: u32, _message: &[u8]) -> Result<(), HResult> {
+        Ok(())
+    }
+    fn signal_synic_event(&self, _vp: u32, _sint: u8, _flag: u16) -> Result<bool, HResult> {
+        Ok(true)
+    }
+    fn get_registers(&self, _vp: u32, names: &[u32]) -> Result<Vec<RegisterValue>, HResult> {
+        {
+            let mut left = self.reads_allowed.lock().unwrap();
+            if *left == 0 {
+                return Err(HResult(-1));
+            }
+            *left -= 1;
+        }
+        Ok(names
+            .iter()
+            .map(|&n| match n {
+                reg::RFLAGS => RegisterValue::from_u64(self.rflags),
+                reg::CR0 => RegisterValue::from_u64(self.cr0),
+                reg::ES => RegisterValue::segment(self.es_base, 0xffff_ffff, 0x10, 0xc093),
+                reg::DS => RegisterValue::segment(self.ds_base, 0xffff_ffff, 0x10, 0xc093),
+                reg::CS | reg::SS | reg::FS | reg::GS => {
+                    RegisterValue::segment(0, 0xffff_ffff, 8, 0xc09b)
+                }
+                n if n < 16 => RegisterValue::from_u64(self.regs[n as usize]),
+                _ => RegisterValue::from_u64(0),
+            })
+            .collect())
+    }
+}
+
+const RAX: usize = 0;
+const RCX: usize = 1;
+const RSI: usize = 6;
+const RDI: usize = 7;
+
+fn string_hv(rax: u64, rcx: u64, rsi: u64, rdi: u64) -> StringHv {
+    let mut hv = StringHv::new();
+    hv.regs[RAX] = rax;
+    hv.regs[RCX] = rcx;
+    hv.regs[RSI] = rsi;
+    hv.regs[RDI] = rdi;
+    hv
+}
+
+#[test]
+fn rep_stosd_to_the_ioapic_window_in_32_bit_code_is_emulated() {
+    let hv = string_hv(0x1234_5678, 2, 0, IOAPIC_BASE + 0x10);
+    let mut a = monitor();
+    let mut b = monitor();
+    let rip = 0x4000;
+    let step = a.handle_exit(
+        &hv,
+        0,
+        &exit(
+            CodeMode::Bits32,
+            rip,
+            &[0xf3, 0xab],
+            true,
+            IOAPIC_BASE + 0x10,
+        ),
+    );
+    assert_eq!(step, Step::Continue);
+    // The twin did the two stores by hand.
+    assert!(b.mmio_store(IOAPIC_BASE + 0x10, 4, 0x1234_5678));
+    assert!(b.mmio_store(IOAPIC_BASE + 0x14, 4, 0x1234_5678));
+    assert_eq!(device_state(&a), device_state(&b));
+    assert_eq!(
+        hv.writes(),
+        vec![vec![
+            (reg::RCX, 0),
+            (reg::RDI, IOAPIC_BASE + 0x18),
+            (reg::RIP, rip + 2)
+        ]]
+    );
+    assert!(a.mmio_refusals.is_empty());
+    assert_eq!(a.mmio_string_elements, 2);
+}
+
+#[test]
+fn rep_movsw_from_ram_to_the_hpet_in_16_bit_code_uses_the_segment_bases_and_wraps_rip() {
+    let mut hv = string_hv(0, 2, 0x10, 0x20);
+    hv.ds_base = 0x2000;
+    hv.es_base = HPET_BASE + 0x100 - 0x20;
+    let mut a = monitor();
+    let mut b = monitor();
+    a.memory.write(0x2010, &[0x34, 0x12, 0x78, 0x56]);
+    let rip = 0xfffe; // the 2-byte instruction ends at 0x1_0000, which wraps to 0 in 16-bit code
+    let step = a.handle_exit(
+        &hv,
+        0,
+        &exit(
+            CodeMode::Bits16,
+            rip,
+            &[0xf3, 0xa5],
+            true,
+            HPET_BASE + 0x100,
+        ),
+    );
+    assert_eq!(step, Step::Continue);
+    assert!(b.mmio_store(HPET_BASE + 0x100, 2, 0x1234));
+    assert!(b.mmio_store(HPET_BASE + 0x102, 2, 0x5678));
+    assert_eq!(device_state(&a), device_state(&b));
+    assert_eq!(
+        hv.writes(),
+        vec![vec![
+            (reg::RCX, 0),
+            (reg::RSI, 0x14),
+            (reg::RDI, 0x24),
+            (reg::RIP, 0)
+        ]]
+    );
+    assert_eq!(a.mmio_string_elements, 2);
+}
+
+#[test]
+fn rep_movsb_from_the_hpet_to_ram_reads_the_device_and_writes_the_guest() {
+    let hv = string_hv(0, 4, HPET_BASE, 0x500);
+    let mut a = monitor();
+    let mut b = monitor();
+    let step = a.handle_exit(
+        &hv,
+        0,
+        &exit(CodeMode::Bits32, 0x100, &[0xf3, 0xa4], false, HPET_BASE),
+    );
+    assert_eq!(step, Step::Continue);
+    let expected: Vec<u8> = (0..4)
+        .map(|k| u8::try_from(b.mmio_load(HPET_BASE + k, 1).unwrap()).unwrap())
+        .collect();
+    assert_eq!(a.memory.read(0x500, 4).unwrap(), expected);
+    assert_eq!(a.memory.read(0x504, 1).unwrap(), vec![0]);
+    assert_eq!(device_state(&a), device_state(&b));
+    assert_eq!(
+        hv.writes(),
+        vec![vec![
+            (reg::RCX, 0),
+            (reg::RSI, HPET_BASE + 4),
+            (reg::RDI, 0x504),
+            (reg::RIP, 0x102)
+        ]]
+    );
+}
+
+#[test]
+fn a_string_exit_that_runs_off_the_device_page_stops_with_the_registers_and_no_rip() {
+    // `rep stosd` over the end of the I/O APIC page: two elements fit, the third is outside every device.
+    let hv = string_hv(7, 5, 0, IOAPIC_BASE + 0xff8);
+    let mut m = monitor();
+    let step = m.handle_exit(
+        &hv,
+        0,
+        &exit(
+            CodeMode::Bits32,
+            0x100,
+            &[0xf3, 0xab],
+            true,
+            IOAPIC_BASE + 0xff8,
+        ),
+    );
+    assert_eq!(step, Step::Continue);
+    assert_eq!(
+        hv.writes(),
+        vec![vec![(reg::RCX, 3), (reg::RDI, IOAPIC_BASE + 0x1000)]]
+    );
+    assert_eq!(m.mmio_string_elements, 2);
+    assert!(m.mmio_refusals.is_empty(), "a stop is not a refusal");
+}
+
+#[test]
+fn string_mmio_refusals_are_counted_by_reason_and_end_the_run() {
+    // Paging on.
+    let mut hv = string_hv(0, 1, 0, IOAPIC_BASE);
+    hv.cr0 = 1 << 31 | 1;
+    let mut m = monitor();
+    let step = m.handle_exit(
+        &hv,
+        0,
+        &exit(CodeMode::Bits32, 0, &[0xf3, 0xab], true, IOAPIC_BASE),
+    );
+    assert!(ended(&step).contains("not emulated"), "{step:?}");
+    assert_eq!(m.mmio_refusals.get("string mmio: paging on"), Some(&1));
+    assert_eq!(m.mmio_string_elements, 0);
+    // A `stos` the exit reports as a read.
+    let hv = string_hv(0, 1, 0, IOAPIC_BASE);
+    let step = m.handle_exit(
+        &hv,
+        0,
+        &exit(CodeMode::Bits32, 0, &[0xf3, 0xab], false, IOAPIC_BASE),
+    );
+    assert!(ended(&step).contains("not emulated"), "{step:?}");
+    assert_eq!(
+        m.mmio_refusals.get("string mmio: direction mismatch"),
+        Some(&1)
+    );
+    // The exit's address is not the one the registers give.
+    let step = m.handle_exit(
+        &hv,
+        0,
+        &exit(CodeMode::Bits32, 0, &[0xf3, 0xab], true, IOAPIC_BASE + 4),
+    );
+    assert!(ended(&step).contains("not emulated"), "{step:?}");
+    assert_eq!(
+        m.mmio_refusals.get("string mmio: address mismatch"),
+        Some(&1)
+    );
+    // The second register read fails.
+    let hv = string_hv(0, 1, 0, IOAPIC_BASE);
+    *hv.reads_allowed.lock().unwrap() = 1;
+    let step = m.handle_exit(
+        &hv,
+        0,
+        &exit(CodeMode::Bits32, 0, &[0xf3, 0xab], true, IOAPIC_BASE),
+    );
+    assert!(ended(&step).contains("not emulated"), "{step:?}");
+    assert_eq!(
+        m.mmio_refusals.get("string mmio: registers unavailable"),
+        Some(&1)
+    );
+    // Device to device: `movsd` from the I/O APIC to the HPET (a read exit).
+    let hv = string_hv(0, 1, IOAPIC_BASE, HPET_BASE);
+    let step = m.handle_exit(
+        &hv,
+        0,
+        &exit(CodeMode::Bits32, 0, &[0xf3, 0xa5], false, IOAPIC_BASE),
+    );
+    assert!(ended(&step).contains("not emulated"), "{step:?}");
+    assert_eq!(
+        m.mmio_refusals.get("string mmio: other side not guest ram"),
+        Some(&1)
+    );
+    assert!(hv.writes().is_empty());
+}
+
+#[test]
+fn the_other_string_instructions_and_64_bit_string_exits_keep_their_old_refusal() {
+    let hv = string_hv(0, 1, IOAPIC_BASE, 0x500);
+    let mut m = monitor();
+    // `cmpsd`, `lodsd`, `scasd`, `insd`, `outsd` in 32-bit code, and `movsd` in 64-bit code.
+    for (mode, bytes) in [
+        (CodeMode::Bits32, vec![0xa7]),
+        (CodeMode::Bits32, vec![0xad]),
+        (CodeMode::Bits32, vec![0xaf]),
+        (CodeMode::Bits32, vec![0x6d]),
+        (CodeMode::Bits32, vec![0x6f]),
+        (CodeMode::Bits64, vec![0xf3, 0xa5]),
+    ] {
+        let step = m.handle_exit(&hv, 0, &exit(mode, 0x1000, &bytes, false, IOAPIC_BASE));
+        assert!(
+            ended(&step).contains("not decoded"),
+            "{bytes:02x?}: {step:?}"
+        );
+    }
+    assert_eq!(m.mmio_refusals.get("string operation"), Some(&6));
+    assert_eq!(m.mmio_refusals.len(), 1);
+    assert!(hv.writes().is_empty());
+}
+
+#[test]
+fn the_string_element_counter_prints_only_when_it_is_not_zero() {
+    let hv = string_hv(0x55, 3, 0, IOAPIC_BASE + 0x10);
+    let mut m = monitor();
+    let clean = m.report(Ending::Deadline, Duration::ZERO);
+    assert_eq!(clean.mmio_string_text(), "");
+    for text in [
+        clean.diagnostics(),
+        clean.summary(),
+        clean.verbose_summary(),
+    ] {
+        assert!(!text.contains("mmio string"), "{text}");
+    }
+    let step = m.handle_exit(
+        &hv,
+        0,
+        &exit(CodeMode::Bits32, 0, &[0xf3, 0xab], true, IOAPIC_BASE + 0x10),
+    );
+    assert_eq!(step, Step::Continue);
+    let report = m.report(Ending::Deadline, Duration::ZERO);
+    assert_eq!(report.mmio_string_elements, 3);
+    assert_eq!(report.mmio_string_text(), "mmio string elements: 3\n");
+    for text in [
+        report.diagnostics(),
+        report.summary(),
+        report.verbose_summary(),
+    ] {
+        assert!(text.contains("mmio string elements: 3\n"), "{text}");
+    }
+    // Nothing else in the report changed.
+    let mut cleared = report.clone();
+    cleared.mmio_string_elements = 0;
+    assert_eq!(
+        report
+            .diagnostics()
+            .replace("mmio string elements: 3\n", ""),
+        cleared.diagnostics()
+    );
+    assert_eq!(
+        report.summary().replace("mmio string elements: 3\n", ""),
+        cleared.summary()
+    );
+    // The counter saturates.
+    m.mmio_string_elements = u64::MAX - 1;
+    let step = m.handle_exit(
+        &string_hv(0x55, 3, 0, IOAPIC_BASE + 0x10),
+        0,
+        &exit(CodeMode::Bits32, 0, &[0xf3, 0xab], true, IOAPIC_BASE + 0x10),
+    );
+    assert_eq!(step, Step::Continue);
+    assert_eq!(m.mmio_string_elements, u64::MAX);
+}
+// ---- mmio_string: end ----

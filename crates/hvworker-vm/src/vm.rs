@@ -22,6 +22,7 @@ mod handle;
 mod hypervisor;
 mod logs;
 mod mmio_bridge;
+mod mmio_string;
 mod monitor;
 pub mod multiboot_boot;
 mod offers;
@@ -40,6 +41,7 @@ pub use config::{
 pub use controls::{BalloonControl, ConsoleInput, ShutdownControl};
 pub use error::VmError;
 pub use handle::{FrameSource, Vm};
+pub use hvworker_virtio::ata::AtaCompat;
 use hypervisor::Hypervisor;
 use monitor::{Monitor, Step, WakeReason};
 pub use multiboot_boot::{MultibootBoot, MultibootBootError, MultibootReport};
@@ -53,6 +55,7 @@ pub use run_report::{
     ChannelSummary, DisplayReport, Ending, EngineReport, HarvestedPool, MAX_ENGINE_HARVESTS,
     MAX_ENGINE_LOG_LINES, RunReport, WakeCounts, WindowsDiskReport, display_report_text,
     engine_report_text, probe_report_text, windows_clock_text, windows_report_text,
+    windows_tsc_hz_text,
 };
 pub use synthdev_wiring::{
     DisplayInput, HID_CLASS, KEYBOARD_CLASS, MAX_EVENTS_PER_POLL, MAX_QUEUED_EVENTS, VIDEO_CLASS,
@@ -280,6 +283,7 @@ mod tests {
             port_counts: BTreeMap::new(),
             hypercall_counts: counts,
             hypercall_log: Vec::new(),
+            hypercall_dispositions: BTreeMap::new(),
             vmbus_log: Vec::new(),
             vmbus_log_dropped: 0,
             post_refusals: 0,
@@ -309,6 +313,7 @@ mod tests {
             windows_netvsc: None,
             display: None,
             mmio_refusals: BTreeMap::new(),
+            mmio_string_elements: 0,
         };
         assert_eq!(report.hypercalls(0x5d), 4);
         assert_eq!(report.hypercalls(0x5c), 0);

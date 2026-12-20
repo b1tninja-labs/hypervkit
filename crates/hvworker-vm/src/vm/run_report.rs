@@ -185,6 +185,11 @@ pub struct RunReport {
     pub hypercall_counts: BTreeMap<u16, u32>,
     /// The first hypercalls, one line each.
     pub hypercall_log: Vec<String>,
+    // ---- hypercall_profile: begin (own block) ----
+    /// Calls answered without being served, by `(code, disposition)` ([`crate::hypercall::HypercallHandler::dispositions`]). Empty in a run
+    /// that issued none, and then nothing is printed.
+    pub hypercall_dispositions: BTreeMap<(u16, crate::hypercall::Disposition), u32>,
+    // ---- hypercall_profile: end ----
     /// The VMBus and IC exchange, one line per event, at most [`MAX_VMBUS_LOG_LINES`].
     pub vmbus_log: Vec<String>,
     /// Lines [`RunReport::vmbus_log`] did not keep for want of room.
@@ -256,6 +261,10 @@ pub struct RunReport {
     /// A refusal ends the run, so the map holds the refusal that ended it and those of earlier runs of the same [`Vm`].
     pub mmio_refusals: BTreeMap<&'static str, u64>,
     // ---- mmio_refusals: end ----
+    // ---- mmio_string: begin (own block) ----
+    /// Elements moved by emulated string MMIO (`movs` and `stos` between a device window and guest RAM); 0 in a run with none.
+    pub mmio_string_elements: u64,
+    // ---- mmio_string: end ----
 }
 
 /// The one report line of the engine (`None` when it did not run).
@@ -397,6 +406,16 @@ pub fn windows_clock_text(config: &super::VmConfig) -> String {
         super::clock_mask::synthetic_mask(config)
     )
 }
+
+/// The report line of an explicit [`VmConfig::tsc_hz`]: empty unless it is set (and then, because the check refuses it
+/// otherwise, [`VmConfig::windows_frequency_msrs`] is set too). It names the value **requested**; the host's own value, used
+/// when it is not set, is not printed.
+#[must_use]
+pub fn windows_tsc_hz_text(config: &super::VmConfig) -> String {
+    config
+        .tsc_hz
+        .map_or_else(String::new, |hz| format!("windows clock: tsc hz {hz}\n"))
+}
 // ---- windows_clock report: end ----
 
 /// The text of a report's probe log: each record's [`Display`](fmt::Display) form (a header line and a hexdump), then
@@ -442,6 +461,22 @@ pub fn probe_report_text(report: &RunReport) -> String {
     text
 }
 
+// ---- hypercall_profile: begin (own block) ----
+impl RunReport {
+    /// One line per stubbed or refused call code, `hypercalls: <code> x<n> (stubbed|refused)`; empty when there were none
+    /// (so a run without them prints the same bytes as before).
+    #[must_use]
+    pub fn hypercall_dispositions_text(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        for ((code, disposition), n) in &self.hypercall_dispositions {
+            let _ = writeln!(out, "hypercalls: {code:#x} x{n} ({})", disposition.as_str());
+        }
+        out
+    }
+}
+// ---- hypercall_profile: end ----
+
 // ---- mmio_refusals: begin (own block) ----
 impl RunReport {
     /// The report line of the refused memory accesses, empty when there were none (so that a run without a refusal prints
@@ -460,6 +495,20 @@ impl RunReport {
     }
 }
 // ---- mmio_refusals: end ----
+
+// ---- mmio_string: begin (own block) ----
+impl RunReport {
+    /// The report line of the string MMIO elements moved, empty when there were none (so that a run without any prints the
+    /// same bytes as before).
+    #[must_use]
+    pub fn mmio_string_text(&self) -> String {
+        if self.mmio_string_elements == 0 {
+            return String::new();
+        }
+        format!("mmio string elements: {}\n", self.mmio_string_elements)
+    }
+}
+// ---- mmio_string: end ----
 
 impl RunReport {
     /// The serial output as text (invalid UTF-8 is replaced).
@@ -529,9 +578,15 @@ impl RunReport {
         for line in &self.hypercall_log {
             let _ = writeln!(out, "hypercall: {line}");
         }
+        // ---- hypercall_profile: begin (own block) ----
+        out.push_str(&self.hypercall_dispositions_text());
+        // ---- hypercall_profile: end ----
         // ---- mmio_refusals: begin (own block) ----
         out.push_str(&self.mmio_refusals_text());
         // ---- mmio_refusals: end ----
+        // ---- mmio_string: begin (own block) ----
+        out.push_str(&self.mmio_string_text());
+        // ---- mmio_string: end ----
         for line in &self.pci_log {
             let _ = writeln!(out, "pci: {line}");
         }
@@ -604,6 +659,16 @@ impl RunReport {
                     legacy.com1_input_dropped
                 );
             }
+            // ---- ide_compat: begin ----
+            if let Some(legacy) = &chipset.legacy {
+                if legacy.ide_compat == hvworker_virtio::ata::AtaCompat::Legacy {
+                    let _ = writeln!(
+                        out,
+                        "chipset ide: compat legacy (an older driver's probe commands also complete; unconfirmed)"
+                    );
+                }
+            }
+            // ---- ide_compat: end ----
             for line in &chipset.log {
                 let _ = writeln!(out, "chipset: {line}");
             }

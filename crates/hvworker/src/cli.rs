@@ -18,6 +18,7 @@ use hvworker_vm::fb::{FbConfig, MAX_SNAPSHOT_FILES};
 use hvworker_vm::pci_host::{
     GPU_MAX_HEIGHT, GPU_MAX_WIDTH, GPU_MIN_DIMENSION, GpuConfig, PciExtras,
 };
+use hvworker_vm::vm::AtaCompat;
 use hvworker_vm::vm::multiboot_boot::{MAX_BOOT_CMDLINE, MAX_BOOT_MODULE_STRING, MAX_BOOT_MODULES};
 use hvworker_vm::vm::{
     GuestDialect, VmConfig, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, ram_limit,
@@ -219,6 +220,9 @@ pub struct RunOptions {
     /// Offer the reference TSC page (`--windows-reference-tsc`; synthetic feature bit 9); needs the Windows dialect.
     /// **From decompile, unconfirmed against a running partition.**
     pub windows_reference_tsc: bool,
+    /// The processor clock, in Hz, to set as a partition property (`--tsc-hz`); needs `--windows-frequency-msrs`. `None`: the
+    /// host's own value is used. The unit is **unconfirmed**.
+    pub tsc_hz: Option<u64>,
     // ---- windows_clock: end ----
     /// Boot a Multiboot kernel and modules instead of a Linux kernel (`--multiboot-kernel`); then [`RunOptions::kernel`] is
     /// [`KernelSource::Multiboot`] and the Linux, PCI, framebuffer, `VMBus` and Windows options are refused.
@@ -229,6 +233,9 @@ pub struct RunOptions {
     /// A read-only disk image on the legacy IDE channel (`--ide-disk`); needs `--legacy-irq`. Opened by `main`; the path
     /// appears in no report.
     pub ide_disk: Option<PathBuf>,
+    /// The ATA compatibility level of the IDE disk (`--ide-compat`); [`AtaCompat::Strict`] unless `legacy` is given; needs
+    /// `--ide-disk`.
+    pub ide_compat: AtaCompat,
 }
 
 /// A parsed command line.
@@ -466,8 +473,10 @@ pub fn device_config(options: &RunOptions) -> VmConfig {
         netvsc_trailing_pad: options.netvsc_trailing_pad.unwrap_or(0),
         windows_frequency_msrs: options.windows_frequency_msrs,
         windows_reference_tsc: options.windows_reference_tsc,
+        tsc_hz: options.tsc_hz,
         chipset: options.legacy_irq,
         legacy_irq: options.legacy_irq,
+        ide_compat: options.ide_compat,
         ..VmConfig::default()
     }
 }
@@ -599,6 +608,9 @@ RUN OPTIONS:
     --windows-reference-tsc
                             offer the Windows guest the reference TSC page (synthetic feature bit 9); needs
                             --guest-dialect windows. Off by default. **From decompile, unconfirmed**
+    --tsc-hz <N>            with --windows-frequency-msrs, set the partition's processor clock to N Hz (100000000 to
+                            10000000000) instead of the host's own value. The unit is **unconfirmed**. Needs
+                            --windows-frequency-msrs
     --multiboot-kernel <path>
                             boot a Multiboot (version 1) kernel, ELF32, instead of a Linux bzImage, entered in 32-bit
                             protected mode with its modules and information structure placed by hvworker. Opt-in and
@@ -619,6 +631,11 @@ RUN OPTIONS:
     --ide-disk <path>       a read-only ATA PIO disk at the legacy primary IDE ports; the file is opened read-only, must
                             be a regular file of a whole number of 512-byte sectors, is never written, and its path is
                             not printed. Needs --legacy-irq
+    --ide-compat <strict|legacy>
+                            how many ATA commands the --ide-disk answers beyond the core set: strict (default) aborts
+                            every other command; legacy also completes an older driver's probe commands (RECALIBRATE,
+                            EXECUTE DEVICE DIAGNOSTIC, SEEK, READ VERIFY, FLUSH CACHE, IDLE, STANDBY, CHECK POWER MODE),
+                            **from memory, unconfirmed**; the report notes it. Needs --ide-disk
     --fb-snapshot <path.ppm>
                             write the framebuffer as a PPM (P6) to this file when the run ends; needs --framebuffer
                             or --gpu; with --gpu the frame is the GPU's scanout once the guest has flushed it, else the
@@ -728,9 +745,11 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let mut netvsc_pad = None;
     let mut windows_frequency_msrs = false;
     let mut windows_reference_tsc = false;
+    let mut tsc_hz = None;
     let mut mb_kernel = None;
     let mut mb_cmdline = None;
     let mut ide_disk = None;
+    let mut ide_compat = None;
     let mut legacy_irq = false;
     let mut mb_modules: Vec<&str> = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
@@ -795,9 +814,11 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             | "--guest-dialect"
             | "--windows-disk"
             | "--netvsc-trailing-pad"
+            | "--tsc-hz"
             | "--multiboot-kernel"
             | "--multiboot-cmdline"
-            | "--ide-disk" => {
+            | "--ide-disk"
+            | "--ide-compat" => {
                 let Some(value) = it.next() else {
                     return usage(format!("{flag} needs a value"));
                 };
@@ -822,9 +843,11 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--guest-dialect" => guest_dialect.replace(value).is_some(),
                     "--windows-disk" => windows_disk.replace(value).is_some(),
                     "--netvsc-trailing-pad" => netvsc_pad.replace(value).is_some(),
+                    "--tsc-hz" => tsc_hz.replace(value).is_some(),
                     "--multiboot-kernel" => mb_kernel.replace(value).is_some(),
                     "--multiboot-cmdline" => mb_cmdline.replace(value).is_some(),
                     "--ide-disk" => ide_disk.replace(value).is_some(),
+                    "--ide-compat" => ide_compat.replace(value).is_some(),
                     _ => timeout_secs.replace(value).is_some(),
                 };
                 if taken {
@@ -867,6 +890,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             ide_disk,
         },
     )?;
+    let ide_compat = parse_ide_compat(ide_compat, ide_disk.is_some())?;
     // With `--multiboot-kernel` there is no `--kernel` (`parse_multiboot` refused both); the placeholder is never read.
     let Some(kernel) = kernel.or(multiboot.as_ref().map(|_| "")) else {
         return usage("--kernel is required (a path, or 'wsl'), or --multiboot-kernel");
@@ -965,6 +989,18 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             return usage(format!("{flag} needs --guest-dialect windows"));
         }
     }
+    let tsc_hz = match tsc_hz {
+        None => None,
+        Some(_) if !windows_frequency_msrs => {
+            return usage("--tsc-hz needs --windows-frequency-msrs");
+        }
+        Some(v) => Some(number(
+            "--tsc-hz",
+            v,
+            hvworker_sys::MIN_PROCESSOR_CLOCK_HZ,
+            hvworker_sys::MAX_PROCESSOR_CLOCK_HZ,
+        )?),
+    };
     let mut probes: Vec<ProbeOption> = Vec::new();
     for (index, value) in probe_values.into_iter().enumerate() {
         let probe = parse_probe(value, index)?;
@@ -1182,9 +1218,11 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         netvsc_trailing_pad,
         windows_frequency_msrs,
         windows_reference_tsc,
+        tsc_hz,
         multiboot,
         legacy_irq,
         ide_disk,
+        ide_compat,
     };
     let limit = ram_limit_mib(&options);
     if options.mem_mib > limit {
@@ -1194,6 +1232,25 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         ));
     }
     Ok(options)
+}
+
+/// The `--ide-compat` value: `strict` (the default) or `legacy`, and only with `--ide-disk`.
+fn parse_ide_compat(value: Option<&str>, has_disk: bool) -> Result<AtaCompat, UsageError> {
+    let Some(value) = value else {
+        return Ok(AtaCompat::Strict);
+    };
+    if !has_disk {
+        return usage("--ide-compat needs --ide-disk");
+    }
+    if value.eq_ignore_ascii_case("strict") {
+        Ok(AtaCompat::Strict)
+    } else if value.eq_ignore_ascii_case("legacy") {
+        Ok(AtaCompat::Legacy)
+    } else {
+        usage(format!(
+            "--ide-compat: {value:?} is not a level (accepted values: strict, legacy)"
+        ))
+    }
 }
 
 /// The options of the Multiboot boot mode, as the parser collected them.
@@ -1236,6 +1293,7 @@ const REFUSED_WITH_MULTIBOOT: &[&str] = &[
     "--netvsc-trailing-pad",
     "--windows-frequency-msrs",
     "--windows-reference-tsc",
+    "--tsc-hz",
 ];
 
 /// Parses one `--multiboot-module` value, `<path>[=<string>]`, split at the first `=`. Errors name the module by its number

@@ -34,6 +34,8 @@ pub enum VmError {
     Platform(&'static str, HResult),
     /// The Multiboot boot mode was refused ([`crate::vm::VmConfig::multiboot`]); the text names no path.
     Multiboot(String),
+    /// The clock frequencies of the Windows opt-in could not be decided or set ([`crate::vm::VmConfig::tsc_hz`]).
+    Clock(String),
 }
 
 impl fmt::Display for VmError {
@@ -53,6 +55,7 @@ impl fmt::Display for VmError {
             Self::Pci(why) => write!(f, "pci host: {why}"),
             Self::Platform(call, HResult(code)) => write!(f, "{call} failed: {code:#x}"),
             Self::Multiboot(why) => write!(f, "{why}"),
+            Self::Clock(why) => write!(f, "clock frequencies: {why}"),
         }
     }
 }

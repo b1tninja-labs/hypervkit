@@ -590,5 +590,130 @@ impl MmioInsn {
     }
 }
 
+/// The string instructions [`StringInsn`] decodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StringOp {
+    /// `A4`, `A5`: `movs`, a copy from `DS:rSI` (or the override segment) to `ES:rDI`.
+    Movs,
+    /// `AA`, `AB`: `stos`, a store of `AL`/`AX`/`EAX`/`RAX` to `ES:rDI`.
+    Stos,
+}
+
+/// A `movs` or `stos` with its prefixes: what a string-MMIO emulation needs from the bytes. Additive: [`MmioInsn::decode`]
+/// still refuses every string opcode.
+///
+/// Every encoding fact is from memory and **unconfirmed** (no Intel SDM tool was available): `A4`/`AA` are byte forms,
+/// `A5`/`AB` take the operand size (`0x66`, `REX.W`), `F2` and `F3` both mean "repeat" for `movs` and `stos` (neither
+/// reads `ZF`; the `F2` form is treated as `rep`), and `0x67` selects the address size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StringInsn {
+    /// Which instruction.
+    pub op: StringOp,
+    /// The element size in bytes: 1, 2, 4 or 8.
+    pub elem_size: u8,
+    /// An `F2` or `F3` prefix: `RCX` elements, not one.
+    pub rep: bool,
+    /// The address size in bytes: 2, 4 or 8 (`rCX`, `rSI` and `rDI` are used at this width).
+    pub addr_size: u8,
+    /// The last segment override prefix, if any.
+    pub segment: Option<Segment>,
+    /// The instruction length in bytes.
+    pub len: u8,
+}
+
+impl StringInsn {
+    /// Decodes a `movs` or `stos` from the start of `bytes` as code of `mode`. Bounded at [`MAX_INSN_LEN`] bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::StringOperation`] for any other string opcode (`cmps`, `lods`, `scas`, `ins`, `outs`),
+    /// [`Refusal::Opcode`] for a byte that is not a string opcode, [`Refusal::Lock`] for a `lock` prefix, and the
+    /// byte-level refusals of [`MmioInsn::decode`].
+    pub fn decode(bytes: &[u8], mode: CodeMode) -> Result<Self, Refusal> {
+        let mut cur = Cursor { bytes, at: 0 };
+        let (mut opsize_prefix, mut addrsize_prefix, mut lock, mut rep) =
+            (false, false, false, false);
+        let mut segment = None;
+        let mut b = cur.next()?;
+        loop {
+            match b {
+                0x66 => opsize_prefix = true,
+                0x67 => addrsize_prefix = true,
+                0xf0 => lock = true,
+                0xf2 | 0xf3 => rep = true,
+                0x26 => segment = Some(Segment::Es),
+                0x2e => segment = Some(Segment::Cs),
+                0x36 => segment = Some(Segment::Ss),
+                0x3e => segment = Some(Segment::Ds),
+                0x64 => segment = Some(Segment::Fs),
+                0x65 => segment = Some(Segment::Gs),
+                _ => break,
+            }
+            b = cur.next()?;
+        }
+        let mut rex_w = false;
+        if mode == CodeMode::Bits64 && (0x40..=0x4f).contains(&b) {
+            rex_w = b & 8 != 0;
+            b = cur.next()?;
+            if matches!(
+                b,
+                0x40..=0x4f
+                    | 0x66
+                    | 0x67
+                    | 0xf0
+                    | 0xf2
+                    | 0xf3
+                    | 0x26
+                    | 0x2e
+                    | 0x36
+                    | 0x3e
+                    | 0x64
+                    | 0x65
+            ) {
+                return Err(Refusal::RexNotAdjacent);
+            }
+        }
+        let op = match b {
+            0xa4 | 0xa5 => StringOp::Movs,
+            0xaa | 0xab => StringOp::Stos,
+            _ if is_string_opcode(b) => return Err(Refusal::StringOperation(b)),
+            _ => return Err(Refusal::Opcode(b)),
+        };
+        if lock {
+            return Err(Refusal::Lock);
+        }
+        let opsize: u8 = match mode {
+            _ if rex_w => 8,
+            CodeMode::Bits16 => {
+                if opsize_prefix {
+                    4
+                } else {
+                    2
+                }
+            }
+            CodeMode::Bits32 | CodeMode::Bits64 => {
+                if opsize_prefix {
+                    2
+                } else {
+                    4
+                }
+            }
+        };
+        let addr_size: u8 = match (mode, addrsize_prefix) {
+            (CodeMode::Bits16, false) | (CodeMode::Bits32, true) => 2,
+            (CodeMode::Bits16 | CodeMode::Bits64, true) | (CodeMode::Bits32, false) => 4,
+            (CodeMode::Bits64, false) => 8,
+        };
+        Ok(Self {
+            op,
+            elem_size: if b & 1 == 0 { 1 } else { opsize },
+            rep,
+            addr_size,
+            segment,
+            len: u8::try_from(cur.at).map_err(|_| Refusal::TooLong)?,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -1207,6 +1207,8 @@ fn base_report(probe_log: Vec<ProbeRecord>, probe_stats: ProbeStats) -> RunRepor
         windows_netvsc: None,                                 // @head-only
         display: None,                                        // @head-only
         mmio_refusals: std::collections::BTreeMap::default(), // @head-only
+        hypercall_dispositions: BTreeMap::new(),              // @head-only
+        mmio_string_elements: 0,                              // @head-only
     }
 }
 

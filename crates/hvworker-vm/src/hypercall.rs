@@ -13,8 +13,46 @@ use hvworker_vmbus::synic::MAX_PAYLOAD;
 use hvworker_vmbus::{Host, HvMessage, PageMemory};
 use std::collections::BTreeMap;
 
+pub mod status;
+
 /// How many hypercalls get a line in the log.
 pub const LOG_LIMIT: usize = 16;
+
+// ---- hypercall_profile: begin (own block) ----
+/// How the dispatcher treats the calls it does not implement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HypercallProfile {
+    /// What the Linux runs recorded: every call but 0x5C and 0x5D is answered `INVALID_HYPERCALL_CODE` and counted only
+    /// in the per-code totals. The default; no new counter or report line.
+    #[default]
+    LinuxObserved,
+    /// The same answers, but each refused call is also counted by code as `refused` and the calls the Windows decompile
+    /// expects ([`status::WINDOWS_EXPECTED_CALLS`]) are named in the log. **Unconfirmed**: no Windows guest has run. The
+    /// status stays 0x0002 because it is the only one a recorded source gives (`docs/ghidra-ntoskrnl-hv-findings.md`
+    /// section 3: an error answer to 0x8001 leaves the capability mask 0 and is not fatal); no other value is invented.
+    WindowsShaped,
+}
+
+/// What the dispatcher did with a call it did not serve in full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Disposition {
+    /// Answered success with no effect (the fast HvPostMessage, matrix H02).
+    Stubbed,
+    /// Answered with an error status.
+    Refused,
+}
+
+impl Disposition {
+    /// The word the report prints.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stubbed => "stubbed",
+            Self::Refused => "refused",
+        }
+    }
+}
+// ---- hypercall_profile: end ----
 
 /// What the hypercall asked the monitor to do beyond answering it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +98,10 @@ pub struct HypercallHandler {
     counts: BTreeMap<u16, u32>,
     log: Vec<String>,
     unknown_logged: usize,
+    // ---- hypercall_profile: begin (own block) ----
+    profile: HypercallProfile,
+    dispositions: BTreeMap<(u16, Disposition), u32>,
+    // ---- hypercall_profile: end ----
 }
 
 impl HypercallHandler {
@@ -68,6 +110,34 @@ impl HypercallHandler {
     pub fn new() -> Self {
         Self::default()
     }
+
+    // ---- hypercall_profile: begin (own block) ----
+    /// A handler in this profile.
+    #[must_use]
+    pub fn with_profile(profile: HypercallProfile) -> Self {
+        Self {
+            profile,
+            ..Self::default()
+        }
+    }
+
+    /// Switches the profile; counters are kept.
+    pub fn set_profile(&mut self, profile: HypercallProfile) {
+        self.profile = profile;
+    }
+
+    /// Calls answered without being served, by `(code, disposition)`: the fast HvPostMessage as `Stubbed` always, every
+    /// other unserved code as `Refused` under [`HypercallProfile::WindowsShaped`] only.
+    #[must_use]
+    pub fn dispositions(&self) -> &BTreeMap<(u16, Disposition), u32> {
+        &self.dispositions
+    }
+
+    fn note(&mut self, code: u16, disposition: Disposition) {
+        let n = self.dispositions.entry((code, disposition)).or_default();
+        *n = n.saturating_add(1);
+    }
+    // ---- hypercall_profile: end ----
 
     /// Hypercalls seen, by call code.
     #[must_use]
@@ -106,7 +176,10 @@ impl HypercallHandler {
         }
         let effect = match code {
             // The fast form is implemented as nothing: answered with success, as before.
-            HV_POST_MESSAGE if fast => Effect::None,
+            HV_POST_MESSAGE if fast => {
+                self.note(code, Disposition::Stubbed);
+                Effect::None
+            }
             HV_POST_MESSAGE => post_message(input_gpa, memory, host),
             HV_SIGNAL_EVENT => Effect::SignalEvent {
                 connection_id: if fast {
@@ -119,11 +192,21 @@ impl HypercallHandler {
             },
             _ => {
                 // Always logged (up to the limit), whatever the general log holds: an unknown call is the thing to see.
+                let windows = self.profile == HypercallProfile::WindowsShaped;
+                if windows {
+                    self.note(code, Disposition::Refused);
+                }
                 if self.unknown_logged < LOG_LIMIT {
                     self.unknown_logged += 1;
-                    self.log.push(format!(
-                        "unknown hypercall code {code:#x}: answered {STATUS_INVALID_HYPERCALL_CODE:#x} (control {control:#x} rdx {input_gpa:#x})"
-                    ));
+                    match status::expected_call(code).filter(|_| windows) {
+                        Some(call) => self.log.push(format!(
+                            "expected hypercall code {code:#x} ({}; {}): answered {STATUS_INVALID_HYPERCALL_CODE:#x} (control {control:#x} rdx {input_gpa:#x})",
+                            call.name, call.source
+                        )),
+                        None => self.log.push(format!(
+                            "unknown hypercall code {code:#x}: answered {STATUS_INVALID_HYPERCALL_CODE:#x} (control {control:#x} rdx {input_gpa:#x})"
+                        )),
+                    }
                 }
                 return HypercallOutcome {
                     status: u64::from(STATUS_INVALID_HYPERCALL_CODE),
@@ -144,7 +227,11 @@ fn post_message(input_gpa: u64, memory: &impl PageMemory, host: &mut Host) -> Ef
     };
     let size = word(12);
     let take = usize::try_from(size).map_or(MAX_PAYLOAD, |n| n.min(MAX_PAYLOAD));
-    let Some(payload) = memory.read(input_gpa + 16, take) else {
+    // A guest-chosen address near the top of the space must not overflow: it is an unreadable page.
+    let Some(payload_gpa) = input_gpa.checked_add(16) else {
+        return Effect::None;
+    };
+    let Some(payload) = memory.read(payload_gpa, take) else {
         return Effect::None;
     };
     let payload_kind = message_kind(&payload);

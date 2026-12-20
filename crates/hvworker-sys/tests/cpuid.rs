@@ -360,3 +360,124 @@ fn the_windows_mask_leaf_values_are_recorded() {
         );
     }
 }
+
+/// The sibling of `the_windows_mask_leaf_values_are_recorded` with the two frequency properties set before setup:
+/// `ProcessorClockFrequency` (0x1007) and `InterruptClockFrequency` (0x1008), from the host's own capability values
+/// (`WHvCapabilityCodeProcessorClockFrequency` 0x1004 and `InterruptClockFrequency` 0x1005). Records leaves 0x40000003 to
+/// 0x40000006 and `rdmsr` 0x40000022 and 0x40000023. A property the platform rejects is printed with its `HRESULT`, verbatim,
+/// and the run goes on without it. The test prints; it asserts nothing about what WHP serves.
+#[test]
+#[ignore = "needs a partition: owner approval"]
+fn the_windows_mask_with_frequency_properties_is_recorded() {
+    use hvworker_sys::Capabilities;
+    let host = (
+        Capabilities::processor_clock_frequency(),
+        Capabilities::interrupt_clock_frequency(),
+    );
+    eprintln!("host capability ProcessorClockFrequency: {:?}", host.0);
+    eprintln!("host capability InterruptClockFrequency: {:?}", host.1);
+    // Case 1: the host's own values; case 2: values that cannot be the host's, so a MSR that echoes them is told from one
+    // that serves something else.
+    for (label, tsc, apic) in [
+        ("host values", host.0, host.1),
+        (
+            "explicit 3 GHz and 1 GHz",
+            Ok(3_000_000_000),
+            Ok(1_000_000_000),
+        ),
+    ] {
+        eprintln!("== case: {label}");
+        frequency_case(tsc, apic);
+    }
+}
+
+fn frequency_case(
+    tsc: Result<u64, hvworker_sys::HResult>,
+    apic: Result<u64, hvworker_sys::HResult>,
+) {
+    let mut program = Vec::new();
+    for (at, code) in (0x100u16..).step_by(0x10).zip(0x4000_0003u32..=0x4000_0006) {
+        leaf(code, at, &mut program);
+    }
+    program.extend([0xB0, 0x01, 0xE6, 0x80]); // mov al,1; out 0x80,al: the leaves are stored
+    msr_read(0x4000_0022, 0x140, &mut program);
+    msr_read(0x4000_0023, 0x148, &mut program);
+    program.extend([0xB0, 0x02, 0xE6, 0x80, 0xF4]); // mov al,2; out 0x80,al; hlt
+    let mut memory = GuestMemory::new(0x1000).expect("host memory");
+    assert!(memory.write(0, &program));
+    let partition = Partition::create().expect("create");
+    partition.set_processor_count(1).expect("processor count");
+    partition
+        .set_property_raw(LOCAL_APIC_EMULATION_MODE, &1u32.to_le_bytes())
+        .expect("apic mode");
+    let mut buffer = [0u8; 16];
+    buffer[..4].copy_from_slice(&1u32.to_le_bytes());
+    buffer[8..].copy_from_slice(&WINDOWS_CLOCK_MASK.to_le_bytes());
+    partition
+        .set_property_raw(SYNTHETIC_FEATURES_BANKS, &buffer)
+        .expect("features");
+    if let Ok(hz) = tsc {
+        let set = partition.set_processor_clock_frequency(hz);
+        eprintln!("set ProcessorClockFrequency {hz}: {set:?}");
+    }
+    if let Ok(hz) = apic {
+        let set = partition.set_interrupt_clock_frequency(hz);
+        eprintln!("set InterruptClockFrequency {hz}: {set:?}");
+    }
+    let setup = partition.setup();
+    eprintln!("setup: {setup:?}");
+    setup.expect("setup");
+    partition.map_gpa(&mut memory, 0).expect("map gpa");
+    partition.create_vp(0).expect("create vp");
+    partition
+        .set_registers(
+            0,
+            &[
+                (reg::RAX, RegisterValue::from_u64(0)),
+                (reg::RIP, RegisterValue::from_u64(0)),
+                (reg::RFLAGS, RegisterValue::from_u64(2)),
+                (reg::CS, RegisterValue::segment(0, 0xffff, 0, 0x9b)),
+                (DS, RegisterValue::segment(0, 0xffff, 0, 0x93)),
+            ],
+        )
+        .expect("registers");
+    let first = partition.run_bounded(0, Duration::from_secs(3));
+    eprintln!("first run: {first:?}");
+    let leaves = memory.read(0x100, 0x40).expect("read leaves");
+    let second = partition.run_bounded(0, Duration::from_secs(3));
+    eprintln!("second run: {second:?}");
+    let msrs = memory.read(0x140, 0x10);
+    partition.delete_vp(0).expect("delete vp");
+    drop(partition);
+    drop(memory);
+    for (i, code) in [0x4000_0003u32, 0x4000_0004, 0x4000_0005, 0x4000_0006]
+        .into_iter()
+        .enumerate()
+    {
+        let at = i * 4;
+        eprintln!(
+            "leaf {code:#x}: eax={:#x} ebx={:#x} ecx={:#x} edx={:#x}",
+            word(&leaves, at),
+            word(&leaves, at + 1),
+            word(&leaves, at + 2),
+            word(&leaves, at + 3)
+        );
+    }
+    eprintln!(
+        "leaf 3 EDX bit 8 set: {}; EAX bit 9 set: {}",
+        (word(&leaves, 3) >> 8) & 1,
+        (word(&leaves, 0) >> 9) & 1
+    );
+    if let Some(msrs) = msrs {
+        eprintln!(
+            "rdmsr 0x40000022: {:#x}:{:#x}",
+            word(&msrs, 1),
+            word(&msrs, 0)
+        );
+        eprintln!(
+            "rdmsr 0x40000023: {:#x}:{:#x}",
+            word(&msrs, 3),
+            word(&msrs, 2)
+        );
+    }
+}

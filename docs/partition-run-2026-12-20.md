@@ -42,3 +42,37 @@ guest read these leaf values (EAX, EBX, ECX, EDX):
   `VmConfig.windows_frequency_msrs` therefore does not yet give a Windows guest a usable frequency.
 
 These are WHP's answers on this host with a Linux guest stub reading the registers; no Windows guest has run.
+
+## Frequency properties 0x1007 and 0x1008 (2026-12-20, later the same day)
+
+The fallback of the previous section was tried. `WinHvPlatformDefs.h` (SDK 10.0.26100.0, read raw as `docs/sources.md` S9 does) names
+`WHvPartitionPropertyCodeProcessorClockFrequency` = 0x00001007 (line 2231) and `WHvPartitionPropertyCodeInterruptClockFrequency` =
+0x00001008 (line 2233, x64); both members of `WHV_PARTITION_PROPERTY` are `UINT64`, and the header gives no unit. The same quantities
+are capabilities `WHvCapabilityCodeProcessorClockFrequency` 0x1004 and `WHvCapabilityCodeInterruptClockFrequency` 0x1005
+(`Capabilities::processor_clock_frequency` and `interrupt_clock_frequency` in `hvworker-sys`). `WHvGetPartitionProperty` is not bound in
+`hvworker-sys`, so the host's own values come from the capabilities, the documented source (the `tsc_early_khz=3000000` of the Linux
+command line is a hint to a guest kernel, not a source). Hz is assumed and **unconfirmed**.
+
+What was built: `Partition::set_processor_clock_frequency` and `set_interrupt_clock_frequency` (`hvworker-sys/src/clock_frequency.rs`;
+Hz, refused with `E_INVALIDARG` before any platform call outside 100 MHz to 10 GHz and 1 MHz to 10 GHz, bounds that are the host's
+choice), `VmConfig::tsc_hz` (default `None`: the host capability; needs `windows_frequency_msrs`; refused if unreadable, zero or out of
+range), the APIC value always from the host capability (no fixed value: there is no source for one), the properties set before
+`WHvSetupPartition` only when `windows_frequency_msrs` is set, `--tsc-hz <N>` (needs `--windows-frequency-msrs`) and a report line
+`windows clock: tsc hz N` printed only when `--tsc-hz` is given. With the flag off nothing is set and the report is unchanged.
+
+Run: the new ignored test `the_windows_mask_with_frequency_properties_is_recorded` (`hvworker-sys/tests/cpuid.rs`), mask 0x400fff, one
+partition at a time, through `scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter frequency`, from a `git archive` copy of
+HEAD 325f8f2 plus the working-tree files. Logs `D:\temp\hvworker-guest-logs-20261220-073409` and `-073437` (not kept in the repository).
+
+| Case | Property results | Leaf 3 EAX / EDX | `rdmsr 0x40000022` | `rdmsr 0x40000023` |
+|---|---|---|---|---|
+| host values: processor 4299903646, interrupt 200000000 | both `Ok(())`, `WHvSetupPartition` `Ok(())` | 0xe7f / 0xe0130 | 0x0:0x0 | 0x0:0x0 |
+| explicit 3000000000 and 1000000000 | both `Ok(())`, setup `Ok(())` | 0xe7f / 0xe0130 | 0x0:0x0 | 0x0:0x0 |
+
+Leaves 4 to 6 were identical to the table above in both cases. **Outcome: WHP accepts both properties (no HRESULT to record), and the two
+frequency MSRs still read zero.** So the properties do not by themselves make WHP serve the frequency MSRs, at least when a guest
+reads them with the default MSR handling of this partition (no MSR exit bitmap, no action list entry for them). What this does not
+show: whether the guest's `rdmsr` of a synthetic MSR reaches WHP's synthetic-MSR emulation at all or is the default read-as-zero of
+an unhandled MSR; the next step would be an MSR exit for 0x40000022 and 0x40000023 so that the monitor sees the access and can answer
+(the TLFS layout of those MSRs is unread here). `VmConfig::windows_frequency_msrs` with the properties therefore still does not give
+a Windows guest a usable frequency; the option stays opt-in and unconfirmed.

@@ -131,6 +131,10 @@ pub(super) struct Monitor {
     /// Memory-access exits the MMIO bridge refused, by reason (`mmio_bridge::BridgeError::reason`).
     pub(super) mmio_refusals: BTreeMap<&'static str, u64>,
     // ---- mmio_refusals: end ----
+    // ---- mmio_string: begin (own block) ----
+    /// Elements moved by emulated string MMIO (`movs`, `stos` against a device window).
+    pub(super) mmio_string_elements: u64,
+    // ---- mmio_string: end ----
 }
 
 impl Monitor {
@@ -197,6 +201,9 @@ impl Monitor {
             // ---- mmio_refusals: begin (own block) ----
             mmio_refusals: BTreeMap::new(),
             // ---- mmio_refusals: end ----
+            // ---- mmio_string: begin (own block) ----
+            mmio_string_elements: 0,
+            // ---- mmio_string: end ----
         }
     }
 
@@ -217,6 +224,10 @@ impl Monitor {
                 config.guest_clock.clone().map(|c| c.0),
             )
         });
+        // ---- hypercall_profile: begin (own block) ----
+        self.hypercalls
+            .set_profile(config.effective_hypercall_profile());
+        // ---- hypercall_profile: end ----
         self.follow = config.follow.clone().map(crate::follow::FollowPump::new);
         self.net_pump.clone_from(&config.net_pump);
         self.probes.clear();
@@ -358,6 +369,9 @@ impl Monitor {
             port_counts: self.bus.counts().clone(),
             hypercall_counts: self.hypercalls.counts().clone(),
             hypercall_log: self.hypercalls.log().to_vec(),
+            // ---- hypercall_profile: begin (own block) ----
+            hypercall_dispositions: self.hypercalls.dispositions().clone(),
+            // ---- hypercall_profile: end ----
             vmbus_log: self.vmbus_log.lines.clone(),
             vmbus_log_dropped: self.vmbus_log.dropped,
             post_refusals: self.post_refusals,
@@ -441,6 +455,9 @@ impl Monitor {
             // ---- mmio_refusals: begin (own block) ----
             mmio_refusals: self.mmio_refusals.clone(),
             // ---- mmio_refusals: end ----
+            // ---- mmio_string: begin (own block) ----
+            mmio_string_elements: self.mmio_string_elements,
+            // ---- mmio_string: end ----
         }
     }
 }

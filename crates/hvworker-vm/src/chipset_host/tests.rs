@@ -1064,3 +1064,90 @@ fn the_guest_driven_counters_saturate_instead_of_wrapping() {
     assert_eq!(s.ioapic_deliveries, u32::MAX);
     assert_eq!(s.level_deliveries, u32::MAX);
 }
+
+// ---- ide_compat: begin ----
+mod ide_compat {
+    use super::*;
+    use hvworker_virtio::blk::MemBackend;
+
+    fn status_after(compat: AtaCompat, command: u8) -> (u8, u8) {
+        let clock = Arc::new(ManualClock::new());
+        let ide = Some(IdeBackend::new(MemBackend::new(8)));
+        let mut h = ChipsetHost::new(clock, BASE).with_legacy_compat(ide, &[], compat);
+        h.port_io(
+            0x1f7,
+            IoAccess {
+                write: true,
+                size: 1,
+            },
+            u64::from(command),
+        );
+        let read = |h: &mut ChipsetHost, port| {
+            (h.port_io(
+                port,
+                IoAccess {
+                    write: false,
+                    size: 1,
+                },
+                0,
+            ) & 0xff) as u8
+        };
+        let status = read(&mut h, 0x1f7);
+        let error = read(&mut h, 0x1f1);
+        (status, error)
+    }
+
+    #[test]
+    fn the_level_reaches_the_disk_and_the_default_is_strict() {
+        // RECALIBRATE (0x10, unconfirmed): aborted when strict, completed when legacy.
+        let (strict, strict_error) = status_after(AtaCompat::Strict, 0x10);
+        assert_eq!(strict & 0x01, 0x01, "ERR");
+        assert_ne!(strict_error, 0);
+        let (legacy, legacy_error) = status_after(AtaCompat::Legacy, 0x10);
+        assert_eq!(legacy & 0x01, 0, "no ERR");
+        assert_eq!(legacy_error, 0);
+        // `with_legacy` is the strict one.
+        let clock = Arc::new(ManualClock::new());
+        let ide = Some(IdeBackend::new(MemBackend::new(8)));
+        let mut h = ChipsetHost::new(clock, BASE).with_legacy(ide, &[]);
+        h.port_io(
+            0x1f7,
+            IoAccess {
+                write: true,
+                size: 1,
+            },
+            0x10,
+        );
+        assert_eq!(
+            h.port_io(
+                0x1f7,
+                IoAccess {
+                    write: false,
+                    size: 1
+                },
+                0
+            ) & 1,
+            1
+        );
+        assert_eq!(h.report().legacy.unwrap().ide_compat, AtaCompat::Strict);
+    }
+
+    #[test]
+    fn the_report_carries_the_level_and_ide_compat_needs_a_disk_in_the_config() {
+        use crate::vm::VmConfig;
+        let clock = Arc::new(ManualClock::new());
+        let ide = Some(IdeBackend::new(MemBackend::new(8)));
+        let h = ChipsetHost::new(clock, BASE).with_legacy_compat(ide, &[], AtaCompat::Legacy);
+        assert_eq!(h.report().legacy.unwrap().ide_compat, AtaCompat::Legacy);
+        let mut c = VmConfig {
+            chipset: true,
+            legacy_irq: true,
+            ide_compat: AtaCompat::Legacy,
+            ..VmConfig::default()
+        };
+        assert!(c.check_legacy().unwrap_err().contains("ide_compat"));
+        c.ide = Some(IdeFactory::new(|| IdeBackend::new(MemBackend::new(1))));
+        assert_eq!(c.check_legacy(), Ok(()));
+    }
+}
+// ---- ide_compat: end ----

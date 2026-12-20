@@ -878,11 +878,13 @@ const FLAGS: &[&str] = &[
     "--netvsc-trailing-pad",
     "--windows-frequency-msrs",
     "--windows-reference-tsc",
+    "--tsc-hz",
     "--multiboot-kernel",
     "--multiboot-module",
     "--multiboot-cmdline",
     "--legacy-irq",
     "--ide-disk",
+    "--ide-compat",
 ];
 
 #[test]

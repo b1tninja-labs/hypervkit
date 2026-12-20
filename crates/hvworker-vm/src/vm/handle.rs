@@ -16,7 +16,9 @@ use crate::clock::{Clock, SystemClock};
 use crate::devices::SleepRegs;
 use crate::pci_host::PciHost;
 use hvworker_boot::boot::{self, BOOT_CS, BOOT_DS};
-use hvworker_sys::{GuestMemory, HResult, Partition, RegisterValue, hypervisor_present, reg};
+use hvworker_sys::{
+    Capabilities, GuestMemory, HResult, Partition, RegisterValue, hypervisor_present, reg,
+};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -276,6 +278,22 @@ impl Vm {
                 &features_buffer(synthetic_mask(config)),
             )
             .map_err(platform("SyntheticProcessorFeaturesBanks"))?;
+        // ---- windows_clock frequencies: begin ----
+        if let Some(f) = super::clock_mask::resolve_frequencies(
+            config,
+            Capabilities::processor_clock_frequency,
+            Capabilities::interrupt_clock_frequency,
+        )
+        .map_err(VmError::Clock)?
+        {
+            partition
+                .set_processor_clock_frequency(f.tsc_hz)
+                .map_err(platform("ProcessorClockFrequency"))?;
+            partition
+                .set_interrupt_clock_frequency(f.apic_hz)
+                .map_err(platform("InterruptClockFrequency"))?;
+        }
+        // ---- windows_clock frequencies: end ----
         partition
             .set_property_raw(EXTENDED_VM_EXITS, &EXITS.to_le_bytes())
             .map_err(platform("ExtendedVmExits"))?;
@@ -327,12 +345,13 @@ impl Vm {
         let chipset = config.chipset.then(|| {
             let host = ChipsetHost::new(clock.clone(), wall_seconds());
             if config.legacy_irq {
-                host.with_legacy(
+                host.with_legacy_compat(
                     config
                         .ide
                         .as_ref()
                         .map(crate::chipset_host::IdeFactory::make),
                     &config.com1_input,
+                    config.ide_compat,
                 )
             } else {
                 host

@@ -171,6 +171,7 @@ fn run(options: &RunOptions) -> ExitCode {
     );
     // The windows clock line: empty unless one of the two clock flags is set.
     eprint!("{}", hvworker_vm::vm::windows_clock_text(&config));
+    eprint!("{}", hvworker_vm::vm::windows_tsc_hz_text(&config));
     if let Some(sim) = &sim {
         eprint!("{}", sim.summary(options.verbose));
     }

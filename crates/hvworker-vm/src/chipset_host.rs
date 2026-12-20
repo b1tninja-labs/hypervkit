@@ -68,7 +68,7 @@ use hvworker_chipset::rtc::Rtc;
 use hvworker_chipset::uart::Uart16550Rx;
 use hvworker_chipset::{Clock as ChipsetClock, TimeSource};
 use hvworker_sys::{DestinationMode, InterruptControl, InterruptType, TriggerMode};
-use hvworker_virtio::ata::{self, AtaDisk, AtaStats};
+use hvworker_virtio::ata::{self, AtaCompat, AtaDisk, AtaStats};
 use hvworker_virtio::blk::{BlkError, BlockBackend};
 use std::fmt;
 use std::sync::Arc;
@@ -275,6 +275,8 @@ pub struct LegacyReport {
     pub com1_input_dropped: u64,
     /// The IDE model's counters; `None` when no disk is attached.
     pub ide: Option<AtaStats>,
+    /// The [`AtaCompat`] level the IDE disk was built with; `AtaCompat::Strict` (the default) when there is none.
+    pub ide_compat: AtaCompat,
 }
 
 /// The I/O APIC, the HPET and the RTC, and the lines between them.
@@ -299,6 +301,8 @@ struct Legacy {
     pit: Pit8254,
     uart: Uart16550Rx,
     ide: Option<AtaDisk<IdeBackend>>,
+    /// The compatibility level the disk was built with (for the report).
+    ide_compat: AtaCompat,
     ide_line: bool,
     out: Vec<u8>,
     out_dropped: u64,
@@ -362,7 +366,19 @@ impl ChipsetHost {
     /// and, when `ide` is given, an ATA disk on the primary channel. `com1_input` is queued for the guest to read (what does
     /// not fit in `Uart16550Rx::INPUT_CAP` is counted as dropped).
     #[must_use]
-    pub fn with_legacy(mut self, ide: Option<IdeBackend>, com1_input: &[u8]) -> Self {
+    pub fn with_legacy(self, ide: Option<IdeBackend>, com1_input: &[u8]) -> Self {
+        self.with_legacy_compat(ide, com1_input, AtaCompat::Strict)
+    }
+
+    /// [`ChipsetHost::with_legacy`] with the [`AtaCompat`] level of the IDE disk (`AtaCompat::Strict` is what `with_legacy`
+    /// uses; the level has no effect without a disk).
+    #[must_use]
+    pub fn with_legacy_compat(
+        mut self,
+        ide: Option<IdeBackend>,
+        com1_input: &[u8],
+        ide_compat: AtaCompat,
+    ) -> Self {
         let model_clock: Arc<dyn ChipsetClock> = Arc::new(ModelClock(self.clock.clone()));
         let mut uart = Uart16550Rx::new();
         uart.push_input_slice(com1_input);
@@ -370,7 +386,8 @@ impl ChipsetHost {
             pic: Pic8259::new(),
             pit: Pit8254::new(model_clock),
             uart,
-            ide: ide.map(AtaDisk::new),
+            ide: ide.map(|backend| AtaDisk::with_compat(backend, ide_compat)),
+            ide_compat,
             ide_line: false,
             out: Vec::new(),
             out_dropped: 0,
@@ -843,6 +860,7 @@ impl ChipsetHost {
             r.com1_input_accepted = l.uart.input_accepted();
             r.com1_input_dropped = l.uart.input_dropped();
             r.ide = l.ide.as_ref().map(AtaDisk::stats);
+            r.ide_compat = l.ide_compat;
             r
         });
         report
