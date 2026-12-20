@@ -205,7 +205,7 @@ impl Offer {
             monitor_id: 0xff,
             monitor_allocated: false,
             dedicated_interrupt: true,
-            connection_id: 0x10 + relid,
+            connection_id: 0x10_u32.saturating_add(relid),
         }
     }
 

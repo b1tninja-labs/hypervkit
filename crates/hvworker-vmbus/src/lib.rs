@@ -16,7 +16,10 @@ pub mod probe_spec;
 pub mod ring;
 pub mod synic;
 
-pub use host::{Host, OpenChannel};
+pub use host::{
+    Host, LateOfferError, LateStats, MAX_OFFERS, MAX_PENDING_HOST_MESSAGES, OpenChannel,
+    RescindError,
+};
 pub use message::{GuestMessage, HostMessage};
 pub use probe::{
     ChannelId, GpadlLookup, MemoryError, MemoryFailures, Packet, PollBudget, ProbeMemory,

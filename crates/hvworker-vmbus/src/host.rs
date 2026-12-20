@@ -1,6 +1,6 @@
 //! The host side of VMBus negotiation as a state machine: feed it the guest's channel messages, post what it returns.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::message::{
     self, GPADL_HEADER_PFNS, GpadlHeader, GuestMessage, Offer, Open, VersionResponse,
@@ -39,6 +39,80 @@ pub const MAX_GPADLS: usize = 256;
 /// Most channels the host tracks as open at once (the guest chooses the relids). An OPEN for a new relid beyond this
 /// is answered with [`OPEN_REFUSED`]. The host's choice.
 pub const MAX_CHANNELS: usize = 256;
+
+/// Most offers a host holds at once through [`Host::offer_late`] and [`Host::offer_probe_late`]: live offers plus
+/// rescinded relids still waiting for the guest's RELID_RELEASED. A late offer beyond this is refused with
+/// [`LateOfferError::OfferTableFull`]. A guest that never releases a rescinded relid therefore pins its slot, which is
+/// the point: a relid is not reused before it is released. The host's choice; not observed.
+pub const MAX_OFFERS: usize = 256;
+
+/// Most host-initiated messages (late OFFERs and RESCINDs) queued for the guest and not yet taken with
+/// [`Host::take_pending`]. Beyond it a late offer or a rescind is refused with `PendingFull` and changes nothing.
+/// The host's choice; not observed.
+pub const MAX_PENDING_HOST_MESSAGES: usize = 512;
+
+/// Why [`Host::offer_late`] or [`Host::offer_probe_late`] refused. Nothing changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LateOfferError {
+    /// [`MAX_OFFERS`] offers and rescinded-but-unreleased relids are held.
+    OfferTableFull,
+    /// [`MAX_PENDING_HOST_MESSAGES`] messages are queued and not taken.
+    PendingFull,
+}
+
+/// Why [`Host::rescind`] refused. Nothing changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RescindError {
+    /// No live offer has this relid.
+    UnknownRelid,
+    /// The relid was rescinded already and the guest has not released it.
+    AlreadyRescinded,
+    /// [`MAX_PENDING_HOST_MESSAGES`] messages are queued and not taken.
+    PendingFull,
+}
+
+impl std::fmt::Display for LateOfferError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::OfferTableFull => "the offer table is full",
+            Self::PendingFull => "the queue of host messages is full",
+        })
+    }
+}
+
+impl std::fmt::Display for RescindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::UnknownRelid => "no live offer has this relid",
+            Self::AlreadyRescinded => "the relid is already rescinded",
+            Self::PendingFull => "the queue of host messages is full",
+        })
+    }
+}
+
+impl std::error::Error for LateOfferError {}
+impl std::error::Error for RescindError {}
+
+/// Counters of the late-offer and rescind paths; nothing is dropped silently. Not reset by an UNLOAD.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LateStats {
+    /// Offers added with [`Host::offer_late`] or [`Host::offer_probe_late`].
+    pub late_offers: u64,
+    /// Of those, offers queued for the guest at once (the guest had already requested offers).
+    pub late_offers_queued: u64,
+    /// Late offers refused (table full or queue full).
+    pub late_offers_refused: u64,
+    /// Offers rescinded.
+    pub rescinds: u64,
+    /// Rescinds refused (unknown relid, already rescinded, queue full).
+    pub rescinds_refused: u64,
+    /// RELID_RELEASED messages that freed a rescinded relid.
+    pub relids_released: u64,
+    /// RELID_RELEASED messages for a relid that was not awaiting release (never offered, live, or released twice).
+    pub stray_releases: u64,
+    /// GPADL headers refused because their relid was rescinded and not yet released.
+    pub gpadls_refused_rescinded: u64,
+}
 
 /// A channel the guest has opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +161,13 @@ pub struct Host {
     gpadls: BTreeMap<u32, Gpadl>,
     channels: Vec<OpenChannel>,
     probes: BTreeMap<u32, Probe>,
+    /// The guest has sent REQUEST_OFFERS on this connection: later offers and rescinds must be sent to it.
+    offers_requested: bool,
+    /// Relids rescinded and not yet released by the guest. Held out of reuse, and OPEN and GPADL for them refused.
+    rescinded: BTreeSet<u32>,
+    /// Late OFFER and RESCIND messages waiting for [`Host::take_pending`], oldest first.
+    pending: VecDeque<HvMessage>,
+    late: LateStats,
 }
 
 impl Host {
@@ -138,6 +219,7 @@ impl Host {
             .iter()
             .map(|o| o.relid)
             .chain(self.probes.keys().copied())
+            .chain(self.rescinded.iter().copied())
             .max()
             .map_or(1, |m| m.saturating_add(1));
         let offer = Offer::new(class, instance, next);
@@ -145,6 +227,170 @@ impl Host {
         self.probes.insert(next, Probe::new(id, &offer, name));
         self.offers.push(offer);
         id
+    }
+
+    /// Whether the guest has sent REQUEST_OFFERS on this connection (cleared by UNLOAD). From then on an offer added
+    /// with [`Host::offer_late`] is queued for the guest instead of waiting for a request.
+    #[must_use]
+    pub fn offers_requested(&self) -> bool {
+        self.offers_requested
+    }
+
+    /// The relids of the live offers, in offer order.
+    #[must_use]
+    pub fn offered_relids(&self) -> Vec<u32> {
+        self.offers.iter().map(|o| o.relid).collect()
+    }
+
+    /// The relids rescinded and not yet released by the guest, ascending.
+    #[must_use]
+    pub fn rescinded_relids(&self) -> Vec<u32> {
+        self.rescinded.iter().copied().collect()
+    }
+
+    /// The counters of the late-offer and rescind paths.
+    #[must_use]
+    pub fn late_stats(&self) -> LateStats {
+        self.late
+    }
+
+    /// How many host-initiated messages wait for [`Host::take_pending`].
+    #[must_use]
+    pub fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Takes the queued late OFFER and RESCIND messages, oldest first. The caller posts them to the guest after the
+    /// replies of the guest message it last handled, so a late offer never precedes the ALL_OFFERS_DELIVERED that
+    /// answered REQUEST_OFFERS (that answer is returned synchronously by [`Host::handle`]; nothing is queued before it).
+    pub fn take_pending(&mut self) -> Vec<HvMessage> {
+        self.pending.drain(..).collect()
+    }
+
+    /// The lowest relid from 1 that no offer, probe or rescinded-but-unreleased channel holds.
+    fn free_relid(&self) -> Option<u32> {
+        let used: BTreeSet<u32> = self
+            .offers
+            .iter()
+            .map(|o| o.relid)
+            .chain(self.probes.keys().copied())
+            .chain(self.rescinded.iter().copied())
+            .collect();
+        (1..=u32::MAX).find(|r| !used.contains(r))
+    }
+
+    fn late_checks(&self) -> Result<u32, LateOfferError> {
+        let queued = usize::from(self.offers_requested);
+        let refused = if self.offers.len() + self.rescinded.len() >= MAX_OFFERS {
+            Some(LateOfferError::OfferTableFull)
+        } else if self.pending.len() + queued > MAX_PENDING_HOST_MESSAGES {
+            Some(LateOfferError::PendingFull)
+        } else {
+            None
+        };
+        if let Some(e) = refused {
+            return Err(e);
+        }
+        self.free_relid().ok_or(LateOfferError::OfferTableFull)
+    }
+
+    fn push_late_offer(&mut self, offer: Offer) {
+        self.late.late_offers += 1;
+        if self.offers_requested {
+            if let Some(m) = HvMessage::channel(offer.to_message()) {
+                self.pending.push_back(m);
+                self.late.late_offers_queued += 1;
+            }
+        }
+        self.offers.push(offer);
+    }
+
+    /// Adds an offer after the host was built. The relid is the lowest free one: never a live offer's, a probe's or a
+    /// rescinded relid the guest has not released. If the guest has not yet sent REQUEST_OFFERS the offer simply joins
+    /// the set the coming answer delivers; if it has, an OFFERCHANNEL message is queued for [`Host::take_pending`]
+    /// (the answer's ALL_OFFERS_DELIVERED has already gone, so the offer follows it). Returns the relid. The message
+    /// layout is the observed offer layout (`docs/vmbus-observed.md`); that a guest accepts an offer after
+    /// ALL_OFFERS_DELIVERED is **unconfirmed** against a real guest.
+    ///
+    /// # Errors
+    /// [`LateOfferError`] when [`MAX_OFFERS`] or [`MAX_PENDING_HOST_MESSAGES`] is reached; the counter
+    /// [`LateStats::late_offers_refused`] counts it.
+    pub fn offer_late(
+        &mut self,
+        class: [u8; 16],
+        instance: [u8; 16],
+    ) -> Result<u32, LateOfferError> {
+        let relid = self.late_checks().inspect_err(|_| {
+            self.late.late_offers_refused += 1;
+        })?;
+        self.push_late_offer(Offer::new(class, instance, relid));
+        Ok(relid)
+    }
+
+    /// As [`Host::offer_late`] for a probe channel (see [`Host::offer_probe`]); the probe is installed before the
+    /// offer is queued.
+    ///
+    /// # Errors
+    /// As [`Host::offer_late`].
+    pub fn offer_probe_late(
+        &mut self,
+        class: [u8; 16],
+        instance: [u8; 16],
+        name: &str,
+    ) -> Result<ChannelId, LateOfferError> {
+        let relid = self.late_checks().inspect_err(|_| {
+            self.late.late_offers_refused += 1;
+        })?;
+        let offer = Offer::new(class, instance, relid);
+        let id = ChannelId(relid);
+        self.probes.insert(relid, Probe::new(id, &offer, name));
+        self.push_late_offer(offer);
+        Ok(id)
+    }
+
+    /// Withdraws a live offer. The offer leaves the set a later REQUEST_OFFERS would deliver; an open channel for it is
+    /// closed at once (its rings are no longer reachable through [`Host::rings`]), its GPADLs are dropped, and OPEN or
+    /// GPADL_HEADER naming the relid are refused from now on. If the guest has requested offers it has seen the offer,
+    /// so a RESCIND_CHANNELOFFER is queued and the relid is held out of reuse until the guest answers with
+    /// RELID_RELEASED (or UNLOAD); otherwise the guest never saw the offer and the relid is free at once. The RESCIND
+    /// layout (relid at +8) and the guest's RELID_RELEASED (type 13, relid at +8) are observed
+    /// (`docs/vmbus-observed.md`); the order in which a real guest closes, tears down GPADLs and releases is
+    /// **unconfirmed**, so the host tolerates any order.
+    ///
+    /// # Errors
+    /// [`RescindError`] for a relid with no live offer, one already rescinded, or a full queue; nothing changes.
+    pub fn rescind(&mut self, relid: u32) -> Result<(), RescindError> {
+        let refused = if self.rescinded.contains(&relid) {
+            Some(RescindError::AlreadyRescinded)
+        } else if !self.offers.iter().any(|o| o.relid == relid) {
+            Some(RescindError::UnknownRelid)
+        } else if self.offers_requested && self.pending.len() >= MAX_PENDING_HOST_MESSAGES {
+            Some(RescindError::PendingFull)
+        } else {
+            None
+        };
+        if let Some(e) = refused {
+            self.late.rescinds_refused += 1;
+            return Err(e);
+        }
+        self.late.rescinds += 1;
+        self.offers.retain(|o| o.relid != relid);
+        if self.channels.iter().any(|c| c.open.relid == relid) {
+            if let Some(p) = self.probes.get_mut(&relid) {
+                p.note_closed();
+            }
+            self.channels.retain(|c| c.open.relid != relid);
+        }
+        self.gpadls.retain(|_, g| g.relid != relid);
+        if self.offers_requested {
+            self.rescinded.insert(relid);
+            if let Some(m) = HvMessage::channel(message::rescind(relid)) {
+                self.pending.push_back(m);
+            }
+        } else {
+            self.probes.remove(&relid);
+        }
+        Ok(())
     }
 
     /// Installs the scripted responder of a probe, replacing any; `false` if `id` is not a probe of this host.
@@ -228,6 +474,7 @@ impl Host {
                 vec![VersionResponse::new(accepted).to_message()]
             }
             GuestMessage::RequestOffers => {
+                self.offers_requested = true;
                 let mut out: Vec<Vec<u8>> = self.offers.iter().map(Offer::to_message).collect();
                 out.push(message::all_offers_delivered());
                 out
@@ -298,9 +545,27 @@ impl Host {
                 self.version = None;
                 self.gpadls.clear();
                 self.channels.clear();
+                // A reset connection holds no rescinded relid and has seen no offer: the next REQUEST_OFFERS
+                // delivers the live ones, so nothing queued for the old connection may follow.
+                self.offers_requested = false;
+                for relid in std::mem::take(&mut self.rescinded) {
+                    self.probes.remove(&relid);
+                }
+                self.pending.clear();
                 vec![message::unload_response()]
             }
-            GuestMessage::RelIdReleased { .. } | GuestMessage::Other(_) => Vec::new(),
+            GuestMessage::RelIdReleased { relid } => {
+                // Only a relid the host rescinded is freed; a release for any other relid (never offered, still
+                // live, already released) changes nothing and is counted.
+                if self.rescinded.remove(&relid) {
+                    self.probes.remove(&relid);
+                    self.late.relids_released += 1;
+                } else {
+                    self.late.stray_releases += 1;
+                }
+                Vec::new()
+            }
+            GuestMessage::Other(_) => Vec::new(),
         };
         replies.into_iter().filter_map(HvMessage::channel).collect()
     }
@@ -328,6 +593,10 @@ impl Host {
     }
 
     fn gpadl_header(&mut self, h: &GpadlHeader) -> Vec<Vec<u8>> {
+        if self.rescinded.contains(&h.relid) {
+            self.late.gpadls_refused_rescinded += 1;
+            return vec![message::gpadl_created(h.relid, h.gpadl, GPADL_FAILED)];
+        }
         if self.gpadls.len() >= MAX_GPADLS && !self.gpadls.contains_key(&h.gpadl) {
             return vec![message::gpadl_created(h.relid, h.gpadl, GPADL_FAILED)];
         }
