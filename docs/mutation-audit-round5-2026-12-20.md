@@ -679,3 +679,7 @@ POWER MODE, itself unconfirmed). Row 10 stays open. Gates on a `git archive` cop
 overlaid, own target directory: `cargo fmt --check` exit 0, `cargo clippy --workspace --all-targets -- -D warnings`
 exit 0, `cargo test --workspace --no-fail-fast` 2452 passed, 0 failed, 77 ignored (162 `test result` lines),
 `RUSTDOCFLAGS=-D warnings cargo doc --no-deps --workspace` exit 0, `cargo +1.85 check --workspace --all-targets` exit 0.
+
+## Recorded at 38ccf54 (2026-12-20, documents-only pass)
+
+The `survivors5_*.rs` tests named above and the additions to `vm/exits/tests.rs` and `vm/mmio_string/tests.rs` are in the tree at 38ccf54 and passed in a clean `git archive` copy (`cargo test --workspace --no-fail-fast`: 2566 passed, 0 failed, 90 ignored). The audit was not re-run in full, so 309 of 326 (94.8 per cent) remains the audit's own count with the survivor tests run against the survivors, not a fresh measurement. `ROADMAP.md` row `test.mutation.round5`.

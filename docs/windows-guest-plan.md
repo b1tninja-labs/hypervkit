@@ -245,3 +245,7 @@ value on its own (a synthetic disk for the Linux guest).
   library headers, and the source file lists.
 - Not read: the TLFS, the PCI Firmware Specification, Intel SDM/AMD APM, the Linux `drivers/hv` sources, any EDK2 platform source, the
   Windows loader behaviour. Everything that depends on them is in section 9.
+
+## Status note, 2026-12-20 (38ccf54)
+
+Documents and models only; no Windows guest has run and nothing here was observed on one. Since f116157 the Ghidra project has Microsoft symbol names for 27 programs of the guest and host stacks (PDB files fetched with the owner's authorisation, `docs/ghidra-symbols-2026-12-20.md`), and four readings came out of it: the netvsc receive validators (`docs/netvsc-validator-ghidra-2026-12-20.md`, **from decompile**: question P5 is answered, and the Windows netvsc profile now pads every injected frame by at least 0x24 and caps a frame at 1648), the host side of the integration components (`docs/ic-host-side-ghidra-2026-12-20.md`: eight differences from our engine and codecs, **not implemented at 38ccf54, in progress by another agent**), the hypercall codes the Windows kernel and the VMBus stack issue (`docs/windows-hypercalls-ghidra-2026-12-20.md`; a table change landed as c933130 while this note was written and is not reviewed here) and the `vmbkmcl.sys` name mapping (`docs/vmbkmcl-pdb-names-2026-12-20.md`). `ROADMAP.md` rows `win.netvsc.p5`, `win.ic.hostside`, `win.hypercalls`, `tools.ghidra.symbols`. The open owner questions (`W11` to `W15`, `B-Q1` to `B-Q11`) are unchanged and unanswered.

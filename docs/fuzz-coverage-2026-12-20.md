@@ -138,3 +138,7 @@ two outcomes differ for the same handle value; whichever is intended, the host s
   refusals would fail the test and need the model updated.
 - The ATA differential cannot say whether the eleven `Legacy` answers match real hardware; the module notes mark
   them as from memory.
+
+## Recorded at 38ccf54 (2026-12-20, documents-only pass)
+
+The six `fuzz2_*.rs` files pass in a clean `git archive` copy of 38ccf54 (`cargo test --workspace --no-fail-fast`: 2566 passed, 0 failed, 90 ignored, 2026-12-20). 3a7dbdd touched `fuzz2_hvsock.rs` and `hvsock_wire/tests.rs` (its message says it updated the fuzz model; the cause is read from the commit message and the diff stat, not re-derived): a close that does not fit the event queue is no longer evicted. `ROADMAP.md` row `test.fuzz.round2`.

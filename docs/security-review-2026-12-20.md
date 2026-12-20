@@ -237,3 +237,7 @@ chipset (`hvworker-chipset`) beyond the HPET advance, `acpi.rs`, `hvworker-vmbus
 `hvworker-sys/src/mmio.rs` (it takes guest-chosen instruction bytes and is the next thing to fuzz), and `unsafe` code in
 `hvworker-sys` apart from the `GuestMemory` accessors, which are bounds-checked but copy while the guest runs (a data race in
 the Rust sense, documented in their SAFETY comments). Nothing was confirmed on a real partition.
+
+## Update 2026-12-20 (38ccf54)
+
+The findings that stood after the first fixes are closed in `docs/security-leftovers-2026-12-20.md` (3a7dbdd): **F6** fixed (a `Closed` event is never evicted: a close that does not fit the event queue waits in an overflow set, and while that set is full a new open is refused with `WouldBlock` and counted in `HvSockStats::refused_close_backlog`), **F8** fixed (the COM1 counters saturate and the merge accounting uses saturating arithmetic), **F9** and **F10** reviewed with no fix needed, **F11** fixed apart from the `--fb-snapshot` symlink and replace policy, which stays an owner decision. **F2** (access control on the loopback relay) is untouched and is an owner decision. A second review is `docs/security-review-2-2026-12-20.md`. No finding was confirmed on a real partition.
