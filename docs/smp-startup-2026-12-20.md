@@ -45,7 +45,7 @@ reading registers from another thread (about 22 ms each in the first reads; a me
 Runs: `powershell -File scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter smp_attempt` on a clean `git archive HEAD`
 (73127af) copy plus the new file, own `CARGO_TARGET_DIR`. Logs: `D:\temp\hvworker-guest-logs-20261220-122611` (first run, recording) and
 `D:\temp\hvworker-guest-logs-20261220-122727` (second run, with the assertions); all four passed both times (4.4 s, 3.1 s, 4.1 s, 3.1 s).
-No host process set changed (`vmwp`, `vmmem`, `vmms`, `vmcompute` pids identical before and after; the script prints no warning).
+No change to the baseline host process set was reported by the run script (it printed no warning).
 
 ### Attempt 1: a fresh VP 1, registers set by the host, no start event
 
