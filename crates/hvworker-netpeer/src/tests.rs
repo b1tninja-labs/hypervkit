@@ -1109,3 +1109,97 @@ fn the_nak_table_never_holds_more_than_its_cap_while_it_evicts() {
     assert_eq!(p.nak_log.len(), NAK_TABLE);
     assert_eq!(p.counters().dhcp_naks, 200);
 }
+
+// ---- the not-for-us diagnostic table ----------------------------------------------------------------------
+
+fn stray(dst_last: u8, ethertype: u16, len: usize) -> Vec<u8> {
+    let mut f = vec![0x02, 0, 0x5e, 0, 0, dst_last];
+    f.extend_from_slice(&MAC_A);
+    f.extend_from_slice(&ethertype.to_be_bytes());
+    f.resize(len, 0x41);
+    f
+}
+
+#[test]
+fn the_not_for_us_table_keeps_eight_keys_and_counts_the_rest_as_other() {
+    let mut t = NotForUsTable::default();
+    assert!(t.is_empty());
+    for i in 0..8u8 {
+        t.record(&stray(0x10 + i, 0x86dd, 90));
+    }
+    assert_eq!(t.keys().len(), NOT_FOR_US_KEYS);
+    assert_eq!(t.other(), 0);
+    // a ninth distinct key, and a tenth: not stored
+    t.record(&stray(0x99, 0x86dd, 90));
+    t.record(&stray(0x10, 0x86dd, 91)); // same dst, other length: another key
+    assert_eq!(t.keys().len(), 8);
+    assert_eq!(t.other(), 2);
+    // a stored key still counts
+    t.record(&stray(0x10, 0x86dd, 90));
+    t.record(&stray(0x10, 0x86dd, 90));
+    assert_eq!(t.keys()[0].1, 3);
+    assert_eq!(t.keys()[0].0.len, 90);
+    assert_eq!(t.keys()[0].0.ethertype, 0x86dd);
+    assert_eq!(t.keys()[0].0.dst, [0x02, 0, 0x5e, 0, 0, 0x10]);
+}
+
+#[test]
+fn the_not_for_us_counts_saturate() {
+    let mut t = NotForUsTable::default();
+    t.record(&stray(1, 0x0800, 60));
+    t.keys[0].1 = u64::MAX;
+    t.record(&stray(1, 0x0800, 60));
+    assert_eq!(t.keys()[0].1, u64::MAX);
+    t.other = u64::MAX;
+    t.short = u64::MAX;
+    for i in 0..8u8 {
+        t.record(&stray(0x20 + i, 0x0800, 60));
+    }
+    t.record(&[1, 2, 3]);
+    assert_eq!(t.other(), u64::MAX);
+    assert_eq!(t.short(), u64::MAX);
+}
+
+#[test]
+fn a_frame_shorter_than_an_ethernet_header_is_counted_without_a_key() {
+    let mut t = NotForUsTable::default();
+    t.record(&[]);
+    t.record(&[0xff; 13]);
+    assert!(t.keys().is_empty());
+    assert_eq!(t.short(), 2);
+    assert_eq!(t.other(), 0);
+    t.record(&[0xff; 14]);
+    assert_eq!(t.keys().len(), 1, "14 bytes is a header and has a key");
+    assert_eq!(t.short(), 2);
+}
+
+#[test]
+fn the_peer_records_only_frames_it_drops_as_not_for_us() {
+    let mut p = fuzz_peer();
+    assert!(p.process_frame(&stray(0x77, 0x88b5, 90), 0).is_none());
+    assert!(p.process_frame(&stray(0x77, 0x88b5, 90), 0).is_none());
+    // for the peer: not recorded (ethertype drop is another counter)
+    let mut mine = stray(0x01, 0x88b5, 60);
+    mine[..6].copy_from_slice(&PEER_MAC);
+    assert!(p.process_frame(&mine, 0).is_none());
+    assert_eq!(p.counters().drop_not_for_us, 2);
+    let t = p.not_for_us();
+    assert_eq!(t.keys().len(), 1);
+    assert_eq!(t.keys()[0].1, 2);
+    assert_eq!(p.counters().drop_ethertype, 1);
+}
+
+#[test]
+fn the_table_prints_hex_and_numbers_only_whatever_the_payload_holds() {
+    let mut t = NotForUsTable::default();
+    let mut f = stray(0x33, 0x0806, 90);
+    f[14..25].copy_from_slice(b"\x1b[31m\n\r\x00\x07\x7f\xff");
+    t.record(&f);
+    t.record(&[0x1b, b'\n']);
+    let s = t.to_string();
+    assert_eq!(
+        s,
+        "dst 02:00:5e:00:00:33 type 0x0806 len 90 x1; other 0 short 1"
+    );
+    assert!(s.chars().all(|c| c.is_ascii_graphic() || c == ' '));
+}

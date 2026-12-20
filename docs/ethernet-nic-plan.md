@@ -542,3 +542,22 @@ addresses, 16 offers and one `drop_dhcp_pool_exhausted` are unchanged, and `drop
 `hostile_guest.rs::a_clock_that_runs_backwards_or_overflows_cannot_rewind_or_panic` (renamed `..._or_leaps_...`): `now = u64::MAX - 10` used
 to be taken and saturate the lease at `u64::MAX`; it is now refused (`now_jumps_refused` 1), the second offer expires at 160 and a
 SELECTING at 101 binds to 3701. The regression half of the test is unchanged.
+
+## 18. Not-for-us diagnostic table (2026-12-19)
+
+`docs/regression-2026-12-19.md` anomaly 1: in 5 of 7 net-switch runs the guest sent a fourth frame of 90 bytes that the switch flooded
+and the peer counted as `drop_not_for_us`; its destination MAC and ethertype were never captured. `hvworker-netpeer` now keeps a bounded
+table of those frames: `Peer::not_for_us()` returns a `NotForUsTable` of at most `NOT_FOR_US_KEYS` (8, **chosen**) distinct keys
+(destination MAC, ethertype, whole frame length) with a saturating count each, an `other` counter for frames of a ninth key and a
+`short` counter for frames under 14 bytes (these are counted as `drop_runt` by the peer and never reach the table in a run; the table
+accepts them so its own contract is total). No payload byte is stored. `hvworker::netsim` prints one extra line after `net peer:
+frames ...`, only when `drop_not_for_us` is above zero:
+
+    net peer: not-for-us dst 33:33:00:00:00:02 type 0x86dd len 90 x1; other 0 short 0
+
+(the example values are illustrative, not observed). The line is built from hex digits, decimal numbers and fixed words only. Tests:
+`crates/hvworker-netpeer/src/tests.rs` (`the_not_for_us_*`, `a_frame_shorter_than_an_ethernet_header_*`, `the_table_prints_hex_*`) and
+`crates/hvworker/src/netsim.rs` (`the_report_names_frames_dropped_as_not_for_us_*`). Next real-guest run: the same command as the
+regression run (`--net-switch --net-peer <ip>`; the owner starts it); read the `net peer: not-for-us` line, where a `0x86dd` type to a
+`33:33:..` destination would be IPv6 multicast (neighbor or router discovery) and `0x0806` a unicast ARP to another MAC. Unconfirmed
+until a run prints it.

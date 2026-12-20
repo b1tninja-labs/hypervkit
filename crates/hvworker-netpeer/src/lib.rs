@@ -360,9 +360,97 @@ pub struct LeaseInfo {
     pub source: Option<PortId>,
 }
 
+/// Distinct (destination MAC, ethertype, length) keys the not-for-us table keeps (**chosen**); further keys
+/// are counted in [`NotForUsTable::other`].
+pub const NOT_FOR_US_KEYS: usize = 8;
+
+/// What a frame dropped as not for us looked like: destination MAC, ethertype and total frame length. No
+/// payload byte is kept, only these three fixed-format fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotForUsKey {
+    /// Ethernet destination.
+    pub dst: [u8; 6],
+    /// The ethertype field (bytes 12 and 13).
+    pub ethertype: u16,
+    /// The whole frame's length in bytes.
+    pub len: u32,
+}
+
+/// A bounded diagnostic table of frames dropped by [`PeerCounters::drop_not_for_us`]: at most
+/// [`NOT_FOR_US_KEYS`] distinct keys with a saturating count each, a counter for frames of a further key
+/// and a counter for frames too short to carry a key. Its [`Display`](std::fmt::Display) form is made of
+/// hex digits, decimal numbers and fixed words only, so guest bytes cannot reach a log as text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NotForUsTable {
+    keys: Vec<(NotForUsKey, u64)>,
+    other: u64,
+    short: u64,
+}
+
+impl NotForUsTable {
+    /// Record one dropped frame.
+    pub fn record(&mut self, frame: &[u8]) {
+        if frame.len() < ETH_HDR {
+            self.short = self.short.saturating_add(1);
+            return;
+        }
+        let key = NotForUsKey {
+            dst: mac6(frame, 0),
+            ethertype: be16(frame, 12),
+            len: u32::try_from(frame.len()).unwrap_or(u32::MAX),
+        };
+        if let Some((_, n)) = self.keys.iter_mut().find(|(k, _)| *k == key) {
+            *n = n.saturating_add(1);
+        } else if self.keys.len() < NOT_FOR_US_KEYS {
+            self.keys.push((key, 1));
+        } else {
+            self.other = self.other.saturating_add(1);
+        }
+    }
+
+    /// The keys seen, oldest first, with their counts.
+    #[must_use]
+    pub fn keys(&self) -> &[(NotForUsKey, u64)] {
+        &self.keys
+    }
+
+    /// Frames whose key did not fit in the table.
+    #[must_use]
+    pub fn other(&self) -> u64 {
+        self.other
+    }
+
+    /// Frames shorter than an Ethernet header (no key).
+    #[must_use]
+    pub fn short(&self) -> u64 {
+        self.short
+    }
+
+    /// True when nothing was recorded.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty() && self.other == 0 && self.short == 0
+    }
+}
+
+impl std::fmt::Display for NotForUsTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (k, n) in &self.keys {
+            let d = k.dst;
+            write!(
+                f,
+                "dst {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} type 0x{:04x} len {} x{}; ",
+                d[0], d[1], d[2], d[3], d[4], d[5], k.ethertype, k.len, n
+            )?;
+        }
+        write!(f, "other {} short {}", self.other, self.short)
+    }
+}
+
 /// The protocol peer.
 #[derive(Debug)]
 pub struct Peer {
+    not_for_us: NotForUsTable,
     cfg: PeerConfig,
     port: HostPort,
     ip_id: u16,
@@ -578,6 +666,7 @@ impl Peer {
             nak_log: Vec::new(),
             source: None,
             known_good: Vec::new(),
+            not_for_us: NotForUsTable::default(),
         })
     }
 
@@ -585,6 +674,12 @@ impl Peer {
     #[must_use]
     pub fn counters(&self) -> PeerCounters {
         self.counters
+    }
+
+    /// The bounded table of frames dropped as not for us (destination MAC, ethertype, length; no payload).
+    #[must_use]
+    pub fn not_for_us(&self) -> &NotForUsTable {
+        &self.not_for_us
     }
 
     /// The configuration.
@@ -694,6 +789,7 @@ impl Peer {
             return Err(Drop::SelfSource);
         }
         if dst != self.cfg.mac && dst != BCAST_MAC {
+            self.not_for_us.record(f);
             return Err(Drop::NotForUs);
         }
         match be16(f, 12) {

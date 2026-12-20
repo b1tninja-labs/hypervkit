@@ -170,6 +170,9 @@ impl NetSim {
                     c.total_drops()
                 );
             }
+            if c.drop_not_for_us > 0 {
+                let _ = writeln!(out, "net peer: not-for-us {}", peer.not_for_us());
+            }
             if verbose {
                 let _ = writeln!(out, "net peer: counters {c:?} leases {:?}", peer.leases());
             }
@@ -311,5 +314,42 @@ mod tests {
             sim.pump.call(t);
         }
         assert!(sim.guest_port.stats().tx_frames > 0);
+    }
+
+    #[test]
+    fn the_report_names_frames_dropped_as_not_for_us_by_hex_fields_only() {
+        let sim = build(Some(&option())).unwrap();
+        let other = sim.handle.attach().unwrap();
+        // A frame for a MAC nobody owns, from a second port: the switch floods it and the peer drops it.
+        let mut f = vec![0x02, 0, 0, 0xaa, 0xbb, 0xcc];
+        f.extend_from_slice(&[2, 0, 0, 0, 0, 9]);
+        f.extend_from_slice(&[0x88, 0xb5]);
+        f.extend_from_slice(&[0x07, 0x1b, 0x00, b'\n', 0x7f, 0xff, 0x1b]);
+        f.resize(90, 0x07);
+        other.send(&f).unwrap();
+        sim.pump.call(0);
+        let s = sim.summary(false);
+        assert!(
+            s.contains(
+                "net peer: not-for-us dst 02:00:00:aa:bb:cc type 0x88b5 len 90 x1; other 0 short 0\n"
+            ),
+            "{s:?}"
+        );
+        let line = s.lines().find(|l| l.contains("not-for-us")).unwrap();
+        assert!(
+            line.chars().all(|c| c.is_ascii_graphic() || c == ' '),
+            "only printable ASCII: {line:?}"
+        );
+        assert!(s.lines().all(|l| !l.chars().any(char::is_control)));
+    }
+
+    #[test]
+    fn no_not_for_us_line_when_nothing_was_dropped_that_way() {
+        let sim = build(Some(&option())).unwrap();
+        sim.guest_port
+            .send(&arp_request(NET_MAC, [10, 0, 2, 15], PEER_IP))
+            .unwrap();
+        sim.pump.call(0);
+        assert!(!sim.summary(false).contains("not-for-us"));
     }
 }
