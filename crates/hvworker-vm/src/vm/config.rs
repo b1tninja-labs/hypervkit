@@ -304,8 +304,11 @@ impl WindowsDisk {
     /// is not kept and not in any error.
     ///
     /// The path is refused, before the file system is touched, when it names a network share or a device
-    /// (by the text of the path alone); it is then resolved (links and junctions followed) and the resolved path is held to the same
-    /// rule, so a link to a share or a device is refused too, and a link to a regular local file is accepted. The file is
+    /// (by the text of the path alone). The file is then opened (links and junctions followed) and the **final path of the
+    /// open handle** is held to the same rule, so a link to a share or a device is refused too and a link to a regular local
+    /// file is accepted; there is no resolve step before the open, so a directory swapped for a link in between cannot
+    /// redirect the read. (A link to a network path is still opened before it is judged: Windows contacts the server for
+    /// that open, and the file is then refused unread. Only someone who may create links can set that up.) The file is
     /// opened with the share mode `FILE_SHARE_READ` on Windows: for as long as the disk lives another process can read the
     /// image but cannot open it for writing (it gets a sharing violation), and a file another process already has open for
     /// writing cannot be opened here, so the image cannot change under the guest.
@@ -315,22 +318,10 @@ impl WindowsDisk {
     /// [`WindowsDiskError`]: a network or device path, not a regular file, empty, not a whole number of sectors, or an I/O
     /// error opening it.
     pub fn from_file(path: &Path) -> Result<Self, WindowsDiskError> {
-        path_policy(path)?;
-        // Resolve links, junctions and mapped drives, and judge what the path really is. The resolved path is the one opened,
-        // so a link swapped in after the check is not followed.
-        let resolved = std::fs::canonicalize(path).map_err(|e| WindowsDiskError::Io(e.kind()))?;
-        path_policy(&resolved)?;
-        let kind = std::fs::metadata(&resolved).map_err(|e| WindowsDiskError::Io(e.kind()))?;
-        if !kind.is_file() {
-            return Err(WindowsDiskError::NotAFile);
-        }
-        let file = open_shared_read(&resolved).map_err(|e| WindowsDiskError::Io(e.kind()))?;
+        let file = open_judged(path)?;
         let meta = file
             .metadata()
             .map_err(|e| WindowsDiskError::Io(e.kind()))?;
-        if !meta.is_file() {
-            return Err(WindowsDiskError::NotAFile);
-        }
         let len = meta.len();
         check_image_len(len)?;
         let file = Arc::new(file);
@@ -385,7 +376,7 @@ fn check_image_len(len: u64) -> Result<(), WindowsDiskError> {
 #[cfg(windows)]
 const SHARE_READ_ONLY: u32 = 1;
 
-fn open_shared_read(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_shared_read(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
@@ -424,7 +415,7 @@ fn is_reserved_device_name(component: &str) -> bool {
 /// # Errors
 ///
 /// As above.
-fn path_policy(path: &Path) -> Result<(), WindowsDiskError> {
+pub(crate) fn path_policy(path: &Path) -> Result<(), WindowsDiskError> {
     let text = path.to_string_lossy().replace('/', "\\");
     let rest = if let Some(after) = text.strip_prefix("\\\\") {
         let lower = after.to_ascii_lowercase();
@@ -462,6 +453,41 @@ fn path_policy(path: &Path) -> Result<(), WindowsDiskError> {
         return Err(WindowsDiskError::DevicePath);
     }
     Ok(())
+}
+
+/// Opens the regular file at `path` for reading and judges what was opened: the text of `path` against [`path_policy`]
+/// first (no file system access when it fails), then the file opened with the share mode, then the **final path of the open
+/// handle** against the same policy (links, junctions and mapped drives followed by the system, once, by the open itself),
+/// then that the handle is a regular file. Used by every input file of the program.
+///
+/// # Errors
+///
+/// [`WindowsDiskError`]: a network or device path, not a regular file, or the kind of the I/O error.
+pub(crate) fn open_judged(path: &Path) -> Result<std::fs::File, WindowsDiskError> {
+    path_policy(path)?;
+    let file = match open_shared_read(path) {
+        Ok(file) => file,
+        Err(e) => {
+            // A directory cannot be opened as a file on Windows; say what it is.
+            return Err(if std::fs::metadata(path).is_ok_and(|m| m.is_dir()) {
+                WindowsDiskError::NotAFile
+            } else {
+                WindowsDiskError::Io(e.kind())
+            });
+        }
+    };
+    match hvworker_sys::final_path_of_file(&file) {
+        Ok(resolved) => path_policy(&resolved)?,
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {}
+        Err(e) => return Err(WindowsDiskError::Io(e.kind())),
+    }
+    let meta = file
+        .metadata()
+        .map_err(|e| WindowsDiskError::Io(e.kind()))?;
+    if !meta.is_file() {
+        return Err(WindowsDiskError::NotAFile);
+    }
+    Ok(file)
 }
 
 /// Reads exactly `buf.len()` bytes at `offset` without touching a cursor that anyone else could share.

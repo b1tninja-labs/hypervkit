@@ -86,6 +86,12 @@ pub struct HvSockRelayConfig {
     /// reader's). Default `Some(`[`DEFAULT_HV_IDLE_TIMEOUT`]`)`: a session that is quiet for longer is
     /// ended, so a caller with a long-lived quiet service sets a larger value.
     pub idle_timeout: Option<Duration>,
+    /// The longest a connection may live from accept, however much it moves: when it passes, the connection is
+    /// cut and [`HvSockRelayStats::lifetime_timed_out`] is counted. `None` (the default) sets no limit. The idle
+    /// clock is renewed by any single byte, so a peer that sends one byte per idle window holds its slot for
+    /// ever; a caller that cannot trust its peers sets this too. The channel is cut mid-stream, so it must be
+    /// longer than the longest session the service legitimately has.
+    pub max_lifetime: Option<Duration>,
     /// What the link under this relay budgets for one connection (its two rings), counted against
     /// [`RELAY_TOTAL_MEMORY_CAP`]. Default: the two rings of `HvConfig::default()`. Set it to the sum the link was
     /// built with; the relay cannot read it from a `dyn GuestLink`.
@@ -99,6 +105,7 @@ impl Default for HvSockRelayConfig {
             max_connections: DEFAULT_RELAY_CONNECTIONS,
             connect_timeout: DEFAULT_HV_CONNECT_TIMEOUT,
             idle_timeout: Some(DEFAULT_HV_IDLE_TIMEOUT),
+            max_lifetime: None,
             link_bytes_per_connection: link.tx_ring.saturating_add(link.rx_ring),
         }
     }
@@ -137,6 +144,8 @@ pub struct HvSockRelayStats {
     pub connect_timed_out: u64,
     /// Connections cut because they moved no byte for the idle timeout (not in `aborted`).
     pub idle_timed_out: u64,
+    /// Connections cut because they outlived [`HvSockRelayConfig::max_lifetime`] (not in `aborted`).
+    pub lifetime_timed_out: u64,
 }
 
 #[derive(Default)]
@@ -149,6 +158,7 @@ struct Counters {
     aborted: AtomicU64,
     connect_timed_out: AtomicU64,
     idle_timed_out: AtomicU64,
+    lifetime_timed_out: AtomicU64,
 }
 
 struct Inner {
@@ -157,6 +167,7 @@ struct Inner {
     max: usize,
     connect_timeout: Duration,
     idle_timeout: Option<Duration>,
+    max_lifetime: Option<Duration>,
     stop: AtomicBool,
     live: AtomicUsize,
     conns: Mutex<Vec<JoinHandle<()>>>,
@@ -230,6 +241,7 @@ impl HvSockRelay {
             max: cfg.effective_max_connections(),
             connect_timeout: cfg.connect_timeout,
             idle_timeout: cfg.idle_timeout,
+            max_lifetime: cfg.max_lifetime,
             stop: AtomicBool::new(false),
             live: AtomicUsize::new(0),
             conns: Mutex::new(Vec::new()),
@@ -277,6 +289,7 @@ impl HvSockRelay {
             aborted: c.aborted.load(Ordering::Acquire),
             connect_timed_out: c.connect_timed_out.load(Ordering::Acquire),
             idle_timed_out: c.idle_timed_out.load(Ordering::Acquire),
+            lifetime_timed_out: c.lifetime_timed_out.load(Ordering::Acquire),
         }
     }
 
@@ -356,12 +369,14 @@ fn serve_client(inner: &Arc<Inner>, stream: TcpStream) {
             let limits = Limits {
                 connect: me.connect_timeout,
                 idle: me.idle_timeout,
+                lifetime: me.max_lifetime,
             };
             let counter = match pump(&me.stop, limits, stream, channel) {
                 End::Completed => &me.counters.completed,
                 End::Aborted => &me.counters.aborted,
                 End::ConnectTimeout => &me.counters.connect_timed_out,
                 End::IdleTimeout => &me.counters.idle_timed_out,
+                End::LifetimeTimeout => &me.counters.lifetime_timed_out,
             };
             counter.fetch_add(1, Ordering::AcqRel);
         });
@@ -384,6 +399,7 @@ fn serve_client(inner: &Arc<Inner>, stream: TcpStream) {
 struct Limits {
     connect: Duration,
     idle: Option<Duration>,
+    lifetime: Option<Duration>,
 }
 
 /// How a connection thread ended.
@@ -393,6 +409,7 @@ enum End {
     Aborted,
     ConnectTimeout,
     IdleTimeout,
+    LifetimeTimeout,
 }
 
 /// Move bytes between `s` and `ch` until both sides are finished ([`End::Completed`]) or something failed, `stop`
@@ -506,6 +523,11 @@ fn pump(stop: &AtomicBool, limits: Limits, mut s: TcpStream, mut ch: Box<dyn Gue
         }
         if state == ChannelState::Connecting && now.duration_since(started) >= limits.connect {
             break End::ConnectTimeout;
+        }
+        if let Some(life) = limits.lifetime {
+            if now.duration_since(started) >= life {
+                break End::LifetimeTimeout;
+            }
         }
         if let Some(idle) = limits.idle {
             // Bytes waiting for a reader that applies backpressure (a local client that does not drain its

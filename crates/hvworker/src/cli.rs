@@ -10,6 +10,7 @@
 //! | 3 | boot error: the partition could not be built or started |
 //! | 4 | the run ended in a failed run call or an exit the monitor does not handle |
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::netsim::{DEFAULT_POOL, PeerOption};
@@ -117,7 +118,7 @@ pub struct ProbeOption {
 
 /// One `--multiboot-module <path>[=<string>]`. The file is opened by `main`, never by the parser; the path appears in no
 /// message or report.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct MultibootModule {
     /// The file.
     pub path: PathBuf,
@@ -126,7 +127,7 @@ pub struct MultibootModule {
 }
 
 /// The Multiboot boot mode (`--multiboot-kernel`, `--multiboot-module`, `--multiboot-cmdline`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct MultibootOptions {
     /// The kernel file (ELF32 with a Multiboot header); opened by `main`, read-only.
     pub kernel: PathBuf,
@@ -143,8 +144,151 @@ pub enum ConsoleOfRecord {
     Hvc0,
 }
 
+/// Stands for a file path in a `Debug` print: the paths of the command line never reach a log or a panic message.
+struct Hidden;
+
+impl fmt::Debug for Hidden {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<path>")
+    }
+}
+
+/// A [`KernelSource`] in a `Debug` print of the options: the variant, never the path. (The type's own `Debug` is derived and
+/// is what the golden transcript of the default run prints, so the redaction is done where the options are printed.)
+struct KernelShown<'a>(&'a KernelSource);
+
+impl fmt::Debug for KernelShown<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            KernelSource::Path(_) => f.debug_tuple("Path").field(&Hidden).finish(),
+            KernelSource::Wsl => f.write_str("Wsl"),
+            KernelSource::Multiboot => f.write_str("Multiboot"),
+        }
+    }
+}
+
+/// An [`InitrdSource`] in a `Debug` print of the options: the variant, never the path.
+struct InitrdShown<'a>(&'a InitrdSource);
+
+impl fmt::Debug for InitrdShown<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            InitrdSource::Path(_) => f.debug_tuple("Path").field(&Hidden).finish(),
+            other => other.fmt(f),
+        }
+    }
+}
+
+impl fmt::Debug for MultibootModule {
+    /// The path is not printed; the string is (it is not a path, and is what the guest is told).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MultibootModule")
+            .field("path", &Hidden)
+            .field("string", &self.string)
+            .finish()
+    }
+}
+
+impl fmt::Debug for MultibootOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MultibootOptions")
+            .field("kernel", &Hidden)
+            .field("modules", &self.modules)
+            .field("cmdline", &self.cmdline)
+            .finish()
+    }
+}
+
+impl fmt::Debug for RunOptions {
+    /// Every field, with the file paths (`--fb-snapshot`, `--windows-disk`, `--ide-disk`, and those inside the kernel,
+    /// initrd and Multiboot fields) printed as `<path>`. The destructuring has no `..`: a new field fails to compile
+    /// here until it is placed.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            kernel,
+            initrd,
+            cmdline,
+            cpus,
+            mem_mib,
+            console,
+            timeout_secs,
+            stdin_console,
+            net,
+            balloon,
+            balloon_target_pages,
+            shutdown,
+            shutdown_after_secs,
+            kvp,
+            kvp_daemon_seconds,
+            probes,
+            follow,
+            timestamps,
+            verbose,
+            console_of_record,
+            framebuffer,
+            fb_snapshot,
+            fb_every_secs,
+            gpu,
+            net_switch,
+            net_peer,
+            unknown_msr,
+            guest_dialect,
+            ic_engine,
+            windows_disk,
+            netvsc_trailing_pad,
+            windows_frequency_msrs,
+            windows_reference_tsc,
+            tsc_hz,
+            multiboot,
+            legacy_irq,
+            ide_disk,
+            ide_compat,
+        } = self;
+        f.debug_struct("RunOptions")
+            .field("kernel", &KernelShown(kernel))
+            .field("initrd", &InitrdShown(initrd))
+            .field("cmdline", cmdline)
+            .field("cpus", cpus)
+            .field("mem_mib", mem_mib)
+            .field("console", console)
+            .field("timeout_secs", timeout_secs)
+            .field("stdin_console", stdin_console)
+            .field("net", net)
+            .field("balloon", balloon)
+            .field("balloon_target_pages", balloon_target_pages)
+            .field("shutdown", shutdown)
+            .field("shutdown_after_secs", shutdown_after_secs)
+            .field("kvp", kvp)
+            .field("kvp_daemon_seconds", kvp_daemon_seconds)
+            .field("probes", probes)
+            .field("follow", follow)
+            .field("timestamps", timestamps)
+            .field("verbose", verbose)
+            .field("console_of_record", console_of_record)
+            .field("framebuffer", framebuffer)
+            .field("fb_snapshot", &fb_snapshot.as_ref().map(|_| Hidden))
+            .field("fb_every_secs", fb_every_secs)
+            .field("gpu", gpu)
+            .field("net_switch", net_switch)
+            .field("net_peer", net_peer)
+            .field("unknown_msr", unknown_msr)
+            .field("guest_dialect", guest_dialect)
+            .field("ic_engine", ic_engine)
+            .field("windows_disk", &windows_disk.as_ref().map(|_| Hidden))
+            .field("netvsc_trailing_pad", netvsc_trailing_pad)
+            .field("windows_frequency_msrs", windows_frequency_msrs)
+            .field("windows_reference_tsc", windows_reference_tsc)
+            .field("tsc_hz", tsc_hz)
+            .field("multiboot", multiboot)
+            .field("legacy_irq", legacy_irq)
+            .field("ide_disk", &ide_disk.as_ref().map(|_| Hidden))
+            .field("ide_compat", ide_compat)
+            .finish()
+    }
+}
+
 /// The options of `hvworker run`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)] // independent on/off switches for independent devices, not a state machine
 pub struct RunOptions {
     /// The kernel.
@@ -1298,6 +1442,11 @@ const REFUSED_WITH_MULTIBOOT: &[&str] = &[
 
 /// Parses one `--multiboot-module` value, `<path>[=<string>]`, split at the first `=`. Errors name the module by its number
 /// (from 1), never by its path.
+///
+/// The rule, exactly: the value is cut at the **first** `=` of the whole text. What is before it is the path, what is after it
+/// (further `=` included, so `a=b=c` is the path `a` and the string `b=c`) is the string. There is no escape, so a path that
+/// itself contains `=` cannot be named: `dir=x\\mod.bin` is read as the path `dir` with the string `x\\mod.bin`, which is
+/// then a different file (or none), never the intended one. A value with no `=` is all path, and the string is the file's name.
 ///
 /// # Errors
 ///

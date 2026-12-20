@@ -16,7 +16,16 @@ use hvworker_vm::{
 };
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // `args_os`, not `args`: an argument that is not Unicode is a usage error, not a panic.
+    let mut args: Vec<String> = Vec::new();
+    for (i, arg) in std::env::args_os().skip(1).enumerate() {
+        if let Ok(text) = arg.into_string() {
+            args.push(text);
+        } else {
+            eprintln!("hvworker: argument {} is not valid Unicode", i + 1);
+            return ExitCode::from(cli::EXIT_USAGE);
+        }
+    }
     match cli::parse(&args) {
         Ok(Command::Help) => {
             print!("{}", cli::help_text());
@@ -58,19 +67,29 @@ fn multiboot_boot(
     mem_mib: u64,
 ) -> Result<hvworker_vm::vm::MultibootBoot, cli::UsageError> {
     use hvworker_vm::vm::multiboot_boot::{
-        MAX_KERNEL_FILE_BYTES, MAX_MODULE_FILE_BYTES, read_file_capped,
+        MAX_KERNEL_FILE_BYTES, MAX_MODULE_FILE_BYTES, check_input_path, read_file_capped,
+        read_files_within,
     };
     let fail = |what: String, e: hvworker_vm::vm::multiboot_boot::ReadCapError| {
         cli::UsageError(format!("{what} {e}"))
     };
+    // Every path is judged by its text before any file is touched, so a network path is never contacted.
+    check_input_path(&options.kernel).map_err(|e| fail("--multiboot-kernel".to_owned(), e))?;
+    for (i, m) in options.modules.iter().enumerate() {
+        check_input_path(&m.path).map_err(|e| fail(format!("--multiboot-module #{}", i + 1), e))?;
+    }
     let kernel = read_file_capped(&options.kernel, MAX_KERNEL_FILE_BYTES)
         .map_err(|e| fail("--multiboot-kernel".to_owned(), e))?;
-    let mut modules = Vec::with_capacity(options.modules.len());
-    for (i, m) in options.modules.iter().enumerate() {
-        let data = read_file_capped(&m.path, MAX_MODULE_FILE_BYTES)
-            .map_err(|e| fail(format!("--multiboot-module #{}", i + 1), e))?;
-        modules.push((m.string.clone(), data.into()));
-    }
+    // The modules are measured together before any is read: the total cap is the single-file cap.
+    let paths: Vec<&Path> = options.modules.iter().map(|m| m.path.as_path()).collect();
+    let datas = read_files_within(&paths, MAX_MODULE_FILE_BYTES, MAX_MODULE_FILE_BYTES)
+        .map_err(|(i, e)| fail(format!("--multiboot-module #{}", i + 1), e))?;
+    let modules = options
+        .modules
+        .iter()
+        .zip(datas)
+        .map(|(m, data)| (m.string.clone(), data))
+        .collect();
     let boot = hvworker_vm::vm::MultibootBoot {
         kernel: kernel.into(),
         modules,
@@ -200,6 +219,17 @@ fn read_linux_file(path: &Path, cap: u64, flag: &str) -> Result<Vec<u8>, cli::Us
 
 /// The Linux kernel and initrd bytes of `options`, or the exit code of the usage error that stopped it.
 fn read_linux_inputs(options: &RunOptions) -> Result<(Vec<u8>, Vec<u8>), ExitCode> {
+    // The path policy first: `exists` below touches the file system, and a network path must not be contacted.
+    let refuse = |path: &Path, flag: &str| -> Result<(), ExitCode> {
+        hvworker_vm::vm::multiboot_boot::check_input_path(path)
+            .map_err(|e| usage_failure(&cli::UsageError(format!("{flag} {e}"))))
+    };
+    if let cli::KernelSource::Path(path) = &options.kernel {
+        refuse(path, "--kernel")?;
+    }
+    if let InitrdSource::Path(path) = &options.initrd {
+        refuse(path, "--initrd")?;
+    }
     let exists = |p: &Path| p.is_file();
     let kernel_path = match cli::resolve_kernel(&options.kernel, exists) {
         Ok(path) => path,

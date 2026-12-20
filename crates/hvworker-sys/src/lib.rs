@@ -256,6 +256,7 @@ mod capabilities;
 mod clock_frequency;
 mod cpuid;
 mod dirty;
+mod final_path;
 mod interrupt;
 mod io;
 pub mod mmio;
@@ -276,6 +277,7 @@ pub use clock_frequency::{
 };
 pub use cpuid::{CPUID_RESULT2_SIZE, CpuidOutput, PROPERTY_CPUID_RESULT_LIST2};
 pub use dirty::{MAP_EXECUTE, MAP_READ, MAP_TRACK_DIRTY_PAGES, MAP_WRITE, dirty_bitmap_words};
+pub use final_path::final_path_of_file;
 pub use interrupt::{DestinationMode, InterruptControl, InterruptType, TriggerMode};
 pub use io::{IO_CONTEXT_WORDS, IoPortContext, SegmentOverride};
 pub use msr::{
