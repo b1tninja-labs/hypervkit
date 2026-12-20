@@ -48,7 +48,8 @@ pub use hvsock_link::{
     MAX_HVSOCK_CONNECTIONS, PeerEvent, close_cause,
 };
 pub use hvsock_relay::{
-    DEFAULT_RELAY_CONNECTIONS, HvSockRelay, HvSockRelayConfig, HvSockRelayStats,
+    DEFAULT_HV_CONNECT_TIMEOUT, DEFAULT_HV_IDLE_TIMEOUT, DEFAULT_RELAY_CONNECTIONS, HvSockRelay,
+    HvSockRelayConfig, HvSockRelayStats, RELAY_TOTAL_MEMORY_CAP,
 };
 pub use relay::{
     DEFAULT_CONN_BUFFER, DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_CONNECTIONS, LinkHandle,

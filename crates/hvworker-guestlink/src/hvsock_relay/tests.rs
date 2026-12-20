@@ -286,7 +286,7 @@ fn a_local_client_reaches_the_agent_and_reads_its_hello() {
         let mut b = [0u8; 256];
         let n = c.read(&mut b).unwrap();
         assert!(n > 0, "closed before the Hello");
-        reader.push(&b[..n]);
+        reader.push(&b[..n]).unwrap();
         if let Some(f) = reader.next_frame().unwrap() {
             break f;
         }
@@ -437,7 +437,14 @@ fn only_loopback_addresses_can_be_bound() {
 #[test]
 fn the_connection_cap_closes_the_surplus_client_and_keeps_the_others() {
     let _s = serial();
-    let r = rig(echo(), true, HvSockRelayConfig { max_connections: 2 });
+    let r = rig(
+        echo(),
+        true,
+        HvSockRelayConfig {
+            max_connections: 2,
+            ..HvSockRelayConfig::default()
+        },
+    );
     let mut a = client(&r);
     let mut b = client(&r);
     a.write_all(b"a").unwrap();
@@ -700,3 +707,21 @@ fn a_hostile_client_does_not_starve_a_polite_one() {
     t.join().unwrap();
     assert!(r.relay.live_connections() >= 1);
 }
+
+// --- relay hardening (F7): the idle back-off ---
+#[test]
+fn an_idle_pause_doubles_to_its_cap_and_a_progress_turn_resets_it() {
+    let mut nap = IDLE;
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        nap = next_nap(nap, false);
+        seen.push(nap);
+    }
+    assert_eq!(seen[0], Duration::from_millis(2));
+    assert_eq!(seen[1], Duration::from_millis(4));
+    assert_eq!(seen[2], Duration::from_millis(8));
+    assert_eq!(seen[3], IDLE_MAX);
+    assert_eq!(seen[5], IDLE_MAX);
+    assert_eq!(next_nap(IDLE_MAX, true), IDLE);
+}
+// --- end relay hardening ---

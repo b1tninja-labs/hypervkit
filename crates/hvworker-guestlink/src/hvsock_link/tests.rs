@@ -119,7 +119,12 @@ impl Agent {
             };
             if !chunk.is_empty() {
                 moved = true;
-                self.conns.get_mut(&id).unwrap().reader.push(&chunk);
+                self.conns
+                    .get_mut(&id)
+                    .unwrap()
+                    .reader
+                    .push(&chunk)
+                    .unwrap();
             }
             while let Some(f) = self
                 .conns
@@ -219,7 +224,7 @@ impl Client {
                 }
                 Some(v) => {
                     idle = 0;
-                    self.reader.push(&v);
+                    self.reader.push(&v).unwrap();
                 }
             }
         }

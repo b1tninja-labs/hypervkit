@@ -16,7 +16,7 @@
 //! ([`crate::GuestChannel::shutdown`]); the channel's end of stream is a FIN to the local client.
 //!
 //! The listener binds `127.0.0.1` and refuses any other address ([`HvSockRelay::serve_on`]); like the vsock relay it
-//! has **no access control**. The accept thread is stopped through `Listener::stop`, bounded in time, and the
+//! has **no access control** (see the `# Security` section of [`HvSockRelay`]). The accept thread is stopped through `Listener::stop`, bounded in time, and the
 //! connection threads are joined within a deadline and detached after it (they exit by themselves within a poll).
 
 use std::io::{self, Error, ErrorKind, Read, Write};
@@ -33,8 +33,32 @@ use crate::relay::Listener;
 
 /// Largest piece moved at once in either direction.
 const CHUNK: usize = 16 * 1024;
-/// Pause when neither direction of a connection progressed.
+/// Shortest pause when neither direction of a connection progressed; it doubles per idle turn up to [`IDLE_MAX`]
+/// and returns here on the first turn that moved a byte or changed a state.
 const IDLE: Duration = Duration::from_millis(1);
+/// Longest pause of an idle connection: the worst latency an idle connection adds to its next byte.
+const IDLE_MAX: Duration = Duration::from_millis(10);
+/// Bytes of one connection held by the relay itself: the read buffer and the two direction buffers.
+const RELAY_BYTES_PER_CONNECTION: usize = 3 * CHUNK;
+/// Total memory the relay's connections may hold together (the host's choice; the model is the switch's
+/// `TOTAL_MEMORY_CAP`): the relay's own buffers plus the link budgets each connection is declared to carry
+/// ([`HvSockRelayConfig::link_bytes_per_connection`]). The connection cap is clamped so that
+/// `max_connections * (3 * 16 KiB + link_bytes_per_connection)` stays within it (at least one connection).
+pub const RELAY_TOTAL_MEMORY_CAP: usize = 64 * 1024 * 1024;
+/// Default time a connection may wait for the guest's answer to its connect request (the host's choice).
+pub const DEFAULT_HV_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Default time a connection may move no byte and change no state before it is cut (the host's choice).
+pub const DEFAULT_HV_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The pause after an idle turn that slept `nap`: doubled, never above [`IDLE_MAX`]; a turn that progressed
+/// goes back to [`IDLE`].
+fn next_nap(nap: Duration, progress: bool) -> Duration {
+    if progress {
+        IDLE
+    } else {
+        (nap * 2).min(IDLE_MAX)
+    }
+}
 /// How long [`HvSockRelay::stop`] waits for the connection threads before it detaches them.
 const JOIN_DEADLINE: Duration = Duration::from_secs(3);
 /// Default cap on local connections (the host's choice).
@@ -43,16 +67,47 @@ pub const DEFAULT_RELAY_CONNECTIONS: usize = 16;
 /// Limits of an [`HvSockRelay`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HvSockRelayConfig {
-    /// Most live local connections, clamped to `1..=`[`MAX_HVSOCK_CONNECTIONS`]. A connection over the cap is closed
-    /// at once and counted.
+    /// Most live local connections, clamped to `1..=`[`MAX_HVSOCK_CONNECTIONS`] and then to what
+    /// [`RELAY_TOTAL_MEMORY_CAP`] allows at [`Self::link_bytes_per_connection`] per connection. A connection over
+    /// the cap is closed at once and counted.
     pub max_connections: usize,
+    /// How long a connection may wait for the guest's answer to its connect request. When it passes, the channel
+    /// is dropped (the link cancels the connection and gives its slot back), the local client is closed and
+    /// [`HvSockRelayStats::connect_timed_out`] is counted. Default [`DEFAULT_HV_CONNECT_TIMEOUT`].
+    pub connect_timeout: Duration,
+    /// How long a connection may move no byte and change no state (a silent guest, an idle local client, a half
+    /// close the other side never answers) before it is cut and [`HvSockRelayStats::idle_timed_out`] is counted;
+    /// `None` never cuts one. Default `Some(`[`DEFAULT_HV_IDLE_TIMEOUT`]`)`: a session that is quiet for longer is
+    /// ended, so a caller with a long-lived quiet service sets a larger value.
+    pub idle_timeout: Option<Duration>,
+    /// What the link under this relay budgets for one connection (its two rings), counted against
+    /// [`RELAY_TOTAL_MEMORY_CAP`]. Default: the two rings of `HvConfig::default()`. Set it to the sum the link was
+    /// built with; the relay cannot read it from a `dyn GuestLink`.
+    pub link_bytes_per_connection: usize,
 }
 
 impl Default for HvSockRelayConfig {
     fn default() -> Self {
+        let link = crate::hvsock::HvConfig::default();
         Self {
             max_connections: DEFAULT_RELAY_CONNECTIONS,
+            connect_timeout: DEFAULT_HV_CONNECT_TIMEOUT,
+            idle_timeout: Some(DEFAULT_HV_IDLE_TIMEOUT),
+            link_bytes_per_connection: link.tx_ring.saturating_add(link.rx_ring),
         }
+    }
+}
+
+impl HvSockRelayConfig {
+    /// The connection cap this configuration yields: `max_connections` clamped to `1..=`[`MAX_HVSOCK_CONNECTIONS`]
+    /// and to the [`RELAY_TOTAL_MEMORY_CAP`] share (at least one).
+    #[must_use]
+    pub fn effective_max_connections(&self) -> usize {
+        let cost = RELAY_BYTES_PER_CONNECTION.saturating_add(self.link_bytes_per_connection);
+        let by_memory = (RELAY_TOTAL_MEMORY_CAP / cost).max(1);
+        self.max_connections
+            .clamp(1, MAX_HVSOCK_CONNECTIONS)
+            .min(by_memory)
     }
 }
 
@@ -71,6 +126,11 @@ pub struct HvSockRelayStats {
     pub completed: u64,
     /// Connections cut short: the channel failed, the local socket failed, or the relay stopped.
     pub aborted: u64,
+    /// Connections cut because the guest did not answer the connect request within the connect timeout (not in
+    /// `aborted`).
+    pub connect_timed_out: u64,
+    /// Connections cut because they moved no byte for the idle timeout (not in `aborted`).
+    pub idle_timed_out: u64,
 }
 
 #[derive(Default)]
@@ -81,12 +141,16 @@ struct Counters {
     setup_failed: AtomicU64,
     completed: AtomicU64,
     aborted: AtomicU64,
+    connect_timed_out: AtomicU64,
+    idle_timed_out: AtomicU64,
 }
 
 struct Inner {
     link: Arc<dyn GuestLink>,
     port: u32,
     max: usize,
+    connect_timeout: Duration,
+    idle_timeout: Option<Duration>,
     stop: AtomicBool,
     live: AtomicUsize,
     conns: Mutex<Vec<JoinHandle<()>>>,
@@ -103,6 +167,17 @@ impl Drop for Slot {
 }
 
 /// A loopback listener relaying each local client to one channel of a [`GuestLink`] port.
+///
+/// # Security
+///
+/// The listener has **no access control**: any process of any user on this host can connect to the loopback port
+/// and then speaks to the guest service behind it with the operator's authority. Binding loopback only keeps the
+/// network out; it does not keep other local principals out. With the link's default empty allow-list nothing is
+/// reachable, so **nothing should allow a port on the link before an access control exists** (a per-listener
+/// token or a named pipe with an ACL: an open owner decision, `docs/security-review-2026-12-20.md` F2). Keep
+/// `bind_port` 0 and tell the port to the operator only. Connection slots are bounded in number, memory
+/// ([`RELAY_TOTAL_MEMORY_CAP`]) and time ([`HvSockRelayConfig::connect_timeout`] and
+/// [`HvSockRelayConfig::idle_timeout`]), which limits what a silent peer can hold, not who may connect.
 pub struct HvSockRelay {
     inner: Arc<Inner>,
     listener: Option<Listener>,
@@ -146,7 +221,9 @@ impl HvSockRelay {
         let inner = Arc::new(Inner {
             link,
             port,
-            max: cfg.max_connections.clamp(1, MAX_HVSOCK_CONNECTIONS),
+            max: cfg.effective_max_connections(),
+            connect_timeout: cfg.connect_timeout,
+            idle_timeout: cfg.idle_timeout,
             stop: AtomicBool::new(false),
             live: AtomicUsize::new(0),
             conns: Mutex::new(Vec::new()),
@@ -169,6 +246,12 @@ impl HvSockRelay {
         self.addr
     }
 
+    /// The connection cap in force (the configured one after the clamps of [`HvSockRelayConfig`]).
+    #[must_use]
+    pub fn max_connections(&self) -> usize {
+        self.inner.max
+    }
+
     /// Live local connections.
     #[must_use]
     pub fn live_connections(&self) -> usize {
@@ -186,6 +269,8 @@ impl HvSockRelay {
             setup_failed: c.setup_failed.load(Ordering::Acquire),
             completed: c.completed.load(Ordering::Acquire),
             aborted: c.aborted.load(Ordering::Acquire),
+            connect_timed_out: c.connect_timed_out.load(Ordering::Acquire),
+            idle_timed_out: c.idle_timed_out.load(Ordering::Acquire),
         }
     }
 
@@ -262,11 +347,15 @@ fn serve_client(inner: &Arc<Inner>, stream: TcpStream) {
         .name("guestlink-hv-conn".into())
         .spawn(move || {
             let _slot = slot;
-            let done = pump(&me.stop, stream, channel);
-            let counter = if done {
-                &me.counters.completed
-            } else {
-                &me.counters.aborted
+            let limits = Limits {
+                connect: me.connect_timeout,
+                idle: me.idle_timeout,
+            };
+            let counter = match pump(&me.stop, limits, stream, channel) {
+                End::Completed => &me.counters.completed,
+                End::Aborted => &me.counters.aborted,
+                End::ConnectTimeout => &me.counters.connect_timed_out,
+                End::IdleTimeout => &me.counters.idle_timed_out,
             };
             counter.fetch_add(1, Ordering::AcqRel);
         });
@@ -284,9 +373,30 @@ fn serve_client(inner: &Arc<Inner>, stream: TcpStream) {
     }
 }
 
-/// Move bytes between `s` and `ch` until both sides are finished (`true`) or something failed or `stop` was
-/// raised (`false`). Both are closed on return: the stream by drop, the channel by drop (a cancel if it is live).
-fn pump(stop: &AtomicBool, mut s: TcpStream, mut ch: Box<dyn GuestChannel>) -> bool {
+/// The time limits of one connection.
+#[derive(Clone, Copy)]
+struct Limits {
+    connect: Duration,
+    idle: Option<Duration>,
+}
+
+/// How a connection thread ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    Completed,
+    Aborted,
+    ConnectTimeout,
+    IdleTimeout,
+}
+
+/// Move bytes between `s` and `ch` until both sides are finished ([`End::Completed`]) or something failed, `stop`
+/// was raised or a limit passed. Both are closed on return: the stream by drop, the channel by drop (a cancel if it
+/// is live, which gives the link's slot back).
+#[allow(clippy::too_many_lines)]
+fn pump(stop: &AtomicBool, limits: Limits, mut s: TcpStream, mut ch: Box<dyn GuestChannel>) -> End {
+    let started = Instant::now();
+    let mut last_progress = started;
+    let mut nap = IDLE;
     // Local to channel: bytes read from the socket and not yet taken by the channel.
     let mut up: Vec<u8> = Vec::new();
     let mut up_off = 0;
@@ -297,9 +407,9 @@ fn pump(stop: &AtomicBool, mut s: TcpStream, mut ch: Box<dyn GuestChannel>) -> b
     let (mut local_eof, mut shut_sent) = (false, false);
     let (mut chan_eof, mut fin_sent) = (false, false);
     let mut write_dead = false;
-    let finished = loop {
+    let end = loop {
         if stop.load(Ordering::Acquire) {
-            break false;
+            break End::Aborted;
         }
         let mut progress = false;
 
@@ -318,7 +428,7 @@ fn pump(stop: &AtomicBool, mut s: TcpStream, mut ch: Box<dyn GuestChannel>) -> b
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {}
                 Err(e) if e.kind() == ErrorKind::Interrupted => progress = true,
-                Err(_) => break false,
+                Err(_) => break End::Aborted,
             }
         }
         if up_off < up.len() {
@@ -358,19 +468,19 @@ fn pump(stop: &AtomicBool, mut s: TcpStream, mut ch: Box<dyn GuestChannel>) -> b
                     chan_eof = true;
                     progress = true;
                 }
-                Err(_) => break false,
+                Err(_) => break End::Aborted,
             }
         }
         if down_off < down.len() {
             match s.write(&down[down_off..]) {
-                Ok(0) => break false,
+                Ok(0) => break End::Aborted,
                 Ok(n) => {
                     down_off += n;
                     progress = true;
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {}
                 Err(e) if e.kind() == ErrorKind::Interrupted => progress = true,
-                Err(_) => break false,
+                Err(_) => break End::Aborted,
             }
         }
         if chan_eof && down_off == down.len() && !fin_sent {
@@ -379,16 +489,30 @@ fn pump(stop: &AtomicBool, mut s: TcpStream, mut ch: Box<dyn GuestChannel>) -> b
             progress = true;
         }
 
-        let channel_over = matches!(ch.state(), ChannelState::Closed(_));
+        let state = ch.state();
+        let channel_over = matches!(state, ChannelState::Closed(_));
         if fin_sent && ((local_eof && shut_sent) || write_dead || channel_over) {
-            break true;
+            break End::Completed;
+        }
+        let now = Instant::now();
+        if progress {
+            last_progress = now;
+        }
+        if state == ChannelState::Connecting && now.duration_since(started) >= limits.connect {
+            break End::ConnectTimeout;
+        }
+        if let Some(idle) = limits.idle {
+            if now.duration_since(last_progress) >= idle {
+                break End::IdleTimeout;
+            }
         }
         if !progress {
-            thread::sleep(IDLE);
+            thread::sleep(nap);
         }
+        nap = next_nap(nap, progress);
     };
     let _ = s.shutdown(Shutdown::Both);
-    finished
+    end
 }
 
 #[cfg(test)]

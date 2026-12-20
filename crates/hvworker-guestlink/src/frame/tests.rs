@@ -29,7 +29,7 @@ fn reader_reassembles_one_byte_at_a_time() {
     let mut r = FrameReader::new();
     let mut got = Vec::new();
     for b in &wire {
-        r.push(&[*b]);
+        r.push(&[*b]).unwrap();
         while let Some(f) = r.next_frame().unwrap() {
             got.push(f);
         }
@@ -49,7 +49,7 @@ fn reader_returns_two_frames_from_one_push() {
     ]
     .concat();
     let mut r = FrameReader::new();
-    r.push(&wire);
+    r.push(&wire).unwrap();
     assert_eq!(r.next_frame().unwrap().unwrap().kind, TYPE_STARTED);
     assert_eq!(r.next_frame().unwrap().unwrap().kind, TYPE_EXIT);
     assert_eq!(r.next_frame().unwrap(), None);
@@ -60,7 +60,7 @@ fn a_maximum_payload_is_accepted_and_one_more_is_not() {
     let big = vec![9u8; MAX_PAYLOAD];
     let f = encode(TYPE_STDOUT, 1, &big).unwrap();
     let mut r = FrameReader::new();
-    r.push(&f);
+    r.push(&f).unwrap();
     assert_eq!(r.next_frame().unwrap().unwrap().payload.len(), MAX_PAYLOAD);
     assert_eq!(
         encode(TYPE_STDOUT, 1, &vec![0u8; MAX_PAYLOAD + 1]),
@@ -74,9 +74,9 @@ fn hostile_lengths_fail_and_stay_failed() {
         let mut r = FrameReader::new();
         let mut wire = bad.to_le_bytes().to_vec();
         wire.extend_from_slice(&[0u8; 5]);
-        r.push(&wire);
+        r.push(&wire).unwrap();
         assert_eq!(r.next_frame(), Err(FrameError::BadLength(bad)));
-        r.push(b"more");
+        assert_eq!(r.push(b"more"), Err(FrameError::BadLength(bad)));
         assert_eq!(r.next_frame(), Err(FrameError::BadLength(bad)));
         assert_eq!(r.pending(), 0, "a failed reader drops its bytes");
     }
@@ -85,7 +85,7 @@ fn hostile_lengths_fail_and_stay_failed() {
 #[test]
 fn length_five_is_an_empty_payload() {
     let mut r = FrameReader::new();
-    r.push(&encode(TYPE_KILL, 3, b"").unwrap());
+    r.push(&encode(TYPE_KILL, 3, b"").unwrap()).unwrap();
     let f = r.next_frame().unwrap().unwrap();
     assert_eq!((f.kind, f.channel, f.payload.len()), (TYPE_KILL, 3, 0));
 }

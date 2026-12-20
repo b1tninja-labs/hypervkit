@@ -36,7 +36,7 @@ use hvworker_vmbus::message::{
 };
 use hvworker_vmbus::synic::MAX_PAYLOAD;
 
-use crate::hvsock::{Cause, Event, ServiceId};
+use crate::hvsock::{Cause, Event, ServiceId, State};
 use crate::hvsock_link::{ConnId, HvSockError, HvSockPeer, MAX_HVSOCK_CONNECTIONS, PeerEvent};
 
 /// Longest message the adapter looks at: one `SynIC` message payload. Anything longer is refused unread.
@@ -279,10 +279,14 @@ impl HvSockWire {
         self.pending.retain(|id, _| peer.state(*id).is_ok());
         self.stats.pruned += (before - self.pending.len()) as u64;
         while self.pending.len() >= self.cap {
-            // Still full of live connections (a cap below the link's): the oldest loses its entry; its result, if it
-            // ever comes, is Unmatched.
-            if self.pending.pop_first().is_none() {
+            // Still full of live connections (a cap below the link's): the oldest loses its entry, so its result,
+            // if it ever comes, is Unmatched. It is timed out now, or it would stay Connecting (and hold a relay
+            // slot) for ever.
+            let Some((id, _)) = self.pending.pop_first() else {
                 break;
+            };
+            if matches!(self.peer.state(id), Ok(State::Offered | State::Connecting)) {
+                let _ = self.peer.event(id, Event::Timeout);
             }
             self.stats.pruned += 1;
         }
