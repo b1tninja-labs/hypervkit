@@ -18,6 +18,11 @@
 //!
 //! The relay moves bytes and never parses frames.
 //!
+//! [`hvsock`] and [`HvSockLink`] are the Hyper-V socket carrier for Windows guests (rungs R6 and R7 of
+//! `docs/windows-guest-services-plan.md`): a pure service-id and state-machine module, and a [`GuestLink`] over it
+//! with an in-process peer ([`HvSockPeer`]) standing where the `VMBus` side will stand. [`frame`] is hyperward's
+//! length-framed protocol. None of it starts a partition; the connect request and result messages are not here.
+//!
 //! # Security boundary
 //!
 //! A loopback TCP port has **no access control**: any local process can connect and, through the guest agent,
@@ -27,11 +32,18 @@
 //! per connection are capped ([`RelayConfig`]).
 
 mod channel;
+pub mod frame;
+pub mod hvsock;
+mod hvsock_link;
 mod pipe;
 mod relay;
 mod waker;
 
 pub use channel::{ChannelState, CloseCause, GuestChannel, GuestLink};
+pub use hvsock_link::{
+    ConnId, DEFAULT_HVSOCK_CONNECTIONS, HvSockError, HvSockLink, HvSockPeer, HvSockStats,
+    MAX_HVSOCK_CONNECTIONS, PeerEvent, close_cause,
+};
 pub use relay::{
     DEFAULT_CONN_BUFFER, DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_CONNECTIONS, LinkHandle,
     MAX_CONN_BUFFER, MAX_CONNECT_TIMEOUT, MAX_RELAY_CONNECTIONS, MIN_CONN_BUFFER,
