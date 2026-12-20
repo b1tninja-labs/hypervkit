@@ -639,7 +639,7 @@ fn kvp_daemon_code(seconds: u8) -> Vec<u8> {
     a.finish()
 }
 
-/// An initramfs for experiment E1 of `docs/kvp-investigation.md`: `/init` is [`kvp_daemon_code`], a static no-libc ELF
+/// An initramfs for experiment E1 of `docs/kvp-investigation.md`: `/init` is `kvp_daemon_code`, a static no-libc ELF
 /// that mounts devtmpfs, registers with the Linux `hv_kvp` driver through `/dev/vmbus/hv_kvp`, logs each step and each
 /// read to `/dev/kmsg`, and powers the machine off after [`KVP_DAEMON_SECONDS`]. `/sbin/poweroff` (what the `hv_utils`
 /// shutdown handler runs) is the same helper as in [`shutdown_responder_initrd`], so a host shutdown request also ends
