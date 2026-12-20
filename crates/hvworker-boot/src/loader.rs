@@ -66,7 +66,7 @@ pub const CODE_ATTRIBUTES: u16 = 0xC09B;
 pub const DATA_ATTRIBUTES: u16 = 0xC093;
 /// `CR0` at entry: `PE` only. `PG` clear and `PE` set are required (second-hand reading, `3.2` `¶7`); the other bits are
 /// undefined there. `ET` (bit 4) is left clear: on current processors it reads as 1 whatever is written (from memory,
-/// **unconfirmed**), so the platform decides; `hvworker_sys::regs::CR0_PROTECTED` is `0x11`, a harmless difference.
+/// **unconfirmed**), so the platform decides; `hvworker_sys::CR0_PROTECTED` is the same `0x1`.
 pub const ENTRY_CR0: u32 = 0x1;
 /// `EFLAGS` at entry: only the always-one bit 1. `VM` and `IF` are clear (second-hand reading, `3.2` `¶8`).
 pub const ENTRY_EFLAGS: u32 = 0x2;
@@ -136,8 +136,7 @@ pub struct EntryState {
 
 /// The 32-byte flat GDT matching [`CODE_SELECTOR`] and [`DATA_SELECTOR`]: entries 0 and 1 null, entry 2 code (access
 /// `0x9B`, flags `0xC`), entry 3 data (access `0x93`, flags `0xC`), both base 0, limit `0xFFFFF` in 4 KiB units, DPL 0.
-/// Its limit field would be 31. (`hvworker_sys::regs::GDT_LIMIT` is 23, which does not cover selector `0x18`; that is
-/// outside this crate.)
+/// Its limit field is 31, which is `hvworker_sys::GDT_LIMIT`.
 #[must_use]
 pub const fn flat_gdt() -> [u8; 32] {
     let mut g = [0u8; 32];

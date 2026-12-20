@@ -170,21 +170,27 @@ impl Partition {
     }
 }
 
-/// Selector of the flat 32-bit code segment in the loader's three-entry GDT (`docs/hurd-plan.md` section 4, unconfirmed).
+/// Selector of the flat 32-bit code segment: index 2 of the loader's four-entry GDT (`docs/hurd-plan.md` section 4, unconfirmed).
 pub const CODE_SELECTOR: u16 = 0x10;
-/// Selector of the flat 32-bit data segment in the same table.
+/// Selector of the flat 32-bit data segment: index 3 of the same table (bytes 24 to 31).
 pub const DATA_SELECTOR: u16 = 0x18;
 /// Segment attributes of a flat 32-bit code segment: type 0xB, non-system, present, `Default`, 4 KiB granularity. The
 /// bit layout is `WHV_X64_SEGMENT_REGISTER` (header lines 924 to 947).
 pub const CODE32_ATTRIBUTES: u16 = 0xC09B;
 /// Segment attributes of a flat 32-bit read/write data segment (type 0x3).
 pub const DATA32_ATTRIBUTES: u16 = 0xC093;
-/// `CR0` with only `PE` (bit 0) and `ET` (bit 4) set: protected mode, paging off. Whether `ET` is wanted is unconfirmed.
-pub const CR0_PROTECTED: u64 = 0x11;
+/// `CR0` with only `PE` (bit 0) set: protected mode, paging off. Same value as `hvworker_boot::loader::ENTRY_CR0`
+/// (a test compares them). The Multiboot reading (second-hand 0.6.96, unconfirmed by this session) requires `PG` clear
+/// and `PE` set and says nothing of `ET`; `ET` (bit 4) is believed to be hardwired to 1 on current cores whatever is
+/// written (from memory, **unconfirmed**), so it is left clear and the platform decides. Until a run shows WHP
+/// refusing this value, the two crates agree on `0x1`; it used to be `0x11` here.
+pub const CR0_PROTECTED: u64 = 0x1;
 /// The limit of a 4 GiB flat segment as a page-granular `WHV_X64_SEGMENT_REGISTER::Limit`.
 pub const FLAT_LIMIT: u32 = 0xFFFF_FFFF;
-/// Limit of the loader's three-entry GDT (3 * 8 - 1).
-pub const GDT_LIMIT: u16 = 23;
+/// Limit of the loader's four-entry GDT (4 * 8 - 1 = 31): entries 0 and 1 null, entry 2 code (selector 0x10), entry 3
+/// data (selector 0x18), so the last selector's descriptor ends at byte 31. Equal to `flat_gdt().len() - 1` in
+/// `hvworker_boot::loader` (a test compares them and decodes the selectors against it).
+pub const GDT_LIMIT: u16 = 31;
 
 /// What a 32-bit protected-mode entry takes from the loader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,12 +203,13 @@ pub struct Entry32 {
     pub eax: u32,
     /// `EBX` (a Multiboot loader passes the information structure's address here).
     pub ebx: u32,
-    /// Guest-physical address of the three-entry GDT the loader wrote.
+    /// Guest-physical address of the 32-byte flat GDT. Nothing in this crate writes it: `hvworker_vm::multiboot_entry`
+    /// chooses the address, checks that it overlaps nothing and writes `flat_gdt()` there before the registers are set.
     pub gdt_base: u32,
 }
 
 impl Entry32 {
-    /// The registers of a 32-bit protected-mode entry: `EFER` 0 (long mode off), `CR0` `PE | ET`, `CR3` and `CR4` 0
+    /// The registers of a 32-bit protected-mode entry: `EFER` 0 (long mode off), `CR0` `PE` ([`CR0_PROTECTED`]), `CR3` and `CR4` 0
     /// (paging off), `RFLAGS` 2, flat 4 GiB code (`CS` 0x10, attributes 0xC09B) and data (`DS ES FS GS SS` 0x18,
     /// attributes 0xC093) segments with base 0, `GDTR` at [`Entry32::gdt_base`], `IDTR` empty, and the four arguments.
     ///

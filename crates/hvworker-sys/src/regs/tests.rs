@@ -140,7 +140,7 @@ fn entry_segments_are_flat_four_gib() {
             "{n:#x}"
         );
     }
-    assert_eq!(find(&r, reg::GDTR).0, RegisterValue::table(0x7000, 23).0);
+    assert_eq!(find(&r, reg::GDTR).0, RegisterValue::table(0x7000, 31).0);
     assert_eq!(find(&r, reg::IDTR).0, RegisterValue::table(0, 0).0);
 }
 
@@ -164,4 +164,73 @@ fn entry_truncates_nothing_at_the_top_of_32_bits() {
     let r = e.registers();
     assert_eq!(find(&r, reg::RIP).as_u64(), 0xFFFF_FFFF);
     assert_eq!(find(&r, reg::GDTR).0[8..16], 0xFFFF_FFFFu64.to_le_bytes());
+}
+
+#[test]
+fn golden_register_image() {
+    let r = entry().registers();
+    let want: Vec<(u32, [u8; 16])> = vec![
+        (reg::RAX, RegisterValue::from_u64(0x2BAD_B002).0),
+        (reg::RBX, RegisterValue::from_u64(0x9500).0),
+        (reg::RSP, RegisterValue::from_u64(0x9_0000).0),
+        (reg::RIP, RegisterValue::from_u64(0x10_0000).0),
+        (reg::RFLAGS, RegisterValue::from_u64(2).0),
+        (reg::CS, RegisterValue::segment(0, u32::MAX, 0x10, 0xC09B).0),
+        (reg::SS, RegisterValue::segment(0, u32::MAX, 0x18, 0xC093).0),
+        (reg::DS, RegisterValue::segment(0, u32::MAX, 0x18, 0xC093).0),
+        (reg::ES, RegisterValue::segment(0, u32::MAX, 0x18, 0xC093).0),
+        (reg::FS, RegisterValue::segment(0, u32::MAX, 0x18, 0xC093).0),
+        (reg::GS, RegisterValue::segment(0, u32::MAX, 0x18, 0xC093).0),
+        (reg::GDTR, RegisterValue::table(0x7000, 31).0),
+        (reg::IDTR, RegisterValue::table(0, 0).0),
+        (reg::CR0, RegisterValue::from_u64(1).0),
+        (reg::CR3, RegisterValue::from_u64(0).0),
+        (reg::CR4, RegisterValue::from_u64(0).0),
+        (reg::EFER, RegisterValue::from_u64(0).0),
+    ];
+    let got: Vec<(u32, [u8; 16])> = r.iter().map(|(n, v)| (*n, v.0)).collect();
+    assert_eq!(got, want);
+    // The table limit and the CR0 literal are pinned independently of the constants.
+    assert_eq!(GDT_LIMIT, 31);
+    assert_eq!(CR0_PROTECTED, 1);
+}
+
+#[test]
+fn selectors_fit_the_gdt_limit_and_describe_the_segments() {
+    use hvworker_boot::loader::flat_gdt;
+    let gdt = flat_gdt();
+    assert_eq!(usize::from(GDT_LIMIT) + 1, gdt.len());
+    for (selector, attributes) in [
+        (CODE_SELECTOR, CODE32_ATTRIBUTES),
+        (DATA_SELECTOR, DATA32_ATTRIBUTES),
+    ] {
+        assert_eq!(selector & 7, 0, "TI and RPL clear");
+        let index = usize::from(selector >> 3);
+        let start = index * 8;
+        assert!(
+            start + 7 <= usize::from(GDT_LIMIT),
+            "descriptor {index} ends past the limit"
+        );
+        let d = &gdt[start..start + 8];
+        let limit = u32::from(d[0]) | u32::from(d[1]) << 8 | u32::from(d[6] & 0xF) << 16;
+        let base =
+            u32::from(d[2]) | u32::from(d[3]) << 8 | u32::from(d[4]) << 16 | u32::from(d[7]) << 24;
+        assert_eq!((base, limit), (0, 0xF_FFFF));
+        // Attribute word of `WHV_X64_SEGMENT_REGISTER`: access byte in the low half, flags nibble at bits 12 to 15.
+        let access = u16::from(d[5]);
+        let flags = u16::from(d[6] >> 4) << 12;
+        assert_eq!(access | flags, attributes, "selector {selector:#x}");
+    }
+}
+
+#[test]
+fn the_constants_agree_with_the_boot_crate() {
+    use hvworker_boot::loader as b;
+    assert_eq!(CODE_SELECTOR, b::CODE_SELECTOR);
+    assert_eq!(DATA_SELECTOR, b::DATA_SELECTOR);
+    assert_eq!(CODE32_ATTRIBUTES, b::CODE_ATTRIBUTES);
+    assert_eq!(DATA32_ATTRIBUTES, b::DATA_ATTRIBUTES);
+    assert_eq!(FLAT_LIMIT, b::FLAT_LIMIT);
+    assert_eq!(CR0_PROTECTED, u64::from(b::ENTRY_CR0));
+    assert_eq!(usize::from(GDT_LIMIT) + 1, b::flat_gdt().len());
 }

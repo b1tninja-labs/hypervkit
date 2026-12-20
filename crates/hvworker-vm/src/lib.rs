@@ -21,6 +21,7 @@ pub mod hypercall;
 pub mod initrd;
 pub mod initrd_net;
 pub mod msr;
+pub mod multiboot_entry;
 pub mod pci_host;
 pub mod report;
 pub mod services;
