@@ -75,6 +75,8 @@ run was made; **speculation** is labelled.
 * Fix: `let next = exit.rip.checked_add(u64::from(op.length)).ok_or_else(|| "instruction pointer overflows after the memory exit".to_string())?;`
 * Test: a memory exit with `rip = u64::MAX - 1` and a 3-byte `mov` ends the run with `Ending::Unhandled`, no panic.
 
+**Update 2026-12-20 (60b6a15): F3 is fixed.** The memory-access exit now goes through `mmio_bridge::emulate`, which adds with `checked_add` in 64-bit code and returns `BridgeError::RipOverflow` (counted as `instruction pointer overflow` in `RunReport::mmio_refusals`), so the run ends with an error instead of panicking in a debug build or wrapping in a release build; in 32- and 16-bit code the pointer wraps at the code size. The test is `vm::exits::tests::a_64_bit_instruction_that_ends_past_2_to_the_64_ends_the_run_without_panicking` (passed 2026-12-20 on a `git archive` copy of 60b6a15). The other eleven findings are unchanged by that commit; the summary table above is as written at 9aa07b6.
+
 ### F4 (Low, by reading): the read-only disk file is read through a shared handle with `seek` then `read_exact`
 
 * Where: `crates/hvworker-vm/src/vm/config.rs:323` to `:335` (`ReadOnlyFile`, `Arc<File>` shared by every backend `make()`

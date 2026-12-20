@@ -100,6 +100,14 @@ In the memory arm: call `mmio_bridge::emulate` for any exit where `mmio::decode`
 bridge has run on a real 32-bit guest; apply `Completion::register` and `next_rip` through `set_registers`; keep `Err`
 (ends the run) for a `Refused` value so a refusal stays loud. Add a `RunReport` counter before any retry or skip policy.
 
+**Update 2026-12-20 (60b6a15): the recommendation above is now done, with differences.** The memory arm of `exits.rs` calls `mmio_bridge::emulate` for every memory-access exit, in every code size (`code_mode` reads `CS`, `CR0.PE` and `EFER.LMA`), applies `Completion::register` and `next_rip` through `set_registers`, and keeps a refusal as `Err`, which ends the run, as recommended. Differences:
+
+- **No fallback to `hvworker_sys::mmio::decode`.** The recommendation said to call the bridge "for any exit where `mmio::decode` refuses", or to replace the call once the bridge had run on a real 32-bit guest. It was replaced outright, because a differential showed a fallback could never serve anything: every `0x00-0xff` first and second byte with fifteen third bytes and each prefix length, plus two million seeded strings, all decoded as 64-bit code, found no input that the old decoder serves and the new one refuses, except an instruction of more than 15 bytes (`Refusal::TooLong`), which no processor produces. Where both serve, they agree on direction, size, register, value and length. The old decoder is no longer called from the monitor. It was **not** replaced "once the bridge has run on a real 32-bit guest": no real guest has run it.
+- **The counter came with the wiring, not before a retry policy.** `RunReport::mmio_refusals` (a map from a fixed reason name to a count, printed as `mmio refusals: ...` only when non-empty) counts every refusal by reason, including the bridge's own (`no instruction bytes`, `instruction byte count out of range`, `not a read or write`, `direction mismatch`, `no device for load`, `no device for store`, `instruction pointer overflow`). There is no retry or skip policy; a refusal ends the run.
+- **The next instruction pointer.** In 64-bit code a sum past 2^64 is refused (`RipOverflow`; this is finding F3 of `docs/security-review-2026-12-20.md`, fixed in the same commit), in 32- and 16-bit code it wraps at the code size.
+
+The differential test is `vm::exits::tests::the_old_decoder_serves_nothing_the_bridge_refuses` in `crates/hvworker-vm/src/vm/exits/tests.rs`, which repeats the differential on a bounded sample; it passed 2026-12-20 on a `git archive` copy of 60b6a15, with the 11 other tests of that file (the 64-bit byte-for-byte test, the 32-bit and real-mode tests, the wrap and overflow tests, the refusal counters). Every encoding fact is still from memory and unconfirmed, and no guest has produced a memory exit through the new path.
+
 ## Tests
 
 `mmio_decode/tests.rs`: 14 tests: a golden table of 90+ hand-assembled encodings across the three modes, every golden row

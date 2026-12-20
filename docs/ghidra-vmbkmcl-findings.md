@@ -267,3 +267,5 @@ Numbering continues the style of `docs/ghidra-storvsc-findings.md` section 8; "t
   differences, not read.
 - **Not done:** no symbol-server or PDB use, no rename, retype, comment or save, nothing run. The only project edits are
   the program being opened and one `run_analysis`.
+
+**Update 2026-12-20 (54c243a): V4 is closed.** `crates/hvworker-vmbus/src/ring.rs` `read_limited` now refuses a guest packet whose data offset is below 16 or past the packet's length (`!(16..=len).contains(&off)`, with the comment that a Windows guest refuses an offset below 0x10 from the host and neither guest writes one); the refusal is a sticky stop that leaves guest memory untouched. The test file is `crates/hvworker-vmbus/tests/ring_header_guard.rs` (5 tests, among them `boundary_table_of_offset_and_length`, passed 2026-12-20 on a `git archive` copy of 60b6a15). The finding's text above is kept as written. Closed against crafted headers only; no real guest was read through it.
