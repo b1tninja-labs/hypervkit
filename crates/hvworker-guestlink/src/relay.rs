@@ -1,7 +1,7 @@
 use std::io::{self, Error, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -474,9 +474,13 @@ impl LinkHandle {
         let thread = {
             let shared = self.shared.clone();
             let stop = stop.clone();
+            let guard = AcceptGuard::new();
             thread::Builder::new()
                 .name("guestlink-accept".into())
-                .spawn(move || accept_loop(&listener, &shared, &stop, guest_port))?
+                .spawn(move || {
+                    let _guard = guard;
+                    accept_loop(&listener, &shared, &stop, guest_port);
+                })?
         };
         *slot = Some(Listener {
             addr,
@@ -596,13 +600,64 @@ pub(crate) struct Listener {
     thread: Option<JoinHandle<()>>,
 }
 
+/// Longest [`Listener::stop`] waits for the accept thread before it detaches it.
+const STOP_DEADLINE: Duration = Duration::from_secs(2);
+/// Timeout of one self-connect in [`Listener::stop`]; the connect is retried until the deadline.
+const WAKE_CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
+/// Pause between two looks at the accept thread.
+const STOP_POLL: Duration = Duration::from_millis(2);
+
+/// Accept threads that have not yet returned, detached ones included (what a test counts to see growth).
+static ACCEPT_THREADS: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts one accept thread for as long as it lives, even if it panics.
+struct AcceptGuard;
+
+impl AcceptGuard {
+    fn new() -> Self {
+        ACCEPT_THREADS.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for AcceptGuard {
+    fn drop(&mut self) {
+        ACCEPT_THREADS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 impl Listener {
-    fn stop(&mut self) {
+    /// Raise the flag and wake the accept thread; returns `true` when the thread was joined and `false` when it
+    /// did not finish within [`STOP_DEADLINE`] and was detached (it exits by itself the next time `accept`
+    /// returns). Never blocks longer than the deadline plus one connect timeout, so `Drop` cannot hang on it.
+    /// Calling it again is a no-op that returns `true`.
+    fn stop(&mut self) -> bool {
+        let addr = self.addr;
+        self.stop_within(STOP_DEADLINE, &mut || {
+            // The accept call blocks; a connection to ourselves wakes it so it sees the flag. A single attempt
+            // can be lost (full backlog, a filter delaying loopback), so the caller repeats it.
+            let _ = TcpStream::connect_timeout(&addr, WAKE_CONNECT_TIMEOUT);
+        })
+    }
+
+    /// [`Self::stop`] with the deadline and the wake-up as parameters (the seam the tests use).
+    fn stop_within(&mut self, deadline: Duration, wake: &mut dyn FnMut()) -> bool {
         self.stop.store(true, Ordering::Release);
-        // The accept call blocks; a connection to ourselves wakes it so it sees the flag and drops the socket.
-        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_secs(2));
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        let Some(t) = self.thread.take() else {
+            return true;
+        };
+        let end = Instant::now() + deadline;
+        loop {
+            if t.is_finished() {
+                let _ = t.join();
+                return true;
+            }
+            if Instant::now() >= end {
+                // Dropping the handle detaches the thread; it holds only `Shared` and the socket.
+                return false;
+            }
+            wake();
+            thread::sleep(STOP_POLL);
         }
     }
 }
@@ -701,3 +756,6 @@ fn writer(pipe: &Pipe, mut s: TcpStream) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
