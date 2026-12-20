@@ -872,6 +872,10 @@ const FLAGS: &[&str] = &[
     "--unknown-msr",
     "--fb-snapshot",
     "--fb-every-secs",
+    "--guest-dialect",
+    "--ic-engine",
+    "--windows-disk",
+    "--netvsc-trailing-pad",
 ];
 
 #[test]

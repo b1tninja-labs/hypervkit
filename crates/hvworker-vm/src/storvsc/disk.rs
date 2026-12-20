@@ -25,11 +25,19 @@
 //! | `1A` MODE SENSE(6), `5A` MODE SENSE(10) | the bare header with device-specific bit 7 (write protected) set. Page `3F` (subpage 0 or `FF`) only; the caching page `08` and page `1C` are `24h`, which the document says is survivable (section 5, boot findings 3.2). The page-control bits are ignored (**unconfirmed**) |
 //! | `28` READ(10), `88` READ(16) | the data, written to the guest pages before the completion; RDPROTECT must be 0 |
 //! | `0A`, `2A`, `8A`, `AA` WRITE | CHECK CONDITION, key 7 DATA PROTECT, ASC `27` ASCQ 0, **before anything else is looked at**: the backend is never asked to write |
-//! | anything else | CHECK CONDITION, key 5 ILLEGAL REQUEST, ASC `20` (the document allows `20h` or `24h`) |
+//! | `00` TEST UNIT READY | GOOD, no data (section 8; the document found no TUR at attach, so a disk that is always ready is safe, section 4) |
+//! | `35` SYNCHRONIZE CACHE(10), `91` SYNCHRONIZE CACHE(16) | GOOD, no data, and **no backend flush**: the disk is read-only, so there is nothing to make durable. The document lists only `35`; `91` is **unconfirmed** (the 16-byte form follows the large-disk flag only for VERIFY in the document) and answered the same way |
+//! | `1B` START STOP UNIT | GOOD, no data, nothing changes (the guest sends it only after NOT READY 04h/02h, which this disk never reports, section 4) |
+//! | `1E` PREVENT ALLOW MEDIUM REMOVAL | GOOD, no data (the document allows GOOD or ILLEGAL REQUEST 24h; GOOD is chosen) |
+//! | `2F` VERIFY(10), `8F` VERIFY(16) | GOOD, no data, **no media read**, after the LBA range is checked against the capacity (`21h` past the end; a zero count is GOOD). A BYTCHK field (byte 1 bits 2 and 1, from SBC from memory: **unconfirmed**) that is not 0 would need a data-out comparison this disk does not do and is `24h` |
+//! | `15` MODE SELECT(6), `55` MODE SELECT(10) | CHECK CONDITION, key 5 ILLEGAL REQUEST, ASC `20`. The document calls MODE SELECT optional (low confidence) and only the write-cache toggle sends one; the answer is **unconfirmed** beyond "unsupported opcode is final" |
+//! | anything else | CHECK CONDITION, key 5 ILLEGAL REQUEST, ASC `20` (the document allows `20h` or `24h`). That includes READ(6) `08` and READ(12) `A8`, which the document's table does not list |
 //!
-//! Not answered, on purpose (they are in the document's table but not in the row this was built for, so they get `20h`
-//! and the guest treats that as final): TEST UNIT READY, SYNCHRONIZE CACHE, START STOP UNIT, PREVENT ALLOW MEDIUM
-//! REMOVAL, VERIFY and MODE SELECT.
+//! Decided against, on purpose: the caching page `08` and the failure-prediction page `1C` stay `24h` (the document
+//! says both a minimal `08 12` page and a failure are survivable, section 5, and gives no layout for `1C`, so no page
+//! bytes are invented); VPD `89` stays absent and unlisted in VPD `00` (the document requires it nowhere); no UNIT
+//! ATTENTION is ever raised, because the document says the guest does not expect one at first access and a responder
+//! should raise one only when a state really changed (section 4).
 //!
 //! A CDB shorter than its opcode needs, a transfer whose bytes do not equal the request's `data_transfer_length`, one
 //! above the negotiated `max_transfer_bytes` and an RDPROTECT field are ILLEGAL REQUEST `24h`; an LBA range past the end
@@ -370,6 +378,14 @@ impl ReadOnlyDisk {
         srb.success(bytes)
     }
 
+    /// VERIFY: the range is checked against the capacity and nothing is read from the backend.
+    fn verify(&mut self, srb: &Srb<'_>, lba: u64, blocks: u64) -> Option<Reply> {
+        match lba.checked_add(blocks) {
+            Some(end) if end <= self.sectors => srb.success(0),
+            _ => self.check(srb, KEY_ILLEGAL_REQUEST, 0x21, 0),
+        }
+    }
+
     fn inquiry(
         &mut self,
         srb: &Srb<'_>,
@@ -520,6 +536,36 @@ pub(super) fn answer(
             data_in(&srb, memory, max_transfer, &data, alloc)
         }
         0x1a | 0x5a => disk.mode_sense(&srb, memory, max_transfer, cdb),
+        // No data and no state: TEST UNIT READY, SYNCHRONIZE CACHE(10/16), START STOP UNIT, PREVENT ALLOW MEDIUM
+        // REMOVAL. None of them touches the backend (a flush on a read-only disk would be a write-side call).
+        0x00 | 0x1b | 0x1e => {
+            if cdb.len() < 6 {
+                return disk.invalid_field(&srb);
+            }
+            srb.success(0)
+        }
+        0x35 | 0x91 => {
+            if cdb.len() < if opcode == 0x35 { 10 } else { 16 } {
+                return disk.invalid_field(&srb);
+            }
+            srb.success(0)
+        }
+        0x2f => {
+            if cdb.len() < 10 || cdb[1] & 0x06 != 0 {
+                return disk.invalid_field(&srb);
+            }
+            let lba = u64::from(be32(&cdb[2..6])?);
+            let blocks = u64::from(u16::from_be_bytes([cdb[7], cdb[8]]));
+            disk.verify(&srb, lba, blocks)
+        }
+        0x8f => {
+            if cdb.len() < 16 || cdb[1] & 0x06 != 0 {
+                return disk.invalid_field(&srb);
+            }
+            let lba = be64(&cdb[2..10])?;
+            let blocks = u64::from(be32(&cdb[10..14])?);
+            disk.verify(&srb, lba, blocks)
+        }
         0x28 => {
             if cdb.len() < 10 || cdb[1] >> 5 != 0 {
                 return disk.invalid_field(&srb);
@@ -536,6 +582,7 @@ pub(super) fn answer(
             let blocks = u64::from(be32(&cdb[10..14])?);
             disk.read(&srb, memory, max_transfer, lba, blocks)
         }
+        // Everything else, MODE SELECT(6) `15` and (10) `55` and READ(6) `08` included, is an unsupported opcode.
         _ => disk.check(&srb, KEY_ILLEGAL_REQUEST, 0x20, 0),
     }
 }

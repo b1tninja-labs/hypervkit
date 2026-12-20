@@ -10,13 +10,18 @@ use crate::msr::UnknownMsrPolicy;
 use crate::pci_host::PciHost;
 use crate::pci_host::{BoxedNetBackend, PciDevices, PciExtras};
 use crate::services::IcKind;
+use crate::storvsc::disk::{DiskError, DiskStats, ReadOnlyDisk};
 use crate::storvsc::{StorProfile, StorvscResponder, StorvscStats};
 use hvworker_hv::ic::IcProfile;
 use hvworker_hv::ic::engine::EngineConfig;
 use hvworker_hv::ic::timesync::ClockSource;
-use hvworker_netvsc::{NetProfile, NetvscLink, NetvscResponder, NetvscStats};
+use hvworker_netvsc::{NetProfile, NetvscLink, NetvscResponder, NetvscStats, RECV_SECTION_SIZE};
+use hvworker_virtio::blk::{BlkError, BlockBackend, ReadOnlyMemBackend, SECTOR};
+use hvworker_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
 pub use hvworker_vmbus::probe_spec::{ProbeResponderFactory, ProbeSpec};
 use std::fmt;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -146,6 +151,241 @@ pub struct VmConfig {
     /// The clock a time-sync sample is read from. `None` (the default) sends **no time sample at all**: the guest is never
     /// handed the host's real time unless this is set (`docs/windows-guest-services-plan.md` W15, an owner decision).
     pub guest_clock: Option<GuestClock>,
+    /// A read-only SCSI disk for a Windows guest (see [`WindowsDisk`]): offered as a synthetic SCSI channel
+    /// ([`WINDOWS_DISK_INSTANCE`], after the integration components and [`VmConfig::probe`]) whose responder serves it.
+    /// **Needs [`GuestDialect::Windows`]** (the boot is refused otherwise). `None` by default: no channel is added and every
+    /// byte is as before. Never written to; the report carries counters and never a path.
+    pub windows_disk: Option<WindowsDisk>,
+    /// Offer a synthetic network channel ([`WINDOWS_NETVSC_INSTANCE`]) behind a host-owned [`NetvscLink`], served by the
+    /// Windows-shaped responder with [`VmConfig::netvsc_trailing_pad`] and [`VmConfig::netvsc_initial_link`]. No frame goes
+    /// anywhere: the link has no peer. **Needs [`GuestDialect::Windows`]**. Off by default.
+    pub windows_netvsc: bool,
+    /// Zero bytes the netvsc responder appends after every frame it delivers (`NetvscResponder::with_trailing_pad`; up to
+    /// `RECV_SECTION_SIZE`). 0, the default, is the tight layout. Used by [`VmConfig::netvsc_factory`] too; non-zero needs
+    /// [`GuestDialect::Windows`] at boot.
+    pub netvsc_trailing_pad: usize,
+    /// The media state [`VmConfig::netvsc_factory`] asks the link to announce (`NetvscLink::set_link`): `Some(true)` up,
+    /// `Some(false)` down. `None`, the default, asks for nothing. Needs [`GuestDialect::Windows`] at boot.
+    pub netvsc_initial_link: Option<bool>,
+}
+
+/// The instance GUID bytes of the synthetic SCSI channel [`VmConfig::windows_disk`] offers. **Chosen**: a `--probe` may not
+/// use it.
+pub const WINDOWS_DISK_INSTANCE: [u8; 16] = [0x5d; 16];
+/// The instance GUID bytes of the synthetic network channel [`VmConfig::windows_netvsc`] offers. **Chosen**.
+pub const WINDOWS_NETVSC_INSTANCE: [u8; 16] = [0x5e; 16];
+/// The disk id a [`WindowsDisk`] has unless [`WindowsDisk::with_id`] says otherwise: what the guest keeps to recognise the
+/// disk (serial and device designator), never derived from a host path. **Chosen**; stable across runs.
+pub const WINDOWS_DISK_ID: [u8; 16] = *b"hvworker-wdisk-0";
+
+/// Why a [`WindowsDisk`] could not be made. The messages name no host path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WindowsDiskError {
+    /// No bytes: READ CAPACITY cannot express an empty disk.
+    Empty,
+    /// The size is not a whole number of 512-byte sectors.
+    NotWholeSectors(u64),
+    /// The path is not a regular file (a directory, a device).
+    NotAFile,
+    /// The file could not be opened or measured; the kind of the I/O error.
+    Io(std::io::ErrorKind),
+}
+
+impl fmt::Display for WindowsDiskError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("the disk image is empty"),
+            Self::NotWholeSectors(n) => write!(
+                f,
+                "the disk image is {n} bytes, not a whole number of {SECTOR}-byte sectors"
+            ),
+            Self::NotAFile => f.write_str("the disk image is not a regular file"),
+            Self::Io(kind) => write!(f, "the disk image cannot be read: {kind}"),
+        }
+    }
+}
+
+impl std::error::Error for WindowsDiskError {}
+
+type DiskBackendMaker = dyn Fn() -> Box<dyn BlockBackend + Send> + Send + Sync;
+
+/// The read-only disk of [`VmConfig::windows_disk`]: a factory of backends (so that [`VmConfig`] stays `Clone` and every
+/// clone builds its own disk) and the id the guest recognises it by. The disk is only ever read: the responder answers every
+/// write with DATA PROTECT before the backend is asked, and a file is opened read-only.
+#[derive(Clone)]
+pub struct WindowsDisk {
+    make: Arc<DiskBackendMaker>,
+    id: [u8; 16],
+}
+
+impl WindowsDisk {
+    /// A disk over backends that `make` produces, with the id [`WINDOWS_DISK_ID`].
+    pub fn from_backend(
+        make: impl Fn() -> Box<dyn BlockBackend + Send> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            make: Arc::new(make),
+            id: WINDOWS_DISK_ID,
+        }
+    }
+
+    /// A disk held in memory.
+    ///
+    /// # Errors
+    ///
+    /// [`WindowsDiskError::Empty`], or [`WindowsDiskError::NotWholeSectors`] when `image` is not a multiple of 512 bytes.
+    pub fn from_image(image: Vec<u8>) -> Result<Self, WindowsDiskError> {
+        check_image_len(image.len() as u64)?;
+        let image = Arc::new(image);
+        Ok(Self::from_backend(move || {
+            Box::new(ReadOnlyMemBackend::from_bytes(image.as_ref().clone()))
+        }))
+    }
+
+    /// A disk over the file at `path`, opened read-only (never created, truncated or written) and read on demand. The path
+    /// is not kept.
+    ///
+    /// # Errors
+    ///
+    /// [`WindowsDiskError`]: not a regular file, empty, not a whole number of sectors, or an I/O error opening it.
+    pub fn from_file(path: &Path) -> Result<Self, WindowsDiskError> {
+        // A directory cannot be opened as a file on every platform, so the kind is looked at first and again on the handle.
+        let kind = std::fs::metadata(path).map_err(|e| WindowsDiskError::Io(e.kind()))?;
+        if !kind.is_file() {
+            return Err(WindowsDiskError::NotAFile);
+        }
+        let file = std::fs::File::open(path).map_err(|e| WindowsDiskError::Io(e.kind()))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| WindowsDiskError::Io(e.kind()))?;
+        if !meta.is_file() {
+            return Err(WindowsDiskError::NotAFile);
+        }
+        let len = meta.len();
+        check_image_len(len)?;
+        let file = Arc::new(file);
+        Ok(Self::from_backend(move || {
+            Box::new(ReadOnlyFile {
+                file: Arc::clone(&file),
+                sectors: len / SECTOR as u64,
+            })
+        }))
+    }
+
+    /// The same disk under another id.
+    #[must_use]
+    pub fn with_id(mut self, id: [u8; 16]) -> Self {
+        self.id = id;
+        self
+    }
+
+    /// The id the guest recognises the disk by.
+    #[must_use]
+    pub fn id(&self) -> [u8; 16] {
+        self.id
+    }
+
+    /// Builds one disk for a responder.
+    ///
+    /// # Errors
+    ///
+    /// [`DiskError::Empty`] when the backend has no sectors.
+    pub fn make_disk(&self) -> Result<ReadOnlyDisk, DiskError> {
+        ReadOnlyDisk::new((self.make)(), self.id)
+    }
+}
+
+impl fmt::Debug for WindowsDisk {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WindowsDisk")
+    }
+}
+
+fn check_image_len(len: u64) -> Result<(), WindowsDiskError> {
+    if len == 0 {
+        Err(WindowsDiskError::Empty)
+    } else if len % SECTOR as u64 != 0 {
+        Err(WindowsDiskError::NotWholeSectors(len))
+    } else {
+        Ok(())
+    }
+}
+
+/// A file read on demand. Each read seeks first, so backends that share one handle do not depend on its cursor.
+struct ReadOnlyFile {
+    file: Arc<std::fs::File>,
+    sectors: u64,
+}
+
+impl BlockBackend for ReadOnlyFile {
+    fn len_sectors(&self) -> u64 {
+        self.sectors
+    }
+    fn read(&mut self, sector: u64, buf: &mut [u8]) -> Result<(), BlkError> {
+        let sectors = (buf.len() / SECTOR) as u64;
+        if sector
+            .checked_add(sectors)
+            .is_none_or(|end| end > self.sectors)
+        {
+            return Err(BlkError::OutOfRange);
+        }
+        let mut file: &std::fs::File = &self.file;
+        file.seek(SeekFrom::Start(sector * SECTOR as u64))
+            .map_err(|_| BlkError::Io)?;
+        file.read_exact(buf).map_err(|_| BlkError::Io)
+    }
+    fn write(&mut self, _sector: u64, _data: &[u8]) -> Result<(), BlkError> {
+        Err(BlkError::Io)
+    }
+    fn flush(&mut self) -> Result<(), BlkError> {
+        Ok(())
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+}
+
+/// A [`StorvscResponder`] that also publishes its disk's counters after every packet, so the report can show them: the
+/// responder itself publishes only [`StorvscStats`].
+pub(super) struct DiskReporting {
+    inner: StorvscResponder,
+    disk: Arc<Mutex<DiskStats>>,
+}
+
+impl DiskReporting {
+    pub(super) fn new(inner: StorvscResponder, disk: Arc<Mutex<DiskStats>>) -> Self {
+        Self { inner, disk }
+    }
+
+    fn publish(&self) {
+        if let Some(stats) = self.inner.disk_stats() {
+            if let Ok(mut guard) = self.disk.lock() {
+                *guard = stats;
+            }
+        }
+    }
+}
+
+impl ProbeResponder for DiskReporting {
+    fn on_packet(&mut self, packet: &Packet) -> Vec<Reply> {
+        let out = self.inner.on_packet(packet);
+        self.publish();
+        out
+    }
+
+    fn on_packet_with_memory(
+        &mut self,
+        packet: &Packet,
+        memory: &mut ProbeMemory<'_>,
+    ) -> Vec<Reply> {
+        let out = self.inner.on_packet_with_memory(packet, memory);
+        self.publish();
+        out
+    }
+
+    fn on_poll(&mut self, memory: &mut ProbeMemory<'_>) -> Vec<Reply> {
+        self.inner.on_poll(memory)
+    }
 }
 
 /// The clock a time-sync sample is read from ([`VmConfig::guest_clock`]): a shared [`ClockSource`], so that
@@ -292,6 +532,38 @@ impl VmConfig {
         if !self.com1_input.is_empty() && !self.legacy_irq {
             return Err("com1_input needs legacy_irq".to_owned());
         }
+        self.check_windows()
+    }
+
+    /// Why the Windows-profile fields cannot be honoured, if they cannot (also part of [`VmConfig::check_legacy`], which the
+    /// boot calls): each needs [`GuestDialect::Windows`], the pad is at most `RECV_SECTION_SIZE` and the disk is not empty.
+    ///
+    /// # Errors
+    ///
+    /// A message naming the field that is set without what it needs.
+    pub fn check_windows(&self) -> Result<(), String> {
+        let windows = self.dialect == GuestDialect::Windows;
+        if self.windows_disk.is_some() && !windows {
+            return Err("windows_disk needs dialect Windows (the Windows-shaped storage responder serves it)".to_owned());
+        }
+        if self.windows_netvsc && !windows {
+            return Err("windows_netvsc needs dialect Windows".to_owned());
+        }
+        if self.netvsc_trailing_pad > 0 && !windows {
+            return Err("netvsc_trailing_pad needs dialect Windows".to_owned());
+        }
+        if self.netvsc_trailing_pad > RECV_SECTION_SIZE as usize {
+            return Err(format!(
+                "netvsc_trailing_pad {} is above the receive section size {RECV_SECTION_SIZE}",
+                self.netvsc_trailing_pad
+            ));
+        }
+        if self.netvsc_initial_link.is_some() && !windows {
+            return Err("netvsc_initial_link needs dialect Windows".to_owned());
+        }
+        if let Some(disk) = &self.windows_disk {
+            disk.make_disk().map_err(|e| format!("windows_disk: {e}"))?;
+        }
         Ok(())
     }
 
@@ -325,14 +597,30 @@ impl VmConfig {
         StorvscResponder::factory_with_profile(self.dialect.stor_profile(), shared)
     }
 
-    /// A factory of network responders in the profile of [`VmConfig::dialect`], for a [`ProbeSpec`].
+    /// A factory of network responders in the profile of [`VmConfig::dialect`], for a [`ProbeSpec`], with
+    /// [`VmConfig::netvsc_trailing_pad`] applied and, when [`VmConfig::netvsc_initial_link`] is set, `link` asked once now
+    /// (here, not per responder) to announce that state.
     #[must_use]
     pub fn netvsc_factory(
         &self,
         link: NetvscLink,
         shared: Arc<Mutex<NetvscStats>>,
     ) -> ProbeResponderFactory {
-        NetvscResponder::factory_with_profile(self.dialect.net_profile(), link, shared)
+        if let Some(up) = self.netvsc_initial_link {
+            link.set_link(up);
+        }
+        let profile = self.dialect.net_profile();
+        let pad = self.netvsc_trailing_pad;
+        if pad == 0 {
+            return NetvscResponder::factory_with_profile(profile, link, shared);
+        }
+        ProbeResponderFactory::new(move || {
+            Box::new(
+                NetvscResponder::with_link_and_stats(link.clone(), Arc::clone(&shared))
+                    .with_profile(profile)
+                    .with_trailing_pad(pad),
+            )
+        })
     }
 
     /// The PCI devices this configuration asks for (the console, the network device and the balloon; the GPU is in

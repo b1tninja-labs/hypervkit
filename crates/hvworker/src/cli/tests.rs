@@ -1094,3 +1094,269 @@ fn unknown_msr_changes_nothing_but_its_own_field() {
     assert_eq!(with, plain);
     assert!(help_text().contains("--unknown-msr <fault|read-zero-write-ignore>"));
 }
+
+// ---- The Windows profile: `--guest-dialect`, `--ic-engine`, `--windows-disk`, `--netvsc-trailing-pad` ----
+
+#[test]
+fn the_windows_flags_default_to_off_and_the_default_config_is_the_old_one() {
+    let o = run(&["--kernel", "k"]).unwrap();
+    assert_eq!(o.guest_dialect, GuestDialect::Linux);
+    assert!(!o.ic_engine);
+    assert_eq!(
+        (o.windows_disk.as_ref(), o.netvsc_trailing_pad),
+        (None, None)
+    );
+    let c = device_config(&o);
+    assert_eq!(c.dialect, GuestDialect::Linux);
+    assert!(!c.ic_engine && !c.ic_engine_enabled() && !c.windows_netvsc);
+    assert_eq!(c.netvsc_trailing_pad, 0);
+    assert!(c.windows_disk.is_none() && c.netvsc_initial_link.is_none());
+    // The clock is never set by a flag.
+    assert!(c.guest_clock.is_none());
+    assert_eq!(c.check_legacy(), Ok(()));
+}
+
+#[test]
+fn the_windows_flags_parse_as_a_table() {
+    type Check = fn(&RunOptions) -> bool;
+    let table: &[(&[&str], Check)] = &[
+        (&["--guest-dialect", "windows"], |o| {
+            o.guest_dialect == GuestDialect::Windows
+        }),
+        (&["--guest-dialect", "Windows"], |o| {
+            o.guest_dialect == GuestDialect::Windows
+        }),
+        (&["--guest-dialect", "linux"], |o| {
+            o.guest_dialect == GuestDialect::Linux
+        }),
+        (&["--ic-engine"], |o| {
+            o.ic_engine && o.guest_dialect == GuestDialect::Linux
+        }),
+        (
+            &["--guest-dialect", "windows", "--windows-disk", "d.img"],
+            |o| o.windows_disk.as_deref() == Some(Path::new("d.img")),
+        ),
+        (
+            &["--guest-dialect", "windows", "--netvsc-trailing-pad", "0"],
+            |o| o.netvsc_trailing_pad == Some(0),
+        ),
+        (
+            &["--guest-dialect", "windows", "--netvsc-trailing-pad", "36"],
+            |o| o.netvsc_trailing_pad == Some(36),
+        ),
+        (
+            &[
+                "--guest-dialect",
+                "windows",
+                "--netvsc-trailing-pad",
+                "1728",
+            ],
+            |o| o.netvsc_trailing_pad == Some(MAX_NETVSC_TRAILING_PAD),
+        ),
+    ];
+    for (args, check) in table {
+        let mut all = vec!["--kernel", "k"];
+        all.extend_from_slice(args);
+        let o = run(&all).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+        assert!(check(&o), "{args:?}: {o:?}");
+    }
+}
+
+#[test]
+fn the_windows_flags_refuse_bad_values_and_combinations_as_a_table() {
+    let table: &[(&[&str], &str)] = &[
+        (
+            &["--guest-dialect", "darwin"],
+            "accepted values: windows, linux",
+        ),
+        (&["--guest-dialect"], "--guest-dialect needs a value"),
+        (
+            &["--guest-dialect", "windows", "--guest-dialect", "linux"],
+            "--guest-dialect given twice",
+        ),
+        (&["--ic-engine", "--ic-engine"], "--ic-engine given twice"),
+        (
+            &["--windows-disk", "d.img"],
+            "--windows-disk needs --guest-dialect windows",
+        ),
+        (
+            &["--guest-dialect", "linux", "--windows-disk", "d.img"],
+            "--windows-disk needs --guest-dialect windows",
+        ),
+        (
+            &["--guest-dialect", "windows", "--windows-disk", ""],
+            "--windows-disk is empty",
+        ),
+        (
+            &[
+                "--guest-dialect",
+                "windows",
+                "--windows-disk",
+                "a",
+                "--windows-disk",
+                "b",
+            ],
+            "--windows-disk given twice",
+        ),
+        (
+            &["--netvsc-trailing-pad", "8"],
+            "--netvsc-trailing-pad needs --guest-dialect windows",
+        ),
+        (
+            &[
+                "--guest-dialect",
+                "windows",
+                "--netvsc-trailing-pad",
+                "1729",
+            ],
+            "outside 0 to 1728",
+        ),
+        (
+            &["--guest-dialect", "windows", "--netvsc-trailing-pad", "-1"],
+            "is not a number",
+        ),
+        (
+            &["--guest-dialect", "windows", "--netvsc-trailing-pad", "x"],
+            "is not a number",
+        ),
+        // The owner has not decided W15: there is no flag for the clock.
+        (&["--guest-clock"], "unknown option --guest-clock"),
+        (
+            &["--guest-dialect", "windows", "--guest-clock", "host"],
+            "unknown option --guest-clock",
+        ),
+    ];
+    for (args, want) in table {
+        let mut all = vec!["--kernel", "k"];
+        all.extend_from_slice(args);
+        let e = err(&all);
+        assert!(e.contains(want), "{args:?}: {e}");
+    }
+}
+
+#[test]
+fn the_windows_flags_reach_the_monitor_config() {
+    let o = run(&[
+        "--kernel",
+        "k",
+        "--guest-dialect",
+        "windows",
+        "--netvsc-trailing-pad",
+        "36",
+    ])
+    .unwrap();
+    let c = device_config(&o);
+    assert_eq!(c.dialect, GuestDialect::Windows);
+    assert!(c.ic_engine_enabled());
+    assert!(c.windows_netvsc);
+    assert_eq!(c.netvsc_trailing_pad, 36);
+    assert_eq!(c.check_legacy(), Ok(()));
+    // The engine alone does not turn the Windows channels on.
+    let c = device_config(&run(&["--kernel", "k", "--ic-engine"]).unwrap());
+    assert!(c.ic_engine && c.dialect == GuestDialect::Linux && !c.windows_netvsc);
+    assert!(c.windows_disk.is_none());
+}
+
+#[test]
+fn a_probe_may_not_take_the_instance_of_a_windows_channel_this_run_offers() {
+    let guid = |bytes: [u8; 16]| {
+        // The mixed-endian bytes back to the 8-4-4-4-12 text `--probe` takes.
+        format!(
+            "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{}",
+            bytes[3],
+            bytes[2],
+            bytes[1],
+            bytes[0],
+            bytes[5],
+            bytes[4],
+            bytes[7],
+            bytes[6],
+            bytes[8],
+            bytes[9],
+            bytes[10..].iter().fold(String::new(), |mut tail, b| {
+                use std::fmt::Write as _;
+                let _ = write!(tail, "{b:02x}");
+                tail
+            })
+        )
+    };
+    let class = "ba6163d9-04a1-4d29-b605-72e2ffb1dc7f";
+    for (flag, value, instance, name) in [
+        (
+            "--windows-disk",
+            "d.img",
+            WINDOWS_DISK_INSTANCE,
+            "Windows disk",
+        ),
+        (
+            "--netvsc-trailing-pad",
+            "0",
+            WINDOWS_NETVSC_INSTANCE,
+            "Windows network",
+        ),
+    ] {
+        let probe = format!("{class},{}", guid(instance));
+        let args = [
+            "--kernel",
+            "k",
+            "--guest-dialect",
+            "windows",
+            flag,
+            value,
+            "--probe",
+            &probe,
+        ];
+        let e = err(&args);
+        assert!(e.contains(name), "{e}");
+        // Without the feature the same probe is fine.
+        let args = [
+            "--kernel",
+            "k",
+            "--guest-dialect",
+            "windows",
+            "--probe",
+            &probe,
+        ];
+        assert!(run(&args).is_ok());
+    }
+}
+
+#[test]
+fn the_windows_flags_change_nothing_but_their_own_fields() {
+    let plain = run(&["--kernel", "k", "--console", "--net"]).unwrap();
+    let mut with = run(&[
+        "--kernel",
+        "k",
+        "--console",
+        "--net",
+        "--guest-dialect",
+        "windows",
+        "--ic-engine",
+        "--windows-disk",
+        "d.img",
+        "--netvsc-trailing-pad",
+        "36",
+    ])
+    .unwrap();
+    with.guest_dialect = GuestDialect::Linux;
+    with.ic_engine = false;
+    with.windows_disk = None;
+    with.netvsc_trailing_pad = None;
+    assert_eq!(with, plain);
+}
+
+#[test]
+fn help_names_the_windows_flags_and_says_why_there_is_no_clock_flag() {
+    let help = help_text();
+    for needle in [
+        "--guest-dialect <windows|linux>",
+        "--ic-engine",
+        "--windows-disk <path>",
+        "--netvsc-trailing-pad <N>",
+        "0 to 1728",
+        "there is no --guest-clock",
+    ] {
+        assert!(help.contains(needle), "{needle}");
+    }
+    assert!(!help.contains("--guest-clock <"));
+}

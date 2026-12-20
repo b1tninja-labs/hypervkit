@@ -8,8 +8,11 @@ use crate::pci_host::PciDeviceReport;
 #[cfg(doc)]
 use crate::services::IcChannel;
 use crate::services::IcResults;
+use crate::storvsc::StorvscStats;
+use crate::storvsc::disk::DiskStats;
 use hvworker_hv::ic::engine::{EngineStats, GuestState, ShutdownOutcome};
 use hvworker_hv::ic::kvp::EnumerateReply;
+use hvworker_netvsc::NetvscStats;
 #[cfg(doc)]
 use hvworker_vmbus::probe::{MAX_PROBE_BYTES, MAX_PROBE_EVENTS, MAX_PROBE_PACKETS};
 use hvworker_vmbus::probe::{ProbeRecord, ProbeStats};
@@ -122,6 +125,15 @@ pub struct EngineReport {
     pub send_failed: u64,
 }
 
+/// What the Windows disk's channel did ([`VmConfig::windows_disk`]): the storage responder's counters and the disk's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WindowsDiskReport {
+    /// The responder's counters (handshake, `EXECUTE_SRB` answered and dropped, refusals).
+    pub storvsc: StorvscStats,
+    /// The disk's counters (commands, reads, bytes, writes refused, check conditions, backend errors).
+    pub disk: DiskStats,
+}
+
 /// What a run saw. Counts are cumulative over the life of the [`Vm`].
 #[derive(Clone, Debug)]
 pub struct RunReport {
@@ -205,6 +217,10 @@ pub struct RunReport {
     pub net_pump_calls: u64,
     /// What the periodic integration engine did; `None` unless [`VmConfig::ic_engine`] (or the Windows dialect) turned it on.
     pub engine: Option<EngineReport>,
+    /// What the Windows disk's channel did; `None` unless [`VmConfig::windows_disk`] was set and offered.
+    pub windows_disk: Option<WindowsDiskReport>,
+    /// What the Windows network responder did; `None` unless [`VmConfig::windows_netvsc`] was set.
+    pub windows_netvsc: Option<NetvscStats>,
 }
 
 /// The one report line of the engine (`None` when it did not run).
@@ -236,6 +252,57 @@ pub fn engine_report_text(report: &RunReport) -> Option<String> {
         let _ = writeln!(text, "ic engine: {line}");
     }
     Some(text)
+}
+
+/// The report lines of the Windows disk and network channels, each only when that feature was active (empty otherwise, so a
+/// run without them prints the same bytes as before). The short form names the counters of the data path; `verbose` adds
+/// every counter of the responder and of the link. No host path appears: the report never held one.
+#[must_use]
+pub fn windows_report_text(report: &RunReport, verbose: bool) -> String {
+    let mut text = String::new();
+    if let Some(w) = &report.windows_disk {
+        let (s, d) = (&w.storvsc, &w.disk);
+        let _ = writeln!(
+            text,
+            "windows disk: commands {} reads {} read bytes {} writes refused {} check conditions {} backend errors {} other address {}; storvsc packets {} srb answered {} dropped {} refused oversize {}",
+            d.commands,
+            d.reads,
+            d.read_bytes,
+            d.writes_refused,
+            d.check_conditions,
+            d.backend_errors,
+            d.other_address,
+            s.packets,
+            s.answered_srb,
+            s.dropped_srb,
+            s.refused_oversize
+        );
+        if verbose {
+            let _ = writeln!(text, "windows disk storvsc: {s:?}");
+            let _ = writeln!(text, "windows disk: {d:?}");
+        }
+    }
+    if let Some(n) = &report.windows_netvsc {
+        let _ = writeln!(
+            text,
+            "windows netvsc: media requested {} published {} superseded {} refused (profile) {} no buffer {} no section {} write errors {}; hybrid sends {} (bad shape {}); injected queued {} pad dropped {}",
+            n.media_requested,
+            n.media_published,
+            n.media_superseded,
+            n.media_refused_profile,
+            n.media_no_buffer,
+            n.media_no_section,
+            n.media_write_errors,
+            n.data_hybrid,
+            n.data_hybrid_bad_shape,
+            n.inject_queued,
+            n.inject_pad_dropped
+        );
+        if verbose {
+            let _ = writeln!(text, "windows netvsc: {n:?}");
+        }
+    }
+    text
 }
 
 /// The text of a report's probe log: each record's [`Display`](fmt::Display) form (a header line and a hexdump), then
@@ -428,6 +495,7 @@ impl RunReport {
         if let Some(text) = engine_report_text(self) {
             out.push_str(&text);
         }
+        out.push_str(&windows_report_text(self, true));
         let probe = probe_report_text(self);
         if !probe.is_empty() {
             let _ = writeln!(

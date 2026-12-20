@@ -100,7 +100,16 @@ fn run(options: &RunOptions) -> ExitCode {
     } else {
         None
     };
-    let config = vm_config(options, sim.as_ref());
+    let mut config = vm_config(options, sim.as_ref());
+    if let Some(path) = &options.windows_disk {
+        // Opened read-only here and nowhere else; the error names the kind of failure, not the path.
+        match hvworker_vm::vm::WindowsDisk::from_file(path) {
+            Ok(disk) => config.windows_disk = Some(disk),
+            Err(error) => {
+                return usage_failure(&cli::UsageError(format!("--windows-disk: {error}")));
+            }
+        }
+    }
     let mut vm = match Vm::boot_linux_with_config(
         &kernel,
         &initrd,

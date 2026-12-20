@@ -41,6 +41,8 @@ fn sample() -> RunReport {
         msr: crate::msr::MsrReport::default(),
         net_pump_calls: 0,
         engine: None,
+        windows_disk: None,
+        windows_netvsc: None,
     };
     r.exits = 5;
     r.vp_exits = vec![5];
@@ -362,4 +364,130 @@ fn a_sliced_run_that_uses_its_whole_budget_stops_there() {
     );
     assert_eq!(report.ending, Ending::Deadline);
     assert_eq!(report.elapsed, Duration::from_secs(5));
+}
+
+/// The summary of [`sample`] as it was before the Windows-profile sections existed.
+const SAMPLE_SUMMARY: &str = "ended: guest powered off after 5 exits, 1.50s
+exits per vp: [5]; wakeups 0 (timer 0, poll 0, input 0, cancelled 0); cancels 0
+channels: 0 open
+counters: port accesses 40 on 1 ports; hypercalls 2 of 1 codes; msr answered 0; pm1a power-off write seen false
+(--verbose adds the I/O port and hypercall counts, 1 VMBus lines, 1 hypercall lines and the PCI and chipset logs)
+";
+
+/// The long report of [`sample`], likewise.
+const SAMPLE_VERBOSE: &str = "ended: guest powered off after 5 exits, 1.50s
+exits per vp: [5]; wakeups 0 (timer 0, poll 0, input 0, cancelled 0); cancels 0
+channels: 0 open
+counters: port accesses 40 on 1 ports; hypercalls 2 of 1 codes; msr answered 0; pm1a power-off write seen false
+io ports (port: count): {3f8: 40}
+hypercall codes (code: count): {5c: 2}
+vmbus: host channel message 1
+hypercall: control 0x5c
+";
+
+fn with_windows(mut r: RunReport) -> RunReport {
+    use crate::storvsc::StorvscStats;
+    use crate::storvsc::disk::DiskStats;
+    use crate::vm::WindowsDiskReport;
+    r.windows_disk = Some(WindowsDiskReport {
+        storvsc: StorvscStats {
+            packets: 9,
+            answered_srb: 4,
+            dropped_srb: 1,
+            refused_oversize: 2,
+            ..StorvscStats::default()
+        },
+        disk: DiskStats {
+            commands: 4,
+            reads: 3,
+            read_bytes: 1536,
+            writes_refused: 1,
+            check_conditions: 2,
+            backend_errors: 5,
+            other_address: 6,
+        },
+    });
+    r.windows_netvsc = Some(hvworker_netvsc::NetvscStats {
+        media_requested: 3,
+        media_published: 2,
+        media_superseded: 1,
+        media_refused_profile: 4,
+        media_no_buffer: 5,
+        media_no_section: 6,
+        media_write_errors: 7,
+        data_hybrid: 8,
+        data_hybrid_bad_shape: 9,
+        inject_queued: 10,
+        inject_pad_dropped: 11,
+        ..hvworker_netvsc::NetvscStats::default()
+    });
+    r
+}
+
+#[test]
+fn a_run_without_the_engine_or_the_windows_devices_prints_exactly_what_it_always_did() {
+    assert_eq!(sample().summary(), SAMPLE_SUMMARY);
+    assert_eq!(sample().verbose_summary(), SAMPLE_VERBOSE);
+    assert!(!sample().diagnostics().contains("windows "));
+    assert!(!sample().diagnostics().contains("ic engine"));
+}
+
+#[test]
+fn the_engine_section_is_printed_in_both_forms_only_when_the_engine_ran() {
+    let mut r = sample();
+    r.engine = Some(crate::vm::EngineReport {
+        log: vec!["guest Responsive".to_owned()],
+        ..crate::vm::EngineReport::default()
+    });
+    let line = "ic engine: guest None; events dropped 0, bad packets 0, not negotiated 0, unexpected requests 0, unexpected replies 0, bad replies 0, time regressions 0, heartbeat misses 0, time samples skipped 0, harvests truncated 0, store refused 0, sends failed 0, log lines dropped 0, harvests 0 (dropped 0), shutdown None\nic engine: guest Responsive\n";
+    let short = r.summary();
+    let long = r.verbose_summary();
+    assert_eq!(
+        short,
+        SAMPLE_SUMMARY.replace("(--verbose", &format!("{line}(--verbose"))
+    );
+    assert_eq!(
+        long,
+        SAMPLE_VERBOSE.replace("io ports", &format!("{line}io ports"))
+    );
+}
+
+#[test]
+fn the_windows_sections_are_printed_only_when_those_features_were_active() {
+    let r = with_windows(sample());
+    let disk = "windows disk: commands 4 reads 3 read bytes 1536 writes refused 1 check conditions 2 backend errors 5 other address 6; storvsc packets 9 srb answered 4 dropped 1 refused oversize 2\n";
+    let net = "windows netvsc: media requested 3 published 2 superseded 1 refused (profile) 4 no buffer 5 no section 6 write errors 7; hybrid sends 8 (bad shape 9); injected queued 10 pad dropped 11\n";
+    assert_eq!(
+        r.summary(),
+        SAMPLE_SUMMARY.replace("(--verbose", &format!("{disk}{net}(--verbose"))
+    );
+    let long = r.verbose_summary();
+    assert!(
+        long.contains(&format!("{disk}windows disk storvsc: StorvscStats {{")),
+        "{long}"
+    );
+    assert!(
+        long.contains("windows disk: DiskStats { commands: 4,"),
+        "{long}"
+    );
+    assert!(
+        long.contains(&format!("{net}windows netvsc: NetvscStats {{")),
+        "{long}"
+    );
+    assert!(long.contains("inject_pad_dropped: 11"), "{long}");
+    // One feature at a time: the other prints nothing.
+    let mut only_disk = r.clone();
+    only_disk.windows_netvsc = None;
+    assert!(only_disk.summary().contains("windows disk:"));
+    assert!(!only_disk.summary().contains("windows netvsc"));
+    let mut only_net = r.clone();
+    only_net.windows_disk = None;
+    assert!(only_net.summary().contains("windows netvsc:"));
+    assert!(!only_net.summary().contains("windows disk"));
+    // The diagnostics print them too, and no path can be in them: the report holds none.
+    let text = r.diagnostics();
+    assert!(
+        text.contains("windows disk:") && text.contains("windows netvsc:"),
+        "{text}"
+    );
 }

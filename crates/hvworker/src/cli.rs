@@ -18,8 +18,10 @@ use hvworker_vm::fb::{FbConfig, MAX_SNAPSHOT_FILES};
 use hvworker_vm::pci_host::{
     GPU_MAX_HEIGHT, GPU_MAX_WIDTH, GPU_MIN_DIMENSION, GpuConfig, PciExtras,
 };
+use hvworker_vm::vm::{
+    GuestDialect, VmConfig, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, ram_limit,
+};
 use hvworker_vm::vm::{HEARTBEAT_INSTANCE, KVP_INSTANCE, SHUTDOWN_INSTANCE, TIMESYNC_INSTANCE};
-use hvworker_vm::vm::{VmConfig, ram_limit};
 
 /// Success.
 pub const EXIT_OK: u8 = 0;
@@ -54,6 +56,9 @@ pub const WSL_KERNEL_CANDIDATES: &[&str] = &[r"C:\Program Files\WSL\tools\kernel
 /// The `--console-of-record hvc0` command line: the recipe of `docs/irq-clash-notes.md` section 7 (the virtio console
 /// is `/dev/console`, the 8250 ports are off, and the bootconsole stays so that early messages are kept).
 pub const CMDLINE_HVC0_RECORD: &str = "earlycon=uart8250,io,0x3f8,115200 keep_bootcon console=ttyS0 console=hvc0 8250.nr_uarts=0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000 loglevel=8 rdinit=/init";
+/// Largest `--netvsc-trailing-pad`: the receive section a frame and its pad must fit
+/// (`hvworker_netvsc::RECV_SECTION_SIZE`).
+pub const MAX_NETVSC_TRAILING_PAD: usize = hvworker_vm::netvsc::RECV_SECTION_SIZE as usize;
 /// Most `--probe` channels.
 pub const MAX_PROBES: usize = 4;
 /// Longest probe name, in bytes.
@@ -173,6 +178,16 @@ pub struct RunOptions {
     /// What the monitor does with an MSR access its table does not cover (`--unknown-msr`); default
     /// [`UnknownMsrPolicy::Fault`].
     pub unknown_msr: UnknownMsrPolicy,
+    /// Which guest the monitor is shaped for (`--guest-dialect`); default [`GuestDialect::Linux`], every byte as before.
+    pub guest_dialect: GuestDialect,
+    /// Drive the integration channels with the periodic engine (`--ic-engine`); the Windows dialect implies it.
+    pub ic_engine: bool,
+    /// A read-only disk image served to a Windows guest (`--windows-disk`); needs the Windows dialect. The file is opened
+    /// by `main`, never by the parser, and the path appears in no report.
+    pub windows_disk: Option<PathBuf>,
+    /// Offer a Windows-shaped network channel whose frames carry this many trailing zero bytes (`--netvsc-trailing-pad`, 0 to
+    /// [`MAX_NETVSC_TRAILING_PAD`]); needs the Windows dialect.
+    pub netvsc_trailing_pad: Option<usize>,
 }
 
 /// A parsed command line.
@@ -386,7 +401,10 @@ pub fn ram_limit_mib(options: &RunOptions) -> u64 {
 }
 
 /// The part of the monitor's configuration that the device flags decide: the PCI devices (`--console`, `--net` or
-/// `--net-switch`, `--balloon`, `--balloon-target-pages`, `--gpu`) and the boot framebuffer. `main` fills in the rest (the
+/// `--net-switch`, `--balloon`, `--balloon-target-pages`, `--gpu`), the boot framebuffer and the Windows-profile flags
+/// (`--guest-dialect`, `--ic-engine`, `--netvsc-trailing-pad`; `--windows-disk` is opened by `main`). There is no
+/// `--guest-clock`: whether the guest is ever handed the host's time is an owner decision (W15 of
+/// `docs/windows-guest-services-plan.md`), so [`VmConfig::guest_clock`] stays `None` here. `main` fills in the rest (the
 /// switch's backend and pump, the integration channels, probes, `--follow`) on top of this, and [`ram_limit_mib`] sizes
 /// memory from it, so the program, the memory check and the tests read the devices from one place.
 #[must_use]
@@ -401,6 +419,10 @@ pub fn device_config(options: &RunOptions) -> VmConfig {
             ..PciExtras::default()
         },
         framebuffer: options.framebuffer,
+        dialect: options.guest_dialect,
+        ic_engine: options.ic_engine,
+        windows_netvsc: options.netvsc_trailing_pad.is_some(),
+        netvsc_trailing_pad: options.netvsc_trailing_pad.unwrap_or(0),
         ..VmConfig::default()
     }
 }
@@ -440,6 +462,7 @@ EXIT CODES:
 
 /// The text of `hvworker --help`.
 #[must_use]
+#[allow(clippy::too_many_lines)] // one entry per flag, in one literal
 pub fn help_text() -> String {
     let options = format!(
         "hvworker {version}: a user-mode virtual machine monitor on the Windows Hypervisor Platform
@@ -510,6 +533,19 @@ RUN OPTIONS:
                             what to do with an MSR access the monitor's table does not cover: fault injects #GP
                             (default); read-zero-write-ignore reads 0 and ignores writes, which can change the
                             guest's feature detection (an experiment option; case-insensitive, '_' allowed)
+    --guest-dialect <windows|linux>
+                            which guest the monitor is shaped for; default linux (every byte as before). windows
+                            selects the Windows-shaped offers, integration channels and responders together and
+                            turns on the periodic integration engine; **unconfirmed**: no Windows guest has run
+    --ic-engine             drive the integration channels with the periodic engine (heartbeats with a liveness
+                            verdict, a KVP harvest, the shutdown request); implied by --guest-dialect windows. No
+                            time sample is ever sent to the guest (there is no --guest-clock)
+    --windows-disk <path>   serve this file to a Windows guest as a read-only SCSI disk (a synthetic SCSI channel);
+                            needs --guest-dialect windows. The file is opened read-only, must be a regular file of a
+                            whole number of 512-byte sectors, and is never written; its path is not printed
+    --netvsc-trailing-pad <N>
+                            offer a Windows-shaped synthetic network channel (no peer: no frame goes anywhere) whose
+                            received frames carry N trailing zero bytes, 0 to {max_pad}; needs --guest-dialect windows
     --fb-snapshot <path.ppm>
                             write the framebuffer as a PPM (P6) to this file when the run ends; needs --framebuffer
                             or --gpu; with --gpu the frame is the GPU's scanout once the guest has flushed it, else the
@@ -535,6 +571,7 @@ RUN OPTIONS:
         fb_max_w = hvworker_vm::fb::FB_MAX_WIDTH,
         fb_max_h = hvworker_vm::fb::FB_MAX_HEIGHT,
         fb_periodic = MAX_SNAPSHOT_FILES - 1,
+        max_pad = MAX_NETVSC_TRAILING_PAD,
         gpu_min = GPU_MIN_DIMENSION,
         gpu_max_w = GPU_MAX_WIDTH,
         gpu_max_h = GPU_MAX_HEIGHT,
@@ -609,12 +646,16 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let mut net_dhcp = None;
     let mut unknown_msr = None;
     let mut net_switch = false;
+    let mut ic_engine = false;
+    let mut guest_dialect = None;
+    let mut windows_disk = None;
+    let mut netvsc_pad = None;
     let mut probe_values: Vec<&str> = Vec::new();
     while let Some(flag) = it.next() {
         match flag {
             "--help" | "-h" => return usage("--help must be the only argument"),
             "--console" | "--stdin-console" | "--net" | "--balloon" | "--shutdown" | "--kvp"
-            | "--follow" | "--timestamps" | "--verbose" | "--net-switch" => {
+            | "--follow" | "--timestamps" | "--verbose" | "--net-switch" | "--ic-engine" => {
                 let slot = match flag {
                     "--console" => &mut console,
                     "--stdin-console" => &mut stdin_console,
@@ -625,6 +666,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--timestamps" => &mut timestamps,
                     "--verbose" => &mut verbose,
                     "--net-switch" => &mut net_switch,
+                    "--ic-engine" => &mut ic_engine,
                     _ => &mut kvp,
                 };
                 if *slot {
@@ -649,7 +691,10 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             | "--gpu"
             | "--net-peer"
             | "--net-dhcp"
-            | "--unknown-msr" => {
+            | "--unknown-msr"
+            | "--guest-dialect"
+            | "--windows-disk"
+            | "--netvsc-trailing-pad" => {
                 let Some(value) = it.next() else {
                     return usage(format!("{flag} needs a value"));
                 };
@@ -671,6 +716,9 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--net-peer" => net_peer.replace(value).is_some(),
                     "--net-dhcp" => net_dhcp.replace(value).is_some(),
                     "--unknown-msr" => unknown_msr.replace(value).is_some(),
+                    "--guest-dialect" => guest_dialect.replace(value).is_some(),
+                    "--windows-disk" => windows_disk.replace(value).is_some(),
+                    "--netvsc-trailing-pad" => netvsc_pad.replace(value).is_some(),
                     _ => timeout_secs.replace(value).is_some(),
                 };
                 if taken {
@@ -686,6 +734,9 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                 }
                 probe_values.push(value);
             }
+            // There is deliberately no `--guest-clock`: whether the guest is ever handed the host's real time is an owner
+            // decision (W15 of docs/windows-guest-services-plan.md: no clock unless `VmConfig::guest_clock` is set, and no
+            // clock step), so the flag is not added until the owner answers. It is an unknown option here.
             other => return usage(format!("unknown option {other}")),
         }
     }
@@ -741,6 +792,40 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                 "--unknown-msr: {e} (accepted values: fault, read-zero-write-ignore)"
             ))
         })?,
+    };
+    let guest_dialect = match guest_dialect {
+        None => GuestDialect::Linux,
+        Some(v) if v.eq_ignore_ascii_case("linux") => GuestDialect::Linux,
+        Some(v) if v.eq_ignore_ascii_case("windows") => GuestDialect::Windows,
+        Some(v) => {
+            return usage(format!(
+                "--guest-dialect: {v:?} is not a dialect (accepted values: windows, linux)"
+            ));
+        }
+    };
+    let windows = guest_dialect == GuestDialect::Windows;
+    let windows_disk = match windows_disk {
+        None => None,
+        Some("") => return usage("--windows-disk is empty"),
+        Some(_) if !windows => {
+            return usage(
+                "--windows-disk needs --guest-dialect windows: only the Windows-shaped storage responder serves a disk",
+            );
+        }
+        Some(path) => Some(PathBuf::from(path)),
+    };
+    let netvsc_trailing_pad = match netvsc_pad {
+        None => None,
+        Some(_) if !windows => {
+            return usage("--netvsc-trailing-pad needs --guest-dialect windows");
+        }
+        Some(v) => {
+            let max = MAX_NETVSC_TRAILING_PAD as u64;
+            Some(
+                usize::try_from(number("--netvsc-trailing-pad", v, 0, max)?)
+                    .unwrap_or(MAX_NETVSC_TRAILING_PAD),
+            )
+        }
     };
     let mut probes: Vec<ProbeOption> = Vec::new();
     for (index, value) in probe_values.into_iter().enumerate() {
@@ -903,6 +988,12 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             Some(("time sync", TIMESYNC_INSTANCE)),
             shutdown_wanted.then_some(("shutdown", SHUTDOWN_INSTANCE)),
             kvp.then_some(("KVP", KVP_INSTANCE)),
+            windows_disk
+                .is_some()
+                .then_some(("Windows disk", WINDOWS_DISK_INSTANCE)),
+            netvsc_trailing_pad
+                .is_some()
+                .then_some(("Windows network", WINDOWS_NETVSC_INSTANCE)),
         ];
         if let Some((name, _)) = builtin
             .into_iter()
@@ -943,6 +1034,10 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         net_switch,
         net_peer,
         unknown_msr,
+        guest_dialect,
+        ic_engine,
+        windows_disk,
+        netvsc_trailing_pad,
     };
     let limit = ram_limit_mib(&options);
     if options.mem_mib > limit {

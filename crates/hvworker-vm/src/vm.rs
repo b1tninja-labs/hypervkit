@@ -30,7 +30,8 @@ pub mod string_io;
 
 pub use config::{
     GuestClock, GuestDialect, LOWEST_CHIPSET_MMIO, NetBackendFactory, NetPump,
-    ProbeResponderFactory, ProbeSpec, VmConfig, ram_limit,
+    ProbeResponderFactory, ProbeSpec, VmConfig, WINDOWS_DISK_ID, WINDOWS_DISK_INSTANCE,
+    WINDOWS_NETVSC_INSTANCE, WindowsDisk, WindowsDiskError, ram_limit,
 };
 pub use controls::{BalloonControl, ConsoleInput, ShutdownControl};
 pub use error::VmError;
@@ -45,7 +46,8 @@ use platform::{Mem, slot_kind};
 use run_loop::{Request, next_rip};
 pub use run_report::{
     ChannelSummary, Ending, EngineReport, HarvestedPool, MAX_ENGINE_HARVESTS, MAX_ENGINE_LOG_LINES,
-    RunReport, WakeCounts, engine_report_text, probe_report_text,
+    RunReport, WakeCounts, WindowsDiskReport, engine_report_text, probe_report_text,
+    windows_report_text,
 };
 
 /// `WHvPartitionPropertyCodeExtendedVmExits`.
@@ -297,6 +299,8 @@ mod tests {
             msr: MsrReport::default(),
             net_pump_calls: 0,
             engine: None,
+            windows_disk: None,
+            windows_netvsc: None,
         };
         assert_eq!(report.hypercalls(0x5d), 4);
         assert_eq!(report.hypercalls(0x5c), 0);

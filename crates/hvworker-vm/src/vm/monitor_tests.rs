@@ -3275,3 +3275,315 @@ mod serial_merge {
         assert_eq!(legacy_counts(&m), (flood.len() as u64, 0));
     }
 }
+
+/// The Windows-profile devices of the configuration: a read-only disk behind a synthetic SCSI channel and a synthetic
+/// network channel, both off unless asked for, both reachable only under [`GuestDialect::Windows`].
+mod windows_devices {
+    use super::*;
+    use crate::storvsc::SCSI_CLASS;
+    use crate::vm::{
+        WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, WindowsDisk, WindowsDiskError,
+    };
+    use hvworker_netvsc::{NETWORK_CLASS, NetProfile};
+
+    const PFN: u64 = 0x20;
+    const DATA_GPA: usize = 0x20 * 4096;
+
+    fn image() -> Vec<u8> {
+        (0..8u8).flat_map(|sector| [sector + 1; 512]).collect()
+    }
+
+    fn windows(disk: Option<WindowsDisk>) -> VmConfig {
+        VmConfig {
+            dialect: GuestDialect::Windows,
+            windows_disk: disk,
+            ..VmConfig::default()
+        }
+    }
+
+    /// A `vstor_packet` EXECUTE_SRB for `cdb` at path 0, target 0, LUN 0 with `dtl` bytes expected back.
+    fn vstor_srb(cdb: &[u8], dtl: u32) -> Vec<u8> {
+        let mut p = vec![0u8; 64];
+        p[0..4].copy_from_slice(&3u32.to_le_bytes());
+        p[4..8].copy_from_slice(&1u32.to_le_bytes());
+        p[12..14].copy_from_slice(&0x34u16.to_le_bytes());
+        p[20] = u8::try_from(cdb.len()).unwrap();
+        p[21] = 0x14;
+        p[22] = 1;
+        p[24..28].copy_from_slice(&dtl.to_le_bytes());
+        p[28..28 + cdb.len()].copy_from_slice(cdb);
+        p
+    }
+
+    /// The payload of a type-9 packet after its 16-byte descriptor: one range of `len` bytes at page `PFN`, then the vstor.
+    fn gpa_direct_payload(len: u32, vstor: &[u8]) -> Vec<u8> {
+        let mut b = vec![0u8; 16];
+        b[4..8].copy_from_slice(&1u32.to_le_bytes());
+        b[8..12].copy_from_slice(&len.to_le_bytes());
+        b[12..16].copy_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&PFN.to_le_bytes());
+        b.extend_from_slice(vstor);
+        b
+    }
+
+    /// The guest sends one EXECUTE_SRB with a data buffer, flags 1 (completion requested), and the monitor serves it.
+    fn ask(m: &mut Monitor, hv: &Fake, send: &Ring, txid: u64, cdb: &[u8], dtl: u32) {
+        let payload = gpa_direct_payload(dtl, &vstor_srb(cdb, dtl));
+        // The data offset is the 16-byte descriptor plus the range header and one frame number, in 8-byte units.
+        assert!(send.write_packet_at(&mut Mem(&mut m.memory), 9, txid, 1, 5, &payload));
+        m.service(hv, WakeReason::Poll);
+    }
+
+    fn guest_bytes(m: &Monitor, gpa: usize, len: usize) -> Vec<u8> {
+        m.memory.read(gpa, len).unwrap()
+    }
+
+    #[test]
+    fn nothing_is_offered_and_nothing_is_reported_without_the_fields() {
+        for config in [VmConfig::default(), windows(None)] {
+            let (mut m, _) = monitor(1);
+            m.configure_services(&config);
+            assert!(m.probes.is_empty());
+            assert!(m.windows_disk_stats.is_none() && m.windows_netvsc_stats.is_none());
+            let report = m.report(Ending::Deadline, Duration::ZERO);
+            assert!(report.windows_disk.is_none() && report.windows_netvsc.is_none());
+            let text = report.diagnostics() + &report.summary() + &report.verbose_summary();
+            assert!(!text.contains("windows disk") && !text.contains("windows netvsc"));
+        }
+    }
+
+    #[test]
+    fn a_disk_without_the_windows_dialect_is_ignored_by_the_monitor_and_refused_at_boot() {
+        let linux = VmConfig {
+            windows_disk: Some(WindowsDisk::from_image(image()).unwrap()),
+            ..VmConfig::default()
+        };
+        let (mut m, _) = monitor(1);
+        m.configure_services(&linux);
+        assert!(m.probes.is_empty() && m.windows_disk_stats.is_none());
+        let error = linux.check_legacy().unwrap_err();
+        assert!(
+            error.contains("windows_disk needs dialect Windows"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_windows_fields_are_checked_as_a_table() {
+        let disk = || Some(WindowsDisk::from_image(image()).unwrap());
+        let windows_dialect = GuestDialect::Windows;
+        let table: Vec<(VmConfig, Option<&str>)> = vec![
+            (VmConfig::default(), None),
+            (windows(None), None),
+            (windows(disk()), None),
+            (
+                VmConfig {
+                    windows_netvsc: true,
+                    netvsc_trailing_pad: 36,
+                    netvsc_initial_link: Some(false),
+                    ..windows(disk())
+                },
+                None,
+            ),
+            (
+                VmConfig {
+                    netvsc_trailing_pad: 1728,
+                    ..windows(None)
+                },
+                None,
+            ),
+            (
+                VmConfig {
+                    netvsc_trailing_pad: 1729,
+                    ..windows(None)
+                },
+                Some("above the receive section size"),
+            ),
+            (
+                VmConfig {
+                    windows_netvsc: true,
+                    ..VmConfig::default()
+                },
+                Some("windows_netvsc needs dialect Windows"),
+            ),
+            (
+                VmConfig {
+                    netvsc_trailing_pad: 1,
+                    ..VmConfig::default()
+                },
+                Some("netvsc_trailing_pad needs dialect Windows"),
+            ),
+            (
+                VmConfig {
+                    netvsc_initial_link: Some(true),
+                    ..VmConfig::default()
+                },
+                Some("netvsc_initial_link needs dialect Windows"),
+            ),
+            (
+                VmConfig {
+                    windows_disk: disk(),
+                    dialect: GuestDialect::Linux,
+                    ..VmConfig::default()
+                },
+                Some("windows_disk needs dialect Windows"),
+            ),
+            (
+                // A disk with no sectors: the responder would refuse it, so the boot does.
+                windows(Some(WindowsDisk::from_backend(|| {
+                    Box::new(hvworker_virtio::blk::MemBackend::default())
+                }))),
+                Some("the disk backend has no sectors"),
+            ),
+        ];
+        assert_eq!(windows_dialect, GuestDialect::Windows);
+        for (config, want) in table {
+            match (config.check_windows(), want) {
+                (Ok(()), None) => {}
+                (Err(e), Some(w)) => assert!(e.contains(w), "{e} does not say {w}"),
+                (got, want) => panic!("{got:?} but wanted {want:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_windows_disk_is_checked_for_size_and_kind_and_never_names_its_path() {
+        assert_eq!(
+            WindowsDisk::from_image(Vec::new()).unwrap_err(),
+            WindowsDiskError::Empty
+        );
+        assert_eq!(
+            WindowsDisk::from_image(vec![0; 513]).unwrap_err(),
+            WindowsDiskError::NotWholeSectors(513)
+        );
+        let dir = std::env::temp_dir();
+        assert_eq!(
+            WindowsDisk::from_file(&dir).unwrap_err(),
+            WindowsDiskError::NotAFile
+        );
+        let missing = dir.join("hvworker-no-such-disk-image.img");
+        let error = WindowsDisk::from_file(&missing).unwrap_err();
+        assert!(matches!(
+            error,
+            WindowsDiskError::Io(std::io::ErrorKind::NotFound)
+        ));
+        assert!(!error.to_string().contains("hvworker-no-such"));
+        // A real file: opened read-only and served; the Debug form has no path.
+        let path = dir.join(format!("hvworker-wdisk-{}.img", std::process::id()));
+        std::fs::write(&path, image()).unwrap();
+        let disk = WindowsDisk::from_file(&path).unwrap();
+        let shown = format!("{disk:?}");
+        let sectors = disk.make_disk().map(|d| d.sectors());
+        // The factory holds the handle: drop it before the file can be removed.
+        drop(disk);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(sectors, Ok(8));
+        assert!(!shown.contains("hvworker-wdisk"), "{shown}");
+    }
+
+    #[test]
+    fn a_windows_disk_answers_inquiry_and_read_through_the_monitor() {
+        let hv = Fake::new(1);
+        let (mut m, _) = monitor(1);
+        m.configure_services(&windows(Some(WindowsDisk::from_image(image()).unwrap())));
+        // Heartbeat, time sync, then the windows-shaped offers' own channels, then the disk.
+        let id = *m.probes.last().unwrap();
+        assert_eq!(m.host.probe_name(id), Some("windows-disk"));
+        assert_eq!(
+            m.host.probe_guids(id),
+            Some((SCSI_CLASS, WINDOWS_DISK_INSTANCE))
+        );
+        let (send, recv) = open_probe(&mut m, &hv, id.0, 0x40, 8);
+        // INQUIRY, 36 bytes.
+        ask(&mut m, &hv, &send, 0x11, &[0x12, 0, 0, 0, 36, 0], 36);
+        let inquiry = guest_bytes(&m, DATA_GPA, 36);
+        assert_eq!(inquiry[0], 0x00, "a disk, not the absent target 0x7f");
+        assert_eq!(&inquiry[8..16], b"HVWORKER");
+        let replies = recv.read(&mut Mem(&mut m.memory));
+        assert_eq!(replies.len(), 1);
+        assert_eq!(&replies[0][8..16], &0x11u64.to_le_bytes());
+        assert_eq!(replies[0][30], 1, "srb_status SUCCESS: {:?}", replies[0]);
+        // READ(10) of sector 2, one block: the image's third sector.
+        ask(
+            &mut m,
+            &hv,
+            &send,
+            0x12,
+            &[0x28, 0, 0, 0, 0, 2, 0, 0, 1, 0],
+            512,
+        );
+        assert_eq!(guest_bytes(&m, DATA_GPA, 512), vec![3u8; 512]);
+        // WRITE(10) is refused and the image is as it was.
+        ask(
+            &mut m,
+            &hv,
+            &send,
+            0x13,
+            &[0x2a, 0, 0, 0, 0, 2, 0, 0, 1, 0],
+            512,
+        );
+        let report = m.report(Ending::Deadline, Duration::ZERO);
+        let w = report.windows_disk.expect("the disk was offered");
+        assert_eq!(w.disk.commands, 3);
+        assert_eq!((w.disk.reads, w.disk.read_bytes), (1, 512));
+        assert_eq!(w.disk.writes_refused, 1);
+        assert_eq!(w.storvsc.answered_srb, 3);
+        assert!(report.windows_netvsc.is_none());
+        let text = report.summary();
+        assert!(
+            text.contains("windows disk: commands 3 reads 1 read bytes 512 writes refused 1"),
+            "{text}"
+        );
+        assert!(!text.contains("windows netvsc"), "{text}");
+    }
+
+    #[test]
+    fn a_windows_network_channel_is_offered_with_the_pad_and_link_of_the_config() {
+        let (mut m, _) = monitor(1);
+        m.configure_services(&VmConfig {
+            windows_netvsc: true,
+            netvsc_trailing_pad: 36,
+            netvsc_initial_link: Some(false),
+            ..windows(None)
+        });
+        let id = *m.probes.last().unwrap();
+        assert_eq!(m.host.probe_name(id), Some("windows-netvsc"));
+        assert_eq!(
+            m.host.probe_guids(id),
+            Some((NETWORK_CLASS, WINDOWS_NETVSC_INSTANCE))
+        );
+        assert!(m.windows_disk_stats.is_none());
+        let report = m.report(Ending::Deadline, Duration::ZERO);
+        // Nothing has run, so the shared counters are still zero; the section exists because the feature does.
+        assert_eq!(
+            report.windows_netvsc,
+            Some(hvworker_netvsc::NetvscStats::default())
+        );
+        assert!(report.windows_disk.is_none());
+        assert!(
+            report
+                .summary()
+                .contains("windows netvsc: media requested 0")
+        );
+    }
+
+    #[test]
+    fn the_netvsc_factory_applies_the_pad_and_the_initial_link_and_is_unchanged_without_them() {
+        let shared = || Arc::new(Mutex::new(hvworker_netvsc::NetvscStats::default()));
+        // Off: no request on the link, and the profile of the dialect.
+        let link = hvworker_netvsc::NetvscLink::new();
+        let off = windows(None).netvsc_factory(link.clone(), shared());
+        assert_eq!(link.pending_media(), None);
+        drop(off);
+        // On: the link announces the state once, when the factory is made.
+        let link = hvworker_netvsc::NetvscLink::new();
+        let config = VmConfig {
+            netvsc_trailing_pad: 36,
+            netvsc_initial_link: Some(true),
+            ..windows(None)
+        };
+        let _factory = config.netvsc_factory(link.clone(), shared());
+        assert_eq!(link.pending_media(), Some(true));
+        assert_eq!(config.dialect.net_profile(), NetProfile::WindowsShaped);
+    }
+}

@@ -623,7 +623,7 @@ fn a_write_is_data_protect_and_never_reaches_the_backend() {
 #[test]
 fn an_unknown_opcode_is_illegal_request_20() {
     let (mut d, _) = disk();
-    for op in [0x00, 0x1b, 0x1e, 0x2f, 0x35, 0x08, 0xa8, 0x5e, 0xff, 0x15] {
+    for op in [0x08, 0xa8, 0x5e, 0xff, 0x03, 0x37, 0x42] {
         let a = ask(&mut d, &[op, 0, 0, 0, 0, 0], 0);
         check_condition(&a, 5, 0x20, 0);
     }
@@ -632,6 +632,155 @@ fn an_unknown_opcode_is_illegal_request_20() {
     let v = vstor_srb([0; 3], &[], 0, 0, 2);
     let r = answer(&mut d, &inband(3, &v), &mut ram, CAP).unwrap();
     assert_eq!(r.payload, check_condition_completion(5, 0x20, 0));
+}
+
+fn cdb6(op: u8) -> Vec<u8> {
+    vec![op, 0, 0, 0, 0, 0]
+}
+
+fn verify10_cdb(lba: u32, blocks: u16) -> Vec<u8> {
+    let mut c = vec![0x2f, 0];
+    c.extend_from_slice(&lba.to_be_bytes());
+    c.push(0);
+    c.extend_from_slice(&blocks.to_be_bytes());
+    c.push(0);
+    c
+}
+
+fn verify16_cdb(lba: u64, blocks: u32) -> Vec<u8> {
+    let mut c = vec![0x8f, 0];
+    c.extend_from_slice(&lba.to_be_bytes());
+    c.extend_from_slice(&blocks.to_be_bytes());
+    c.extend_from_slice(&[0, 0]);
+    c
+}
+
+/// GOOD with no data and no byte written to the guest.
+fn good_no_data(a: &Answer) {
+    assert_eq!(a.status(), (1, 0));
+    assert_eq!(a.dtl(), 0);
+    assert!(a.data.is_empty());
+    // The whole completion, byte for byte, as `storvsc.rs` builds a success with no data.
+    assert_eq!(a.reply.payload, completion(SRB_SUCCESS, 0));
+}
+
+#[test]
+fn the_no_data_commands_are_good_and_never_reach_the_backend() {
+    let (mut d, counts) = disk();
+    let ten = |op: u8| vec![op, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let sixteen = |op: u8| {
+        let mut c = vec![0u8; 16];
+        c[0] = op;
+        c
+    };
+    let cases: [Vec<u8>; 8] = [
+        cdb6(0x00),
+        ten(0x35),
+        sixteen(0x91),
+        cdb6(0x1b),
+        vec![0x1b, 0, 0, 0, 1, 0],
+        cdb6(0x1e),
+        vec![0x1e, 0, 0, 0, 3, 0],
+        vec![0x1e, 0, 0, 0, 0, 0xff],
+    ];
+    for cdb in &cases {
+        good_no_data(&ask(&mut d, cdb, 0));
+        // A buffer the guest offered anyway is left untouched and not counted.
+        good_no_data(&ask(&mut d, cdb, 512));
+    }
+    let c = counts.lock().unwrap();
+    assert_eq!((c.writes, c.flushes, c.reads.len()), (0, 0, 0));
+    assert_eq!(d.stats().check_conditions, 0);
+    // A CDB shorter than the opcode needs is an invalid field.
+    for (op, short) in [(0x00, 5), (0x1b, 3), (0x1e, 0), (0x35, 9), (0x91, 15)] {
+        let cdb = vec![op; short.max(1)];
+        let cdb = &cdb[..short];
+        let mut ram = Ram::default();
+        let v = vstor_srb([0; 3], cdb, u8::try_from(short).unwrap(), 0, 2);
+        let r = answer(&mut d, &inband(9, &v), &mut ram, CAP).unwrap();
+        // Length 0 has no opcode at all: `20h`; the others are `24h`.
+        let asc = if short == 0 { 0x20 } else { 0x24 };
+        assert_eq!(r.payload, check_condition_completion(5, asc, 0));
+    }
+}
+
+#[test]
+fn verify_checks_the_range_and_reads_nothing() {
+    let (mut d, counts) = disk();
+    good_no_data(&ask(&mut d, &verify10_cdb(0, 1), 0));
+    good_no_data(&ask(&mut d, &verify10_cdb(2047, 1), 0));
+    good_no_data(&ask(&mut d, &verify10_cdb(0, 2048), 0));
+    good_no_data(&ask(&mut d, &verify10_cdb(2048, 0), 0));
+    good_no_data(&ask(&mut d, &verify16_cdb(0, 2048), 0));
+    good_no_data(&ask(&mut d, &verify16_cdb(2047, 1), 0));
+    // Past the end: ILLEGAL REQUEST 21h, as a READ is.
+    for cdb in [
+        verify10_cdb(2047, 2),
+        verify10_cdb(2048, 1),
+        verify10_cdb(u32::MAX, 0xffff),
+        verify16_cdb(2048, 1),
+        verify16_cdb(u64::MAX, 2),
+        verify16_cdb(1, u32::MAX),
+    ] {
+        check_condition(&ask(&mut d, &cdb, 0), 5, 0x21, 0);
+    }
+    // BYTCHK would need a data-out comparison: 24h (unconfirmed bit position).
+    for bits in [0x02, 0x04, 0x06] {
+        let mut c = verify10_cdb(0, 1);
+        c[1] = bits;
+        check_condition(&ask(&mut d, &c, 0), 5, 0x24, 0);
+        let mut c = verify16_cdb(0, 1);
+        c[1] = bits;
+        check_condition(&ask(&mut d, &c, 0), 5, 0x24, 0);
+    }
+    // DPO (bit 4) is only a hint.
+    let mut c = verify10_cdb(0, 1);
+    c[1] = 0x10;
+    good_no_data(&ask(&mut d, &c, 0));
+    // Short CDBs.
+    check_condition(&ask(&mut d, &verify10_cdb(0, 1)[..9], 0), 5, 0x24, 0);
+    check_condition(&ask(&mut d, &verify16_cdb(0, 1)[..15], 0), 5, 0x24, 0);
+    let c = counts.lock().unwrap();
+    assert_eq!((c.writes, c.flushes, c.reads.len()), (0, 0, 0));
+    assert_eq!(d.stats().reads, 0);
+}
+
+#[test]
+fn mode_select_and_read_6_are_unsupported_and_nothing_is_changed() {
+    let (mut d, counts) = disk();
+    // MODE SELECT(6) with a caching-page parameter list, as the write-cache toggle sends it; and the (10) form.
+    let mut ms6 = vec![0x15, 0x10, 0, 0, 20, 0];
+    ms6.truncate(6);
+    check_condition(&ask(&mut d, &ms6, 20), 5, 0x20, 0);
+    let ms10 = [0x55, 0x10, 0, 0, 0, 0, 0, 0, 24, 0];
+    check_condition(&ask(&mut d, &ms10, 24), 5, 0x20, 0);
+    // READ(6) and READ(12) are not in the document's table.
+    check_condition(&ask(&mut d, &[0x08, 0, 0, 0, 1, 0], 512), 5, 0x20, 0);
+    check_condition(
+        &ask(&mut d, &[0xa8, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0], 512),
+        5,
+        0x20,
+        0,
+    );
+    // The mode pages did not change.
+    let a = ask(&mut d, &ms6_cdb(0x3f, 0xc0), 0xc0);
+    assert_eq!(a.data, [3, 0, 0x80, 0]);
+    let c = counts.lock().unwrap();
+    assert_eq!((c.writes, c.flushes, c.reads.len()), (0, 0, 0));
+}
+
+#[test]
+fn no_unit_attention_is_ever_raised() {
+    // The first command after attach, and every later one, sees the answer it would see any other time.
+    let (mut d, _) = disk();
+    let first = ask(&mut d, &cdb6(0x00), 0);
+    good_no_data(&first);
+    for _ in 0..3 {
+        good_no_data(&ask(&mut d, &cdb6(0x00), 0));
+        let a = ask(&mut d, &rc10_cdb(), 8);
+        assert_eq!(a.status(), (1, 0));
+    }
+    assert_eq!(d.stats().check_conditions, 0);
 }
 
 #[test]
@@ -758,6 +907,7 @@ impl Guest {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one linear walk of the boot sequence; splitting it would scatter the shared guest model
 fn the_whole_boot_scsi_sequence_is_accepted_by_a_model_of_the_windows_stack() {
     let (backend, counts) = spy(None, false);
     let mut g = Guest::new(backend);
@@ -820,6 +970,28 @@ fn the_whole_boot_scsi_sequence_is_accepted_by_a_model_of_the_windows_stack() {
             .any(|b| b & 0xdf != 0)
     );
 
+    // classpnp media-state and cache probes: TEST UNIT READY first (nothing in the decompiles requires it, a fixed disk
+    // may answer GOOD), then the commands the class drivers send after attach. Every one is GOOD with no data.
+    for cdb in [
+        cdb6(0x00),
+        vec![0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        vec![0x1b, 0, 0, 0, 1, 0],
+        vec![0x1e, 0, 0, 0, 0, 0],
+        verify10_cdb(0, 8),
+    ] {
+        let (r, none) = g.srb(&cdb, 0);
+        assert_eq!((r[14], r[15], r[21], r[24]), (1, 0, 0, 0));
+        assert!(none.is_empty());
+    }
+    let mut v16 = vec![0u8; 16];
+    v16[0] = 0x8f;
+    v16[13] = 1;
+    let (r, _) = g.srb(&v16, 0);
+    assert_eq!((r[14], r[15]), (1, 0));
+    // VERIFY past the end is ILLEGAL REQUEST 21h, not retried as anything else.
+    let (r, _) = g.srb(&verify10_cdb(2048, 1), 0);
+    assert_eq!((r[14], r[15], r[30], r[40]), (0x84, 2, 5, 0x21));
+
     // classpnp: READ CAPACITY(10): 8 bytes, a power-of-two block length of at least 512, no 16-byte switch.
     let (r, cap) = g.srb(&rc10_cdb(), 8);
     assert_eq!((r[14], cap.len()), (1, 8));
@@ -859,6 +1031,10 @@ fn the_whole_boot_scsi_sequence_is_accepted_by_a_model_of_the_windows_stack() {
     assert_eq!((c.writes, c.flushes), (0, 0));
     let stats = g.responder.disk_stats().unwrap();
     assert_eq!((stats.writes_refused, stats.reads), (1, 4));
+    assert_eq!(
+        stats.check_conditions, 2,
+        "the failed VERIFY and the refused write"
+    );
     assert_eq!(g.responder.stats().dropped_srb, 0);
 }
 
@@ -878,8 +1054,9 @@ fn pick<T: Copy>(seed: &mut u64, from: &[T]) -> T {
 #[test]
 #[allow(clippy::too_many_lines)] // one generator and every invariant of one iteration; splitting it would scatter the shared state
 fn hostile_cdbs_never_panic_overrun_or_reach_the_backend_writer() {
-    const OPS: [u8; 12] = [
-        0x12, 0xa0, 0x25, 0x9e, 0x1a, 0x5a, 0x28, 0x88, 0x0a, 0x2a, 0x8a, 0xaa,
+    const OPS: [u8; 21] = [
+        0x12, 0xa0, 0x25, 0x9e, 0x1a, 0x5a, 0x28, 0x88, 0x0a, 0x2a, 0x8a, 0xaa, 0x00, 0x35, 0x91,
+        0x1b, 0x1e, 0x2f, 0x8f, 0x15, 0x55,
     ];
     let mut seed = 0x5eed_c0de_1357_9bdf_u64;
     let (s, counts) = spy(None, false);
@@ -887,6 +1064,7 @@ fn hostile_cdbs_never_panic_overrun_or_reach_the_backend_writer() {
     let mut answered = 0u32;
     let mut successes = 0u32;
     let mut ccs = 0u32;
+    let mut no_data_ok = 0u32;
     for _ in 0..6000 {
         let mut cdb = [0u8; 16];
         for b in &mut cdb {
@@ -918,6 +1096,16 @@ fn hostile_cdbs_never_panic_overrun_or_reach_the_backend_writer() {
             }
             0x88 if xorshift(&mut seed) % 4 != 0 => {
                 cdb[1] &= 0x1f;
+                cdb[2..10].copy_from_slice(&lba.to_be_bytes());
+                cdb[10..14].copy_from_slice(&blocks.to_be_bytes());
+            }
+            0x2f if xorshift(&mut seed) % 4 != 0 => {
+                cdb[1] &= 0x10;
+                cdb[2..6].copy_from_slice(&u32::try_from(lba & 0xffff_ffff).unwrap().to_be_bytes());
+                cdb[7..9].copy_from_slice(&u16::try_from(blocks & 0xffff).unwrap().to_be_bytes());
+            }
+            0x8f if xorshift(&mut seed) % 4 != 0 => {
+                cdb[1] &= 0x10;
                 cdb[2..10].copy_from_slice(&lba.to_be_bytes());
                 cdb[10..14].copy_from_slice(&blocks.to_be_bytes());
             }
@@ -1061,6 +1249,13 @@ fn hostile_cdbs_never_panic_overrun_or_reach_the_backend_writer() {
             match status {
                 1 => {
                     successes += 1;
+                    if matches!(cdb[0], 0x00 | 0x35 | 0x91 | 0x1b | 0x1e | 0x2f | 0x8f)
+                        && addr == [0; 3]
+                        && !corrupt
+                    {
+                        no_data_ok += 1;
+                        assert_eq!(reported, 0);
+                    }
                     assert_eq!(u64::from(reported), ram.total());
                     assert_eq!(scsi, 0);
                 }
@@ -1077,6 +1272,9 @@ fn hostile_cdbs_never_panic_overrun_or_reach_the_backend_writer() {
         }
         let c = counts.lock().unwrap();
         assert_eq!((c.writes, c.flushes), (0, 0), "the backend is read only");
+        if !corrupt && !matches!(cdb[0], 0x28 | 0x88) {
+            assert_eq!(c.reads.len(), before, "only READ reads the backend");
+        }
         for (s, n) in &c.reads[before..] {
             assert!(*n as u64 <= u64::from(cap) && s + (*n as u64 / 512) <= SECTORS);
         }
@@ -1085,6 +1283,10 @@ fn hostile_cdbs_never_panic_overrun_or_reach_the_backend_writer() {
     assert!(answered > 1500, "answered {answered}");
     assert!(successes > 100 && ccs > 500, "ok {successes} cc {ccs}");
     assert!(d.stats().writes_refused > 0 && d.stats().reads > 30);
+    assert!(
+        no_data_ok > 100,
+        "no-data commands answered GOOD: {no_data_ok}"
+    );
 }
 
 #[test]

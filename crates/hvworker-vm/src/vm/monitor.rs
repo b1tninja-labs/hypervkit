@@ -1,10 +1,11 @@
 //! [`Monitor`]: everything the exits touch, and what it takes to build it, hand out handles to it and report on it.
 
+use super::config::{DiskReporting, GuestDialect, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE};
 use super::logs::{ProbeLog, VmbusLog};
 use super::offers::{build_host, configured_services, default_services};
 use super::{
     BalloonControl, ChannelSummary, ConsoleInput, Ending, NetPump, Request, RunReport,
-    ShutdownControl, VmConfig, WakeCounts,
+    ShutdownControl, VmConfig, WakeCounts, WindowsDiskReport,
 };
 use crate::bus::PortBus;
 use crate::chipset_host::ChipsetHost;
@@ -13,8 +14,11 @@ use crate::hypercall::HypercallHandler;
 use crate::msr::MsrHandler;
 use crate::pci_host::PciHost;
 use crate::services::{EngineHost, IcChannel, IcKind, IcResults};
+use crate::storvsc::disk::DiskStats;
+use crate::storvsc::{SCSI_CLASS, StorProfile, StorvscResponder, StorvscStats};
 use hvworker_hv::ic::IcProfile;
 use hvworker_hv::ic::engine::EngineConfig;
+use hvworker_netvsc::{NETWORK_CLASS, NetvscLink, NetvscStats};
 use hvworker_sys::GuestMemory;
 use hvworker_vmbus::Host;
 use hvworker_vmbus::message::Offer;
@@ -23,6 +27,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
+
+/// The counters of the Windows disk's responder and of the disk itself, as they publish them.
+pub(super) type WindowsDiskShared = (Arc<Mutex<StorvscStats>>, Arc<Mutex<DiskStats>>);
 
 /// Why the monitor woke.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +118,10 @@ pub(super) struct Monitor {
     pub(super) net_pump: Option<NetPump>,
     /// Calls of the pump so far.
     pub(super) net_pump_calls: u64,
+    /// The counters of the Windows disk's responder and of the disk, shared with them ([`VmConfig::windows_disk`]).
+    pub(super) windows_disk_stats: Option<WindowsDiskShared>,
+    /// The counters of the Windows network responder ([`VmConfig::windows_netvsc`]).
+    pub(super) windows_netvsc_stats: Option<Arc<Mutex<NetvscStats>>>,
     /// The periodic integration engine and what it has told the report, when [`VmConfig::ic_engine_enabled`].
     pub(super) engine: Option<EngineHost>,
 }
@@ -173,6 +184,8 @@ impl Monitor {
             net_pump: None,
             net_pump_calls: 0,
             engine: None,
+            windows_disk_stats: None,
+            windows_netvsc_stats: None,
         }
     }
 
@@ -202,6 +215,50 @@ impl Monitor {
                 self.host.set_probe_responder(id, factory.make());
             }
             self.probes.push(id);
+        }
+        if config.dialect == GuestDialect::Windows {
+            self.offer_windows_devices(config);
+        }
+    }
+
+    /// Offers the channels of [`VmConfig::windows_disk`] and [`VmConfig::windows_netvsc`], after every probe, and keeps the
+    /// counters their responders publish. A disk that cannot be built (the boot refuses it first) offers nothing and says so
+    /// in the VMBus log.
+    fn offer_windows_devices(&mut self, config: &VmConfig) {
+        self.windows_disk_stats = None;
+        self.windows_netvsc_stats = None;
+        if let Some(disk) = &config.windows_disk {
+            match disk.make_disk() {
+                Ok(disk) => {
+                    let storvsc = Arc::new(Mutex::new(StorvscStats::default()));
+                    let disk_stats = Arc::new(Mutex::new(DiskStats::default()));
+                    let id =
+                        self.host
+                            .offer_probe(SCSI_CLASS, WINDOWS_DISK_INSTANCE, "windows-disk");
+                    let responder = StorvscResponder::with_shared_stats(Arc::clone(&storvsc))
+                        .with_profile(StorProfile::WindowsShaped)
+                        .with_read_only_disk(disk);
+                    self.host.set_probe_responder(
+                        id,
+                        Box::new(DiskReporting::new(responder, Arc::clone(&disk_stats))),
+                    );
+                    self.probes.push(id);
+                    self.windows_disk_stats = Some((storvsc, disk_stats));
+                }
+                Err(error) => self
+                    .vmbus_log
+                    .push(format!("windows disk not offered: {error}")),
+            }
+        }
+        if config.windows_netvsc {
+            let shared = Arc::new(Mutex::new(NetvscStats::default()));
+            let factory = config.netvsc_factory(NetvscLink::new(), Arc::clone(&shared));
+            let id =
+                self.host
+                    .offer_probe(NETWORK_CLASS, WINDOWS_NETVSC_INSTANCE, "windows-netvsc");
+            self.host.set_probe_responder(id, factory.make());
+            self.probes.push(id);
+            self.windows_netvsc_stats = Some(shared);
         }
     }
 
@@ -333,6 +390,16 @@ impl Monitor {
             msr: self.msrs.report(),
             net_pump_calls: self.net_pump_calls,
             engine: self.engine.as_ref().map(EngineHost::report),
+            windows_disk: self.windows_disk_stats.as_ref().map(|(storvsc, disk)| {
+                WindowsDiskReport {
+                    storvsc: storvsc.lock().map(|s| *s).unwrap_or_default(),
+                    disk: disk.lock().map(|s| *s).unwrap_or_default(),
+                }
+            }),
+            windows_netvsc: self
+                .windows_netvsc_stats
+                .as_ref()
+                .map(|s| s.lock().map(|s| *s).unwrap_or_default()),
         }
     }
 }
