@@ -37,10 +37,7 @@ pub use error::VmError;
 pub use handle::{FrameSource, Vm};
 use hypervisor::Hypervisor;
 use monitor::{Monitor, Step, WakeReason};
-pub use offers::{
-    HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE, TIMESYNC_INSTANCE,
-    VmbusVersion,
-};
+pub use offers::{HEARTBEAT_INSTANCE, KVP_INSTANCE, SHUTDOWN_INSTANCE, TIMESYNC_INSTANCE};
 use platform::{Mem, slot_kind};
 use run_loop::{Request, next_rip};
 pub use run_report::{ChannelSummary, Ending, RunReport, WakeCounts, probe_report_text};
