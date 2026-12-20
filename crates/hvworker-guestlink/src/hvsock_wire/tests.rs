@@ -326,10 +326,10 @@ fn a_release_event_removes_the_pending_entry() {
 }
 
 #[test]
-fn the_pending_table_prunes_entries_whose_release_event_was_dropped() {
+fn a_release_the_queue_could_not_hold_still_clears_its_pending_entry() {
     // Two connections allowed, so the link keeps 8 events. Fill the queue so that the release of the first
-    // connection is dropped (events_dropped), leaving a stale pending entry.
-    // The overflow set is switched off (capacity 0, the behaviour before F6 was closed) so the release really is lost.
+    // connection does not fit (events_dropped). Before F6 was closed with a zero cap it was lost and left a stale
+    // pending entry; now it waits in the overflow set and the wire delivers it.
     let link = HvSockLink::new(small(), 2).with_overflow_cap(0);
     link.allow(PORT, service());
     let mut wire = HvSockWire::new(link.peer(), V52, endpoint()).with_pending_cap(2);
@@ -343,24 +343,19 @@ fn the_pending_table_prunes_entries_whose_release_event_was_dropped() {
     assert_eq!(link.stats().events_dropped, 0, "queue not yet full");
     drop(first);
     assert_eq!(link.stats().events_dropped, 1, "the queue overflowed");
-    // Drain everything the link has; the dropped release leaves the first entry behind.
-    while wire.next_outbound().is_some() {}
-    assert_eq!(wire.pending(), 1);
+    assert_eq!(link.stats().closed_evicted, 0);
     assert!(wire.pending.contains_key(&first_id));
-    // Two more requests: the second finds the table at its cap and prunes the dead entry.
-    let _n1 = link.open(PORT).unwrap();
-    let _n2 = link.open(PORT).unwrap();
-    assert!(matches!(
-        wire.next_outbound(),
-        Some(Outbound::Request { .. })
-    ));
-    assert!(matches!(
-        wire.next_outbound(),
-        Some(Outbound::Request { .. })
-    ));
-    assert_eq!(wire.pending(), 2);
+    // Drain everything the link has: the overflowed release comes last and clears the entry.
+    let mut closed_first = false;
+    while let Some(o) = wire.next_outbound() {
+        if matches!(o, Outbound::Closed { id, .. } if id == first_id) {
+            closed_first = true;
+        }
+    }
+    assert!(closed_first, "the release was delivered");
+    assert_eq!(wire.pending(), 0);
     assert!(!wire.pending.contains_key(&first_id));
-    assert_eq!(wire.stats().pruned, 1);
+    assert_eq!(wire.stats().pruned, 0);
 }
 
 #[test]

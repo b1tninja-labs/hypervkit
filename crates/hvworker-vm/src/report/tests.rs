@@ -629,3 +629,43 @@ fn the_effective_hypercall_profile_follows_the_dialect() {
     assert!(field_only.check_windows().is_err());
 }
 // ---- hypercall_profile report: end ----
+
+// ---- hypercall summary cap (F19): begin (own block) ----
+#[test]
+fn a_guest_that_issued_every_call_code_gets_a_bounded_summary_with_an_other_line() {
+    use crate::hypercall::Disposition;
+    let mut r = sample();
+    // 40 codes; code 0x100 + i was issued i + 1 times, so the 32 busiest are the last 32 (codes 0x108..=0x127).
+    for i in 0..40u16 {
+        r.hypercall_dispositions
+            .insert((0x100 + i, Disposition::Stubbed), u32::from(i) + 1);
+    }
+    let text = r.hypercall_dispositions_text();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), RunReport::MAX_HYPERCALL_LINES + 1);
+    assert_eq!(lines[0], "hypercalls: 0x108 x9 (stubbed)", "code order");
+    assert_eq!(lines[31], "hypercalls: 0x127 x40 (stubbed)");
+    // The 8 omitted codes were issued 1 + 2 + ... + 8 = 36 times.
+    assert_eq!(lines[32], "hypercalls: other: 36 calls in 8 codes");
+    // Exactly at the cap there is no other line.
+    let mut r = sample();
+    for i in 0..32u16 {
+        r.hypercall_dispositions
+            .insert((i, Disposition::Refused), 1);
+    }
+    let text = r.hypercall_dispositions_text();
+    assert_eq!(text.lines().count(), 32);
+    assert!(!text.contains("other"));
+    // A 65 536-code guest prints at most 33 lines.
+    let mut r = sample();
+    for code in 0..=u16::MAX {
+        r.hypercall_dispositions
+            .insert((code, Disposition::Stubbed), u32::MAX);
+    }
+    assert_eq!(r.hypercall_dispositions_text().lines().count(), 33);
+    assert!(
+        r.hypercall_dispositions_text()
+            .contains("hypercalls: other: 281337537691680 calls in 65504 codes")
+    );
+}
+// ---- hypercall summary cap (F19): end ----

@@ -463,14 +463,41 @@ pub fn probe_report_text(report: &RunReport) -> String {
 
 // ---- hypercall_profile: begin (own block) ----
 impl RunReport {
+    /// Most `hypercalls:` lines [`Self::hypercall_dispositions_text`] prints: a guest can issue every one of the 65 536
+    /// call codes, so the summary keeps the busiest keys and totals the rest (F19 of
+    /// `docs/security-review-2-2026-12-20.md`). The host's choice.
+    pub const MAX_HYPERCALL_LINES: usize = 32;
+
     /// One line per stubbed or refused call code, `hypercalls: <code> x<n> (stubbed|refused)`; empty when there were none
-    /// (so a run without them prints the same bytes as before).
+    /// (so a run without them prints the same bytes as before). With more than [`Self::MAX_HYPERCALL_LINES`] keys only
+    /// the busiest are listed (largest count first picks, ties by code), in code order, followed by one
+    /// `hypercalls: other: <calls> calls in <codes> codes` line; that line is absent when everything fits.
     #[must_use]
     pub fn hypercall_dispositions_text(&self) -> String {
         use std::fmt::Write as _;
         let mut out = String::new();
-        for ((code, disposition), n) in &self.hypercall_dispositions {
+        let mut kept: Vec<_> = self.hypercall_dispositions.iter().collect();
+        let mut omitted: Vec<_> = Vec::new();
+        if kept.len() > Self::MAX_HYPERCALL_LINES {
+            // Largest count first; the map's key order breaks ties (the sort is stable).
+            kept.sort_by(|a, b| b.1.cmp(a.1));
+            omitted = kept.split_off(Self::MAX_HYPERCALL_LINES);
+            kept.sort_by(|a, b| a.0.cmp(b.0));
+        }
+        for ((code, disposition), n) in kept {
             let _ = writeln!(out, "hypercalls: {code:#x} x{n} ({})", disposition.as_str());
+        }
+        if !omitted.is_empty() {
+            let calls = omitted
+                .iter()
+                .fold(0u64, |acc, (_, n)| acc.saturating_add(u64::from(**n)));
+            let codes: std::collections::BTreeSet<_> =
+                omitted.iter().map(|((code, _), _)| *code).collect();
+            let _ = writeln!(
+                out,
+                "hypercalls: other: {calls} calls in {} codes",
+                codes.len()
+            );
         }
         out
     }

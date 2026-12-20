@@ -373,29 +373,83 @@ fn a_long_unpolled_run_still_closes_everything_once() {
 }
 
 #[test]
-fn a_full_overflow_set_evicts_its_oldest_and_counts_it() {
+fn a_full_overflow_set_refuses_new_opens_and_evicts_nothing() {
+    // F6: with a cap of 1 the second unreported close fills the set; nothing is evicted, every close is announced,
+    // and an open is refused (and counted) until the peer drains.
     let l = link_with(small(), 2).with_overflow_cap(1);
     let ids = fill_and_drop(&l);
     let s = l.stats();
-    assert_eq!((s.events_dropped, s.closed_evicted), (2, 1));
+    assert_eq!((s.events_dropped, s.closed_evicted), (2, 0));
+    assert!(l.open(PORT).is_err(), "an open while the set is full");
+    assert_eq!(l.stats().refused_close_backlog, 1);
     let mut wire = HvSockWire::new(l.peer(), V52, ServiceId::ZERO);
     let (requests, closed) = drain(&mut wire);
     assert_eq!(requests, ids);
-    // Connection 4 was the oldest in the set when 5 arrived: it is the one never announced.
     let set: BTreeSet<u64> = closed.iter().copied().collect();
-    assert_eq!(set, BTreeSet::from([1, 2, 3, 5]));
-    assert_eq!(closed.len(), 4);
+    assert_eq!(set, BTreeSet::from([1, 2, 3, 4, 5]));
+    assert_eq!(closed.len(), 5, "each exactly once");
+    assert!(l.open(PORT).is_ok(), "drained: opens work again");
 }
 
 #[test]
-fn a_zero_overflow_set_is_the_old_drop_and_is_counted() {
+fn a_zero_overflow_cap_refuses_opens_while_any_close_waits_and_loses_none() {
     let l = link_with(small(), 2).with_overflow_cap(0);
     fill_and_drop(&l);
     let s = l.stats();
-    assert_eq!((s.events_dropped, s.closed_evicted), (2, 2));
-    assert!(l.peer().next_redelivered().is_none());
-    // The slots were given back all the same.
+    assert_eq!((s.events_dropped, s.closed_evicted), (2, 0));
+    assert!(l.open(PORT).is_err());
+    assert_eq!(l.stats().refused_close_backlog, 1);
+    let peer = l.peer();
+    while peer.next_event().is_some() {}
+    let mut n = 0;
+    while peer.next_redelivered().is_some() {
+        n += 1;
+    }
+    assert_eq!(n, 2, "both overflowed closes are still there");
     assert_eq!(l.live_connections(), 0);
+}
+
+#[test]
+fn the_overflow_set_stays_below_its_cap_plus_the_live_connections_under_churn() {
+    // An undraining peer: open and drop for a long time. Memory is bounded and no close is evicted.
+    let l = link_with(small(), 2).with_overflow_cap(3);
+    let (mut opened, mut refused) = (0u64, 0u64);
+    let mut live = Vec::new();
+    for _ in 0..500 {
+        match l.open(PORT) {
+            Ok(c) => {
+                opened += 1;
+                live.push(c);
+            }
+            Err(_) => refused += 1,
+        }
+        if live.len() >= 2 {
+            drop(live.remove(0));
+        }
+    }
+    drop(live);
+    let s = l.stats();
+    assert_eq!(s.closed_evicted, 0);
+    assert!(refused > 0, "{s:?}");
+    assert!(
+        s.events_dropped > 0,
+        "the overflow set was never used: {s:?}"
+    );
+    let peer = l.peer();
+    let mut events = 0u64;
+    while peer.next_event().is_some() {
+        events += 1;
+    }
+    let mut waiting = 0u64;
+    while peer.next_redelivered().is_some() {
+        waiting += 1;
+    }
+    assert!(
+        waiting <= 3 + 2,
+        "overflow {waiting} exceeded cap + connections"
+    );
+    // Every opened connection has a request and a close somewhere: nothing was lost.
+    assert_eq!(events + waiting, 2 * opened);
 }
 
 // --- F6 idle fairness and F7 wakeups ---

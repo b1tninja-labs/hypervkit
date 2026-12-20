@@ -49,7 +49,7 @@ pub use hvsock_link::{
 };
 pub use hvsock_relay::{
     DEFAULT_HV_CONNECT_TIMEOUT, DEFAULT_HV_IDLE_TIMEOUT, DEFAULT_RELAY_CONNECTIONS, HvSockRelay,
-    HvSockRelayConfig, HvSockRelayStats, RELAY_TOTAL_MEMORY_CAP,
+    HvSockRelayConfig, HvSockRelayStats, MIN_LINK_BYTES_PER_CONNECTION, RELAY_TOTAL_MEMORY_CAP,
 };
 pub use relay::{
     DEFAULT_CONN_BUFFER, DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_CONNECTIONS, LinkHandle,

@@ -68,8 +68,10 @@
 use crate::bus::{IoAccess, PortBus, merge_read};
 use crate::clock::Clock;
 use crate::devices::Uart16550;
+use hvworker_chipset::cmos_map;
 use hvworker_chipset::hpet::{self, Hpet, HpetConfig, Route};
 use hvworker_chipset::ioapic::{self, Delivery, DeliveryMode, DestMode, IoApic, PINS, Trigger};
+use hvworker_chipset::pcmisc::LegacyPc;
 use hvworker_chipset::pic::Pic8259;
 use hvworker_chipset::pit::{self, Pit8254};
 use hvworker_chipset::rtc::Rtc;
@@ -353,6 +355,8 @@ struct Legacy {
     pit: Pit8254,
     uart: Uart16550Rx,
     ide: Option<AtaDisk<IdeBackend>>,
+    /// The small PC platform devices (8042, port 0x92, DMA and VGA register stubs); see [`ChipsetHost::with_legacy_pc`].
+    pc: Option<LegacyPc>,
     /// The compatibility level the disk was built with (for the report).
     ide_compat: AtaCompat,
     ide_line: bool,
@@ -383,6 +387,7 @@ impl Legacy {
         Pic8259::claims(port)
             || Pit8254::claims(port)
             || Uart16550Rx::claims(port)
+            || (self.pc.is_some() && LegacyPc::claims(port))
             || (self.ide.is_some()
                 && matches!(port, ata::REG_DATA..=ata::REG_STATUS | ata::REG_ALT_STATUS))
     }
@@ -451,6 +456,7 @@ impl ChipsetHost {
             pit: Pit8254::new(model_clock),
             uart,
             ide: ide.map(|backend| AtaDisk::with_compat(backend, ide_compat)),
+            pc: None,
             ide_compat,
             ide_line: false,
             out: Vec::new(),
@@ -461,6 +467,34 @@ impl ChipsetHost {
             extint: None,
         }));
         self
+    }
+
+    /// Adds the small PC platform devices a Multiboot or BSD-era kernel probes at boot (see `hvworker_chipset::pcmisc`): the
+    /// 8042 keyboard controller (0x60, 0x64) with the A20 gate, system control port A (0x92), the 8237 DMA and page register
+    /// stubs (0x00 to 0x0F, 0x80 to 0x8F, 0xC0 to 0xDE) and the VGA register stubs (0x3B4 to 0x3DA), and fills the RTC's CMOS
+    /// RAM with the memory-size, floppy, equipment and shutdown bytes of a guest with `ram_bytes` of RAM
+    /// (`hvworker_chipset::cmos_map`). Does nothing without [`ChipsetHost::with_legacy`], so the Linux path, which never
+    /// attaches the legacy devices, is unchanged. No interrupt is ever raised by these devices. A reset request is recorded
+    /// ([`ChipsetHost::pc_reset_requested`]) and nothing more.
+    #[must_use]
+    pub fn with_legacy_pc(mut self, ram_bytes: u64) -> Self {
+        if let Some(l) = self.legacy.as_mut() {
+            l.pc = Some(LegacyPc::new());
+            self.rtc.load_nvram(&cmos_map::image(ram_bytes));
+        }
+        self
+    }
+
+    /// The small PC devices, when [`ChipsetHost::with_legacy_pc`] attached them.
+    #[must_use]
+    pub fn legacy_pc(&self) -> Option<&LegacyPc> {
+        self.legacy.as_ref().and_then(|l| l.pc.as_ref())
+    }
+
+    /// Whether the guest asked for a reset through the 8042 or port 0x92 (false without the small PC devices).
+    #[must_use]
+    pub fn pc_reset_requested(&self) -> bool {
+        self.legacy_pc().is_some_and(LegacyPc::reset_requested)
     }
 
     /// Delivers the legacy PIC's vectors as **external interrupts** instead of local-APIC requests (see the module
@@ -591,13 +625,17 @@ impl ChipsetHost {
             bus.write_sized(Uart16550::BASE, 1, u32::from(byte));
         }
         let sent = fresh.len() as u64;
-        let taken = bus.uart().total_written() - total;
-        let capped = bus.uart().dropped() - refused;
+        let taken = bus.uart().total_written().saturating_sub(total);
+        let capped = bus.uart().dropped().saturating_sub(refused);
         let counts = &mut l.counts;
-        counts.com1_merged = counts.com1_merged.saturating_add(taken - capped);
-        counts.com1_merge_dropped = counts
-            .com1_merge_dropped
-            .saturating_add(capped + (sent - taken) + lost);
+        counts.com1_merged = counts
+            .com1_merged
+            .saturating_add(taken.saturating_sub(capped));
+        counts.com1_merge_dropped = counts.com1_merge_dropped.saturating_add(
+            capped
+                .saturating_add(sent.saturating_sub(taken))
+                .saturating_add(lost),
+        );
     }
 
     /// Whether an access to `port` must also be given to the port bus: a write to the PIT's control port 0x43 when the
@@ -775,6 +813,13 @@ impl ChipsetHost {
                 0
             } else {
                 u32::from(l.uart.io_read(port).unwrap_or(0xff))
+            }
+        } else if let Some(pc) = l.pc.as_mut().filter(|_| LegacyPc::claims(port)) {
+            if access.write {
+                pc.write(port, byte);
+                0
+            } else {
+                u32::from(pc.read(port).unwrap_or(0xff))
             }
         } else if let Some(disk) = l.ide.as_mut() {
             l.counts.ide_accesses = l.counts.ide_accesses.saturating_add(1);
@@ -999,6 +1044,26 @@ impl ChipsetHost {
             .filter(|(_, entry)| entry & (1 << 16) == 0)
             .collect();
         report.hpet_counter = self.hpet.counter();
+        if let Some(counts) = self
+            .legacy_pc()
+            .map(LegacyPc::counts)
+            .filter(|c| c.accesses() > 0)
+        {
+            report.log.push(format!(
+                "legacy pc: kbc {} port92 {} dma {} vga {} a20 {} (changes {}) reset requests {}",
+                counts.kbc,
+                counts.sysctl,
+                counts.dma,
+                counts.vga,
+                if self.legacy_pc().is_some_and(LegacyPc::a20_enabled) {
+                    "on"
+                } else {
+                    "off"
+                },
+                counts.a20_changes,
+                counts.reset_requests
+            ));
+        }
         report.legacy = self.legacy.as_ref().map(|l| {
             let mut r = l.counts.clone();
             r.irq0_vector = l.pic.vector_for_irq(PIT_IRQ);
@@ -1049,3 +1114,6 @@ pub fn to_control(delivery: &Delivery) -> Option<InterruptControl> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod pc_tests;

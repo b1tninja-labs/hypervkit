@@ -335,6 +335,12 @@ impl Session {
                 "at the cap"
             );
             self.m.refused_at_cap += 1;
+        } else if !self.overflow.is_empty() && self.overflow.len() >= self.overflow_cap {
+            assert!(
+                matches!(&r, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+                "close backlog full"
+            );
+            self.m.refused_close_backlog += 1;
         } else if self.queue.len() >= self.max_events() {
             assert!(
                 matches!(&r, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
@@ -370,15 +376,7 @@ impl Session {
         self.dropped_not_refused += 1;
         if self.queue.len() >= self.max_events() {
             self.m.events_dropped += 1;
-            if self.overflow_cap == 0 {
-                self.m.closed_evicted += 1;
-            } else {
-                if self.overflow.len() >= self.overflow_cap {
-                    self.overflow.pop_front();
-                    self.m.closed_evicted += 1;
-                }
-                self.overflow.push_back(id);
-            }
+            self.overflow.push_back(id);
         } else {
             self.queue.push_back(Ev::Closed(id));
         }
@@ -605,7 +603,11 @@ impl Session {
         assert_eq!(s.refused_at_cap, self.m.refused_at_cap);
         assert_eq!(s.refused_queue_full, self.m.refused_queue_full);
         assert_eq!(s.events_dropped, self.m.events_dropped, "events_dropped");
-        assert_eq!(s.closed_evicted, self.m.closed_evicted, "closed_evicted");
+        assert_eq!(
+            s.refused_close_backlog, self.m.refused_close_backlog,
+            "refused_close_backlog"
+        );
+        assert_eq!(s.closed_evicted, 0, "no close is ever evicted");
         assert_eq!(s.timed_out, self.m.timed_out);
         // Monotone.
         let l = self.last_stats;
@@ -615,11 +617,10 @@ impl Session {
                 && s.refused_at_cap >= l.refused_at_cap
                 && s.refused_queue_full >= l.refused_queue_full
                 && s.events_dropped >= l.events_dropped
-                && s.closed_evicted >= l.closed_evicted
+                && s.refused_close_backlog >= l.refused_close_backlog
                 && s.violations >= l.violations
                 && s.timed_out >= l.timed_out
         );
-        assert!(s.closed_evicted <= s.events_dropped);
         self.m.violations = s.violations;
         self.last_stats = s;
         let w = wire_counters(&self.wire);
@@ -632,7 +633,7 @@ impl Session {
         assert_eq!(self.link.live_connections(), self.chans.len());
         assert!(self.chans.len() <= self.max_conn);
         assert!(self.queue.len() <= self.max_events());
-        assert!(self.overflow.len() <= self.overflow_cap);
+        assert!(self.overflow.len() <= self.overflow_cap + self.max_conn);
         assert!(self.wire.pending() <= self.wire_cap);
         assert_eq!(self.link.max_connections(), self.max_conn);
         // Terminal connections stay as they are.
@@ -681,15 +682,7 @@ impl Session {
             self.dropped_not_refused += 1;
             if self.queue.len() >= self.max_events() {
                 self.m.events_dropped += 1;
-                if self.overflow_cap == 0 {
-                    self.m.closed_evicted += 1;
-                } else {
-                    if self.overflow.len() >= self.overflow_cap {
-                        self.overflow.pop_front();
-                        self.m.closed_evicted += 1;
-                    }
-                    self.overflow.push_back(id);
-                }
+                self.overflow.push_back(id);
             } else {
                 self.queue.push_back(Ev::Closed(id));
             }
@@ -702,15 +695,11 @@ impl Session {
         assert_eq!(self.wire.next_outbound(), None);
         assert_eq!(self.peer.next_event(), None);
         assert_eq!(self.peer.next_redelivered(), None);
-        // Every channel that was dropped without a refusal was announced, or counted as evicted.
-        let s = self.link.stats();
+        // Every channel that was dropped without a refusal was announced.
         assert_eq!(
-            self.delivered_closed + s.closed_evicted,
-            self.dropped_not_refused,
-            "released {} delivered {} evicted {}",
-            self.dropped_not_refused,
-            self.delivered_closed,
-            s.closed_evicted
+            self.delivered_closed, self.dropped_not_refused,
+            "released {} delivered {}",
+            self.dropped_not_refused, self.delivered_closed
         );
         assert_eq!(self.link.live_connections(), 0);
         assert_eq!(self.wire.pending(), self.wire.pending().min(self.wire_cap));
@@ -731,7 +720,7 @@ fn hostile_sessions_against_a_model_of_the_queue_and_the_overflow_set() {
         s.finish();
         let st = s.link.stats();
         dropped += st.events_dropped;
-        evicted += st.closed_evicted;
+        evicted += st.refused_close_backlog;
         cap_hits += st.refused_queue_full;
         at_cap += st.refused_at_cap;
         viol += st.violations;
@@ -739,7 +728,10 @@ fn hostile_sessions_against_a_model_of_the_queue_and_the_overflow_set() {
     }
     assert!(total_ops >= 20_000, "{total_ops}");
     assert!(dropped > 100, "the overflow path ran {dropped} times");
-    assert!(evicted > 20, "evictions happened {evicted} times");
+    assert!(
+        evicted > 20,
+        "opens refused for the close backlog {evicted} times"
+    );
     assert!(at_cap > 200, "{at_cap} opens at the cap");
     assert!(matched > 100, "{matched} results matched");
     assert!(viol > 50, "{viol} violations");

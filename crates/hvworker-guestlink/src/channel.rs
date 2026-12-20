@@ -94,4 +94,10 @@ pub trait GuestLink: Send + Sync {
     /// # Errors
     /// `WouldBlock` when the relay is at its connection cap, `BrokenPipe` after the relay was shut down.
     fn open(&self, port: u32) -> io::Result<Box<dyn GuestChannel>>;
+
+    /// What the link budgets for one connection (both rings), if it knows. A relay counts this against its own
+    /// memory cap and never trusts a caller's smaller declaration over it (F21). The default is `None`.
+    fn bytes_per_connection(&self) -> Option<usize> {
+        None
+    }
 }

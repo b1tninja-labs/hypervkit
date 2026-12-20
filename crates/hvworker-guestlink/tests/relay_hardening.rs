@@ -14,7 +14,7 @@ use hvworker_guestlink::hvsock::{HvConfig, ServiceId};
 use hvworker_guestlink::hvsock_wire::{HvSockWire, Outbound};
 use hvworker_guestlink::{
     ChannelState, CloseCause, GuestLink, HvSockLink, HvSockPeer, HvSockRelay, HvSockRelayConfig,
-    MAX_HVSOCK_CONNECTIONS, PeerEvent, RELAY_TOTAL_MEMORY_CAP,
+    MAX_HVSOCK_CONNECTIONS, MIN_LINK_BYTES_PER_CONNECTION, PeerEvent, RELAY_TOTAL_MEMORY_CAP,
 };
 
 const PORT: u32 = 0x4857;
@@ -351,4 +351,34 @@ fn a_partial_frame_counts_against_the_cap_after_a_drain() {
     // The consumed frame no longer counts: the cap is still reachable from 50 held bytes.
     r.push(&vec![0u8; MAX_BUFFERED - 50]).unwrap();
     assert_eq!(r.push(&[0]), Err(FrameError::BufferFull(MAX_BUFFERED + 1)));
+}
+
+// --- F21: the cap does not trust a small declaration ---
+
+#[test]
+fn a_declared_link_budget_below_the_links_real_rings_does_not_raise_the_cap() {
+    // A link with two 16 MiB rings, declared as 0 bytes: the link reports 32 MiB, so one connection fits 64 MiB.
+    let big = HvSockLink::new(HvConfig::new(16 << 20, 16 << 20, 1024).unwrap(), 16);
+    big.allow(PORT, service());
+    assert_eq!(big.bytes_per_connection(), Some(32 << 20));
+    let lying = HvSockRelayConfig {
+        max_connections: MAX_HVSOCK_CONNECTIONS,
+        link_bytes_per_connection: 0,
+        ..HvSockRelayConfig::default()
+    };
+    let r = HvSockRelay::serve(Arc::new(big), 0, PORT, lying).unwrap();
+    assert_eq!(r.max_connections(), 1);
+    // Without a report the declaration is floored at the default rings, not trusted down to zero.
+    assert_eq!(
+        lying.effective_max_connections(),
+        (RELAY_TOTAL_MEMORY_CAP / (3 * 16 * 1024 + MIN_LINK_BYTES_PER_CONNECTION))
+            .min(MAX_HVSOCK_CONNECTIONS)
+    );
+    // A larger declaration still wins over a smaller report.
+    let more = HvSockRelayConfig {
+        max_connections: MAX_HVSOCK_CONNECTIONS,
+        link_bytes_per_connection: 40 << 20,
+        ..HvSockRelayConfig::default()
+    };
+    assert_eq!(more.effective_max_connections_for(Some(1)), 1);
 }

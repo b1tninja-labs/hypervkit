@@ -45,6 +45,9 @@ const RELAY_BYTES_PER_CONNECTION: usize = 3 * CHUNK;
 /// ([`HvSockRelayConfig::link_bytes_per_connection`]). The connection cap is clamped so that
 /// `max_connections * (3 * 16 KiB + link_bytes_per_connection)` stays within it (at least one connection).
 pub const RELAY_TOTAL_MEMORY_CAP: usize = 64 * 1024 * 1024;
+/// The least the relay charges a connection for its link rings, whatever the caller declares and the link reports
+/// (the host's choice: the two rings of `HvConfig::default()`, 2 x 64 KiB).
+pub const MIN_LINK_BYTES_PER_CONNECTION: usize = 2 * 64 * 1024;
 /// Default time a connection may wait for the guest's answer to its connect request (the host's choice).
 pub const DEFAULT_HV_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default time a connection may move no byte and change no state before it is cut (the host's choice).
@@ -93,8 +96,10 @@ pub struct HvSockRelayConfig {
     /// longer than the longest session the service legitimately has.
     pub max_lifetime: Option<Duration>,
     /// What the link under this relay budgets for one connection (its two rings), counted against
-    /// [`RELAY_TOTAL_MEMORY_CAP`]. Default: the two rings of `HvConfig::default()`. Set it to the sum the link was
-    /// built with; the relay cannot read it from a `dyn GuestLink`.
+    /// [`RELAY_TOTAL_MEMORY_CAP`]. Default: the two rings of `HvConfig::default()`. The relay does not trust a
+    /// small number here: it charges the largest of this, what the link reports
+    /// ([`GuestLink::bytes_per_connection`]; an [`crate::HvSockLink`] reports its real rings) and
+    /// [`MIN_LINK_BYTES_PER_CONNECTION`]. A larger declaration is honoured (it only lowers the cap).
     pub link_bytes_per_connection: usize,
 }
 
@@ -112,11 +117,26 @@ impl Default for HvSockRelayConfig {
 }
 
 impl HvSockRelayConfig {
-    /// The connection cap this configuration yields: `max_connections` clamped to `1..=`[`MAX_HVSOCK_CONNECTIONS`]
-    /// and to the [`RELAY_TOTAL_MEMORY_CAP`] share (at least one).
+    /// The connection cap this configuration yields when the link does not report its own budget: `max_connections`
+    /// clamped to `1..=`[`MAX_HVSOCK_CONNECTIONS`] and to the [`RELAY_TOTAL_MEMORY_CAP`] share (at least one). The
+    /// declared [`Self::link_bytes_per_connection`] is raised to [`MIN_LINK_BYTES_PER_CONNECTION`] first, so a
+    /// declaration of 0 cannot switch the memory clamp off.
     #[must_use]
     pub fn effective_max_connections(&self) -> usize {
-        let cost = RELAY_BYTES_PER_CONNECTION.saturating_add(self.link_bytes_per_connection);
+        self.effective_max_connections_for(None)
+    }
+
+    /// [`Self::effective_max_connections`] with what the link itself reports ([`GuestLink::bytes_per_connection`]):
+    /// the per-connection link cost is the larger of the declaration, the report and
+    /// [`MIN_LINK_BYTES_PER_CONNECTION`], so a caller can declare more than the link holds but never less
+    /// (F21 of `docs/security-review-2-2026-12-20.md`).
+    #[must_use]
+    pub fn effective_max_connections_for(&self, reported: Option<usize>) -> usize {
+        let link_bytes = self
+            .link_bytes_per_connection
+            .max(reported.unwrap_or(0))
+            .max(MIN_LINK_BYTES_PER_CONNECTION);
+        let cost = RELAY_BYTES_PER_CONNECTION.saturating_add(link_bytes);
         let by_memory = (RELAY_TOTAL_MEMORY_CAP / cost).max(1);
         self.max_connections
             .clamp(1, MAX_HVSOCK_CONNECTIONS)
@@ -235,10 +255,11 @@ impl HvSockRelay {
         }
         let tcp = TcpListener::bind(addr)?;
         let bound = tcp.local_addr()?;
+        let max = cfg.effective_max_connections_for(link.bytes_per_connection());
         let inner = Arc::new(Inner {
             link,
             port,
-            max: cfg.effective_max_connections(),
+            max,
             connect_timeout: cfg.connect_timeout,
             idle_timeout: cfg.idle_timeout,
             max_lifetime: cfg.max_lifetime,

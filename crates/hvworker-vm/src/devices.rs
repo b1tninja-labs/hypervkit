@@ -46,11 +46,11 @@ impl Uart16550 {
     pub fn write(&mut self, offset: u16, value: u8) {
         let offset = usize::from(offset & 7);
         if offset == 0 && self.regs[3] & 0x80 == 0 {
-            self.total += 1;
+            self.total = self.total.saturating_add(1);
             if self.output.len() < Self::MAX_OUTPUT {
                 self.output.push(value);
             } else {
-                self.dropped += 1;
+                self.dropped = self.dropped.saturating_add(1);
             }
             self.recent.push(value);
             if self.recent.len() >= 2 * Self::RECENT {
@@ -425,6 +425,21 @@ mod tests {
         assert_eq!(uart.read(2), 0x01);
         // The prototype never received anything: offset 0 reads back the stored register, zero.
         assert_eq!(uart.read(0), 0);
+    }
+
+    #[test]
+    fn the_com1_byte_counters_saturate_instead_of_wrapping_or_panicking() {
+        // F8: the counters are u64 and a guest drives them with one write per byte; at the top they stay put.
+        let mut uart = Uart16550::new();
+        uart.total = u64::MAX - 1;
+        uart.dropped = u64::MAX - 1;
+        uart.output = vec![0; Uart16550::MAX_OUTPUT];
+        for _ in 0..4 {
+            uart.write(0, b'x');
+        }
+        assert_eq!(uart.total_written(), u64::MAX);
+        assert_eq!(uart.dropped(), u64::MAX);
+        assert_eq!(uart.output().len(), Uart16550::MAX_OUTPUT);
     }
 
     #[test]

@@ -98,11 +98,15 @@ pub struct HvSockStats {
     pub refused_at_cap: u64,
     /// Opens refused because the peer's event queue was full.
     pub refused_queue_full: u64,
+    /// Opens refused because the overflow set already held its cap of unreported closes (the peer is not draining
+    /// them); the refusal is what keeps the set bounded without ever evicting a close.
+    pub refused_close_backlog: u64,
     /// [`PeerEvent::Closed`] events that did not fit the event queue. They are not lost: each went to the overflow
-    /// set ([`HvSockPeer::next_redelivered`]) unless it was then evicted ([`Self::closed_evicted`]).
+    /// set ([`HvSockPeer::next_redelivered`]) and is delivered once.
     pub events_dropped: u64,
-    /// [`PeerEvent::Closed`] events lost for good: the overflow set was full, so its oldest entry (or, with a
-    /// capacity of zero, the new one) was evicted.
+    /// Always 0 since the overflow set stopped evicting (F6 of `docs/security-review-2026-12-20.md`, closed in
+    /// `docs/security-leftovers-2026-12-20.md`): no [`PeerEvent::Closed`] is lost. The field stays so the struct's
+    /// layout and the tests that read it keep working.
     pub closed_evicted: u64,
     /// Peer protocol violations (each reset a connection).
     pub violations: u64,
@@ -141,22 +145,23 @@ impl Inner {
         self.overflow_cap_override.unwrap_or(self.max_events())
     }
 
+    /// Queue the release of `id` for the peer. It is never dropped: a `Closed` that does not fit `events` waits in
+    /// `overflow`, which [`Inner::close_backlog_full`] keeps from growing past its cap plus the connections that were
+    /// live when it filled (a new open is refused meanwhile), so memory stays bounded without evicting a close.
     fn push_closed(&mut self, id: ConnId, cause: Cause) {
         let ev = PeerEvent::Closed { id, cause };
         if self.events.len() >= self.max_events() {
-            self.stats.events_dropped += 1;
-            if self.overflow_cap() == 0 {
-                self.stats.closed_evicted += 1;
-                return;
-            }
-            if self.overflow.len() >= self.overflow_cap() {
-                self.overflow.pop_front();
-                self.stats.closed_evicted += 1;
-            }
+            self.stats.events_dropped = self.stats.events_dropped.saturating_add(1);
             self.overflow.push_back(ev);
         } else {
             self.events.push_back(ev);
         }
+    }
+
+    /// True when the overflow set holds as many unreported closes as its cap (a cap of zero: any). A new open is
+    /// refused until the peer has drained some, so every close already owed can still be kept.
+    fn close_backlog_full(&self) -> bool {
+        !self.overflow.is_empty() && self.overflow.len() >= self.overflow_cap()
     }
 
     fn peer_event(&mut self, id: ConnId, ev: Event<'_>) -> Result<(), HvSockError> {
@@ -286,9 +291,10 @@ impl HvSockLink {
         self
     }
 
-    /// Bound the overflow set of `Closed` events that did not fit the queue (default: the queue's own bound, four
-    /// per connection). When it is full the oldest entry is evicted and counted in
-    /// [`HvSockStats::closed_evicted`]; `0` keeps none, which is the old behaviour of dropping the event.
+    /// The number of unreported `Closed` events at which the link refuses new opens (default: the queue's own bound,
+    /// four per connection), counted in [`HvSockStats::refused_close_backlog`]. No close is ever evicted: the set
+    /// can exceed this by at most the connections that were live when it was reached, so its size is bounded by
+    /// `cap + max_connections`. `0` refuses every open while any close is waiting.
     #[must_use]
     pub fn with_overflow_cap(self, cap: usize) -> Self {
         lock(&self.inner).overflow_cap_override = Some(cap);
@@ -368,6 +374,11 @@ impl HvSockLink {
 }
 
 impl GuestLink for HvSockLink {
+    fn bytes_per_connection(&self) -> Option<usize> {
+        let g = lock(&self.inner);
+        Some(g.cfg.tx_ring.saturating_add(g.cfg.rx_ring))
+    }
+
     fn open(&self, port: u32) -> io::Result<Box<dyn GuestChannel>> {
         let mut g = lock(&self.inner);
         let Some(service) = g.allow.get(&port).copied() else {
@@ -380,6 +391,13 @@ impl GuestLink for HvSockLink {
         if g.conns.len() >= g.max_connections {
             g.stats.refused_at_cap += 1;
             return Err(Error::new(ErrorKind::WouldBlock, "connection cap reached"));
+        }
+        if g.close_backlog_full() {
+            g.stats.refused_close_backlog = g.stats.refused_close_backlog.saturating_add(1);
+            return Err(Error::new(
+                ErrorKind::WouldBlock,
+                "unreported closes are waiting for the peer",
+            ));
         }
         if g.events.len() >= g.max_events() {
             g.stats.refused_queue_full += 1;
@@ -424,7 +442,7 @@ impl HvSockPeer {
     /// The oldest [`PeerEvent::Closed`] that did not fit the queue when its channel was dropped (the overflow
     /// set, F6 of `docs/security-review-2026-12-20.md`). A peer that closes the guest end of every connection
     /// calls this whenever [`Self::next_event`] has nothing ([`crate::hvsock_wire::HvSockWire`] does), so each
-    /// released connection is announced exactly once unless the set overflowed ([`HvSockStats::closed_evicted`]).
+    /// released connection is announced exactly once.
     #[must_use]
     pub fn next_redelivered(&self) -> Option<PeerEvent> {
         lock(&self.inner).overflow.pop_front()
