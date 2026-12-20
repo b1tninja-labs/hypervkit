@@ -134,3 +134,39 @@ Public PDBs carry no types for the drivers (data type counts stayed at 58 to 76)
 
 Still not imported, so not applied: vmms.exe, icsvc.dll, icsvcvss.dll, vmrdvcore.dll, rdvvmtransport.dll, vmcompute.exe,
 vmuidevices.dll, vmchipset.dll, vmprox.dll, vmdynmem.dll; and the ntoskrnl.exe save above.
+
+## Update (2026-12-20, third pass): ntoskrnl.exe saved, ten more programs imported, hypercall survey
+
+- **ntoskrnl.exe**: auto-analysis ended (35669 functions); `save_program` then succeeded, so its ntkrnlmp names and about 7150
+  types are now stored. Used in `docs/windows-hypercalls-ghidra-2026-12-20.md`.
+- Imported read-only from `C:\Windows\System32` into project `hyperv` (project path `/<name>`), PDB from the cache applied with
+  `DefaultPdbApplicator.applyNoAnalysisState` after checking that the program's recorded PDB GUID equals the cache key (a script
+  aborts on mismatch; one early run did abort that way because the bridge ran it on the current program, not the one named).
+  Internal functions (externals excluded):
+
+| program | functions before | `FUN_` before | functions after | `FUN_` after | saved |
+|---|---|---|---|---|---|
+| icsvc.dll | 1361 | 1291 | 1523 | 0 | yes |
+| icsvcvss.dll | 943 | 910 | 1057 | 0 | yes |
+| rdvvmtransport.dll | 273 | 254 | 302 | 0 | yes |
+| vmrdvcore.dll | 975 | 844 | 1038 | 0 | yes |
+| vmprox.dll | 1011 | 998 | 1148 | 0 | yes |
+| vmdynmem.dll | 1040 | 1032 | 1188 | 0 | yes |
+| vmuidevices.dll | 2244 | 2236 | 2550 | 0 | yes |
+| vmchipset.dll | 4446 | 4408 | 5004 | 1 | yes |
+| vmcompute.exe | 15224 | 15123 | 18464 | 2 | yes |
+| vmms.exe | 35163 | 35068 | 41933 | 84 | see below |
+
+  Keys used are those of the table at the top of this file. The public PDBs add no types for these binaries.
+- **vmms.exe**: the PDB is applied (84 names left as `FUN_`), but its auto-analysis was still running (42586 functions and
+  growing) and `save_program` answered "Unable to lock due to active transaction" when this was written. Treat its names as
+  unsaved until a later `save_program` succeeds.
+- Nothing was refused by Ghidra. Tool note: `run_ghidra_script` and `run_script_inline` act on the *current* program, not the
+  `program` argument; call `switch_program` first. The scripts directory carries stale failing scripts from earlier sessions whose
+  compiler errors are echoed into every script result (about 6 KB); the failed ones (`P2`, `P5`, `P6`, `P8`, `PbCtx5`, `PbNv6`,
+  `S2`, `must`) were moved to the scratchpad directory `ghidra_scripts_stale`, which did not stop the echo (Ghidra caches the list).
+
+### Outstanding (after this update)
+
+Save `vmms.exe` after its analysis ends. Not imported by request scope: nothing left from the earlier list. `hvax64.exe`,
+`hvix64.exe` and `hvloader.dll` PDBs are still not published.
