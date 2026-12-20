@@ -1167,3 +1167,92 @@ fn seeded_fuzz_of_20000_register_and_memory_states_keeps_its_invariants() {
         "stopped {stopped}, capped {capped}"
     );
 }
+
+// ---- BEGIN round 5 survivors ----
+// docs/mutation-audit-round5-2026-12-20.md rows 5 and 6 (lines of 0ce67e9).
+
+/// A device that records the raw values it is handed, without masking them itself.
+struct RawDevice {
+    stores: Vec<(u64, usize, u64)>,
+}
+
+impl StringMmioEnv for RawDevice {
+    fn ram_read(&mut self, _addr: u64, _out: &mut [u8]) -> bool {
+        false
+    }
+    fn ram_write(&mut self, _addr: u64, _data: &[u8]) -> bool {
+        false
+    }
+    fn dev_load(&mut self, _gpa: u64, _size: usize) -> Option<u64> {
+        None
+    }
+    fn dev_store(&mut self, gpa: u64, size: usize, value: u64) -> bool {
+        self.stores.push((gpa, size, value));
+        true
+    }
+}
+
+// mmio_string.rs:322 `size * 8` -> `size * 9` in `mask_of`: the device is handed exactly the low `size` bytes.
+#[test]
+fn a_stos_hands_the_device_the_value_masked_to_the_element_size() {
+    for (size, want) in [(1u8, 0xffu64), (2, 0xffff), (4, 0xffff_ffff), (8, u64::MAX)] {
+        let r = StringMmioRequest {
+            size,
+            rcx: 1,
+            rax: u64::MAX,
+            ..stos()
+        };
+        let mut dev = RawDevice { stores: Vec::new() };
+        let out = run_mmio_string(&r, &mut dev).unwrap();
+        assert_eq!(out.status, StringMmioStatus::Complete);
+        assert_eq!(
+            dev.stores,
+            vec![(DEV + 0x100, usize::from(size), want)],
+            "size {size}"
+        );
+    }
+    assert_eq!(mask_of(1), 0xff);
+    assert_eq!(mask_of(2), 0xffff);
+    assert_eq!(mask_of(4), 0xffff_ffff);
+    assert_eq!(mask_of(8), u64::MAX);
+}
+
+// mmio_string.rs:220 `*n <= mask` -> `< mask` in `Index::step`: stepping onto the last byte of the segment is not a wrap.
+#[test]
+fn a_step_onto_the_last_byte_of_the_16_bit_segment_is_not_a_wrap() {
+    // Linear address = base + offset: the device byte at DEV + 0x100 is offset 0xFFFE.
+    let base = (DEV + 0x100).wrapping_sub(0xfffe);
+    let at_the_top = StringMmioRequest {
+        size: 1,
+        width: AddrWidth::Bits16,
+        rcx: 2,
+        rdi: 0xfffe,
+        dst_base: base,
+        gpa: DEV + 0x100,
+        rax: 0x5a,
+        ..stos()
+    };
+    let mut dev = RawDevice { stores: Vec::new() };
+    let out = run_mmio_string(&at_the_top, &mut dev).unwrap();
+    assert_eq!(
+        dev.stores,
+        vec![(DEV + 0x100, 1, 0x5a), (DEV + 0x101, 1, 0x5a)]
+    );
+    assert_eq!(out.status, StringMmioStatus::Complete);
+    assert_eq!((out.done, out.rcx, out.rdi), (2, 0, 0));
+    // A third element is past the top: the call stops after two, and the next exit would be refused as a wrap.
+    let three = StringMmioRequest {
+        rcx: 3,
+        ..at_the_top
+    };
+    let mut dev = RawDevice { stores: Vec::new() };
+    let out = run_mmio_string(&three, &mut dev).unwrap();
+    assert_eq!(dev.stores.len(), 2);
+    assert_eq!(out.done, 2);
+    assert_eq!(
+        out.status,
+        StringMmioStatus::Stopped(StringMmioRefusal::OffsetWrap)
+    );
+    assert_eq!((out.rcx, out.rdi), (1, 0));
+}
+// ---- END round 5 survivors ----

@@ -1098,3 +1098,147 @@ fn the_string_element_counter_prints_only_when_it_is_not_zero() {
     assert_eq!(m.mmio_string_elements, u64::MAX);
 }
 // ---- mmio_string: end ----
+
+// ---- BEGIN round 5 survivors ----
+// docs/mutation-audit-round5-2026-12-20.md rows 4, 7 and 8 (lines of 0ce67e9 in `mmio_string.rs`).
+
+/// `rep stosd` of 0x1234_5678 over two I/O APIC dwords starting at `IOAPIC_BASE + 0x14`, with `rflags`; the registers
+/// written back and the device state, against a twin that did the two stores by hand in `order`.
+fn stosd_pair(rflags: u64, order: [u64; 2], rdi_after: u64) {
+    let mut hv = string_hv(0x1234_5678, 2, 0, IOAPIC_BASE + 0x14);
+    hv.rflags = rflags;
+    let mut a = monitor();
+    let mut b = monitor();
+    let step = a.handle_exit(
+        &hv,
+        0,
+        &exit(
+            CodeMode::Bits32,
+            0x4000,
+            &[0xf3, 0xab],
+            true,
+            IOAPIC_BASE + 0x14,
+        ),
+    );
+    assert_eq!(step, Step::Continue);
+    for at in order {
+        assert!(b.mmio_store(IOAPIC_BASE + at, 4, 0x1234_5678));
+    }
+    assert_eq!(device_state(&a), device_state(&b), "rflags {rflags:#x}");
+    assert_eq!(
+        hv.writes(),
+        vec![vec![
+            (reg::RCX, 0),
+            (reg::RDI, rdi_after),
+            (reg::RIP, 0x4002)
+        ]],
+        "rflags {rflags:#x}"
+    );
+}
+
+// mmio_string.rs:50 `RFLAGS_DF` `1 << 10` -> `1 << 11` and `0 << 10`: bit 10 of RFLAGS, and only it, walks the string down.
+#[test]
+fn df_in_rflags_makes_the_string_instruction_walk_down() {
+    // DF set (bit 10): elements at +0x14 then +0x10, `rdi` ends at +0x0c.
+    stosd_pair(0x402, [0x14, 0x10], IOAPIC_BASE + 0xc);
+    // Bit 11 (OF) set and DF clear: up.
+    stosd_pair(0x802, [0x14, 0x18], IOAPIC_BASE + 0x1c);
+    // Neither: up.
+    stosd_pair(0x002, [0x14, 0x18], IOAPIC_BASE + 0x1c);
+}
+
+// mmio_string.rs:518 `mode64: false` -> `true` in the request: in 32-bit code the linear address wraps at 4 GiB.
+#[test]
+fn a_32_bit_string_exit_wraps_the_linear_address_at_4_gib() {
+    // ES base 0xFFFF_FFF0 plus an offset of 0xFEC0_0020 is 0x1_FEC0_0010, which wraps to the I/O APIC's IOWIN.
+    let mut hv = string_hv(0x55aa, 1, 0, 0xfec0_0020);
+    hv.es_base = 0xffff_fff0;
+    let mut a = monitor();
+    let mut b = monitor();
+    let step = a.handle_exit(
+        &hv,
+        0,
+        &exit(
+            CodeMode::Bits32,
+            0x100,
+            &[0xf3, 0xab],
+            true,
+            IOAPIC_BASE + 0x10,
+        ),
+    );
+    assert_eq!(step, Step::Continue, "{:?}", a.mmio_refusals);
+    assert!(a.mmio_refusals.is_empty());
+    assert!(b.mmio_store(IOAPIC_BASE + 0x10, 4, 0x55aa));
+    assert_eq!(device_state(&a), device_state(&b));
+    assert_eq!(a.mmio_string_elements, 1);
+}
+
+// mmio_string.rs:418 (`out.copy_from_slice(&bytes)`) and :421 (`_ => false` -> `true`) in `MonitorStringEnv::ram_read`:
+// a `movs` from guest RAM to a device delivers the bytes that are in RAM, and a source outside guest memory is refused
+// before the device is touched.
+#[test]
+fn a_string_store_from_guest_ram_delivers_the_bytes_and_a_source_past_ram_is_refused() {
+    // The I/O APIC's index register takes the value, and the report shows it; a twin that stored zero differs.
+    let mut a = monitor();
+    let mut b = monitor();
+    let mut zero = monitor();
+    a.memory.write(0x2000, &1u32.to_le_bytes());
+    let hv = string_hv(0, 1, 0x2000, IOAPIC_BASE);
+    let step = a.handle_exit(
+        &hv,
+        0,
+        &exit(CodeMode::Bits32, 0x100, &[0xf3, 0xa5], true, IOAPIC_BASE),
+    );
+    assert_eq!(step, Step::Continue);
+    assert!(b.mmio_store(IOAPIC_BASE, 4, 1));
+    assert!(zero.mmio_store(IOAPIC_BASE, 4, 0));
+    // The index register selects what the data window reads: version for 1, the id for 0.
+    let (read_a, read_b, read_zero) = (
+        a.mmio_load(IOAPIC_BASE + 0x10, 4),
+        b.mmio_load(IOAPIC_BASE + 0x10, 4),
+        zero.mmio_load(IOAPIC_BASE + 0x10, 4),
+    );
+    assert_ne!(
+        read_b, read_zero,
+        "the control: the window shows what was stored"
+    );
+    assert_eq!(read_a, read_b);
+    assert_eq!(device_state(&a), device_state(&b));
+    assert_eq!(
+        hv.writes(),
+        vec![vec![
+            (reg::RCX, 0),
+            (reg::RSI, 0x2004),
+            (reg::RDI, IOAPIC_BASE + 4),
+            (reg::RIP, 0x102)
+        ]]
+    );
+
+    // The source is past the end of guest memory (1 MiB): refused, counted, and the device is untouched.
+    let mut m = monitor();
+    let fresh = device_state(&monitor());
+    let hv = string_hv(0, 1, 0x20_0000, IOAPIC_BASE);
+    let step = m.handle_exit(
+        &hv,
+        0,
+        &exit(CodeMode::Bits32, 0x100, &[0xf3, 0xa5], true, IOAPIC_BASE),
+    );
+    assert!(ended(&step).contains("not emulated"), "{step:?}");
+    assert_eq!(
+        m.mmio_refusals.get("string mmio: other side not guest ram"),
+        Some(&1)
+    );
+    assert_eq!(device_state(&m), fresh);
+    assert!(hv.writes().is_empty());
+    // The same one byte before the end of memory with a 4-byte element: also outside.
+    let mut m = monitor();
+    let hv = string_hv(0, 1, (1 << 20) - 1, IOAPIC_BASE);
+    let step = m.handle_exit(
+        &hv,
+        0,
+        &exit(CodeMode::Bits32, 0x100, &[0xf3, 0xa5], true, IOAPIC_BASE),
+    );
+    assert!(ended(&step).contains("not emulated"), "{step:?}");
+    assert_eq!(device_state(&m), fresh);
+}
+// ---- END round 5 survivors ----

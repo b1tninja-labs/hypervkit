@@ -635,3 +635,47 @@ numbers are those of `0ce67e9`. The 49 COMPILE rows are not counted.
 | 1246 | strict value maps to Legacy | KILLED | ide_compat_is_strict_unless_legacy_is_given_and_reaches_the_config |
 | 1248 | legacy value maps to Strict | KILLED | ide_compat_is_strict_unless_legacy_is_given_and_reaches_the_config |
 | 1296 | --tsc-hz dropped from REFUSED_WITH_MULTIBOOT | KILLED | every_linux_pci_vmbus_and_windows_flag_is_refused_with_a_multiboot_kernel |
+
+## Update 2026-12-20: tests for the 48 real-gap survivors
+
+Rows 1 to 9, 11 to 17, 19 and 29 have tests (47 of the 48 real-gap mutants); row 10 (`status.rs:21`, one mutant, counted
+among the 48) is skipped on purpose (the value is unconfirmed, a test would pin a guess) and rows 18 and 20 to 28 are the suspected equivalents and have none. Nothing in `src` was
+changed. Every mutant of the 47 was re-applied one at a time in a `git archive` copy of `a00d77e` (the test files overlaid)
+and the new test named below failed on it; the file was restored byte for byte after each (`diff -rq` of the copy against
+a fresh `git archive` shows only the overlaid test files). Lines are those of the audit (`0ce67e9`) and were
+checked against the copy by content.
+
+| rows | mutants killed | test | file |
+|---|---|---|---|
+| 1 (655, 660: `0x4f`, `..`, `0x3f`) | 4 (and 2 more variants, `0x3f`) | `rex_0x4f_is_a_rex_prefix_with_w`, `the_byte_below_the_rex_range_is_not_a_rex_prefix` | `hvworker-sys/tests/survivors5_decode.rs` |
+| 2 (656 `b \| 8`) | 1 | `a_rex_prefix_without_w_keeps_the_32_bit_element` | same |
+| 3 (662 to 671, ten bytes) | 10 | `every_legacy_prefix_after_a_rex_is_refused` | same |
+| 4 (`RFLAGS_DF`, two mutants) | 2 | `df_in_rflags_makes_the_string_instruction_walk_down` | `hvworker-vm/src/vm/exits/tests.rs`, block `round 5 survivors` |
+| 5 (`step`, 220) | 1 | `a_step_onto_the_last_byte_of_the_16_bit_segment_is_not_a_wrap` | `hvworker-vm/src/vm/mmio_string/tests.rs`, same block |
+| 6 (`mask_of`, 322) | 1 | `a_stos_hands_the_device_the_value_masked_to_the_element_size` (a device that records the raw value; the old `Env` masked it with the mutated function itself) | same |
+| 7 (418, 421) | 2 | `a_string_store_from_guest_ram_delivers_the_bytes_and_a_source_past_ram_is_refused` (the I/O APIC index register is the observable: the report does not show it, a read of the data window does) | `exits/tests.rs` |
+| 8 (518) | 1 | `a_32_bit_string_exit_wraps_the_linear_address_at_4_gib` | `exits/tests.rs` |
+| 9 (`hypercall.rs` 19, 199, 200) | 5 | three tests of `LOG_LIMIT` with 40 distinct unknown calls in both profiles; the literal 16 is pinned, and the shared log is 24 lines (the general lines stop at 16 lines in the vector, 8 calls, the 16 unknown lines go on) | `hvworker-vm/tests/survivors5_hypercall.rs` |
+| 11 (`clock_frequency.rs` 30, 32) | 2 | `the_interrupt_clock_limits_are_1_mhz_and_10_ghz` (literals; also the processor clock) | `hvworker-sys/tests/survivors5_clock.rs` |
+| 12 (`hvsock_link.rs:36`) | 1 | `the_default_link_allows_sixteen_connections` (the constant is only a published default, nothing else reads it) | `hvworker-guestlink/tests/survivors5_hvsock.rs` |
+| 13 (206, 208, 257, 259, 263) | 5 | `stats_report_both_buffers_and_the_peak_of_a_live_connection`, `the_peak_of_a_connection_that_ends_in_the_next_pass_is_kept` (the bytes are queued and the channel dropped with no pump between, so the peak is reached in the pass that ends the binding; a peak reached while it was live would also be kept by the mutant `if !done`) | `hvworker-guestlink/tests/survivors5_relay.rs` |
+| 14 (237, 264, 372, 373, 390, 397, 408) | 7 | `pump_reports_the_connect_the_bytes_pulled_and_the_connections`, `the_half_close_the_full_shutdown_and_the_timeout_each_report_a_backend_change` (each event is the only thing that happens in its pass; the guest is not stepped before the timeout, because a stepped guest answers the full SHUTDOWN with RST by itself) | same |
+| 15 (337) | 1 | `a_connection_the_backend_forgot_ends_with_a_transport_reset` (the connection is closed on the backend by its id) | same |
+| 16 (402) | 1 | `bytes_moving_to_the_guest_keep_the_shutdown_clock_from_expiring` (local side finished with 128 KiB queued, the guest freeing 4 KiB every 20 ms for twice the 300 ms timeout; then the clock expires) | same |
+| 17 (608) | 1 | `dropping_a_shut_channel_discards_the_guests_remaining_bytes` | same |
+| 19 (`hvsock_relay.rs:308`) | 1 | `dropping_the_relay_stops_the_listener_and_ends_its_clients` | `hvworker-guestlink/tests/survivors5_hvsock.rs` |
+| 29 (`ata.rs:606`) | 1 | `set_features_raises_the_interrupt_in_both_compat_levels` | `hvworker-virtio/tests/survivors5_ata.rs` |
+
+47 of 47 killed (54 mutant variants counting the extra `0x3f` and `0 << 10` forms). With the audit's 262 the kill rate is
+309 of 326, 94.8 per cent; the 17 survivors that remain are row 10 and the 16 suspected equivalents. **Equivalents not killed, with the reason:** row 18 (`relay.rs:357`, `notify_all` after a clean
+guest shutdown without EOF: only the wake-up latency of a blocked reader changes, and every reader of the tests polls with
+a timeout); row 20 (`Instant::now() >= end` and `duration_since(started) >= limits.connect`: equal to the nanosecond);
+row 21 (`thread::sleep(IDLE)` in `stop`: only CPU); row 22 (the two accept-error arms both loop; an accept error cannot be
+injected); row 23 (`setup_failed` after a failed `set_nonblocking` on a live loopback stream); row 24 (`progress = true`
+on a local EOF and `Interrupted`: only the nap length); row 25 (`entry.shut_pending = false` behind an earlier violation
+return); row 26 (`size >= 8` with sizes 1, 2, 4, 8, a 64-bit `usize`, a `u64` counter, a capacity hint); row 27
+(`saturating_add` on a `u64` counter); row 28 (`ata.rs:640`, the previous-value half of the sector count after CHECK
+POWER MODE, itself unconfirmed). Row 10 stays open. Gates on a `git archive` copy of `a00d77e` with the new files
+overlaid, own target directory: `cargo fmt --check` exit 0, `cargo clippy --workspace --all-targets -- -D warnings`
+exit 0, `cargo test --workspace --no-fail-fast` 2452 passed, 0 failed, 77 ignored (162 `test result` lines),
+`RUSTDOCFLAGS=-D warnings cargo doc --no-deps --workspace` exit 0, `cargo +1.85 check --workspace --all-targets` exit 0.
