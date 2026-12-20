@@ -195,6 +195,18 @@ fn does_setup_accept_synic_with_apic_emulation() {
     }
 }
 
+/// Steps the guest over the port write that ended `first`. A port exit leaves `Rip` on the `out`; without this a second run
+/// repeats the same exit and the instructions after it never execute (the 2026-12-20 recordings that showed `rdmsr`
+/// 0x40000022 as 0:0 never ran the `rdmsr`).
+fn step_over_port_write(partition: &Partition, first: &Result<Run, hvworker_sys::HResult>) {
+    if let Ok(Run::Exited(exit)) = first {
+        let next = RegisterValue::from_u64(exit.rip + u64::from(exit.instruction_length));
+        partition
+            .set_registers(0, &[(reg::RIP, next)])
+            .expect("step over the port write");
+    }
+}
+
 fn msr_read(msr: u32, at: u16, program: &mut Vec<u8>) {
     program.extend([0x66, 0xB9]); // mov ecx, imm32
     program.extend(msr.to_le_bytes());
@@ -328,6 +340,7 @@ fn the_windows_mask_leaf_values_are_recorded() {
     let first = partition.run_bounded(0, Duration::from_secs(3));
     eprintln!("first run: {first:?}");
     let leaves = memory.read(0x100, 0x40).expect("read leaves");
+    step_over_port_write(&partition, &first);
     let second = partition.run_bounded(0, Duration::from_secs(3));
     eprintln!("second run: {second:?}");
     let msr = memory.read(0x140, 8);
@@ -444,6 +457,7 @@ fn frequency_case(
     let first = partition.run_bounded(0, Duration::from_secs(3));
     eprintln!("first run: {first:?}");
     let leaves = memory.read(0x100, 0x40).expect("read leaves");
+    step_over_port_write(&partition, &first);
     let second = partition.run_bounded(0, Duration::from_secs(3));
     eprintln!("second run: {second:?}");
     let msrs = memory.read(0x140, 0x10);
@@ -480,4 +494,223 @@ fn frequency_case(
             word(&msrs, 2)
         );
     }
+}
+
+/// `WHvPartitionPropertyCodeExtendedVmExits` (`WinHvPlatformDefs.h:2205`); bit 1 is `X64MsrExit` (:1489).
+const EXTENDED_VM_EXITS: u32 = 0x0000_0001;
+/// The marker values a recorded run hands back for a `rdmsr` exit, so a completed read is told from the platform's own zero.
+const SENTINEL_TSC: u64 = 0x1111_2222_3333_4444;
+const SENTINEL_APIC: u64 = 0x5555_6666_7777_8888;
+
+/// How an exit case asks for the MSR accesses to come back.
+#[derive(Clone, Copy, Debug)]
+enum MsrLever {
+    /// `WHvPartitionPropertyCodeMsrActionList`: 0x40000022 and 0x40000023, read and write `WHvMsrActionExit`.
+    ActionList,
+    /// `WHvPartitionPropertyCodeX64MsrExitBitmap` bit 0 (`UnhandledMsrs`) alone.
+    UnhandledBitmap,
+    /// Both of the above.
+    Both,
+}
+
+/// Runs the frequency program once with the MSR exit lever `lever` (and the frequency properties when `properties`), answers
+/// every MSR exit with the sentinel values, and prints what was seen. Asserts nothing about the platform.
+#[allow(clippy::too_many_lines)]
+fn msr_exit_case(label: &str, lever: MsrLever, properties: bool, apic_mode: u32) {
+    use hvworker_sys::{
+        Capabilities, EXIT_MSR_ACCESS, MsrAction, MsrActionEntry, REG_PENDING_EVENT,
+        pending_gp_fault,
+    };
+    eprintln!("== case: {label} ({lever:?}, properties {properties}, apic mode {apic_mode})");
+    let mut program = Vec::new();
+    for (at, code) in (0x100u16..).step_by(0x10).zip(0x4000_0003u32..=0x4000_0006) {
+        leaf(code, at, &mut program);
+    }
+    program.extend([0xB0, 0x01, 0xE6, 0x80]); // out 0x80,al (1): the leaves are stored
+    msr_read(0x4000_0022, 0x140, &mut program);
+    msr_read(0x4000_0023, 0x148, &mut program);
+    program.extend([0x66, 0xB9]); // mov ecx, 0x40000022
+    program.extend(0x4000_0022u32.to_le_bytes());
+    program.extend([0x66, 0xB8, 1, 0, 0, 0]); // mov eax, 1
+    program.extend([0x66, 0xBA, 0, 0, 0, 0]); // mov edx, 0
+    program.extend([0x0F, 0x30]); // wrmsr (a write of 0x40000022)
+    program.extend([0xB0, 0x02, 0xE6, 0x80, 0xF4]); // out 0x80,al (2); hlt
+    let mut memory = GuestMemory::new(0x1000).expect("host memory");
+    // The program is at 0x400 so that the real-mode interrupt table (0x0 to 0x3ff) is free: vector 13 (`#GP`) points at
+    // 0x200, `mov al,3; out 0x80,al; hlt`, so a faulting `wrmsr` shows as a port write of 3.
+    assert!(memory.write(0x400, &program));
+    assert!(memory.write(0x34, &[0x00, 0x02, 0x00, 0x00]));
+    assert!(memory.write(0x200, &[0xB0, 0x03, 0xE6, 0x80, 0xF4]));
+    let partition = Partition::create().expect("create");
+    partition.set_processor_count(1).expect("processor count");
+    if apic_mode != 0 {
+        partition
+            .set_property_raw(LOCAL_APIC_EMULATION_MODE, &apic_mode.to_le_bytes())
+            .expect("apic mode");
+    }
+    let mut buffer = [0u8; 16];
+    buffer[..4].copy_from_slice(&1u32.to_le_bytes());
+    buffer[8..].copy_from_slice(&WINDOWS_CLOCK_MASK.to_le_bytes());
+    partition
+        .set_property_raw(SYNTHETIC_FEATURES_BANKS, &buffer)
+        .expect("features");
+    if properties {
+        let tsc = Capabilities::processor_clock_frequency();
+        let apic = Capabilities::interrupt_clock_frequency();
+        eprintln!("host capabilities: processor {tsc:?}, interrupt {apic:?}");
+        if let Ok(hz) = tsc {
+            eprintln!(
+                "set ProcessorClockFrequency {hz}: {:?}",
+                partition.set_processor_clock_frequency(hz)
+            );
+        }
+        if let Ok(hz) = apic {
+            eprintln!(
+                "set InterruptClockFrequency {hz}: {:?}",
+                partition.set_interrupt_clock_frequency(hz)
+            );
+        }
+    }
+    // X64MsrExit (bit 1) of ExtendedVmExits must be set for either lever.
+    let exits = partition.set_property_raw(EXTENDED_VM_EXITS, &(1u64 << 1).to_le_bytes());
+    eprintln!("set ExtendedVmExits X64MsrExit: {exits:?}");
+    if matches!(lever, MsrLever::ActionList | MsrLever::Both) {
+        let entries: Vec<_> = [0x4000_0022u32, 0x4000_0023]
+            .into_iter()
+            .map(|index| MsrActionEntry {
+                index,
+                read: MsrAction::Exit,
+                write: MsrAction::Exit,
+            })
+            .collect();
+        eprintln!(
+            "set MsrActionList: {:?}",
+            partition.set_msr_action_list(&entries)
+        );
+    }
+    if matches!(lever, MsrLever::UnhandledBitmap | MsrLever::Both) {
+        eprintln!(
+            "set X64MsrExitBitmap UnhandledMsrs: {:?}",
+            partition.exit_on_unhandled_msrs()
+        );
+    }
+    let setup = partition.setup();
+    eprintln!("setup: {setup:?}");
+    if setup.is_err() {
+        return;
+    }
+    partition.map_gpa(&mut memory, 0).expect("map gpa");
+    partition.create_vp(0).expect("create vp");
+    partition
+        .set_registers(
+            0,
+            &[
+                (reg::RAX, RegisterValue::from_u64(0)),
+                (reg::RIP, RegisterValue::from_u64(0x400)),
+                (reg::RSP, RegisterValue::from_u64(0x800)),
+                (reg::RFLAGS, RegisterValue::from_u64(2)),
+                (reg::CS, RegisterValue::segment(0, 0xffff, 0, 0x9b)),
+                (DS, RegisterValue::segment(0, 0xffff, 0, 0x93)),
+            ],
+        )
+        .expect("registers");
+    let mut msr_exits = 0u32;
+    for step in 0..6 {
+        let outcome = partition.run_bounded(0, Duration::from_secs(3));
+        let Ok(Run::Exited(exit)) = outcome else {
+            eprintln!("run {step}: {outcome:?}");
+            break;
+        };
+        if exit.reason == EXIT_MSR_ACCESS {
+            msr_exits += 1;
+            let access = exit.msr_access().expect("msr context");
+            eprintln!(
+                "run {step}: MSR EXIT msr={:#x} write={} rax={:#x} rdx={:#x} rip={:#x} len={}",
+                access.msr, access.write, access.rax, access.rdx, exit.rip, exit.instruction_length
+            );
+            let next = RegisterValue::from_u64(exit.rip + u64::from(exit.instruction_length));
+            let done = if access.write {
+                partition.set_registers(0, &[(reg::RIP, next)])
+            } else if access.msr == 0x4000_0022 || access.msr == 0x4000_0023 {
+                let value = if access.msr == 0x4000_0022 {
+                    SENTINEL_TSC
+                } else {
+                    SENTINEL_APIC
+                };
+                partition.set_registers(
+                    0,
+                    &[
+                        (reg::RAX, RegisterValue::from_u64(value & 0xffff_ffff)),
+                        (reg::RDX, RegisterValue::from_u64(value >> 32)),
+                        (reg::RIP, next),
+                    ],
+                )
+            } else {
+                partition.set_registers(0, &[(REG_PENDING_EVENT, pending_gp_fault())])
+            };
+            eprintln!("answered: {done:?}");
+            continue;
+        }
+        eprintln!(
+            "run {step}: exit reason {:#x} port {:#x} rax {:#x} rip {:#x} len {}",
+            exit.reason, exit.port, exit.rax, exit.rip, exit.instruction_length
+        );
+        if exit.reason != hvworker_sys::EXIT_IO_PORT {
+            eprintln!("    full exit: {exit:x?}");
+        }
+        if exit.reason == hvworker_sys::EXIT_HALT {
+            break;
+        }
+        if exit.reason == hvworker_sys::EXIT_IO_PORT {
+            // A port exit leaves Rip on the `out`: step over it, or the next run repeats it forever.
+            let next = RegisterValue::from_u64(exit.rip + u64::from(exit.instruction_length));
+            eprintln!(
+                "stepped over the port write: {:?}",
+                partition.set_registers(0, &[(reg::RIP, next)])
+            );
+        }
+    }
+    let leaves = memory.read(0x100, 0x40).expect("read leaves");
+    let msrs = memory.read(0x140, 0x10).expect("read msr results");
+    partition.delete_vp(0).expect("delete vp");
+    drop(partition);
+    drop(memory);
+    eprintln!(
+        "leaf 3: eax={:#x} edx={:#x} (EDX bit 8 {}, EAX bit 9 {})",
+        word(&leaves, 0),
+        word(&leaves, 3),
+        (word(&leaves, 3) >> 8) & 1,
+        (word(&leaves, 0) >> 9) & 1
+    );
+    eprintln!(
+        "rdmsr 0x40000022 stored: {:#x}:{:#x}; rdmsr 0x40000023 stored: {:#x}:{:#x}",
+        word(&msrs, 1),
+        word(&msrs, 0),
+        word(&msrs, 3),
+        word(&msrs, 2)
+    );
+    eprintln!("MSR exits seen: {msr_exits}");
+}
+
+/// Attempt 1 and 2 of the MSR-exit recording: do `rdmsr` and `wrmsr` of 0x40000022 and 0x40000023 come back as MSR exits when
+/// the action list names them, and when only the `UnhandledMsrs` bit is set? Answers every exit with sentinel values, so a
+/// completed read shows in the stored registers. Prints; asserts nothing about the platform.
+#[test]
+#[ignore = "needs a partition: owner approval"]
+fn the_frequency_msrs_with_an_msr_exit_are_recorded() {
+    msr_exit_case("action list", MsrLever::ActionList, false, 1);
+    msr_exit_case("unhandled bitmap", MsrLever::UnhandledBitmap, false, 1);
+}
+
+/// Attempt 3: the same with the frequency properties set, both levers at once, and with no APIC emulation.
+#[test]
+#[ignore = "needs a partition: owner approval"]
+fn the_frequency_msrs_with_an_msr_exit_and_properties_are_recorded() {
+    msr_exit_case("both levers with properties", MsrLever::Both, true, 1);
+    msr_exit_case(
+        "action list, no apic emulation",
+        MsrLever::ActionList,
+        true,
+        0,
+    );
 }

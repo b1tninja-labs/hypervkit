@@ -76,3 +76,60 @@ show: whether the guest's `rdmsr` of a synthetic MSR reaches WHP's synthetic-MSR
 an unhandled MSR; the next step would be an MSR exit for 0x40000022 and 0x40000023 so that the monitor sees the access and can answer
 (the TLFS layout of those MSRs is unread here). `VmConfig::windows_frequency_msrs` with the properties therefore still does not give
 a Windows guest a usable frequency; the option stays opt-in and unconfirmed.
+
+## Correction: the frequency MSRs are served by WHP, with no MSR exit (2026-12-20, later still)
+
+**The two earlier sections' "`rdmsr 0x40000022` returns 0" was a defect of the recording, not a platform answer.** The recording
+tests (`the_windows_mask_leaf_values_are_recorded`, `the_windows_mask_with_frequency_properties_is_recorded`) ran the guest twice
+without stepping `Rip` over the port write that ended the first run. A port exit leaves `Rip` on the `out`, so the second run repeated
+the same exit, the `rdmsr` instructions after it never executed, and the result words stayed at the 0 the memory started with. The
+tests now call `step_over_port_write` between the runs. The leaf values of the first section are unaffected (they were stored
+before the first port write).
+
+**What the header supports** (`WinHvPlatformDefs.h`, SDK 10.0.26100.0, read raw as `docs/sources.md` S9 does; line numbers are that
+file's): `WHV_X64_MSR_EXIT_BITMAP` (:2330-2344, 8 bytes) has the bits `UnhandledMsrs` 0, `TscMsrWrite` 1, `TscMsrRead` 2,
+`ApicBaseMsrWrite` 3, `MiscEnableMsrRead` 4 and `McUpdatePatchLevelMsrRead` 5; it is the property `WHvPartitionPropertyCodeX64MsrExitBitmap`
+= 5 (:2212) and capability 4 (:1392). So the bitmap can select the TSC (read and write), the APIC base (write), `IA32_MISC_ENABLE`
+(read) and the microcode patch level (read) by name, and every MSR the platform does not handle through bit 0; it cannot name an arbitrary
+MSR. Arbitrary MSRs are selected by `WHvPartitionPropertyCodeMsrActionList` = 0x100F (:2242; `WHV_MSR_ACTION_ENTRY`, 8 bytes, :2660-2668;
+`WHV_MSR_ACTION` 0 default, 1 ignore-write-read-zero, 2 exit, :2673-2678). Both need `WHV_EXTENDED_VM_EXITS.X64MsrExit` (bit 1, :1489).
+The exit is `WHvRunVpExitReasonX64MsrAccess` with `WHV_X64_MSR_ACCESS_CONTEXT` (:3000-3009, 24 bytes): `AccessInfo` (u32, `IsWrite`
+bit 0), `MsrNumber` (u32), `Rax`, `Rdx`. The header names no completion call: the VMM writes `Rax` and `Rdx` (the low and high 32 bits of
+the value, for a read) and `Rip` (+ `InstructionLength`) with `WHvSetVirtualProcessorRegisters`, or writes `WHvRegisterPendingEvent` for
+a `#GP`. `hvworker-sys` (`msr.rs`) and the monitor's existing MSR table already do exactly this.
+
+**Run** (the script `scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions`, one partition at a time, from a clean `git archive` copy of
+HEAD b6f46c1 plus the two changed files; `-Filter with_an_msr_exit`, `-Filter windows_mask`, `-Filter frequency`; logs
+`D:\temp\hvworker-guest-logs-20261220-080826`, `-080841`, `-080906` and `-080920`, not kept in the repository). New ignored tests
+`the_frequency_msrs_with_an_msr_exit_are_recorded` and `the_frequency_msrs_with_an_msr_exit_and_properties_are_recorded`
+(`hvworker-sys/tests/cpuid.rs`): mask 0x400fff, xApic emulation, a real-mode guest at 0x400 that reads leaves 3 to 6, executes `rdmsr`
+0x40000022 and 0x40000023, then `wrmsr` 0x40000022 (eax 1, edx 0), with the real-mode `#GP` vector pointing at a stub that writes 3 to port
+0x80 and with every MSR exit that did occur to be answered with marker values (`0x1111222233334444` and `0x5555666677778888`).
+
+| Attempt | Levers | `ExtendedVmExits` X64MsrExit | MSR exits seen | `rdmsr 0x40000022` | `rdmsr 0x40000023` | `wrmsr 0x40000022` |
+|---|---|---|---|---|---|---|
+| 1 | action list: both MSRs, read and write = Exit; no properties | `Ok(())`, list `Ok(())`, setup `Ok(())` | 0 | 0x1:0x4b529e (4299903646) | 0x0:0xbebc200 (200000000) | port write of 3 from the `#GP` stub (rip 0x202) |
+| 2 | `X64MsrExitBitmap` bit 0 (UnhandledMsrs) alone; no properties | `Ok(())`, bitmap `Ok(())`, setup `Ok(())` | 0 | 0x1:0x4b529e | 0x0:0xbebc200 | same |
+| 3 | both levers and both properties from the host capabilities | all `Ok(())`, setup `Ok(())` | 0 | 0x1:0x4b529e | 0x0:0xbebc200 | same |
+
+Leaf 3 was EAX 0xe7f, EDX 0xe0130 (EDX bit 8 and EAX bit 9 set) in every case, and leaves 4 to 6 as in the first section. In attempt 3 the
+properties were the host's own, so the values equal the capabilities (processor 4299903646, interrupt 200000000).
+
+**Outcome: no MSR exit occurs for 0x40000022 or 0x40000023, for a read or a write, with any of the three levers.** WHP serves both reads
+itself (the guest saw the host's values even with no property set, so the platform handles them whenever the mask bit is set), and a
+write faults with `#GP` (the guest reached its `#GP` stub). Nothing was left for a monitor to answer, so **no monitor-side handler was
+built**: the condition for step 3 of the task, exits occurring, is false, and a handler could never run. The existing path
+(`VmConfig::windows_frequency_msrs` setting mask bit 11 and the two properties) is therefore already complete.
+
+**Properties override the values, and the unit is Hz** (`the_windows_mask_with_frequency_properties_is_recorded`, after the fix): with
+the properties set to the host's values the guest read 0x1:0x4b529e and 0x0:0xbebc200; with 3000000000 and 1000000000 it read 0x0:0xb2d05e00
+and 0x0:0x3b9aca00, which are those numbers. The first section's `0x1:0x4b529e` (mask only, 0x40000022) is the platform default, the
+host's own processor clock. The unit that the second section called assumed and **unconfirmed** is now **observed**: Hz.
+
+**A side observation** (attempt "action list, no apic emulation", the local APIC left in its default mode): `set InterruptClockFrequency`
+failed with `HResult(-2147024846)` (0x80070032), `ProcessorClockFrequency` was accepted, and `WHvSetupPartition` failed with
+`HResult(-1070268411)` (0xC0350005). The interrupt-clock property therefore needs the local APIC emulation the monitor always sets
+(xApic); the cause of the setup failure was not isolated further.
+
+Not run: the ARM-side or Intel/AMD-specific differences, and a Windows guest. The leaf-6 and leaf-5 values and every other claim above
+are what WHP returned to a real-mode stub on this host and say nothing about what a Windows kernel does with them.

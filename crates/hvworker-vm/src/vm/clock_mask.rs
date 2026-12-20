@@ -16,10 +16,13 @@
 //!   serves non-zero values, are **predictions**: the ignored test `the_windows_mask_leaf_values_are_recorded` in
 //!   `hvworker-sys/tests/cpuid.rs` would record them, and has not been run.
 //!
-//! **Recorded 2026-12-20** (`docs/partition-run-2026-12-20.md`): WHP does set EDX bit 8, but with the mask alone `rdmsr`
-//! `0x4000_0022` returns 0. [`resolve_frequencies`] is the second step: with [`VmConfig::windows_frequency_msrs`] the monitor also sets
-//! partition properties `ProcessorClockFrequency` (0x1007) and `InterruptClockFrequency` (0x1008) before setup; the section
-//! of that document records whether the MSRs then changed.
+//! **Recorded 2026-12-20** (`docs/partition-run-2026-12-20.md`): WHP does set EDX bit 8. The first recording said `rdmsr`
+//! `0x4000_0022` returned 0 with the mask alone; **that was a defect of the recording** (the test never stepped over its
+//! first port write, so the `rdmsr` never ran). Corrected in the last section of that document: with the mask alone WHP serves
+//! the host's own values (processor 4299903646 Hz, interrupt 200000000 Hz on the recording host) with no MSR exit and no
+//! property, and the properties of [`resolve_frequencies`] (`ProcessorClockFrequency` 0x1007 and `InterruptClockFrequency`
+//! 0x1008, set before setup) override them: 3000000000 and 1000000000 were read back as 0xb2d05e00 and 0x3b9aca00, so the unit is Hz.
+//! No monitor-side MSR handler is needed (or possible: the accesses are never returned as exits).
 
 use super::VmConfig;
 
