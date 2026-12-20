@@ -324,7 +324,14 @@ impl Ring {
             let header = self.read_wrapped(memory, read, 8);
             let off = (usize::from(header[2]) | usize::from(header[3]) << 8) * 8;
             let len = (usize::from(header[4]) | usize::from(header[5]) << 8) * 8;
-            if len < 16 || len > size || len > max_len || off > len || len + 8 > pending {
+            // The data offset must leave room for the 16-byte descriptor (a Windows guest refuses one below 0x10 from the
+            // host, and neither guest writes one) and must not pass the packet's length.
+            if len < 16
+                || len > size
+                || len > max_len
+                || !(16..=len).contains(&off)
+                || len + 8 > pending
+            {
                 break;
             }
             pending -= len + 8;
