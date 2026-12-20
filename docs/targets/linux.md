@@ -1,5 +1,7 @@
 # Target: Linux guests
 
+> Layering, the machine profile, dependency rules and the migration order are decided in `docs/architecture-layering-2026-12-20.md`; this document keeps its per-target content and defers those subjects to that note.
+
 Written 2026-12-20 against HEAD 76797ae (the working tree held other agents' uncommitted edits to `hvworker-hv/src/ic/engine.rs`,
 `hvworker-vm/src/vm/{config,handle,multiboot_boot}.rs` and `hvworker/src/cli.rs`; they were not read as part of the design and nothing
 here depends on them, except where a line says so). This is **phase 1: a design and organisation document.** No source file was changed,

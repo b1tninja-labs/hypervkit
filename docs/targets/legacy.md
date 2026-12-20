@@ -1,5 +1,7 @@
 # Target: legacy (Multiboot and BIOS-era PC guests), with Debian GNU/Hurd i386 as the first member
 
+> Layering, the machine profile, dependency rules and the migration order are decided in `docs/architecture-layering-2026-12-20.md`; this document keeps its per-target content and defers those subjects to that note.
+
 Written 2026-12-20 at 76797ae (HEAD). **Phase 1: a design and organisation document. Nothing was built, no source file was edited, no
 partition, VM or Hyper-V command was run, nothing was downloaded, and nothing under `D:\hurd` was opened.** Other agents had uncommitted
 edits in `crates/` while this was written (an IDE IRQ14 pass and a mini-gnumach rehearsal pass; see section 11); their results are not
