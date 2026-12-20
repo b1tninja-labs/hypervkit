@@ -274,5 +274,9 @@ pub mod shutdown;
 /// zero bytes. Job ids are the 16 wire bytes (a .NET `Guid` written with `TryWriteBytes` gives the same bytes).
 pub mod guest_service;
 
+/// Time synchronisation (message type 4): the negotiation request, the 22-byte sample and a `ClockSource`. The sample bytes
+/// are those the monitor has sent a real Linux guest; the field meanings and every Windows behaviour are unconfirmed (U3, U4).
+pub mod timesync;
+
 #[cfg(test)]
 mod tests;
