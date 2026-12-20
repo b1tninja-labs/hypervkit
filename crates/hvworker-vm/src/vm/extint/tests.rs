@@ -491,3 +491,91 @@ fn a_waiting_vector_makes_the_monitor_look_again_soon_and_less_often_with_a_wind
     let (m, _) = monitor_with(0);
     assert!(m.next_due().is_none_or(|(_, why)| why != WakeReason::Poll));
 }
+
+/// A monitor whose chipset has a four-sector IDE disk on the external-interrupt route and a programmed 8259 pair.
+fn monitor_with_ide() -> Monitor {
+    let clock = Arc::new(ManualClock::new());
+    let memory = GuestMemory::new(1 << 20).expect("guest memory");
+    let mut m = Monitor::new(memory, clock.clone(), 2);
+    let ide = crate::chipset_host::IdeBackend::new(hvworker_virtio::blk::MemBackend::new(4));
+    let mut host = ChipsetHost::new(clock, 1_800_000_000)
+        .with_legacy(Some(ide), &[])
+        .with_extint_delivery();
+    init_pic(&mut host);
+    m.chipset = Some(host);
+    m
+}
+
+/// A port write the way the monitor serves an `out` exit: the access, then the sync that follows every exit.
+fn out_sync(m: &mut Monitor, port: u16, value: u8) {
+    let host = m.chipset.as_mut().unwrap();
+    out(host, port, value);
+    assert!(
+        host.sync().is_empty(),
+        "the external-interrupt route queues, it does not return"
+    );
+}
+
+fn ide_command(m: &mut Monitor, command: u8) {
+    for (port, value) in [
+        (0x1f2, 1),
+        (0x1f3, 0),
+        (0x1f4, 0),
+        (0x1f5, 0),
+        (0x1f6, 0xe0),
+        (0x1f7, command),
+    ] {
+        out_sync(m, port, value);
+    }
+}
+
+#[test]
+fn an_ide_command_completion_is_injected_as_vector_0x2e_into_a_parked_processor_and_not_again_after_the_eois()
+ {
+    let mut m = monitor_with_ide();
+    ide_command(&mut m, 0xec);
+    assert_eq!(queued(&m), Some(0x2e));
+    let hv = Fake::new(IF | 2);
+    m.deliver_extint(&hv, Some(0));
+    assert_eq!(
+        hv.writes(),
+        [[(REG_PENDING_INTERRUPTION, pending_external_interrupt(0x2e))]]
+    );
+    assert_eq!(queued(&m), None);
+    // The guest's handler: status read (the acknowledge), data, the two EOIs.
+    let host = m.chipset.as_mut().unwrap();
+    let read = IoAccess {
+        write: false,
+        size: 1,
+    };
+    assert_eq!(host.port_io(0x1f7, read, 0) & 0x08, 0x08);
+    out(host, 0xa0, 0x20);
+    out(host, 0x20, 0x20);
+    assert!(host.sync().is_empty());
+    assert_eq!(queued(&m), None);
+    let hv2 = Fake::new(IF | 2);
+    m.deliver_extint(&hv2, Some(0));
+    assert!(hv2.writes().is_empty() && hv2.cancels().is_empty());
+}
+
+#[test]
+fn an_ide_vector_waits_for_a_processor_that_cannot_take_it_and_nien_keeps_it_from_being_queued_at_all()
+ {
+    let mut m = monitor_with_ide();
+    ide_command(&mut m, 0xec);
+    let hv = Fake::new(2); // IF clear
+    m.deliver_extint(&hv, Some(0));
+    assert!(
+        hv.writes().len() <= 1,
+        "only the window request, no injection"
+    );
+    assert_eq!(queued(&m), Some(0x2e), "the vector waits");
+    // Under nIEN nothing is queued.
+    let mut m = monitor_with_ide();
+    out_sync(&mut m, 0x3f6, 0x02);
+    ide_command(&mut m, 0xec);
+    assert_eq!(queued(&m), None);
+    let hv = Fake::new(IF | 2);
+    m.deliver_extint(&hv, Some(0));
+    assert!(hv.writes().is_empty() && hv.cancels().is_empty());
+}
