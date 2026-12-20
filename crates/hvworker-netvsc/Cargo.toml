@@ -1,0 +1,14 @@
+[package]
+name = "hvworker-netvsc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hvworker-netvsc: the synthetic network (netvsc) probe responder: NVSP handshake, RNDIS control and the Ethernet frame path over VMBus probe packets; no partition, no I/O, no unsafe"
+publish = false
+
+[dependencies]
+hvworker-vmbus = { path = "../hvworker-vmbus" }
+
+[lints]
+workspace = true

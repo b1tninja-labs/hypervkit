@@ -4,8 +4,8 @@
     clippy::range_plus_one
 )]
 use super::*;
-use crate::vm::ProbeSpec;
 use hvworker_vmbus::probe::{Packet, ProbeResponder, Reply};
+use hvworker_vmbus::probe_spec::ProbeSpec;
 use std::sync::{Arc, Mutex};
 
 fn packet(kind: u16, txid: u64, payload: &[u8]) -> Packet {

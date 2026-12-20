@@ -455,3 +455,55 @@ dev-dependency cycle, `hvworker-testkit` on `hvworker-virtio` and back) did not 
 two copies would show. The sorted `cargo test --workspace -- --list` output is byte-identical before and after (1491 lines), `cargo test
 --workspace` gave 1279 passed, 0 failed, 37 ignored on a `git archive` copy plus these files, and breaking `put_desc` in the testkit made the
 driver tests of `hvworker-virtio` and `hvworker-netport` (and `hvworker-netpeer`'s `peer_virtio`) fail. The crate count is 14.
+
+## Status 2026-12-19 (step 6: the hvworker-netvsc crate)
+
+Finding 2 (`netport -> vm -> sys`) is fixed. Measured on a `git archive` copy of 45b61ee with the files below overlaid, into a scratch target
+directory outside the repository; nothing was committed or pushed and no partition was started.
+
+**What netvsc needed from `hvworker-vm`.** Only two items, both outside the old `netvsc/` directory: `ProbeResponderFactory` and `ProbeSpec`
+(`crates/hvworker-vm/src/vm/config.rs`), used by `NetvscResponder::factory`, `factory_with_shared_stats` and `probe_spec` (`responder.rs`) and by
+one unit test. Every other import was `hvworker_vmbus` (`ProbeResponder`, `Packet`, `Reply`, `ProbeMemory`, `PageMemory`, `SparseMemory`, `Host`,
+`message`), and `std`. Both types depend only on `hvworker_vmbus::probe::ProbeResponder`, so the layering needed no redesign: they moved down to
+`hvworker-vmbus`, the crate that owns the trait they wrap.
+
+**What moved, with no behaviour change.**
+
+- `crates/hvworker-vmbus/src/probe_spec.rs` (new): `ProbeResponderFactory` and `ProbeSpec`, text unchanged except that the factory's tuple field,
+  which the monitor read as `(factory.0)()`, is private behind a new `ProbeResponderFactory::make(&self)`; the monitor calls `factory.make()`.
+  Re-exported at the `hvworker-vmbus` crate root, and from `hvworker-vm/src/vm/config.rs` by `pub use`, so `hvworker_vm::{ProbeSpec,
+  ProbeResponderFactory}` and `hvworker_vm::vm::...` are the same paths as before.
+- `crates/hvworker-vm/src/netvsc/` became the crate `crates/hvworker-netvsc` (`git mv`: `mod.rs` is `lib.rs`; the other nine files keep their
+  names): `data`, `link`, `messages`, `nvsp`, `responder`, `rndis`, `sink`, `stats`, `tests`. Its only dependency is `hvworker-vmbus`; the two
+  `use crate::vm::...` lines now read `use hvworker_vmbus::probe_spec::...`. The two crate attributes that `hvworker-vm` carried
+  (`clippy::doc_markdown` allowed, `assert_is_empty` allowed under `cfg(test)`) were copied to its `lib.rs`.
+- `hvworker-vm` depends on `hvworker-netvsc` and has `pub use hvworker_netvsc as netvsc;`, so `hvworker_vm::netvsc::...` compiles everywhere it did,
+  including `crates/hvworker-vm/tests/netvsc_linux.rs` and the netport tests, which were not touched. `hvworker-netport` depends on `hvworker-netvsc`
+  instead of `hvworker-vm` (`src/lib.rs` and its doc links say `hvworker_netvsc`); `hvworker-vm` stays as a dev-dependency of `hvworker-netport`
+  for `tests/pci_switch.rs`, which uses `PciHost`.
+
+**`cargo tree -p hvworker-netpeer -e normal`** (`mig6-tree-before.txt` and `mig6-tree-after.txt` in the session scratchpad):
+
+    before: netpeer -> netport -> { netswitch, virtio -> pci, vm -> { boot, chipset, hv, pci, sys, virtio, vmbus } }
+    after:  netpeer -> netport -> { netswitch, netvsc -> vmbus, virtio -> pci }
+
+`hvworker-vm` and `hvworker-sys` are no longer in the tree of the protocol peer; `hvworker-netpeer` and `hvworker-netport` link no WHP binding.
+
+**The test list is unchanged.** `cargo test --workspace -- --list` on the 45b61ee copy and again after the move: 1321 tests each; keyed by binary,
+the multiset of names is equal once the `netvsc::` module prefix that the moved unit tests lose is stripped, and the only per-binary count that
+moved is `hvworker_vm` unit 322 to 265 and `hvworker_netvsc` unit 0 to 57. `cargo test --workspace -- --ignored --list`: 42 tests before and after,
+names and per-binary counts identical (the 21 of `hvworker-vm` are all in `tests/`, none moved). `cargo test --workspace`: 1279 passed, 0 failed,
+42 ignored; no ignored test was run.
+
+**Gates** (the same copy): `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS='-D warnings' cargo doc
+--no-deps --workspace` and `cargo +1.85 check --workspace --all-targets` all exit 0; `Cargo.lock` gained the `hvworker-netvsc` package and
+its two dependents' edges (9 lines).
+
+**The moved tests can fail.** In a scratch copy of the two crates the version range check of `INIT` in `responder.rs` was replaced by `true`;
+`cargo test -p hvworker-netvsc` then failed `tests::init_whose_range_excludes_6_1_is_refused_with_status_0` (56 passed, 1 failed).
+
+**Steps of the plan.** Step 4 (the `netvsc/` directory) was done by 7ff9191 and step 7 (`vm.rs` to `vm/`) by 45b61ee. Step 5 is done here with
+one deviation: the two types are in a new module `hvworker_vmbus::probe_spec` (re-exported at the crate root) instead of `probe.rs`, which is
+already large; the re-exports keep every old path. Step 6 is done here (`hvworker-vm` is a dev-dependency of `hvworker-netport`, as the plan
+said). Not touched here: step 8 (constants), step 10 (test file names) and step 12, and the owner decision on `MAX_FRAME`; step 1 for `gpu.rs`,
+`vsock.rs` and `hpet.rs` was not re-checked (`hpet/tests.rs` exists now). The crate count is 15 (`docs/layout.md`, re-measured the same day).

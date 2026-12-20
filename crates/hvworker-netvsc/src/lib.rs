@@ -100,6 +100,9 @@
 //! packet, at most two replies are returned per packet, and every memory operation is bounded by
 //! [`hvworker_vmbus::probe::ProbeMemory`]. No input panics.
 
+#![allow(clippy::doc_markdown)] // VMBus, NVSP, RNDIS and the message names are prose, not code
+#![cfg_attr(test, allow(clippy::assert_is_empty))]
+
 /// NVSP message types (`docs/netvsc-from-kernel-image.md` section 4).
 pub mod nvsp;
 /// RNDIS message types and OIDs (`docs/netvsc-from-kernel-image.md` section 6).

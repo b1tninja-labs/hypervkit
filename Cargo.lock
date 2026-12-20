@@ -48,6 +48,7 @@ name = "hvworker-netport"
 version = "0.1.0"
 dependencies = [
  "hvworker-netswitch",
+ "hvworker-netvsc",
  "hvworker-pci",
  "hvworker-sys",
  "hvworker-testkit",
@@ -58,6 +59,13 @@ dependencies = [
 [[package]]
 name = "hvworker-netswitch"
 version = "0.1.0"
+
+[[package]]
+name = "hvworker-netvsc"
+version = "0.1.0"
+dependencies = [
+ "hvworker-vmbus",
+]
 
 [[package]]
 name = "hvworker-pci"
@@ -95,6 +103,7 @@ dependencies = [
  "hvworker-boot",
  "hvworker-chipset",
  "hvworker-hv",
+ "hvworker-netvsc",
  "hvworker-pci",
  "hvworker-sys",
  "hvworker-virtio",

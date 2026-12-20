@@ -186,7 +186,7 @@ impl Monitor {
         for spec in &config.probe {
             let id = self.host.offer_probe(spec.class, spec.instance, &spec.name);
             if let Some(factory) = &spec.responder {
-                self.host.set_probe_responder(id, (factory.0)());
+                self.host.set_probe_responder(id, factory.make());
             }
             self.probes.push(id);
         }

@@ -21,7 +21,6 @@ pub mod hypercall;
 pub mod initrd;
 pub mod initrd_net;
 pub mod msr;
-pub mod netvsc;
 pub mod pci_host;
 pub mod report;
 pub mod services;
@@ -33,6 +32,8 @@ pub use chipset_host::{ChipsetHost, ChipsetReport};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use devices::{CmosStub, Pit, Pm1a, SleepRegs, Uart16550};
 pub use follow::{ConsoleFollow, FollowHandle, Stream, TerminalFollow};
+/// The netvsc responder; the crate `hvworker-netvsc`, re-exported so `hvworker_vm::netvsc::...` paths keep working.
+pub use hvworker_netvsc as netvsc;
 pub use hypercall::{Effect, HypercallHandler, HypercallOutcome};
 pub use msr::UnknownMsrPolicy;
 pub use pci_host::{GpuConfig, PciDeviceReport, PciDevices, PciExtras, PciHost};

@@ -12,6 +12,7 @@
 pub mod host;
 pub mod message;
 pub mod probe;
+pub mod probe_spec;
 pub mod ring;
 pub mod synic;
 
@@ -21,5 +22,6 @@ pub use probe::{
     ChannelId, GpadlLookup, MemoryError, MemoryFailures, Packet, PollBudget, ProbeMemory,
     ProbeRecord, ProbeResponder, ProbeStats, Reply,
 };
+pub use probe_spec::{ProbeResponderFactory, ProbeSpec};
 pub use ring::{PageMemory, Ring, SparseMemory, WriteOutcome};
 pub use synic::HvMessage;

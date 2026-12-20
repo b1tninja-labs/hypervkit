@@ -12,6 +12,7 @@ hvworker-sys = { path = "../hvworker-sys" }
 hvworker-boot = { path = "../hvworker-boot" }
 hvworker-hv = { path = "../hvworker-hv" }
 hvworker-vmbus = { path = "../hvworker-vmbus" }
+hvworker-netvsc = { path = "../hvworker-netvsc" }
 hvworker-pci = { path = "../hvworker-pci" }
 hvworker-chipset = { path = "../hvworker-chipset" }
 hvworker-virtio = { path = "../hvworker-virtio" }

@@ -4,14 +4,14 @@
 //!   (`send`, `take`, counters). Dropping the last clone of a port detaches it.
 //! * [`SwitchBackend`] is the virtio-net [`hvworker_virtio::net::NetBackend`] of a port.
 //! * [`NetvscPort`] gives the netvsc responder a [`SwitchSink`] (guest frames go to the switch) and moves frames
-//!   the switch delivered into [`hvworker_vm::netvsc::NetvscLink::inject_frame`].
+//!   the switch delivered into [`hvworker_netvsc::NetvscLink::inject_frame`].
 //! * [`Pump`] drives [`Switch::poll`] with a tick the caller supplies (a counter, never a clock read here) and
 //!   moves deliveries to the netvsc ports. virtio ports need no move: the device pulls with `poll_receive`.
 //!
 //! Bounds are the switch's (`hvworker-netswitch`: 256 frames and 1 MiB per queue, 256 MAC entries, 64 frames per
 //! poll, frames of 14..=9014 bytes), all **chosen**, none observed. A frame the switch refuses is counted on the
 //! port ([`PortStats::tx_refused`], and the switch's own per-reason counters); a frame a netvsc guest cannot take
-//! (over [`hvworker_vm::netvsc::MAX_INJECT_FRAME`]) is counted in [`PortStats::inject_refused`]; a full netvsc
+//! (over [`hvworker_netvsc::MAX_INJECT_FRAME`]) is counted in [`PortStats::inject_refused`]; a full netvsc
 //! inject queue leaves the frame in the port's egress queue ([`PortStats::rx_deferred`]), where the switch bounds
 //! it and counts `egress_full`. Nothing is dropped silently.
 //!
@@ -28,8 +28,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use hvworker_netswitch::Delivery;
 pub use hvworker_netswitch::PortId;
 use hvworker_netswitch::{Counters, PinError, SendError, Switch, SwitchCounters, SwitchError};
+use hvworker_netvsc::{FrameSink, InjectRefused, MAX_INJECT_QUEUE, NetvscLink};
 use hvworker_virtio::net::NetBackend;
-use hvworker_vm::netvsc::{FrameSink, InjectRefused, MAX_INJECT_QUEUE, NetvscLink};
 
 /// The largest forward step of the tick one pump accepts (2^32, **chosen**). A caller's first tick is taken as it is;
 /// after that a larger jump is applied only as far as this step and counted in [`SwitchHandle::tick_jumps`], so one

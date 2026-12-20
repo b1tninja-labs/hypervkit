@@ -13,7 +13,7 @@ use super::{
     RECV_SECTION_COUNT, RECV_SECTION_RING, RECV_SECTION_SIZE, RNDIS_PACKET_HEADER,
     SEND_SECTION_SIZE, STATUS_NOT_SUPPORTED, bump, le32, nvsp, rndis, u32_at,
 };
-use crate::vm::{ProbeResponderFactory, ProbeSpec};
+use hvworker_vmbus::probe_spec::{ProbeResponderFactory, ProbeSpec};
 
 /// What the type-9 reader may take from one packet.
 #[derive(Clone, Copy)]
