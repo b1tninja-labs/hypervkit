@@ -1,10 +1,17 @@
 //! A Multiboot (version 1) information structure, built as bytes for a given guest-physical base address.
 //!
-//! **Every offset, flag bit and magic here is unconfirmed (from memory).** The Multiboot specification is not in
-//! the `primarysource` catalogue: `info_docs` lists 24 GNU manuals and none is Multiboot (the specification is
-//! the GRUB manual's companion document, not part of that collection), and `man_search` for `multiboot` returned no
-//! section, both checked 2026-12-19. Nothing below may be called confirmed until the specification text is read;
-//! the first real kernel that boots, or a recorded read of the specification, settles it.
+//! **Status 2026-12-20: checked against a second-hand reading, not yet read by this session's own tools.** The
+//! `primarysource` `multiboot` collection (Multiboot Specification 0.6.96, `doc/multiboot.texi` at gnu-grub/grub
+//! commit `45f169e6`, section `multiboot§3.3`) was read by another session, which reported the field offsets,
+//! flag bits, the 16-byte module entry, and the memory-map entry (size field before the entry, not counting itself,
+//! fields at 0/8/16, minimum 20 bytes, step by `size + 4`). Every offset and flag bit below that this module uses
+//! matches that report: offsets 4, 8, 12, 16, 20, 24, 28, 44, 48, 52, 56, 60, 64 and 68, and flag bits 0, 1, 2, 3
+//! and 6, and the `EAX` magic. Two differences are deliberate: the spec's full structure is 116 bytes, with the
+//! framebuffer fields at 88 onward behind flag bit 12, while this module builds 88 bytes and never sets bit 11 or 12;
+//! and the spec names memory-map types 1, 3, 4 and 5 and calls other values reserved, while this module's
+//! [`MMAP_TYPE_RESERVED`] is 2, which the spec does not name. The per-constant "Unconfirmed" notes below stay until
+//! this session reads `multiboot§3.3¶5`, `¶14` to `¶16` and `¶24` to `¶27` through the collection itself. The first
+//! real kernel that boots settles whether a guest accepts it.
 //!
 //! The block this module builds is position-dependent: it holds absolute guest-physical pointers (command line,
 //! module table, memory map, loader name, module strings), so the caller says where the block will be written.
