@@ -247,7 +247,7 @@ All of them need one partition each and the owner's word in chat before each run
   receives, `kvpd: request op <n>`, to show the operation code the driver forwards, **not** answering.)
 - **Confirms:** a `kvpd: request` marker (the driver forwarded the request) and, after about 30 s, a reply from the guest
   with status `0x80004005` (the host-side `kvp_reply` becomes `Some(0x80004005)`); this fixes the "unconfirmed" status for
-  KVP replies at `crates/hvworker-hv/src/ic.rs` (`STATUS_OK` doc comment).
+  KVP replies at `crates/hvworker-hv/src/ic/kvp.rs` (`STATUS_OK` doc comment; the file was `ic.rs` until 2148df1).
 - **Refutes:** no forwarded request, or a reply with status 0, or no reply by 45 s.
 - **Cost:** E1 plus a longer deadline. **Risk:** low (45 s is inside the 60 s envelope).
 

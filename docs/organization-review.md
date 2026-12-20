@@ -397,3 +397,50 @@ each other.
   with the date and commit.
 - **Not measured**: build-time benefit of the crate split, whether any external tool reads the file paths named in
   `scripts/`, and what the other agents' uncommitted edits change in the figures above.
+
+## Status 2026-12-19
+
+Measured on 2026-12-19 from a `git archive` copy of HEAD 1687349 in a scratch directory with its own target directory (the working
+tree held other agents' uncommitted edits and was not measured). The audit above is left as written; this section says what moved
+since 164926c and what did not. Nothing in the audit's figures was edited.
+
+### Totals now
+
+- 13 crates (`ls crates | wc -l`), 155 `.rs` files and 74 395 lines under `crates/` (`find crates -name '*.rs' | xargs wc -l`), of
+  them 50 690 under `src/` and 23 705 under `tests/` (the audit measured 134 files, 71 984, 49 388 and 22 596 at 164926c).
+- 1234 `#[test]` attributes (`grep -rn '#\[test\]' crates --include=*.rs | wc -l`), the same number as `cargo test --workspace
+  -- --list` lists (1234), of which 37 are ignored (`-- --list --ignored`) and 1197 passed in `cargo test --workspace
+  --no-fail-fast` with 0 failed. At 164926c the audit counted 1164 attributes.
+- `hvworker-vm/src` is 18 139 of the 50 690 `src` lines (35.8 %; finding 4 measured 17 179 of 49 388).
+
+### Findings, one by one
+
+| # | State at 1687349 | Evidence |
+|---|---|---|
+| 1 | **Done in `hvworker-virtio` only.** 287d584 moved the shared driver into `tests/common/mod.rs` (462 lines); `balloon_driver.rs`, `blk_driver.rs`, `gpu_driver.rs`, `net_driver.rs`, `pci_driver.rs` and `vsock_driver.rs` include it with `#[path = "common/mod.rs"]` (not `mod common;` as step 3 planned: a module named `common` collides with `hvworker_virtio::pci::common`). `rng_driver.rs` (343 lines) was not changed. `hvworker-netport/tests/common/driver.rs` (485 lines) is still a copy ("Copied from `hvworker-virtio/tests/net_driver.rs`"), and there is no `hvworker-testkit` crate | `grep -ln 'common/mod.rs' crates/hvworker-virtio/tests/*.rs`; `head crates/hvworker-netport/tests/common/driver.rs`; `ls crates` |
+| 2 | Not done: `hvworker-netport/Cargo.toml` still depends on `hvworker-vm` | `crates/hvworker-netport/Cargo.toml` |
+| 3 | Not done: `hvworker-vm/src/netvsc.rs` is still one file, 3 594 lines, tests from `:1544`; there is no `netvsc/` directory | `wc -l`, `grep -n '#\[cfg(test)\]'` |
+| 4 | Not done beyond what 2 and 5 cover | see 2, 5 |
+| 5 | Not done: `vm.rs` is 2 672 lines (2 668 in the audit) with `vm/monitor_tests.rs` 1 821 lines; no `vm/` split | `wc -l` |
+| 6 | **Done for three of the ten files, and `netpeer`/`netswitch` already had `src/tests.rs`.** `cli.rs` 1 012 lines with `cli/tests.rs` 1 017 (23cf669; the audit predicted 997), `pci_host.rs` 875 with `pci_host/tests.rs` 976 (1687349; predicted 874), `acpi.rs` 802 with `acpi/tests.rs` 785 (9b61e88). The audit's prediction for `acpi.rs` (315) was wrong: its first `#[cfg(test)]` at `:315` was on a test-only helper function (`vmbus_aml`), and the test module began at `:781` of the 1 572-line file; the measured `acpi.rs` is 802, not 315. **Not done:** `gpu.rs` (1 527 lines, tests from `:1208`), `vsock.rs` (1 331, `:1171`), `hpet.rs` (1 165, `:537`), `storvsc.rs` (1 134, `:512`), `netvsc.rs` (3 594, `:1544`) and `vm.rs` (2 672, tests at `:860` and `:1793`) | `wc -l`, `grep -n '#\[cfg(test)\]'`, `git show 164926c:crates/hvworker-boot/src/acpi.rs` |
+| 7 | **Done** (2148df1): `hvworker-hv/src/ic.rs` is gone; `ic/mod.rs` 278 lines, `negotiate.rs` 66, `heartbeat.rs` 33, `kvp.rs` 495, `shutdown.rs` 137, `guest_service.rs` 116 and `tests.rs` 511 (1 636 lines in all against 1 652). The `pub mod` names are the same (`hvworker_hv::ic::kvp` and the others); `hvworker-hv` still lists 46 unit tests | `wc -l crates/hvworker-hv/src/ic/*.rs`; `grep -n 'mod ' crates/hvworker-hv/src/ic/mod.rs` |
+| 8 | Not done: `LOWEST_CHIPSET_MMIO` is still the literal `0xFEC0_0000` at `hvworker-vm/src/vm.rs:111` beside `ioapic::MMIO_BASE` at `hvworker-chipset/src/ioapic.rs:21`. The rest of the finding (BAR base, MSI address, the three frame limits) was not re-measured | `grep -n` |
+| 9 | Not re-measured | none |
+
+### Steps of the migration plan
+
+Done: step 2 (`ic/`, 2148df1), step 3 for `hvworker-virtio` (287d584), and the first step for `acpi.rs`, `cli.rs`, `pci_host.rs` and `ic.rs`
+(9b61e88, 23cf669, 1687349 and as part of 2148df1). Not done: step 1 for `gpu.rs`, `vsock.rs`, `hpet.rs`, `storvsc.rs`, `netvsc.rs` and `vm.rs`, and
+steps 4 to 10 and 12 (no `netvsc/`, no `hvworker-netvsc` or `hvworker-testkit` crate, `ProbeSpec` and `ProbeResponderFactory` still in
+`hvworker-vm/src/vm.rs`, test files still named `hardening2` and `gaps`). Step 11 is partly done: `docs/layout.md` now lists the
+dependencies of `hvworker` (`-vm`, `-sys`, `-netport`, `-netpeer`) and the test-file moves; its row table was not split. Step 0's baseline was
+not recorded by the commits above as far as this file can tell (not verified).
+
+### What else changed that the audit's figures did not know about
+
+- f76a9bf wired `--gpu`, `--net-switch`, `--net-peer` and `--net-dhcp` into `VmConfig`, the monitor and the program, adding
+  `crates/hvworker/src/netsim.rs` (270 lines); 48c7c0e added `crates/hvworker-vm/src/initrd_net.rs` (956 lines),
+  `crates/hvworker/tests/device_combinations.rs` (924 lines) and `crates/hvworker/tests/real_net_probe.rs` (69 lines, ignored). The
+  `hvworker` crate now depends on `hvworker-netport` and `hvworker-netpeer`, which the audit's table of dependencies did not have.
+- MSRV 1.85 was made true by 48c7c0e (`docs/quickstart.md`, "Build configuration"); `cargo +1.85 check --workspace --all-targets`
+  finished on the 1687349 copy on 2026-12-19. That is a type-check, not a test run on 1.85.

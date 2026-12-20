@@ -33,16 +33,16 @@ at 34.99 s and 35.29 s of guest time, `ended: guest powered off` after 43617 exi
 
 ## run-guest-tests.ps1
 
-Runs the `#[ignore]` partition tests of `crates/hvworker-vm/tests/linux.rs` and `crates/hvworker-sys/tests/*.rs`
-one at a time. These tests create hypervisor partitions on the host, so the script refuses to run unless
+Runs the `#[ignore]` partition tests of `crates/hvworker-vm/tests/linux.rs`, `crates/hvworker-sys/tests/*.rs` and, since 48c7c0e,
+`crates/hvworker/tests/real_net_probe.rs` one at a time. These tests create hypervisor partitions on the host, so the script refuses to run unless
 `-IKnowThisStartsPartitions` is given, and only with the owner's word in chat for the session (`AGENTS.md`).
 The approved envelope is 1 partition at a time, at most 2 vCPUs, 256 MiB, 60 s, no disk or network; the script has
-no parameter to change it (the limits live in the tests).
+no parameter to change it (the limits live in the tests). `real_net_probe.rs` asks for 1 vCPU, 256 MiB and 45 s with `--net-switch --net-peer 10.0.2.2`, an in-process switch and peer with no host network; whether that sits inside "no network" is the owner's call, and the test was not run for this file **(not verified)**.
 
-It scans only those two places, so the ignored tests of `crates/hvworker-vm/tests/kvp_linux.rs` (2),
+It scans only those three places, so the ignored tests of `crates/hvworker-vm/tests/kvp_linux.rs` (2),
 `crates/hvworker-vm/tests/probe_linux.rs` (3), `crates/hvworker-vm/tests/storvsc_linux.rs` (2) and
 `crates/hvworker-vm/tests/netvsc_linux.rs` (3) are not listed by `-List` and are not run by it: `-List` printed 26
-ignored tests (11 + 15) at 7567e11 and again on 2026-12-19 on a scratch copy of HEAD 712c29f (a static scan; nothing was started), and the workspace holds 36 at 712c29f and again at 66a3610 (`--ignored --list`, 2026-12-19; 34 at f3c4f8d: the two new ones are in `netvsc_linux.rs`). None of the commits since fd53086 added an ignored test.
+ignored tests (11 + 15) at 7567e11 and at 712c29f, and 27 (11 + 15 + 1) on 2026-12-19 on a scratch copy of HEAD 1687349 (`(27 ignored tests; nothing was run)`, a static scan), and the workspace holds 37 at 1687349 (`--ignored --list`, 2026-12-19: 1 in `crates/hvworker/tests/real_net_probe.rs`, 15 in `hvworker-sys`, 21 in `hvworker-vm`; 36 at 712c29f and 66a3610, 34 at f3c4f8d: the two new ones are in `netvsc_linux.rs`). The one ignored test added since 66a3610 is `real_net_probe.rs`, which is why the script gained its third place. `-Filter` matches the test's name, not its file: `-List -Filter net_probe` printed `(0 ignored tests; nothing was run)` at 1687349, and `-Filter the_real_guest` printed the one test.
 The script was not edited for the ten it omits, so the storvsc (including the stage 2 absent-target test), netvsc, KVP and probe real-guest tests are run by hand,
 with the owner's word in chat, as `cargo test -p hvworker-vm --test <name> -- --ignored --nocapture`.
 
@@ -78,6 +78,6 @@ without `-Force` (`--force` for the Python program). `-Watch` polls the input's 
 change, for at most `-MaxIterations` polls (default 600, so at most ten minutes); a snapshot caught mid-write is retried on the
 next poll. The first write obeys `-Force`; later writes replace the file the loop made. Exit codes: 0 done, 1 refused, 2 no Python.
 
-Tests: `python -I scripts/test_ppm2png.py` (22 tests, fixtures generated in a temp directory, nothing committed).
+Tests: `python -I scripts/test_ppm2png.py` (22 tests, fixtures generated in a temp directory, nothing committed; `Ran 22 tests ... OK` on 2026-12-19 from a `git archive HEAD` copy of 1687349).
 
 Added by 5608b6e. On 2026-12-19 at 66a3610 `python -I scripts/test_ppm2png.py` ran 22 tests, all passed, from a `git archive HEAD` copy; `view-snapshot.ps1` itself (the PowerShell wrapper, its `-Open` and `-Watch` paths and its exit code 2 for a missing Python) was **not run** for this file **(not verified)**. The converter was not tried on a real snapshot here: a snapshot from a guest run is recorded in `docs/graphics-plan.md` (milestone 1, run 3, PNG made from it), and which program made that PNG is not stated there. `docs/quickstart.md` does not mention these two scripts yet (it is edited by another agent, not here).
