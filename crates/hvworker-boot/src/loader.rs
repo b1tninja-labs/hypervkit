@@ -1,9 +1,14 @@
 //! Boot path (b) of `docs/hurd-plan.md`: place a Multiboot kernel (ELF32), N modules and the information structure in
 //! guest memory, and say what the registers must hold at entry.
 //!
-//! **Every Multiboot fact used here is unconfirmed (from memory)**; see [`crate::bootinfo`] for why. The entry state
-//! is plain data ([`EntryState`]) so this crate does not depend on `hvworker-sys`; the caller copies it into
-//! `regs::Entry32`.
+//! **Multiboot facts used here are unconfirmed by this session** (a second-hand 0.6.96 reading by another session
+//! agrees; see [`crate::bootinfo`]). The entry state is plain data ([`EntryState`]) so this crate does not depend on
+//! `hvworker-sys`; the caller copies it into `regs::Entry32`.
+//!
+//! The header's address fields (flag bit 16) are parsed by [`crate::multiboot`] but this loader does not use them: it
+//! loads the ELF `PT_LOAD` segments and enters at the ELF entry point. A kernel that sets bit 16 and has an ELF image
+//! whose entry differs from `entry_addr` is entered at the ELF entry (the second-hand reading says the address fields
+//! then take precedence; that is **not implemented** and pinned by a test).
 //!
 //! Placement: the kernel's `PT_LOAD` segments go where their `p_paddr` says ([`crate::elf`]). Each module follows
 //! at the next 4 KiB boundary at or after the previous end (the first after the kernel's highest address), and
@@ -48,15 +53,132 @@ pub struct LoadRequest<'a> {
     pub layout: &'a [RamRegion],
 }
 
-/// The register state at entry, as plain data.
+/// Selector of the flat 32-bit code segment (index 2 of [`flat_gdt`]). Same value as `hvworker_sys::regs::CODE_SELECTOR`.
+pub const CODE_SELECTOR: u16 = 0x10;
+/// Selector of the flat 32-bit data segment (index 3 of [`flat_gdt`]). Same value as `hvworker_sys::regs::DATA_SELECTOR`.
+pub const DATA_SELECTOR: u16 = 0x18;
+/// Limit of a flat 4 GiB segment (page granular).
+pub const FLAT_LIMIT: u32 = 0xFFFF_FFFF;
+/// Segment attributes in the `WHV_X64_SEGMENT_REGISTER` layout of a flat 32-bit read/execute code segment: type 0xB,
+/// non-system, DPL 0, present, default operand size 32, 4 KiB granularity (second-hand 0.6.96 reading, `multiboot` 3.2 `¶4`).
+pub const CODE_ATTRIBUTES: u16 = 0xC09B;
+/// As [`CODE_ATTRIBUTES`] for a flat 32-bit read/write data segment (type 0x3; second-hand reading, `3.2` `¶5`).
+pub const DATA_ATTRIBUTES: u16 = 0xC093;
+/// `CR0` at entry: `PE` only. `PG` clear and `PE` set are required (second-hand reading, `3.2` `¶7`); the other bits are
+/// undefined there. `ET` (bit 4) is left clear: on current processors it reads as 1 whatever is written (from memory,
+/// **unconfirmed**), so the platform decides; `hvworker_sys::regs::CR0_PROTECTED` is `0x11`, a harmless difference.
+pub const ENTRY_CR0: u32 = 0x1;
+/// `EFLAGS` at entry: only the always-one bit 1. `VM` and `IF` are clear (second-hand reading, `3.2` `¶8`).
+pub const ENTRY_EFLAGS: u32 = 0x2;
+
+/// One segment register at entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SegmentState {
+    /// The visible selector. The specification leaves the exact values undefined (second-hand reading, `¶5`).
+    pub selector: u16,
+    /// Base: 0.
+    pub base: u32,
+    /// Limit: [`FLAT_LIMIT`].
+    pub limit: u32,
+    /// Attributes in the `WHV_X64_SEGMENT_REGISTER` layout.
+    pub attributes: u16,
+}
+
+/// A descriptor-table register at entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TableState {
+    /// Linear base.
+    pub base: u32,
+    /// Limit in bytes minus one.
+    pub limit: u16,
+}
+
+/// The register state at entry, as plain data. Decisions that the specification leaves open are documented per field.
+///
+/// Source of the required values: the **second-hand, unconfirmed by this session** reading of Multiboot 0.6.96 section
+/// 3.2 (`primarysource` `multiboot` collection, commit `45f169e6`, read by another session): `EAX` magic (`¶2`), `EBX`
+/// the information address (`¶3`), `CS` 32-bit read/execute with offset 0 and limit `0xFFFF_FFFF` (`¶4`), the other
+/// segments 32-bit read/write likewise (`¶5`), A20 enabled (`¶6`), `CR0` `PG` clear and `PE` set (`¶7`), `EFLAGS` `VM`
+/// and `IF` clear (`¶8`), `ESP` undefined (`¶10`), `GDTR` possibly invalid (`¶11`), `IDTR` undefined and interrupts off
+/// (`¶12`), everything else as the BIOS left it (`¶13`), which a guest without a BIOS cannot honour.
+///
+/// **A20:** WHP has no A20 gate; guest-physical memory above 1 MiB is addressable from the start, so the requirement
+/// holds trivially and nothing is set for it. **Segment registers other than `CS` and `SS`:** `FS` and `GS` hold the data
+/// state too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntryState {
-    /// `EIP`: the ELF entry point.
+    /// `EIP`: the ELF entry point (the header's `entry_addr` is not used; see [`load`]).
     pub eip: u32,
-    /// `EAX`: [`BOOTLOADER_MAGIC`] (unconfirmed).
+    /// `EAX`: [`BOOTLOADER_MAGIC`].
     pub eax: u32,
     /// `EBX`: the guest-physical address of the information structure.
     pub ebx: u32,
+    /// `ESP`: undefined by the specification (`¶10`). The host's choice: the top of the run of available RAM that holds
+    /// the kernel, rounded down to 16 bytes and at most `0xFFFF_FFF0`; it grows down from there, and the kernel is
+    /// expected to make its own stack at once. If the run is nearly full the first words below it can overlap the
+    /// information block; nothing is checked, as the loader does not rely on the stack.
+    pub esp: u32,
+    /// `EFLAGS`: [`ENTRY_EFLAGS`].
+    pub eflags: u32,
+    /// `CR0`: [`ENTRY_CR0`].
+    pub cr0: u32,
+    /// `CS`: flat code, selector [`CODE_SELECTOR`], attributes [`CODE_ATTRIBUTES`].
+    pub cs: SegmentState,
+    /// `DS`, `ES`, `FS`, `GS` and `SS`: flat data, selector [`DATA_SELECTOR`], attributes [`DATA_ATTRIBUTES`].
+    pub data: SegmentState,
+    /// `GDTR`: base 0, limit 0, the empty (invalid) table the specification allows (`¶11`); the kernel must load its own
+    /// before it loads any segment register. [`flat_gdt`] gives the four entries matching the selectors above, for a
+    /// caller that wants a usable table.
+    pub gdtr: TableState,
+    /// `IDTR`: base 0, limit 0; undefined by the specification (`¶12`), interrupts are off (`EFLAGS.IF` clear).
+    pub idtr: TableState,
+}
+
+/// The 32-byte flat GDT matching [`CODE_SELECTOR`] and [`DATA_SELECTOR`]: entries 0 and 1 null, entry 2 code (access
+/// `0x9B`, flags `0xC`), entry 3 data (access `0x93`, flags `0xC`), both base 0, limit `0xFFFFF` in 4 KiB units, DPL 0.
+/// Its limit field would be 31. (`hvworker_sys::regs::GDT_LIMIT` is 23, which does not cover selector `0x18`; that is
+/// outside this crate.)
+#[must_use]
+pub const fn flat_gdt() -> [u8; 32] {
+    let mut g = [0u8; 32];
+    let code = [0xFF, 0xFF, 0, 0, 0, 0x9B, 0xCF, 0];
+    let data = [0xFF, 0xFF, 0, 0, 0, 0x93, 0xCF, 0];
+    let mut i = 0;
+    while i < 8 {
+        g[16 + i] = code[i];
+        g[24 + i] = data[i];
+        i += 1;
+    }
+    g
+}
+
+impl EntryState {
+    /// The state for a kernel entered at `eip` with the information structure at `ebx` and a stack at `esp`.
+    #[must_use]
+    pub const fn new(eip: u32, ebx: u32, esp: u32) -> Self {
+        Self {
+            eip,
+            eax: BOOTLOADER_MAGIC,
+            ebx,
+            esp,
+            eflags: ENTRY_EFLAGS,
+            cr0: ENTRY_CR0,
+            cs: SegmentState {
+                selector: CODE_SELECTOR,
+                base: 0,
+                limit: FLAT_LIMIT,
+                attributes: CODE_ATTRIBUTES,
+            },
+            data: SegmentState {
+                selector: DATA_SELECTOR,
+                base: 0,
+                limit: FLAT_LIMIT,
+                attributes: DATA_ATTRIBUTES,
+            },
+            gdtr: TableState { base: 0, limit: 0 },
+            idtr: TableState { base: 0, limit: 0 },
+        }
+    }
 }
 
 /// Where everything went.
@@ -249,6 +371,9 @@ pub fn load<M: GuestMemory + ?Sized>(
         .min(size)
         .min(u64::from(u32::MAX) + 1);
 
+    // The stack top: see `EntryState::esp`. `run_end` is at most 4 GiB.
+    let esp =
+        u32::try_from(run_end.min(0xFFFF_FFF0) & !0xF).map_err(|_| LoadError::KernelAbove4Gib)?;
     let mut cursor = align_up(loaded.high).ok_or(LoadError::BootInfoOutsideRam)?;
     let mut spans: Vec<(u32, u32)> = Vec::with_capacity(req.modules.len());
     for (index, m) in req.modules.iter().enumerate() {
@@ -306,11 +431,7 @@ pub fn load<M: GuestMemory + ?Sized>(
         return Err(LoadError::MemoryRefused);
     }
     Ok(Placement {
-        entry: EntryState {
-            eip: loaded.entry,
-            eax: BOOTLOADER_MAGIC,
-            ebx: info_addr,
-        },
+        entry: EntryState::new(loaded.entry, info_addr, esp),
         kernel_low: loaded.low,
         kernel_high: loaded.high,
         modules: spans,

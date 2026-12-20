@@ -80,7 +80,8 @@ pub const MMAP_ENTRY_SIZE: usize = 24;
 pub const MMAP_ENTRY_PAYLOAD: u32 = 20;
 /// Unconfirmed: memory-map type of usable RAM.
 pub const MMAP_TYPE_AVAILABLE: u32 = 1;
-/// Unconfirmed: memory-map type of reserved memory.
+/// Unconfirmed: memory-map type of reserved memory. **The specification does not name type 2** (second-hand 0.6.96
+/// reading: it names 1, 3, 4 and 5 and calls other values reserved); 2 is the host's choice, as in the BIOS e820 convention (from memory).
 pub const MMAP_TYPE_RESERVED: u32 = 2;
 /// Unconfirmed: memory-map type of ACPI reclaimable memory.
 pub const MMAP_TYPE_ACPI_RECLAIMABLE: u32 = 3;
@@ -101,6 +102,57 @@ pub const LOADER_NAME: &str = "hvworker";
 pub const LOWER_LIMIT: u64 = 640 * 1024;
 /// Unconfirmed: where `mem_upper` starts counting, in bytes.
 pub const UPPER_START: u64 = 1024 * 1024;
+
+/// Info flag bit 4: a.out symbol table. Never set here.
+pub const INFO_AOUT_SYMS: u32 = 1 << 4;
+/// Info flag bit 5: ELF section header table. Never set here.
+pub const INFO_ELF_SHDR: u32 = 1 << 5;
+/// Info flag bit 7: drives. Never set here.
+pub const INFO_DRIVES: u32 = 1 << 7;
+/// Info flag bit 8: configuration table. Never set here.
+pub const INFO_CONFIG_TABLE: u32 = 1 << 8;
+/// Info flag bit 10: APM table. Never set here.
+pub const INFO_APM: u32 = 1 << 10;
+/// Info flag bit 11: VBE information. Not built; refused by [`check_info_flags`].
+pub const INFO_VBE: u32 = 1 << 11;
+/// Info flag bit 12: framebuffer information. Not built; refused by [`check_info_flags`].
+pub const INFO_FRAMEBUFFER: u32 = 1 << 12;
+/// The flag bits [`BootInfo::build`] can set.
+pub const SUPPORTED_INFO_FLAGS: u32 =
+    INFO_MEMORY | INFO_CMDLINE | INFO_MODS | INFO_MEM_MAP | INFO_LOADER_NAME;
+
+/// Why an info flags word was refused by [`check_info_flags`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InfoFlagsError {
+    /// Bits 13 to 31 are not defined by the specification and must be zero (second-hand reading); the offending bits.
+    UnknownBits(u32),
+    /// Defined bits this builder does not provide (`boot_device`, symbols, drives, config table, APM, VBE,
+    /// framebuffer); the offending bits. Bits 11 and 12 need the 116-byte structure, which is not built.
+    UnsupportedBits(u32),
+    /// Bits 4 and 5 are mutually exclusive (second-hand reading).
+    SymsBothSet,
+}
+
+/// Check an info flags word against what this builder supports. A word [`BootInfo::build`] produces always passes.
+///
+/// Order: unknown bits first, then the 4-and-5 conflict, then unsupported bits.
+///
+/// # Errors
+/// [`InfoFlagsError`].
+pub fn check_info_flags(flags: u32) -> Result<(), InfoFlagsError> {
+    let unknown = flags & !0x1FFF;
+    if unknown != 0 {
+        return Err(InfoFlagsError::UnknownBits(unknown));
+    }
+    if flags & (INFO_AOUT_SYMS | INFO_ELF_SHDR) == INFO_AOUT_SYMS | INFO_ELF_SHDR {
+        return Err(InfoFlagsError::SymsBothSet);
+    }
+    let unsupported = flags & !SUPPORTED_INFO_FLAGS;
+    if unsupported != 0 {
+        return Err(InfoFlagsError::UnsupportedBits(unsupported));
+    }
+    Ok(())
+}
 
 /// What a region of the guest-physical address space is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
