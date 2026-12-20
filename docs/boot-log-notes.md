@@ -125,3 +125,24 @@ codes and log, the VMBus log, the PCI log, the console line and the chipset deta
 | `rtc_cmos rtc_cmos: only 24-hr supported` | The CMOS stub reports a status byte without the 24-hour flag. | The stub is not a clock (the opt-in RTC of the chipset is). |
 | `Unstable clock detected, switching default tracing clock to "global"` | Follows from the unstable TSC above. | |
 | `msr faults ...: rdmsr 0xc0011029` etc. in the report | Reads of MSRs outside the table that the guest tolerates. | See item A; informational. |
+
+## Unknown MSR policy option
+
+`VmConfig::unknown_msr` (`crates/hvworker-vm/src/msr.rs`, `UnknownMsrPolicy`) chooses what the monitor does with an MSR access the
+explicit table (`OSVW_ID_LENGTH`, `NB_CFG`, `HWCR`) does not answer. The table keeps precedence under both policies; only an
+access outside it, or a direction the table leaves to the platform (a write to `OSVW_ID_LENGTH`), reaches the policy.
+
+| Policy | Name for `UnknownMsrPolicy::parse` | An unknown `rdmsr` | An unknown `wrmsr` |
+|---|---|---|---|
+| `Fault` (default, the behaviour of every earlier version) | `fault` | `#GP(0)`, `Rip` stays on the instruction | `#GP(0)`, `Rip` stays |
+| `ReadZeroWriteIgnore` | `read-zero-write-ignore` | 0 in `edx:eax`, `Rip` steps over the instruction | dropped, `Rip` steps over the instruction |
+
+Both are counted per distinct (MSR, direction) with the same 64-key cap and an `other` counter. The report says which policy was in
+force: faults print `msr faults (the guest got #GP; not in the table; policy <name>): N; by MSR: ...`, and under
+`read-zero-write-ignore` an extra line `msr unknown reads answered 0 and writes ignored (policy read-zero-write-ignore; ...): N; by MSR:
+...` is printed even when N is 0. The `Rip` step uses the same checked `next_rip` and the same 2 to 15 byte length validation as every
+other MSR exit: an impossible length ends the run under either policy. A processor the VM does not have still gets the fault under both.
+
+**Caveat.** Under `read-zero-write-ignore` a guest that probes an MSR sees "present and zero" and a write that "worked" instead of
+`#GP`, which can change its feature detection and the code it then runs. It is an experiment option, not the default. The table and
+the AMD register meanings above remain unconfirmed.

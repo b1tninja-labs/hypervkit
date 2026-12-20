@@ -34,6 +34,7 @@ pub use clock::{Clock, ManualClock, SystemClock};
 pub use devices::{CmosStub, Pit, Pm1a, SleepRegs, Uart16550};
 pub use follow::{ConsoleFollow, FollowHandle, Stream, TerminalFollow};
 pub use hypercall::{Effect, HypercallHandler, HypercallOutcome};
+pub use msr::UnknownMsrPolicy;
 pub use pci_host::{GpuConfig, PciDeviceReport, PciDevices, PciExtras, PciHost};
 pub use services::{IcChannel, IcKind, IcResults};
 pub use vm::{

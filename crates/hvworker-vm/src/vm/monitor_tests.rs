@@ -1578,6 +1578,119 @@ fn an_msr_the_table_does_not_cover_writes_only_the_pending_event_and_leaves_rip(
     assert_eq!(m.msrs.report().faulted, 2);
 }
 
+/// A monitor with the unknown-MSR policy of `policy`, set the way a [`VmConfig`] sets it.
+fn monitor_with_msr_policy(cpus: u32, policy: crate::msr::UnknownMsrPolicy) -> Monitor {
+    let (mut m, _) = monitor(cpus);
+    m.configure_services(&VmConfig {
+        unknown_msr: policy,
+        ..VmConfig::default()
+    });
+    m
+}
+
+#[test]
+fn the_default_config_keeps_the_fault_policy() {
+    assert_eq!(
+        VmConfig::default().unknown_msr,
+        crate::msr::UnknownMsrPolicy::Fault
+    );
+    let (m, _) = monitor(1);
+    assert_eq!(m.msrs.policy(), crate::msr::UnknownMsrPolicy::Fault);
+}
+
+#[test]
+fn under_read_zero_an_unknown_read_sets_only_eax_edx_and_rip_and_injects_nothing() {
+    let hv = Fake::new(1);
+    let mut m = monitor_with_msr_policy(1, crate::msr::UnknownMsrPolicy::ReadZeroWriteIgnore);
+    let step = m.handle_exit(
+        &hv,
+        0,
+        &msr_exit(0x1234_5678, false, u64::MAX, u64::MAX, 0x3000, 3),
+    );
+    assert_eq!(step, Step::Continue);
+    assert_eq!(
+        written(&hv, 0),
+        [(reg::RAX, 0), (reg::RDX, 0), (reg::RIP, 0x3003)],
+        "eax, edx and rip: no pending event, no other register"
+    );
+    assert!(
+        hv.register_writes
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|w| w.1.iter().all(|r| r.0 != REG_PENDING_EVENT))
+    );
+    let r = m.msrs.report();
+    assert_eq!((r.faulted, r.unknown_answered), (0, 1));
+    assert_eq!(r.unknown_answered_by, [(0x1234_5678, false, 1)]);
+}
+
+#[test]
+fn under_read_zero_an_unknown_write_sets_only_rip() {
+    let hv = Fake::new(1);
+    let mut m = monitor_with_msr_policy(1, crate::msr::UnknownMsrPolicy::ReadZeroWriteIgnore);
+    let step = m.handle_exit(&hv, 0, &msr_exit(0xc001_1029, true, 1, 2, 0x4000, 2));
+    assert_eq!(step, Step::Continue);
+    assert_eq!(
+        hv.register_writes.lock().unwrap().clone(),
+        [(0, vec![(reg::RIP, reg_value(0x4002))])]
+    );
+    assert_eq!(
+        m.msrs.report().unknown_answered_by,
+        [(0xc001_1029, true, 1)]
+    );
+}
+
+#[test]
+fn the_table_is_unchanged_through_the_monitor_under_read_zero() {
+    let hv = Fake::new(1);
+    let mut m = monitor_with_msr_policy(1, crate::msr::UnknownMsrPolicy::ReadZeroWriteIgnore);
+    let e = msr_exit(crate::msr::HWCR, false, 0, 0, 0x100, 2);
+    assert_eq!(m.handle_exit(&hv, 0, &e), Step::Continue);
+    assert_eq!(written(&hv, 0)[0], (reg::RAX, 0x0100_0000));
+    assert_eq!(m.msrs.report().unknown_answered, 0);
+}
+
+#[test]
+fn under_read_zero_the_length_and_rip_checks_still_end_the_run() {
+    let hv = Fake::new(1);
+    let mut m = monitor_with_msr_policy(1, crate::msr::UnknownMsrPolicy::ReadZeroWriteIgnore);
+    for len in [0u8, 1, 16, 200] {
+        for write in [false, true] {
+            let e = msr_exit(0x1234_5678, write, 0, 0, 0x100, len);
+            assert!(
+                matches!(m.handle_exit(&hv, 0, &e), Step::End(Ending::Unhandled(_))),
+                "length {len} write {write}"
+            );
+        }
+    }
+    assert!(matches!(
+        m.handle_exit(&hv, 0, &msr_exit(0x1234_5678, false, 0, 0, u64::MAX, 2)),
+        Step::End(Ending::Unhandled(_))
+    ));
+    assert!(hv.register_writes.lock().unwrap().is_empty());
+    assert_eq!(m.msrs.report().unknown_answered, 0, "nothing was answered");
+    for len in [2u8, 15] {
+        let e = msr_exit(0x1234_5678, false, 0, 0, 0x100, len);
+        assert_eq!(m.handle_exit(&hv, 0, &e), Step::Continue, "length {len}");
+    }
+}
+
+#[test]
+fn under_read_zero_a_processor_the_vm_does_not_have_still_gets_the_fault() {
+    let hv = Fake::new(1);
+    let mut m = monitor_with_msr_policy(1, crate::msr::UnknownMsrPolicy::ReadZeroWriteIgnore);
+    let step = m.handle_exit(&hv, 5, &msr_exit(0x1234_5678, false, 0, 0, 0x100, 2));
+    assert_eq!(step, Step::Continue);
+    assert_eq!(
+        hv.register_writes.lock().unwrap().clone(),
+        [(
+            5,
+            vec![(REG_PENDING_EVENT, hvworker_sys::pending_gp_fault().0)]
+        )]
+    );
+}
+
 #[test]
 fn a_processor_the_vm_does_not_have_gets_the_fault_not_a_register_and_not_a_panic() {
     let hv = Fake::new(1);

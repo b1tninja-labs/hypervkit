@@ -110,10 +110,8 @@ impl RunReport {
         if !msrs.is_empty() {
             let _ = writeln!(out, "msr: {}", msrs.join(", "));
         }
-        if self.msr.faulted > 0 {
-            let named: Vec<String> = self
-                .msr
-                .faulted_by
+        let named_by = |by: &[(u32, bool, u64)], other: u64| {
+            let named: Vec<String> = by
                 .iter()
                 .map(|&(msr, write, count)| {
                     format!(
@@ -122,16 +120,32 @@ impl RunReport {
                     )
                 })
                 .collect();
-            let other = if self.msr.faulted_other > 0 {
-                format!(", and {} more of other MSRs", self.msr.faulted_other)
+            let other = if other > 0 {
+                format!(", and {other} more of other MSRs")
             } else {
                 String::new()
             };
+            format!("{}{other}", named.join(", "))
+        };
+        if self.msr.faulted > 0 {
             let _ = writeln!(
                 out,
-                "msr faults (the guest got #GP; not in the table): {}; by MSR: {}{other}",
+                "msr faults (the guest got #GP; not in the table; policy {}): {}; by MSR: {}",
+                self.msr.policy,
                 self.msr.faulted,
-                named.join(", ")
+                named_by(&self.msr.faulted_by, self.msr.faulted_other)
+            );
+        }
+        if self.msr.policy != crate::msr::UnknownMsrPolicy::Fault {
+            let _ = writeln!(
+                out,
+                "msr unknown reads answered 0 and writes ignored (policy {}; not in the table; the guest did not get #GP): {}; by MSR: {}",
+                self.msr.policy,
+                self.msr.unknown_answered,
+                named_by(
+                    &self.msr.unknown_answered_by,
+                    self.msr.unknown_answered_other
+                )
             );
         }
         let chipset_dropped = u64::from(self.chipset.as_ref().map_or(0, |c| c.dropped));
@@ -444,6 +458,50 @@ mod tests {
             text.contains("msr faults") && text.contains("wrmsr 0x1234"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn the_msr_lines_say_which_policy_was_in_force() {
+        let mut r = sample();
+        r.msr.faulted = 2;
+        r.msr.faulted_by = vec![(0x10, false, 2)];
+        let text = r.summary();
+        assert!(text.contains("policy fault"), "{text}");
+        assert!(!text.contains("unknown reads"), "{text}");
+        r.msr.policy = crate::msr::UnknownMsrPolicy::ReadZeroWriteIgnore;
+        r.msr.unknown_answered = 50;
+        r.msr.unknown_answered_by = vec![(0x20, false, 40), (0xc001_1029, true, 4)];
+        r.msr.unknown_answered_other = 6;
+        let text = r.summary();
+        assert!(
+            text.contains(
+                "msr unknown reads answered 0 and writes ignored (policy read-zero-write-ignore"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "): 50; by MSR: rdmsr 0x20 x40, wrmsr 0xc0011029 x4, and 6 more of other MSRs"
+            ),
+            "{text}"
+        );
+        // a faults line for the missing-processor case still reads as a fault, with the policy named
+        assert!(
+            text.contains("msr faults") && text.contains("policy read-zero-write-ignore): 2"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_lenient_policy_with_no_unknown_access_still_names_the_policy() {
+        let mut r = sample();
+        r.msr.policy = crate::msr::UnknownMsrPolicy::ReadZeroWriteIgnore;
+        let text = r.summary();
+        assert!(
+            text.contains("policy read-zero-write-ignore") && text.contains("): 0; by MSR: "),
+            "{text}"
+        );
+        assert!(!text.contains("msr faults"), "{text}");
     }
 
     #[test]

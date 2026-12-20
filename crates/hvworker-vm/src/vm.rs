@@ -15,7 +15,7 @@ use crate::chipset_host::{ChipsetHost, ChipsetReport};
 use crate::clock::{Clock, SystemClock};
 use crate::devices::SleepRegs;
 use crate::hypercall::{Effect, HypercallHandler};
-use crate::msr::{MsrHandler, MsrOutcome, MsrReport};
+use crate::msr::{MsrHandler, MsrOutcome, MsrReport, UnknownMsrPolicy};
 use crate::pci_host::{BoxedNetBackend, PciDeviceReport, PciDevices, PciExtras, PciHost};
 use crate::services::{
     HEARTBEAT_CLASS, IcChannel, IcKind, IcResults, KVP_CLASS, SHUTDOWN_CLASS, TIMESYNC_CLASS,
@@ -952,6 +952,7 @@ impl Monitor {
                 .collect(),
         );
         self.shutdown_after = config.shutdown_after;
+        self.msrs.set_policy(config.unknown_msr);
         self.kvp_probe = config.kvp_probe;
         self.follow = config.follow.clone().map(crate::follow::FollowPump::new);
         self.net_pump.clone_from(&config.net_pump);
@@ -1617,7 +1618,8 @@ impl Monitor {
                 ],
             )),
             MsrOutcome::Written => Some(hv.set_registers(vp, &[(reg::RIP, next)])),
-            // Not in the table: the guest gets the `#GP` it would have had; `Rip` stays on the instruction.
+            // Not answered (outside the table under the `Fault` policy): the guest gets the `#GP` it would have had; `Rip`
+            // stays on the instruction. Under `ReadZeroWriteIgnore` an unknown access comes back as `Read(0)` or `Written`.
             MsrOutcome::Fault => {
                 Some(hv.set_registers(vp, &[(REG_PENDING_EVENT, hvworker_sys::pending_gp_fault())]))
             }
@@ -2028,6 +2030,9 @@ pub struct VmConfig {
     /// A hook the monitor calls to move frames through whatever the backend is attached to (see [`NetPump`]). `None` by
     /// default.
     pub net_pump: Option<NetPump>,
+    /// What the monitor does with an MSR access its table does not cover: [`UnknownMsrPolicy::Fault`] (inject `#GP`, the
+    /// default) or [`UnknownMsrPolicy::ReadZeroWriteIgnore`] (an experiment: the guest sees the MSR as present and zero).
+    pub unknown_msr: UnknownMsrPolicy,
 }
 
 /// Makes the [`BoxedNetBackend`] of a [`VmConfig`] when the [`Vm`] is created: a factory rather than the backend so that
