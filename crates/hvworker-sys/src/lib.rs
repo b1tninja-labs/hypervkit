@@ -258,6 +258,7 @@ mod dirty;
 mod interrupt;
 pub mod mmio;
 mod msr;
+mod regs;
 mod run;
 mod translate;
 mod xsave;
@@ -272,6 +273,10 @@ pub use msr::{
     EXIT_MSR_ACCESS, MSR_ACTION_ENTRY_SIZE, MsrAccess, MsrAction, MsrActionEntry,
     PROPERTY_MSR_ACTION_LIST, PROPERTY_X64_MSR_EXIT_BITMAP, REG_PENDING_EVENT, encode_action_list,
     pending_gp_fault,
+};
+pub use regs::{
+    CODE_SELECTOR, CODE32_ATTRIBUTES, CR0_PROTECTED, DATA_SELECTOR, DATA32_ATTRIBUTES, Entry32,
+    FLAT_LIMIT, GDT_LIMIT, RegisterName,
 };
 pub use run::{
     AccessType, Canceller, EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, EXIT_MEMORY_ACCESS,

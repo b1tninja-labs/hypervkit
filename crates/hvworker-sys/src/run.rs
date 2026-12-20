@@ -39,6 +39,28 @@ pub mod reg {
     pub const CR3: u32 = 0x0000_001E;
     /// `WHvX64RegisterCr4`.
     pub const CR4: u32 = 0x0000_001F;
+    /// `WHvX64RegisterRcx` (`WinHvPlatformDefs.h:36`).
+    pub const RCX: u32 = 0x0000_0001;
+    /// `WHvX64RegisterRbx` (`:38`).
+    pub const RBX: u32 = 0x0000_0003;
+    /// `WHvX64RegisterRbp` (`:40`).
+    pub const RBP: u32 = 0x0000_0005;
+    /// `WHvX64RegisterRdi` (`:42`).
+    pub const RDI: u32 = 0x0000_0007;
+    /// `WHvX64RegisterFs` (`:59`).
+    pub const FS: u32 = 0x0000_0016;
+    /// `WHvX64RegisterGs` (`:60`).
+    pub const GS: u32 = 0x0000_0017;
+    /// `WHvX64RegisterLdtr` (`:61`).
+    pub const LDTR: u32 = 0x0000_0018;
+    /// `WHvX64RegisterTr` (`:62`).
+    pub const TR: u32 = 0x0000_0019;
+    /// `WHvX64RegisterIdtr` (`:65`).
+    pub const IDTR: u32 = 0x0000_001A;
+    /// `WHvX64RegisterCr2` (`:70`).
+    pub const CR2: u32 = 0x0000_001D;
+    /// `WHvX64RegisterCr8` (`:73`).
+    pub const CR8: u32 = 0x0000_0020;
     /// `WHvX64RegisterEfer`.
     pub const EFER: u32 = 0x0000_2001;
 }
