@@ -39,6 +39,187 @@ pub mod kind {
     pub const UNLOAD: u32 = 16;
     /// Host to guest: unload response.
     pub const UNLOAD_RESPONSE: u32 = 17;
+    /// Guest to host: Hyper-V socket connect request (from decompile, `docs/ghidra-vmbus-guest-findings.md` section 4).
+    pub const HVSOCK_CONNECT_REQUEST: u32 = 21;
+    /// Host to guest: Hyper-V socket connect result (from decompile, same section).
+    pub const HVSOCK_CONNECT_RESULT: u32 = 23;
+}
+
+/// Offer flag: pipe mode (from decompile, `docs/ghidra-vmbus-guest-findings.md` section 3; the pipe user-data dword is
+/// the caller's).
+pub const OFFER_FLAG_PIPE_MODE: u16 = 0x0010;
+/// Offer flag: the guest routes the offer to the Hyper-V socket provider instead of making a child device (from
+/// decompile, section 3; high confidence that it is the gate, the Linux name of the bit is from memory).
+pub const OFFER_FLAG_HVSOCK_PROVIDER: u16 = 0x2000;
+
+/// Total size of a Hyper-V socket connect request.
+pub const HVSOCK_CONNECT_REQUEST_SIZE: usize = 0x38;
+/// Size of a connect request below version 5.2, where the third GUID is zero (`[unc]`: the guest builds 0x38 at every
+/// version; that a host may accept 0x30 is this crate's tolerance, not an observation).
+pub const HVSOCK_CONNECT_REQUEST_MIN_SIZE: usize = 0x28 + 8;
+/// Minimum (and built) size of a Hyper-V socket connect result.
+pub const HVSOCK_CONNECT_RESULT_SIZE: usize = 0x2c;
+/// Versions above this carry the third GUID of a connect request (5.1, `major << 16 | minor`).
+pub const HVSOCK_THIRD_GUID_AFTER: u32 = 5 << 16 | 1;
+
+/// Why a Hyper-V socket message did not parse or build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HvsockError {
+    /// The type at +0 is not the expected one.
+    WrongType {
+        /// The type found.
+        found: u32,
+    },
+    /// Fewer bytes than the layout needs.
+    TooShort {
+        /// Bytes needed.
+        need: usize,
+        /// Bytes present.
+        got: usize,
+    },
+    /// A connect request at or below 5.1 carries a non-zero third GUID.
+    ThirdGuidNotZero,
+    /// More user-data bytes than the 120 an offer holds.
+    UserDataTooLong {
+        /// Bytes given.
+        got: usize,
+    },
+}
+
+impl std::fmt::Display for HvsockError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::WrongType { found } => write!(f, "message type {found} is not the expected one"),
+            Self::TooShort { need, got } => write!(f, "{got} bytes where {need} are needed"),
+            Self::ThirdGuidNotZero => f.write_str("third GUID is not zero at version 5.1 or below"),
+            Self::UserDataTooLong { got } => {
+                write!(f, "{got} user-data bytes; an offer holds {USER_DATA_SIZE}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for HvsockError {}
+
+fn guid_at(m: &[u8], at: usize) -> Option<[u8; 16]> {
+    m.get(at..at + 16)?.try_into().ok()
+}
+
+/// A Hyper-V socket connect request (type 21, guest to host), from decompile of the guest `vmbus.sys` (section 4 of
+/// `docs/ghidra-vmbus-guest-findings.md`; sizes, offsets and the version rule high confidence). Which GUID is the
+/// endpoint id and which the service id is **not** stated by the binary, so the fields are named by offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HvsockConnectRequest {
+    /// GUID at +0x08.
+    pub guid_08: [u8; 16],
+    /// GUID at +0x18.
+    pub guid_18: [u8; 16],
+    /// GUID at +0x28: sent only above version 5.1, otherwise zero. Its meaning is open.
+    pub guid_28: [u8; 16],
+}
+
+impl HvsockConnectRequest {
+    /// The 0x38-byte message the guest builds for a connection negotiated at `version` (`major << 16 | minor`): at 5.1
+    /// or below the third GUID is written as zero whatever `guid_28` holds.
+    #[must_use]
+    pub fn to_message(&self, version: u32) -> Vec<u8> {
+        let mut m = vec![0u8; HVSOCK_CONNECT_REQUEST_SIZE];
+        m[0..4].copy_from_slice(&kind::HVSOCK_CONNECT_REQUEST.to_le_bytes());
+        m[0x08..0x18].copy_from_slice(&self.guid_08);
+        m[0x18..0x28].copy_from_slice(&self.guid_18);
+        if version > HVSOCK_THIRD_GUID_AFTER {
+            m[0x28..0x38].copy_from_slice(&self.guid_28);
+        }
+        m
+    }
+
+    /// Parses a request received on a connection negotiated at `version`. Above 5.1 it needs 0x38 bytes. At or below
+    /// 5.1 it needs 0x30 (`[unc]` tolerance) and the third GUID, if present, must be zero. Bytes past 0x38 are
+    /// ignored.
+    ///
+    /// # Errors
+    /// [`HvsockError`] for another type, a short message, or a non-zero third GUID at 5.1 or below.
+    pub fn parse(m: &[u8], version: u32) -> Result<Self, HvsockError> {
+        let found = message_kind(m).ok_or(HvsockError::TooShort {
+            need: HVSOCK_CONNECT_REQUEST_MIN_SIZE,
+            got: m.len(),
+        })?;
+        if found != kind::HVSOCK_CONNECT_REQUEST {
+            return Err(HvsockError::WrongType { found });
+        }
+        let above = version > HVSOCK_THIRD_GUID_AFTER;
+        let need = if above {
+            HVSOCK_CONNECT_REQUEST_SIZE
+        } else {
+            HVSOCK_CONNECT_REQUEST_MIN_SIZE
+        };
+        let short = HvsockError::TooShort { need, got: m.len() };
+        if m.len() < need {
+            return Err(short);
+        }
+        let guid_08 = guid_at(m, 0x08).ok_or(short)?;
+        let guid_18 = guid_at(m, 0x18).ok_or(short)?;
+        let guid_28 = if above {
+            guid_at(m, 0x28).ok_or(short)?
+        } else {
+            let third = guid_at(m, 0x28).unwrap_or([0; 16]);
+            if third != [0; 16] {
+                return Err(HvsockError::ThirdGuidNotZero);
+            }
+            third
+        };
+        Ok(Self {
+            guid_08,
+            guid_18,
+            guid_28,
+        })
+    }
+}
+
+/// A Hyper-V socket connect result (type 23, host to guest, at least 0x2c bytes), from decompile (section 4): GUID at
+/// +0x08, GUID at +0x18 (the pair of the request, inferred from the callback shape: medium), u32 status at +0x28.
+/// Status values are not decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HvsockConnectResult {
+    /// GUID at +0x08.
+    pub guid_08: [u8; 16],
+    /// GUID at +0x18.
+    pub guid_18: [u8; 16],
+    /// Status at +0x28; 0 is taken as success (`[unc]`).
+    pub status: u32,
+}
+
+impl HvsockConnectResult {
+    /// The 0x2c-byte message.
+    #[must_use]
+    pub fn to_message(&self) -> Vec<u8> {
+        let mut m = vec![0u8; HVSOCK_CONNECT_RESULT_SIZE];
+        m[0..4].copy_from_slice(&kind::HVSOCK_CONNECT_RESULT.to_le_bytes());
+        m[0x08..0x18].copy_from_slice(&self.guid_08);
+        m[0x18..0x28].copy_from_slice(&self.guid_18);
+        m[0x28..0x2c].copy_from_slice(&self.status.to_le_bytes());
+        m
+    }
+
+    /// Parses a result of at least 0x2c bytes.
+    ///
+    /// # Errors
+    /// [`HvsockError::WrongType`] or [`HvsockError::TooShort`].
+    pub fn parse(m: &[u8]) -> Result<Self, HvsockError> {
+        let short = HvsockError::TooShort {
+            need: HVSOCK_CONNECT_RESULT_SIZE,
+            got: m.len(),
+        };
+        let found = message_kind(m).ok_or(short)?;
+        if found != kind::HVSOCK_CONNECT_RESULT {
+            return Err(HvsockError::WrongType { found });
+        }
+        Ok(Self {
+            guid_08: guid_at(m, 0x08).ok_or(short)?,
+            guid_18: guid_at(m, 0x18).ok_or(short)?,
+            status: u32_at(m, 0x28).ok_or(short)?,
+        })
+    }
 }
 
 /// Total size of an offer message.
@@ -207,6 +388,30 @@ impl Offer {
             dedicated_interrupt: true,
             connection_id: 0x10_u32.saturating_add(relid),
         }
+    }
+
+    /// A Hyper-V socket offer: pipe mode and the provider-routing flag set (`0x2010`, from decompile), a monitor-less
+    /// dedicated-interrupt channel as in [`Offer::new`]. `user_data` is copied to the start of the 120-byte user-data
+    /// area and the rest is zero: **its layout is `[unc]`** (base A or B, `docs/ghidra-vmbus-guest-findings.md`
+    /// section 3.1) and this builder does not invent one; the caller supplies the bytes, including any pipe-mode dword.
+    ///
+    /// # Errors
+    /// [`HvsockError::UserDataTooLong`] for more than 120 bytes.
+    pub fn hvsock_pipe(
+        class: [u8; 16],
+        instance: [u8; 16],
+        relid: u32,
+        user_data: &[u8],
+    ) -> Result<Self, HvsockError> {
+        if user_data.len() > USER_DATA_SIZE {
+            return Err(HvsockError::UserDataTooLong {
+                got: user_data.len(),
+            });
+        }
+        let mut offer = Self::new(class, instance, relid);
+        offer.flags = OFFER_FLAG_PIPE_MODE | OFFER_FLAG_HVSOCK_PROVIDER;
+        offer.user_data[..user_data.len()].copy_from_slice(user_data);
+        Ok(offer)
     }
 
     /// The 0xc4-byte message.

@@ -24,6 +24,11 @@ pub const SUPPORTED_VERSIONS: [u32; 11] = [
     13,
 ];
 
+/// `major << 16 | minor`, the wire form of a version.
+const fn pack(major: u16, minor: u16) -> u32 {
+    (major as u32) << 16 | minor as u32
+}
+
 /// Status in a GPADL_CREATED for a GPADL whose ranges did not parse. The host's choice; not observed.
 pub const GPADL_FAILED: u32 = u32::MAX;
 
@@ -168,6 +173,8 @@ pub struct Host {
     /// Late OFFER and RESCIND messages waiting for [`Host::take_pending`], oldest first.
     pending: VecDeque<HvMessage>,
     late: LateStats,
+    /// Highest version the host accepts; `None` leaves [`SUPPORTED_VERSIONS`] alone.
+    version_ceiling: Option<(u16, u16)>,
 }
 
 impl Host {
@@ -178,6 +185,24 @@ impl Host {
             offers,
             ..Self::default()
         }
+    }
+
+    /// Refuses every version above `major.minor`: an INITIATE_CONTACT for one is answered with `version_supported = 0`,
+    /// exactly as for a version the host does not know, and the recorded version is not changed. A guest that walks
+    /// down a version table (the decompiled Windows guest does, from 6.0; `docs/ghidra-vmbus-guest-findings.md`
+    /// section 2) then proposes the next lower entry. With no ceiling (the default) only [`SUPPORTED_VERSIONS`]
+    /// applies. The Windows profile's value is 5.3 (`OfferProfile::version_ceiling` in `hvworker-vm`, which only
+    /// carries the number).
+    #[must_use]
+    pub fn with_version_ceiling(mut self, major: u16, minor: u16) -> Self {
+        self.version_ceiling = Some((major, minor));
+        self
+    }
+
+    /// The ceiling set with [`Host::with_version_ceiling`], as `(major, minor)`; `None` when there is none.
+    #[must_use]
+    pub fn version_ceiling(&self) -> Option<(u16, u16)> {
+        self.version_ceiling
     }
 
     /// The version the guest negotiated, if it has.
@@ -467,11 +492,7 @@ impl Host {
         };
         let replies: Vec<Vec<u8>> = match parsed {
             GuestMessage::InitiateContact(c) => {
-                let accepted = SUPPORTED_VERSIONS.contains(&c.version);
-                if accepted {
-                    self.version = Some(c.version);
-                }
-                vec![VersionResponse::new(accepted).to_message()]
+                vec![VersionResponse::new(self.accept_version(c.version)).to_message()]
             }
             GuestMessage::RequestOffers => {
                 self.offers_requested = true;
@@ -568,6 +589,18 @@ impl Host {
             GuestMessage::Other(_) => Vec::new(),
         };
         replies.into_iter().filter_map(HvMessage::channel).collect()
+    }
+
+    /// Whether `version` is one the host accepts (listed and not above the ceiling); records it if so.
+    fn accept_version(&mut self, version: u32) -> bool {
+        let accepted = SUPPORTED_VERSIONS.contains(&version)
+            && self
+                .version_ceiling
+                .is_none_or(|(major, minor)| version <= pack(major, minor));
+        if accepted {
+            self.version = Some(version);
+        }
+        accepted
     }
 
     /// Whether `open` names an offered relid and a completed GPADL whose pages split at the downstream offset into two
