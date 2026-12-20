@@ -1,5 +1,6 @@
 //! Pure models of the legacy chipset devices a UEFI or Windows guest probes: an I/O APIC ([`ioapic`]), an HPET
-//! ([`hpet`]), an MC146818-style RTC and CMOS ([`rtc`]) and a dual 8259 PIC ([`pic`]).
+//! ([`hpet`]), an MC146818-style RTC and CMOS ([`rtc`]), a dual 8259 PIC ([`pic`]), channel 0 of the 8254 PIT ([`pit`]) and a
+//! 16550 UART with a receive path ([`uart`]).
 //!
 //! No `unsafe`, no I/O, no threads, no dependencies. Time enters through the [`Clock`] and [`TimeSource`] traits; an
 //! interrupt leaves as a small value ([`ioapic::Delivery`], [`hpet::Fire`]) that the caller converts to whatever the
@@ -22,6 +23,8 @@ pub mod clock;
 pub mod hpet;
 pub mod ioapic;
 pub mod pic;
+pub mod pit;
 pub mod rtc;
+pub mod uart;
 
 pub use clock::{Clock, ManualClock, ManualTime, TimeSource};

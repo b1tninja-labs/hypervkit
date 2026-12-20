@@ -321,6 +321,30 @@ impl Pic8259 {
         Some(vec)
     }
 
+    /// The interrupt acknowledge cycle, by the name a delivery path uses; the same as
+    /// [`intr_vector`](Pic8259::intr_vector). It returns the vector of the highest priority unmasked pending line
+    /// (moving it from IRR to ISR, or straight through with auto-EOI) and `None` when INT is not asserted. Real
+    /// hardware answers an acknowledge with nothing pending with the spurious vector (input 7); this model reports
+    /// `None` instead because the caller only acknowledges after seeing [`intr_pending`](Pic8259::intr_pending).
+    pub fn acknowledge(&mut self) -> Option<u8> {
+        self.intr_vector()
+    }
+
+    /// The vector an acknowledge would return for line `irq` (0 to 15): the chip's ICW2 base plus the input number.
+    /// `None` before that chip's initialisation completed, for line 2 (the cascade, which resolves to the slave's
+    /// line) and for `irq` of 16 or more. The path of the two lines the console needs, with the usual PC/AT
+    /// programming (master base 0x20, slave base 0x28): IRQ 0 (PIT channel 0) is vector 0x20 and IRQ 4 (COM1) is
+    /// vector 0x24 (unconfirmed, from the datasheet recalled from memory; the sum is the model's own rule).
+    #[must_use]
+    pub fn vector_for_irq(&self, irq: u8) -> Option<u8> {
+        let (chip, n) = match irq {
+            2 | 16.. => return None,
+            0..=7 => (&self.chips[0], irq),
+            _ => (&self.chips[1], irq - 8),
+        };
+        chip.initialized.then(|| chip.vector_base.wrapping_add(n))
+    }
+
     /// The vector base programmed into the master (`0` or `1`) or slave chip.
     #[must_use]
     pub fn vector_base(&self, chip: usize) -> u8 {

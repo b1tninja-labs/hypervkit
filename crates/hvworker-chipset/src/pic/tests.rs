@@ -287,3 +287,134 @@ fn reinitialisation_clears_pending_state() {
     assert_eq!(p.vector_base(0), 0x30);
     assert!(!p.intr_pending());
 }
+
+// ---- the line to vector path and hostile sequences (R5) ---------------------------------------------------------
+
+#[test]
+fn irq0_and_irq4_map_to_base_plus_line_and_acknowledge_returns_them() {
+    let mut p = ready();
+    assert_eq!(p.vector_for_irq(0), Some(0x20));
+    assert_eq!(p.vector_for_irq(4), Some(0x24));
+    assert_eq!(p.vector_for_irq(8), Some(0x28));
+    assert_eq!(
+        p.vector_for_irq(2),
+        None,
+        "the cascade resolves to the slave line"
+    );
+    assert_eq!(p.vector_for_irq(16), None);
+    p.raise_irq(4);
+    p.raise_irq(0);
+    assert_eq!(p.acknowledge(), Some(0x20), "IRQ 0 outranks IRQ 4");
+    assert_eq!(
+        p.acknowledge(),
+        None,
+        "IRQ 0 is in service and blocks IRQ 4"
+    );
+    p.io_write(MASTER_CMD, 0x20);
+    assert_eq!(p.acknowledge(), Some(0x24));
+    assert_eq!(p.in_service(0), 0x10);
+}
+
+#[test]
+fn a_reprogrammed_base_moves_the_vectors_and_an_uninitialised_chip_has_none() {
+    let mut p = Pic8259::new();
+    assert_eq!(p.vector_for_irq(0), None);
+    init(&mut p, 0x70, 0x78);
+    assert_eq!(p.vector_for_irq(4), Some(0x74));
+    p.io_write(MASTER_CMD, 0x11);
+    assert_eq!(
+        p.vector_for_irq(0),
+        None,
+        "mid-initialisation is not initialised"
+    );
+}
+
+#[test]
+fn eoi_with_nothing_in_service_changes_nothing() {
+    let mut p = ready();
+    p.raise_irq(4);
+    for cmd in [0x20, 0x60, 0x67, 0xa0, 0xe3] {
+        p.io_write(MASTER_CMD, cmd);
+    }
+    p.io_write(MASTER_CMD, 0x20);
+    assert_eq!(p.in_service(0), 0);
+    assert!(p.intr_pending(), "the request is still waiting");
+    assert_eq!(p.acknowledge(), Some(0x24));
+}
+
+#[test]
+fn a_specific_eoi_of_another_line_leaves_the_one_in_service() {
+    let mut p = ready();
+    p.raise_irq(4);
+    assert_eq!(p.acknowledge(), Some(0x24));
+    p.io_write(MASTER_CMD, 0x60); // specific EOI of line 0
+    assert_eq!(p.in_service(0), 0x10);
+    p.io_write(MASTER_CMD, 0x64);
+    assert_eq!(p.in_service(0), 0);
+}
+
+#[test]
+fn masked_lines_latch_but_are_not_delivered_until_unmasked() {
+    let mut p = ready();
+    p.io_write(MASTER_DATA, 0x11); // mask 0 and 4
+    p.raise_irq(0);
+    p.raise_irq(4);
+    p.lower_irq(0);
+    p.lower_irq(4);
+    assert!(!p.intr_pending());
+    assert_eq!(p.acknowledge(), None);
+    p.io_write(MASTER_DATA, 0x10);
+    assert_eq!(
+        p.acknowledge(),
+        Some(0x20),
+        "the edge was kept while masked"
+    );
+    p.io_write(MASTER_CMD, 0x20);
+    assert_eq!(p.acknowledge(), None, "IRQ 4 is still masked");
+}
+
+#[test]
+fn a_line_held_high_is_one_edge_not_a_storm() {
+    let mut p = ready();
+    for _ in 0..1000 {
+        p.raise_irq(0);
+    }
+    assert_eq!(p.acknowledge(), Some(0x20));
+    p.io_write(MASTER_CMD, 0x20);
+    assert_eq!(p.acknowledge(), None);
+}
+
+#[test]
+fn icw1_in_the_middle_of_a_sequence_restarts_it() {
+    let mut p = Pic8259::new();
+    p.io_write(MASTER_CMD, 0x11);
+    p.io_write(MASTER_DATA, 0x30); // ICW2
+    p.io_write(MASTER_CMD, 0x11); // again: back to ICW2
+    p.io_write(MASTER_DATA, 0x40);
+    p.io_write(MASTER_DATA, 0x04);
+    p.io_write(MASTER_DATA, 0x01);
+    assert_eq!(p.vector_base(0), 0x40);
+    assert_eq!(p.io_read(MASTER_DATA), Some(0), "mask cleared by ICW1");
+}
+
+#[test]
+fn data_writes_before_icw1_are_masks_and_a_short_init_leaves_the_chip_unserving() {
+    let mut p = Pic8259::new();
+    p.io_write(MASTER_DATA, 0x0f);
+    assert_eq!(p.mask(0), 0x0f);
+    p.io_write(MASTER_CMD, 0x11);
+    p.io_write(MASTER_DATA, 0x20);
+    p.io_write(MASTER_DATA, 0x04); // ICW3; ICW4 never arrives
+    p.raise_irq(0);
+    assert!(!p.intr_pending(), "not initialised until ICW4");
+    assert_eq!(p.acknowledge(), None);
+    p.io_write(MASTER_DATA, 0x01);
+    assert_eq!(p.acknowledge(), Some(0x20));
+}
+
+#[test]
+fn an_acknowledge_with_nothing_pending_returns_none_and_changes_nothing() {
+    let mut p = ready();
+    assert_eq!(p.acknowledge(), None);
+    assert_eq!(p.in_service(0) | p.in_service(1), 0);
+}

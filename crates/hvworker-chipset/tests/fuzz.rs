@@ -6,8 +6,7 @@
 //! deliverable is left undelivered after a drain); the HPET main counter against its closed-form definition across
 //! enable, disable and arbitrary other register traffic; and the calendar arithmetic of the RTC against round trips.
 //!
-//! There is no PIT model in this crate (`clock`, `hpet`, `ioapic`, `pic`, `rtc` are the modules), so nothing here
-//! exercises one.
+//! The PIT and UART models are fuzzed in `irq_path.rs`.
 //!
 //! No third-party dependencies: a xorshift generator with fixed seeds and bounded iteration counts.
 #![allow(
