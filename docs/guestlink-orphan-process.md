@@ -9,6 +9,8 @@ Not reproduced. `hvworker-guestlink` spawns no child process. `relay-<hash>.exe`
 `crates/hvworker-guestlink/tests/relay.rs`, so an orphan with that name is a test run that stayed alive after its
 parent `cargo` was killed or timed out, not a helper that a test failed to reap.
 
+The one unbounded wait found, `Listener::stop`, was bounded afterwards in 4f875d9 (see "Resolution" at the end); the orphan itself was never reproduced.
+
 ## Evidence
 
 - `Command::new` appears nowhere under `crates/hvworker-guestlink` (src or tests). The only threads are the
@@ -25,7 +27,7 @@ parent `cargo` was killed or timed out, not a helper that a test failed to reap.
 1. Test code is bounded: `Rig::until` panics after 40 s (`tests/common/mod.rs`), and the client sockets are
    non-blocking. A test that waits is therefore bounded at 40 s per wait, not unbounded; a full run was 2 s, so a
    run that exceeded minutes was not waiting in that loop.
-2. Unproven hazard in the library, not in the tests: `Listener::stop` (`src/relay.rs`, called from `Relay::drop`
+2. Hazard in the library, not in the tests (unproven when this was written, fixed since: see "Resolution"): `Listener::stop` (`src/relay.rs`, called from `Relay::drop`
    and `stop_serving`) connects to its own address with a 2 s timeout and then does an unconditional `t.join()` on the
    accept thread. If that self-connect cannot reach the listener (backlog full, a local filter driver or antivirus
    delaying loopback), the accept thread stays in `accept()` and the join blocks forever inside `Drop`. This would
@@ -45,3 +47,23 @@ changed, so there is no patch to commit; the only file to commit is this documen
 Bound `Listener::stop`: replace the unconditional `join` with a loop on `JoinHandle::is_finished()` that retries
 the self-connect a few times and gives up (leaking the thread) after a deadline, and add a test that fails first.
 If the hang recurs, capture the pid and `Get-CimInstance Win32_Process` command line and a dump before killing it.
+
+## Resolution
+
+Fixed in 4f875d9 (2026-12-19), after this note was written; the analysis above is kept as it was. `Listener::stop` in
+`crates/hvworker-guestlink/src/relay.rs` no longer joins the accept thread unconditionally. It raises the stop flag, then
+loops on `JoinHandle::is_finished()`: each pass it repeats the self-connect (250 ms timeout, `WAKE_CONNECT_TIMEOUT`) and
+sleeps 2 ms (`STOP_POLL`), and when a 2 s deadline (`STOP_DEADLINE`) passes it drops the handle, which detaches the thread (it
+exits by itself the next time `accept` returns). `stop` returns `true` when it joined and `false` when it detached, a second
+call is a no-op, and a counter of live accept threads (`ACCEPT_THREADS`) lets a test see growth. `Relay`'s `Drop` therefore
+cannot hang on it.
+
+Seven tests in `crates/hvworker-guestlink/src/relay/tests.rs` cover it: `stop_detaches_a_stuck_accept_thread_instead_of_joining_it`,
+`stop_retries_the_wake_up_until_one_lands`, `stop_after_the_thread_already_ended_joins_at_once`,
+`relay_drop_does_not_hang_on_a_stuck_accept_thread`, `stop_listener_twice_and_after_shutdown_is_harmless`,
+`many_listeners_created_and_dropped_leave_no_thread_behind` and `stop_under_a_connection_flood_is_bounded`. They were listed
+and passed on a `git archive` copy of 4f875d9 (1692 passed, 0 failed across the workspace, 2026-12-19).
+
+What this does not show: that the orphaned `relay-<hash>.exe` of the original report came from this join (it was never
+reproduced), and that each new test fails against the old unconditional join (not re-checked in this edit). Point 3 above
+(a killed `cargo` leaves its test binary running on Windows) is unchanged and outside the library.

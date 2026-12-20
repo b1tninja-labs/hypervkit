@@ -226,7 +226,7 @@ All in `icendpoint.cpp`; entry points `FUN_18002b55c` (receive and validate), `F
 | U10, U11, U12 | **open** (outside `icsvc.dll`) | section 8 |
 | U13 | **narrowed**: GUID is IC type slot 6 in the guest framework table and also present in `icsvcext.dll`; high that it is a real class, medium that it is RDV | section 2 |
 | U14 | **open** | |
-| U15 | **narrowed**: the real instance GUIDs are tabulated; whether a repeated-byte instance GUID is accepted depends on the open call, not traced | section 2 |
+| U15 | **narrowed**: the real instance GUIDs are tabulated; whether a repeated-byte instance GUID is accepted depends on the open call, not traced. **Later (6ddf532):** closed with a correction in `docs/ghidra-vmbuspipe-findings.md` section 2: the match is on the user data of a pipe-flag-0x10 offer | section 2 |
 | U16 | **open** | |
 
 ## 10. Mismatches with hvworker, as proposed tests
@@ -285,7 +285,10 @@ renamed `windows-icsvc-read` for the items below because each value has a functi
    `negotiate_failure_reply_is_reported_as_no_common_version`.
 9. **Instance GUIDs.** `vm/offers.rs` uses repeated-byte instance GUIDs; the real host values are in section 2. Proposed test
    `offer_instance_guids_match_the_real_host_table_when_the_windows_profile_is_selected` (the six values; note the guest
-   was not shown to filter on them).
+   was not shown to filter on them). **Status 2026-12-19:** landed for the four components in 5b6258b (`WINDOWS_*_INSTANCE` in
+   `hvworker-vm/src/vm/offers.rs`, test `vm::offers::tests::the_windows_profile_uses_the_instance_guids_of_the_guest_table`); the guest
+   matches the first 16 user-data bytes of a pipe-flag-0x10 offer, not the instance GUID (`docs/ghidra-vmbuspipe-findings.md`
+   section 2), so the four offers still carry neither.
 10. **Message sizes.** `MAX_PAYLOAD` 0x33ec and `MAX_PACKET` 0x3400 agree with the guest (`FUN_18002b55c`, `FUN_18002bc34`);
     no test needed, add a one-line comment citing this note.
 

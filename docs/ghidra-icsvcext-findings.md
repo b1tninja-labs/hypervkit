@@ -70,6 +70,15 @@ pairing holds for the other table rows, e.g. the heartbeat pair `57164f39-...` /
 This matters for hvworker: today its offers use repeated-byte instance GUIDs (`[0x11; 16]` and so on), which this
 service would not match if the second GUID is a filter (U15). That is the first thing to test on a real guest.
 
+> **Correction (2026-12-19; `docs/ghidra-vmbuspipe-findings.md` sections 2, 3 and 8, 6ddf532; medium).** The paragraph above
+> and the first sentence of this section's last-but-one paragraph (an instance-GUID match) are kept as written and are
+> superseded. The guest does not match the offer's instance GUID. `FUN_1800111d0` here compares the table B GUID with the
+> **first 16 bytes of the `UserDefined` registry value** of the device interface, which `vmbus.sys` writes only for an offer
+> that carries the pipe flag `0x10`, from the offer's user data (function `0x180005db4` in `vmbuspipe.dll`, `0x1400082dc` in
+> `vmbus.sys`). So an offer is opened only if its class is table A, it carries flag `0x10`, and its first 16 user-data bytes equal
+> table B. Ring sizes ride the open path (vmbuspipe note, section 3). hvworker's RDV offer since 5b6258b sets the flag and puts
+> `f5bee29c-...` in both the instance id and the user data (`win.rdv.offer`); that is not tested against a guest.
+
 ## 4. The message layers the service speaks
 
 ### 4.1 Framing (shared "IC" layer; the same machinery as the other integration components)
@@ -168,7 +177,7 @@ handler of the ping type.
 |---|---|
 | U13 (`276aacf4-...` is the RDV class) | **Closed** (high): it is class index 6, the one `vmicrdv` uses. Instance GUID `f5bee29c-1741-4aad-a4c2-8fdedb46dcc2`. |
 | U1 (a Windows guest binds the same GUIDs as Linux) | Partly: the Windows guest image holds the same five classes (heartbeat, KVP, shutdown, time sync, VSS) as a table in this DLL, but binds only RDV from this binary; the binding of the others is in `icsvc.dll`. |
-| U15 (repeated-byte instance GUIDs are accepted) | **New risk** (medium): `vmicrdv` filters enumerated pipes by a fixed instance GUID per class, so hvworker's `[0x11;16]` style instance ids will probably not match; the fixed per-class instance GUIDs in section 2 are the ones to offer. |
+| U15 (repeated-byte instance GUIDs are accepted) | **New risk** (medium): `vmicrdv` filters enumerated pipes by a fixed instance GUID per class, so hvworker's `[0x11;16]` style instance ids will probably not match; the fixed per-class instance GUIDs in section 2 are the ones to offer. **Corrected (2026-12-19):** the match is on the first 16 bytes of the user data of a pipe-flag-0x10 offer, not on the instance GUID; see the correction in section 3. |
 | U10, U11 (Hyper-V socket carrier) | Not touched: no hv_sock logic in this image. `hvsocket.sys` is open in the project and not examined here. |
 | U14 (video, input, Remote Desktop needed) | Not answered. The CPUID gate in section 5 is the only start condition seen. |
 
