@@ -19,6 +19,9 @@ initrd, ELF, module or disk image the operator names).
 | Low | 5 | F3, F4, F5, F6, F7 |
 | Info | 5 | F8 to F12 |
 
+**Status at 39bc014 (2026-12-20):** fixed since this review: F1 (1e234ea), F3 (60b6a15), F4, F5 (a5c4de0), F7 (1e234ea) and F12; fixed in part: F6 (1e234ea, a95df0c) and F8 (a5c4de0, 5cfee29); open: **F2** (an owner decision), F9 to F11 as written. Each finding below carries its own dated note; the text of the findings is as read at `cab3d04`. Nothing was confirmed on a real partition. Tests: `hvworker-guestlink/tests/relay_hardening.rs` (14) and `link_caps.rs` (14), `hvworker-vm/tests/disk_open_hardening.rs` (10); passed 2026-12-20 on a `git archive` copy of 39bc014.
+
+
 Items **confirmed** below were reproduced by a throwaway test or probe; **by reading** means the code path was read and no
 run was made; **speculation** is labelled.
 
@@ -47,6 +50,9 @@ run was made; **speculation** is labelled.
 * Test to add: a peer that never answers, with `connect_timeout` 200 ms, frees the slot within 1 s and the next client is
   served; a guest that never closes after a local FIN frees it within `idle_timeout`.
 
+**Update 2026-12-20 (1e234ea): F1 is fixed.** `HvSockRelayConfig` has `connect_timeout` (default `DEFAULT_HV_CONNECT_TIMEOUT` 10 s) and `idle_timeout` (default `DEFAULT_HV_IDLE_TIMEOUT` 120 s); a connection that is never answered, or a local FIN against a guest that never ends its side, or an idle local client, ends and gives its slot back, counted in `HvSockRelayStats::connect_timed_out` and `idle_timed_out`. A connection whose local reader is backpressured gets a longer grace than a quiet one (a95df0c, `BACKPRESSURE_IDLE_FACTOR` 4). Tests in `relay_hardening.rs`: `a_guest_that_never_answers_gives_every_slot_back_and_the_next_client_is_served`, `a_local_fin_against_a_guest_that_never_ends_its_side_is_cut_after_the_idle_timeout`, `an_idle_local_client_is_cut_and_its_slot_reusable`, `idle_for_less_than_the_timeout_is_kept`; passed 2026-12-20 on a `git archive` copy of 39bc014.
+
+
 ### F2 (Medium, by design and documented; the exposure is latent): the loopback port has no access control
 
 * Where: `hvsock_relay.rs:106` to `:140` (`serve_on` refuses non-loopback addresses; `accept_loop` at `:221` admits any
@@ -63,6 +69,9 @@ run was made; **speculation** is labelled.
 * Fix: before any caller allows a port, add a per-listener secret (a first-line token or a challenge) or move to a named pipe with
   an ACL for the current user; until then keep `bind_port` 0 and print the port to the owner only. Add a test that a connection
   that does not present the token is closed without opening a channel.
+
+**Update 2026-12-20 (39bc014): F2 is still open.** Nothing was added: the owner decides on a per-listener token or a named pipe with an ACL before any caller allows a port. The bind is still loopback only, the allow-list still empty by default, and the aggregate memory caps (`RELAY_TOTAL_MEMORY_CAP`) limit what one local client can hold but do not keep a local principal out.
+
 
 ### F3 (Low, by reading): unchecked `rip + length` in the memory-access exit
 
@@ -87,6 +96,9 @@ run was made; **speculation** is labelled.
 * Fix: use positional reads (`std::os::windows::fs::FileExt::seek_read` in a loop until the buffer is full) so no cursor is
   shared. Test: two threads reading different sectors of one `WindowsDisk` 10 000 times each never see the other's data.
 
+**Update 2026-12-20 (a5c4de0): F4 is fixed.** The read-only disk is read positionally, so no seek cursor is shared. Test: `disk_open_hardening.rs::concurrent_backends_over_one_handle_never_see_each_others_sectors`; passed 2026-12-20 on a `git archive` copy of 39bc014.
+
+
 ### F5 (Low, confirmed by probe): `WindowsDisk::from_file` path handling
 
 * Where: `config.rs:251` to `:272`.
@@ -105,6 +117,9 @@ run was made; **speculation** is labelled.
   `OpenOptionsExt::share_mode(FILE_SHARE_READ)` so writers are refused; map a `metadata` failure of a reserved device name to
   `NotAFile`. Test: UNC path refused; second open for write while the disk is live fails.
 
+**Update 2026-12-20 (a5c4de0): F5 is fixed.** A network path (UNC) and a device-namespace path are refused by category without touching the network, for the Windows disk and the IDE disk alike; the image is opened with share-read, so a writer is refused while the disk lives; a link is judged by what it resolves to; the error names no path. Tests in `disk_open_hardening.rs`: `a_network_path_is_refused_by_category_without_touching_the_network`, `a_device_namespace_path_is_refused_by_category_and_not_as_a_raw_io_error`, `the_ide_disk_applies_the_same_policy`, `while_the_disk_lives_no_one_can_open_the_image_for_writing`, `a_link_is_judged_by_what_it_resolves_to`; passed 2026-12-20 on a `git archive` copy of 39bc014.
+
+
 ### F6 (Low, by reading): `HvSockWire` pending-cap pruning and dropped release events strand connections
 
 * Where: `hvsock_wire.rs:276` (`prune`: with a cap below the link's, the oldest pending entry is dropped, so its result is
@@ -115,6 +130,9 @@ run was made; **speculation** is labelled.
 * Fix: on a pruned pending entry call `time_out` for that connection; keep `Closed` events in a separate unbounded-by-count but
   per-connection (one bit per `ConnId`) set so none is lost. Test: cap 1, two requests, the first connection ends `Timeout`.
 
+**Update 2026-12-20 (1e234ea, a95df0c): F6 is fixed in part.** A pruned pending entry now times its connection out (`a_pruned_pending_entry_times_its_connection_out`); a `Closed` event the queue could not hold goes to a bounded overflow set and is delivered once each after it (`closed_evicted` counts an eviction when the set itself is full), so a close can still be lost when the overflow set overflows. Tests: `relay_hardening.rs` and `link_caps.rs` (`closes_that_did_not_fit_the_queue_are_delivered_once_each_after_it`, `a_full_overflow_set_evicts_its_oldest_and_counts_it`); passed 2026-12-20 on a `git archive` copy of 39bc014.
+
+
 ### F7 (Low, by reading): one thread per connection polling every millisecond
 
 * Where: `hvsock_relay.rs:389` (`thread::sleep(IDLE)` with `IDLE` = 1 ms).
@@ -123,11 +141,17 @@ run was made; **speculation** is labelled.
 * Fix: back off (1 ms doubling to 50 ms while idle) or block on a socket readiness primitive; test that an idle connection's
   wakeups per second stay below a bound (count loop turns).
 
+**Update 2026-12-20 (1e234ea): F7 is fixed.** The idle poll backs off instead of sleeping 1 ms every turn (`IDLE_MAX` 10 ms). Test: `link_caps.rs::an_idle_connection_wakes_far_less_than_once_a_millisecond`; passed 2026-12-20 on a `git archive` copy of 39bc014.
+
+
 ### F8 (Info): host-side `u32` counters that a guest drives with plain `+= 1`
 
 `crates/hvworker-vm/src/chipset_host.rs:481, 500, 509, 530, 545, 561` (`refused`, `ioapic_accesses`, `hpet_accesses`,
 `rtc_accesses`). A guest can make one exit per access; 2^32 of them take far longer than the 60 s envelope, so this is not
 reachable today, but a debug build would panic and a release build wrap. Use `saturating_add` as the rest of the project does.
+
+**Update 2026-12-20 (a5c4de0, 5cfee29): F8 is fixed in part.** The six `chipset_host` counters named here, the PCI delivery counters, the hypercall counters and the exit counters now use `saturating_add`; other host-side `+= 1` on guest-driven counts were not re-audited. Tests: `a_hypercall_counter_saturates_instead_of_wrapping` and the chipset host saturation tests; passed 2026-12-20 on a `git archive` copy of 39bc014.
+
 
 ### F9 (Info): guest-controlled string I/O holds
 
@@ -179,6 +203,9 @@ test that the formatted `RunOptions` does not contain it.
 `AGENTS.md` (invariants, the `--windows-disk` sentence) says "its path is printed and kept nowhere"; `--help` and the code say
 the path is not printed (`cli.rs:543` to `:546`, `main.rs` error text names no path). Treat the help text as right and correct
 `AGENTS.md`. No `docs/threat-model*.md` exists; the guest, local-user and file-content models above could seed one.
+
+**Update 2026-12-20 (39bc014): F12 is fixed.** `AGENTS.md` says the `--windows-disk` path is neither printed nor kept, as the help text does. F11's unbounded kernel and initramfs reads are capped (`U2` of `docs/bounds-audit-2026-12-20.md`); its other points are unchanged.
+
 
 ## Top five, with repro
 

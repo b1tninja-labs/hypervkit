@@ -183,6 +183,9 @@ Columns: location, controlling field, cap, worst case, pinned. Locations are `fi
   `failed`, when `pending() + bytes.len() > HEADER_LEN + MAX_PAYLOAD`. Test: push 2 MiB of 9-byte frames, assert
   `next_frame` drains in under one second and that a push past the cap fails and repeats the error.
 
+**Update 2026-12-20 (1e234ea): U1 is fixed.** `FrameReader` holds at most `MAX_BUFFERED` = 2 x (`HEADER_LEN` + `MAX_PAYLOAD`) bytes, refuses a push past it at exactly one byte over, and drains in linear time. Tests: `relay_hardening.rs` (`the_buffer_cap_is_refused_at_exactly_one_byte_over`, `a_partial_frame_counts_against_the_cap_after_a_drain`, `four_mebibytes_of_nine_byte_frames_drain_and_are_all_counted`) and `fuzz_frame.rs`; passed 2026-12-20 on a `git archive` copy of 39bc014.
+
+
 ### U2. Kernel and initramfs files are read whole, with no size limit
 
 - Where: `crates/hvworker/src/main.rs:63` (`std::fs::read(&kernel_path)`) and `:80` (`std::fs::read(path)`).
@@ -195,6 +198,9 @@ Columns: location, controlling field, cap, worst case, pinned. Locations are `fi
   minus the kernel end), and read with `take(limit + 1)`. Test: a sparse file over the limit gives a usage error
   without allocating.
 - Repro: **not run** (a sparse multi-gigabyte file was judged an unnecessary load on the host).
+
+**Update 2026-12-20 (a5c4de0): U2 is fixed.** `--kernel` and `--initrd` are length-checked before they are read, at most the guest's RAM and never more than `MAX_LINUX_INPUT_BYTES` = 4 GiB, and the read is bounded as well; the error names the flag and no path. Tests: `hvworker/src/main.rs` `a_linux_input_over_the_cap_is_refused_by_flag_before_it_is_read` and `the_linux_input_cap_is_the_guest_ram_within_the_planners_four_gib`; passed 2026-12-20 on a `git archive` copy of 39bc014.
+
 
 ### U3. The per-connection caps have no aggregate cap
 
@@ -210,6 +216,9 @@ Columns: location, controlling field, cap, worst case, pinned. Locations are `fi
   Test: a config at both maxima is refused or clamped.
 - Repro: arithmetic only, not run.
 
+**Update 2026-12-20 (1e234ea, a95df0c): U3 is fixed in part.** Aggregate caps now clamp the connection counts at construction: `RELAY_TOTAL_MEMORY_CAP` 64 MiB (Hyper-V socket relay), `HVSOCK_TOTAL_MEMORY_CAP` 64 MiB (`HvSockLink`) and `RELAY_TOTAL_BUFFER_CAP` 128 MiB (vsock relay), all the host's choice; the per-connection numbers of virtio and VMBus have no aggregate. Tests: `link_caps.rs` (`the_link_connection_cap_follows_the_total_memory_cap_at_its_exact_edges`, `the_relay_connection_cap_follows_the_buffer_total_at_its_exact_edges`) and `relay_hardening.rs::the_connection_cap_is_clamped_to_the_total_memory_cap`; passed 2026-12-20 on a `git archive` copy of 39bc014.
+
+
 ### U4. Counters that wrap
 
 - Where, all `u32`, all `+= 1` with no saturation: `chipset_host.rs` `ChipsetReport` (`ioapic_accesses`
@@ -224,6 +233,9 @@ Columns: location, controlling field, cap, worst case, pinned. Locations are `fi
 - Pinned: no.
 - Proposed fix: `saturating_add`, or `u64`. Test: set the counter to `u32::MAX` through a test hook, do one more
   access, assert it stays at `u32::MAX`.
+
+**Update 2026-12-20 (a5c4de0, 5cfee29): U4 is fixed.** The `chipset_host`, PCI, hypercall and exit counters use `saturating_add`.
+
 
 ### U5. `WindowsDisk::from_image` copies the whole image for every disk it makes
 
@@ -247,6 +259,9 @@ Columns: location, controlling field, cap, worst case, pinned. Locations are `fi
 - Proposed fix: drop `data` once `pfns` is set; remove an entry whose parse failed and answer; optionally refuse a
   header for a relid that was not offered. Test: after a failed GPADL the table length is unchanged, and after a
   good one `data.capacity() == 0`.
+
+**Update 2026-12-20 (a5c4de0): U6 is fixed; U5 is still open.** The GPADL table holds at most `MAX_GPADL_BYTES` = 8 MiB (the host's choice): an entry that fails to parse is answered `GPADL_FAILED` and is not kept, a half-built entry counts its declared length, and replacing a handle does not grow the table. Tests: `hvworker-vmbus/tests/gpadl_bounds.rs` (6); passed 2026-12-20 on a `git archive` copy of 39bc014. `WindowsDisk::from_image` still copies the image for every disk it makes.
+
 
 ## 5. Unknown
 
