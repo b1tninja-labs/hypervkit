@@ -5,7 +5,7 @@ use hvworker_vmbus::probe::{
 };
 
 use super::data::{DataError, parse_rndis_data, rndis_packet_msg};
-use super::messages::{completion, init_c, keepalive_c, query_c, reset_c, set_c};
+use super::messages::{completion, init_c, keepalive_c, media_indicate, query_c, reset_c, set_c};
 use super::{
     FrameSink, HOST_TXID_BASE, InjectRefused, MAC, MAX_DATA_MESSAGE, MAX_DATA_RANGE_PAGES,
     MAX_DATA_RANGES, MAX_RANGE_PAGES, MAX_RANGES, MAX_RNDIS_REQUEST, NETVSC_MAX_PACKET_UNCONFIRMED,
@@ -72,6 +72,8 @@ pub struct NetvscResponder {
     profile: NetProfile,
     /// Test override of [`NETVSC_MAX_PACKET_UNCONFIRMED`].
     max_packet_override: Option<usize>,
+    /// Zero bytes appended after every injected frame's data under [`NetProfile::WindowsShaped`] (default 0).
+    trailing_pad: usize,
 }
 
 impl NetvscResponder {
@@ -98,6 +100,9 @@ impl NetvscResponder {
         s.inject_queued = queued;
         s.inject_refused_full = refused_full;
         s.inject_refused_size = refused_size;
+        let (requested, superseded) = self.link.media_counters();
+        s.media_requested = requested;
+        s.media_superseded = superseded;
         s
     }
 
@@ -139,6 +144,18 @@ impl NetvscResponder {
     #[must_use]
     pub fn with_max_packet_len(mut self, len: usize) -> Self {
         self.max_packet_override = Some(len.min(NETVSC_MAX_PACKET_UNCONFIRMED));
+        self
+    }
+
+    /// Appends `pad` zero bytes after the frame of every `PACKET_MSG` this responder injects, counted by `MessageLength`
+    /// and not by `DataLength`. Only under [`NetProfile::WindowsShaped`] (the other profile's bytes never change); the
+    /// default is 0, the tight layout. A pad of [`crate::P5_MIN_TRAILING_PAD`] makes the literal reading of open question
+    /// P5 (`docs/ghidra-netvsc-datapath-findings.md`) hold; whether the Windows guest needs it is **unconfirmed**. A
+    /// message that no longer fits a receive section is dropped and counted in [`NetvscStats::inject_pad_dropped`].
+    /// Clamped to [`RECV_SECTION_SIZE`].
+    #[must_use]
+    pub fn with_trailing_pad(mut self, pad: usize) -> Self {
+        self.trailing_pad = pad.min(RECV_SECTION_SIZE as usize);
         self
     }
 
@@ -485,6 +502,16 @@ enum Reject {
     Memory,
 }
 
+/// Why a [`NetProfile::WindowsShaped`] type-9 data packet gave no message.
+enum DataReject {
+    /// The ranges, as for a control packet.
+    Read(Reject),
+    /// The NVSP section index and size contradict each other, or are missing.
+    Shape,
+    /// The section is outside the send buffer or the size over the section.
+    Section,
+}
+
 impl NetvscResponder {
     /// Reads the RNDIS request out of a type-9 packet's ranges.
     fn read_request(
@@ -811,21 +838,92 @@ impl NetvscResponder {
         memory: &mut ProbeMemory<'_>,
         ack: Option<Reply>,
     ) -> Vec<Reply> {
-        match Self::read_request(packet, memory, DATA_LIMITS) {
+        // Linux-observed: the ranges alone, as ever. Windows-shaped: the NVSP section index and size say whether a
+        // send-buffer section leads the message (a hybrid send, `docs/ghidra-netvsc-datapath-findings.md` S3(c)).
+        let read = if self.profile == NetProfile::WindowsShaped {
+            self.read_data_message(packet, memory)
+        } else {
+            Self::read_request(packet, memory, DATA_LIMITS).map_err(DataReject::Read)
+        };
+        match read {
             Ok(message) => match parse_rndis_data(&message) {
                 Ok(frame) => self.deliver(frame),
                 Err(why) => self.malformed(why),
             },
-            Err(Reject::Layout) => {
+            Err(DataReject::Read(Reject::Layout)) => {
                 bump(&mut self.stats.data_malformed);
                 bump(&mut self.stats.data_bad_layout);
             }
-            Err(Reject::Memory) => {
+            Err(DataReject::Read(Reject::Memory)) => {
                 bump(&mut self.stats.data_malformed);
                 bump(&mut self.stats.data_unreadable);
             }
+            Err(DataReject::Shape) => {
+                bump(&mut self.stats.data_malformed);
+                bump(&mut self.stats.data_hybrid_bad_shape);
+            }
+            Err(DataReject::Section) => {
+                bump(&mut self.stats.data_malformed);
+                bump(&mut self.stats.data_bad_section);
+            }
         }
         self.data_done(ack)
+    }
+
+    /// The message of a type-9 data packet under [`NetProfile::WindowsShaped`]: NVSP `index @8` and `size @0xc`.
+    /// `0xffffffff` and 0 is the all-ranges shape; any other index is a hybrid send, the first `size` bytes of that
+    /// send-buffer section followed by the ranges. Every other combination is refused.
+    fn read_data_message(
+        &mut self,
+        packet: &Packet,
+        memory: &mut ProbeMemory<'_>,
+    ) -> Result<Vec<u8>, DataReject> {
+        let nvsp = packet.payload();
+        let (Some(index), Some(size)) = (u32_at(nvsp, 8), u32_at(nvsp, 0xc)) else {
+            return Err(DataReject::Shape);
+        };
+        if index == u32::MAX {
+            if size != 0 {
+                return Err(DataReject::Shape);
+            }
+            return Self::read_request(packet, memory, DATA_LIMITS).map_err(DataReject::Read);
+        }
+        let section_size = usize::try_from(SEND_SECTION_SIZE).unwrap_or(0);
+        let size = usize::try_from(size).unwrap_or(usize::MAX);
+        if size == 0 {
+            return Err(DataReject::Shape);
+        }
+        if size > section_size {
+            return Err(DataReject::Section);
+        }
+        let Some(handle) = self.send_gpadl else {
+            return Err(DataReject::Read(Reject::Memory));
+        };
+        let Some(sections) = memory
+            .gpadl_pfns(handle)
+            .map(|pfns| pfns.len().saturating_mul(4096) / section_size.max(1))
+        else {
+            return Err(DataReject::Read(Reject::Memory));
+        };
+        let section = usize::try_from(index).unwrap_or(usize::MAX);
+        if section >= sections {
+            return Err(DataReject::Section);
+        }
+        let Some(at) = section.checked_mul(section_size) else {
+            return Err(DataReject::Section);
+        };
+        let mut message = memory
+            .read_gpadl(handle, at, size)
+            .map_err(|_| DataReject::Read(Reject::Memory))?;
+        // The ranges may add at most what is left of the message cap.
+        let limits = ReadLimits {
+            bytes: MAX_DATA_MESSAGE - size.min(MAX_DATA_MESSAGE),
+            ..DATA_LIMITS
+        };
+        let rest = Self::read_request(packet, memory, limits).map_err(DataReject::Read)?;
+        message.extend_from_slice(&rest);
+        bump(&mut self.stats.data_hybrid);
+        Ok(message)
     }
 
     /// An inband `SEND_RNDIS_PKT`: `channel type @4`, `send-buffer section index @8`, `section size @0xc`. The message
@@ -880,11 +978,51 @@ impl NetvscResponder {
         }
     }
 
+    /// Publishes the pending media indication, if any, as a 20-byte `INDICATE_STATUS` in a free receive section.
+    /// [`NetProfile::LinuxObserved`] discards the request (its bytes never change); with no receive buffer or no free
+    /// section the request stays pending; a failing write drops it.
+    fn originate_media(&mut self, memory: &mut ProbeMemory<'_>, replies: &mut Vec<Reply>) {
+        let Some(up) = self.link.pending_media() else {
+            return;
+        };
+        if self.profile != NetProfile::WindowsShaped {
+            if self.link.clear_media(up) {
+                bump(&mut self.stats.media_refused_profile);
+            }
+            return;
+        }
+        let Some(handle) = self.recv_gpadl else {
+            bump(&mut self.stats.media_no_buffer);
+            return;
+        };
+        let Some(section) = self.free_section() else {
+            bump(&mut self.stats.media_no_section);
+            return;
+        };
+        let message = media_indicate(up);
+        let offset = usize::try_from(section * RECV_SECTION_SIZE).unwrap_or(usize::MAX);
+        if memory.write_gpadl(handle, offset, &message).is_err() {
+            bump(&mut self.stats.media_write_errors);
+            self.link.clear_media(up);
+            return;
+        }
+        // A newer, different request made meanwhile stays pending and goes out at the next poll, in order.
+        self.link.clear_media(up);
+        bump(&mut self.stats.media_published);
+        replies.push(self.publish_section(section, message.len(), 1));
+    }
+
     /// Writes queued frames into free receive sections and publishes each as a type-7 packet. A frame that finds no
     /// receive buffer or no free section stays queued and the poll is counted; at most
     /// [`MAX_REPLIES_PER_PACKET`] frames per poll.
     fn originate(&mut self, memory: &mut ProbeMemory<'_>) -> Vec<Reply> {
         let mut replies = Vec::new();
+        self.originate_media(memory, &mut replies);
+        let pad = if self.profile == NetProfile::WindowsShaped {
+            self.trailing_pad
+        } else {
+            0
+        };
         while replies.len() < MAX_REPLIES_PER_PACKET {
             let Some((frame, epoch)) = self.link.front() else {
                 break;
@@ -897,7 +1035,7 @@ impl NetvscResponder {
                 bump(&mut self.stats.inject_no_section);
                 break;
             };
-            let message = rndis_packet_msg(&frame);
+            let message = rndis_packet_msg(&frame, pad);
             let offset = usize::try_from(section * RECV_SECTION_SIZE).unwrap_or(usize::MAX);
             // The queue holds only frames `inject_frame` accepted, which fit a section; checked again here.
             let fits = message.len() <= RECV_SECTION_SIZE as usize;
@@ -905,6 +1043,11 @@ impl NetvscResponder {
                 // A reset took the frame between the read and now; publishing it would deliver a frame from
                 // before the reset, and popping again would drop one nobody read.
                 continue;
+            }
+            if !fits && frame.len() + RNDIS_PACKET_HEADER <= RECV_SECTION_SIZE as usize {
+                // Only the pad made it too long.
+                bump(&mut self.stats.inject_pad_dropped);
+                break;
             }
             if !fits || memory.write_gpadl(handle, offset, &message).is_err() {
                 bump(&mut self.stats.inject_write_errors);

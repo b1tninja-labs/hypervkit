@@ -28,6 +28,10 @@ struct Inbound {
     /// Frames removed from the queue, by the responder or by [`NetvscLink::pop_injected`]; `queued` is
     /// `popped` plus the frames still waiting.
     popped: u64,
+    /// The media state the host wants the guest told about and has not yet published: `Some(true)` up. Latest wins.
+    media: Option<bool>,
+    media_requested: u64,
+    media_superseded: u64,
 }
 
 /// The two ends a test or a host needs besides the responder itself: the sink the guest's frames reach and the queue
@@ -77,6 +81,56 @@ impl NetvscLink {
         q.frames.push_back(frame.to_vec());
         q.queued = q.queued.saturating_add(1);
         Ok(())
+    }
+
+    /// Asks for a media-state indication to be sent to the guest: `up` is a media connect, `!up` a media disconnect.
+    /// Only a [`NetProfile::WindowsShaped`](crate::NetProfile) responder publishes it (at the next poll that finds a
+    /// receive section free, before any queued frame); under the other profile it is discarded and counted in
+    /// [`NetvscStats::media_refused_profile`]. One request is held: a second one before the first was published
+    /// replaces it (counted in [`NetvscStats::media_superseded`] if the state differs), so the guest is told the latest
+    /// state.
+    pub fn set_link(&self, up: bool) {
+        let mut q = self
+            .inbound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.media_requested = q.media_requested.saturating_add(1);
+        if q.media.is_some_and(|old| old != up) {
+            q.media_superseded = q.media_superseded.saturating_add(1);
+        }
+        q.media = Some(up);
+    }
+
+    /// The media state asked for and not yet published, if any.
+    #[must_use]
+    pub fn pending_media(&self) -> Option<bool> {
+        self.inbound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .media
+    }
+
+    /// Forgets the pending media request if it is still `up` (a newer, different request stays). `true` if it was
+    /// forgotten.
+    pub(super) fn clear_media(&self, up: bool) -> bool {
+        let mut q = self
+            .inbound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if q.media == Some(up) {
+            q.media = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn media_counters(&self) -> (u64, u64) {
+        let q = self
+            .inbound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (q.media_requested, q.media_superseded)
     }
 
     /// Frames waiting for a section.

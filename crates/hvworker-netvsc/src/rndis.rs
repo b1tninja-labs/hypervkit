@@ -14,6 +14,15 @@ pub const RESET_C: u32 = 0x8000_0006;
 pub const KEEPALIVE: u32 = 8;
 /// `KEEPALIVE_C` (16 bytes: type, length, request id, status).
 pub const KEEPALIVE_C: u32 = 0x8000_0008;
+/// `INDICATE_STATUS`, host to guest (from byte 8: status, status buffer length, status buffer offset). Sent only under
+/// [`NetProfile::WindowsShaped`](crate::NetProfile), for a change of the media state
+/// (`docs/ghidra-netvsc-datapath-findings.md` I1).
+pub const INDICATE: u32 = 7;
+/// Status of a media-connect indication (`NDIS_STATUS_MEDIA_CONNECT`, the number read from the decompile, the NDIS name
+/// from memory).
+pub const STATUS_MEDIA_CONNECT: u32 = 0x4001_000b;
+/// Status of a media-disconnect indication (`NDIS_STATUS_MEDIA_DISCONNECT`, as above).
+pub const STATUS_MEDIA_DISCONNECT: u32 = 0x4001_000c;
 /// Direct-OID request (type 9, the layout of `QUERY`), from `docs/ghidra-netvsc-findings.md` section 3.4.
 pub const DIRECT_OID: u32 = 9;
 /// Its answer (the layout of `QUERY_C`).

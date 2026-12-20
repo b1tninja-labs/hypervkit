@@ -97,6 +97,15 @@
 //! [`StorvscStats::refused_oversize`] (V11). [`StorProfile::LinuxObserved`] keeps type 6, flags 0 and
 //! no gate, byte for byte.
 //!
+//! # A read-only disk (`StorProfile::WindowsShaped` only)
+//!
+//! [`StorvscResponder::with_read_only_disk`] gives a Windows-shaped responder a [`disk::ReadOnlyDisk`] over a
+//! `BlockBackend`, and `EXECUTE_SRB` is then answered by [`disk`] (the boot SCSI sequence of
+//! `docs/ghidra-scsi-boot-findings.md`, the per-command table of `docs/ghidra-disk-identity-findings.md` section 8;
+//! decompile only, no Windows guest has run) instead of as an absent target. It needs the guest memory the probe hands
+//! to `on_packet_with_memory` or a [`GuestWrite`]. Under [`StorProfile::LinuxObserved`] the disk is ignored and every
+//! byte is as without it.
+//!
 //! # Bounds
 //!
 //! The responder holds a fixed-size [`StorvscStats`] of saturating `u64` counters and nothing the guest chooses grows
@@ -106,6 +115,8 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use hvworker_vmbus::probe::{Packet, PacketKind, ProbeMemory, ProbeResponder, Reply};
+
+pub mod disk;
 
 use crate::vm::{ProbeResponderFactory, ProbeSpec};
 
@@ -489,6 +500,8 @@ pub struct StorvscResponder {
     negotiated_version: u16,
     /// Windows profile: the largest reply payload (padded to 8) that is sent.
     max_packet_len: usize,
+    /// Windows profile: the disk `EXECUTE_SRB` is answered from, if any.
+    disk: Option<disk::ReadOnlyDisk>,
 }
 
 /// [`GuestWrite`] over the probe's bounded memory access.
@@ -522,6 +535,7 @@ impl Default for StorvscResponder {
             packet_len: INITIAL_PACKET_LEN,
             negotiated_version: 0,
             max_packet_len: MAX_PACKET_LEN,
+            disk: None,
         }
     }
 }
@@ -628,6 +642,21 @@ impl StorvscResponder {
         })
     }
 
+    /// Serves `disk` to a [`StorProfile::WindowsShaped`] guest (see the module notes); ignored under
+    /// [`StorProfile::LinuxObserved`]. `EXECUTE_SRB` then needs guest memory: the probe's, through
+    /// `on_packet_with_memory`, or [`StorvscResponder::with_guest_write`].
+    #[must_use]
+    pub fn with_read_only_disk(mut self, disk: disk::ReadOnlyDisk) -> Self {
+        self.disk = Some(disk);
+        self
+    }
+
+    /// The counters of the disk, if one was given.
+    #[must_use]
+    pub fn disk_stats(&self) -> Option<disk::DiskStats> {
+        self.disk.as_ref().map(disk::ReadOnlyDisk::stats)
+    }
+
     /// Answers `EXECUTE_SRB` through [`answer_srb`] with this writer (stage 2). Without one it is dropped.
     #[must_use]
     pub fn with_guest_write(mut self, writer: Box<dyn GuestWrite + Send>) -> Self {
@@ -644,7 +673,15 @@ impl StorvscResponder {
         if self.refuses_without_completion(packet) {
             return None;
         }
-        let reply = writer.and_then(|memory| answer_srb_for(&packet.bytes, memory, profile));
+        let max_transfer = self.max_transfer_bytes;
+        let disk = self
+            .disk
+            .as_mut()
+            .filter(|_| profile == StorProfile::WindowsShaped);
+        let reply = writer.and_then(|memory| match disk {
+            Some(disk) => disk::answer(disk, &packet.bytes, memory, max_transfer),
+            None => answer_srb_for(&packet.bytes, memory, profile),
+        });
         match &reply {
             Some(_) => bump(&mut self.stats.answered_srb),
             None => bump(&mut self.stats.dropped_srb),
@@ -814,7 +851,7 @@ impl ProbeResponder for StorvscResponder {
         packet: &Packet,
         memory: &mut ProbeMemory<'_>,
     ) -> Vec<Reply> {
-        if !self.absent_target {
+        if !self.absent_target && self.disk.is_none() {
             return self.on_packet(packet);
         }
         let reply = self.handle(packet, Some(&mut ProbeWrite(memory)));

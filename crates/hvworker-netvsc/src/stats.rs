@@ -125,6 +125,30 @@ pub struct NetvscStats {
     pub inject_refused_full: u64,
     /// Frames refused for being under [`MIN_FRAME`] or over [`MAX_INJECT_FRAME`] bytes.
     pub inject_refused_size: u64,
+    /// Queued frames dropped because the message with its trailing pad (`NetvscResponder::with_trailing_pad`) did not
+    /// fit a receive section although the unpadded one would have.
+    pub inject_pad_dropped: u64,
+    // ---- Media indications (`NetProfile::WindowsShaped` only). Not guest packets: not part of `accounted()`. ----
+    /// `NetvscLink::set_link` calls.
+    pub media_requested: u64,
+    /// Requests replaced by a request for the other state before they were published.
+    pub media_superseded: u64,
+    /// `INDICATE_STATUS` messages put in the receive buffer and published to the guest.
+    pub media_published: u64,
+    /// Requests discarded because the responder is not `NetProfile::WindowsShaped`.
+    pub media_refused_profile: u64,
+    /// Polls that found a pending request and no receive buffer (the request stays pending).
+    pub media_no_buffer: u64,
+    /// Polls that found a pending request and every section of the ring with the guest (the request stays pending).
+    pub media_no_section: u64,
+    /// Requests dropped because the write into the receive buffer failed.
+    pub media_write_errors: u64,
+    // ---- Hybrid sends (`NetProfile::WindowsShaped` only); these detail `data_malformed` and the data outcomes. ----
+    /// Type-9 data packets assembled from a send-buffer section and trailing ranges.
+    pub data_hybrid: u64,
+    /// Type-9 data packets whose NVSP section index and size contradict each other (index `0xffffffff` with a size,
+    /// a real index with size 0, or no room for the two words); counted in `data_malformed` too.
+    pub data_hybrid_bad_shape: u64,
 }
 
 impl NetvscStats {

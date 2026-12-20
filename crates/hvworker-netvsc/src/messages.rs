@@ -43,6 +43,24 @@ pub(super) fn set_c(req_id: u32, status: u32) -> Vec<u8> {
     rndis_message(rndis::SET_C, req_id, &status.to_le_bytes())
 }
 
+/// `INDICATE_STATUS` for a media change: `{7, 0x14, status, 0, 0}`, no status buffer. The Windows guest accepts a length
+/// of exactly 0x14 whatever the size of the range that carries it (`docs/ghidra-netvsc-datapath-findings.md` F1, I1).
+pub(super) fn media_indicate(up: bool) -> Vec<u8> {
+    let mut m = vec![0u8; 0x14];
+    le32(&mut m, 0, rndis::INDICATE);
+    le32(&mut m, 4, 0x14);
+    le32(
+        &mut m,
+        8,
+        if up {
+            rndis::STATUS_MEDIA_CONNECT
+        } else {
+            rndis::STATUS_MEDIA_DISCONNECT
+        },
+    );
+    m
+}
+
 /// `KEEPALIVE_C`: type, length 0x10, `req_id`, status 0 (the shape the Windows driver itself sends for a host keepalive).
 pub(super) fn keepalive_c(req_id: u32) -> Vec<u8> {
     rndis_message(rndis::KEEPALIVE_C, req_id, &0u32.to_le_bytes())

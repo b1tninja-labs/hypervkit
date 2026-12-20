@@ -51,14 +51,17 @@ pub fn parse_rndis_data(msg: &[u8]) -> Result<&[u8], DataError> {
     Ok(&msg[start..end])
 }
 
-/// A RNDIS `PACKET_MSG` carrying `frame`, no out-of-band data and no per-packet information.
-pub(super) fn rndis_packet_msg(frame: &[u8]) -> Vec<u8> {
+/// A RNDIS `PACKET_MSG` carrying `frame`, no out-of-band data and no per-packet information, followed by
+/// `trailing_pad` zero bytes that `MessageLength` counts and `DataLength` does not. `0` is the default layout (a tight
+/// message: `MessageLength` = header + frame). The pad exists only for the unresolved P5 question of
+/// `docs/ghidra-netvsc-datapath-findings.md`.
+pub(super) fn rndis_packet_msg(frame: &[u8], trailing_pad: usize) -> Vec<u8> {
     let mut m = vec![0u8; RNDIS_PACKET_HEADER];
     le32(&mut m, 0, RNDIS_PACKET_MSG);
     le32(
         &mut m,
         4,
-        u32::try_from(RNDIS_PACKET_HEADER + frame.len()).unwrap_or(u32::MAX),
+        u32::try_from(RNDIS_PACKET_HEADER + frame.len() + trailing_pad).unwrap_or(u32::MAX),
     );
     // Data starts right after the header; the offset counts from byte 8.
     le32(
@@ -68,5 +71,6 @@ pub(super) fn rndis_packet_msg(frame: &[u8]) -> Vec<u8> {
     );
     le32(&mut m, 0xc, u32::try_from(frame.len()).unwrap_or(0));
     m.extend_from_slice(frame);
+    m.resize(m.len() + trailing_pad, 0);
     m
 }

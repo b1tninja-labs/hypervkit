@@ -1279,3 +1279,67 @@ fn duplicate_ids_garbage_flags_and_random_packets_keep_the_windows_rules() {
     assert_eq!(s.replies() + s.dropped(), sent);
     assert!(s.dropped_no_completion > 50 && s.replies() > 50, "{s:?}");
 }
+
+// ---- A read-only disk (src/storvsc/disk.rs) ----
+
+fn tiny_disk() -> disk::ReadOnlyDisk {
+    let backend = hvworker_virtio::ReadOnlyMemBackend::from_bytes(vec![0x5a; 4096]);
+    disk::ReadOnlyDisk::new(Box::new(backend), [7; 16]).unwrap()
+}
+
+#[test]
+fn a_disk_changes_nothing_under_the_linux_profile() {
+    // The golden of the stage-2 absent target: INQUIRY `7F`/`1F`, completion srb_status 1, 36 bytes.
+    let packet = Packet::from_bytes(0, observed_inquiry()).unwrap();
+    let writes = Arc::new(Mutex::new(Vec::<(u64, Vec<u8>)>::new()));
+    let sink = Arc::clone(&writes);
+    let mut with = StorvscResponder::new()
+        .with_read_only_disk(tiny_disk())
+        .with_guest_write(Box::new(move |gpa: u64, data: &[u8]| {
+            sink.lock().unwrap().push((gpa, data.to_vec()));
+            true
+        }));
+    let replies = with.on_packet(&packet);
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].packet_type, 0xb);
+    assert_eq!(replies[0].payload, completion_bytes(1, 36));
+    let w = writes.lock().unwrap();
+    assert_eq!(w.len(), 1);
+    assert_eq!((w[0].1[0], w[0].1[4]), (0x7f, 0x1f));
+    assert_eq!(with.disk_stats().unwrap().commands, 0);
+}
+
+#[test]
+fn a_windows_responder_with_a_disk_answers_through_the_probe_memory() {
+    use hvworker_vmbus::{PageMemory, SparseMemory};
+    let mut ram = SparseMemory::new();
+    ram.map_page(0x48ee);
+    let gpadls: BTreeMap<u32, Vec<u64>> = BTreeMap::new();
+    let mut r = win().with_read_only_disk(tiny_disk());
+    // The observed INQUIRY with the request's own `data_transfer_length` (offset 24 of the vstor packet) filled in.
+    let mut bytes = observed_inquiry();
+    bytes[40 + 24..40 + 28].copy_from_slice(&0x24u32.to_le_bytes());
+    let packet = Packet::from_bytes(0, bytes).unwrap();
+    let replies = {
+        let mut access = ProbeMemory::new(&mut ram, &gpadls);
+        r.on_packet_with_memory(&packet, &mut access)
+    };
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].packet_type, 0xb);
+    assert_eq!(replies[0].payload, completion_bytes(1, 36));
+    let data = ram.read(0x48e_e000 + 0xe00, 36).unwrap();
+    assert_eq!((data[0], data[4]), (0x00, 0x1f));
+    assert_eq!(&data[8..16], b"HVWORKER");
+    let s = r.disk_stats().unwrap();
+    assert_eq!(s.commands, 1);
+    // Without a disk the same Windows responder keeps the absent-target answer.
+    let mut plain = win();
+    let replies = {
+        let mut access = ProbeMemory::new(&mut ram, &gpadls);
+        plain.on_packet_with_memory(&packet, &mut access)
+    };
+    assert!(
+        replies.is_empty(),
+        "no absent_target flag: dropped as before"
+    );
+}

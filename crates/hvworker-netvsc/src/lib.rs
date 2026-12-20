@@ -91,6 +91,17 @@
 //! `{0x6c, status}` completion frees the section and its status is counted (`inject_completed_ok`, `inject_completed_other`).
 //! What the guest does with the frame (whether a net device exists to receive it) is not decided here.
 //!
+//! **Windows additions** ([`NetProfile::WindowsShaped`] only, from `docs/ghidra-netvsc-datapath-findings.md`, never run
+//! against a Windows guest). [`NetvscLink::set_link`] makes the responder publish a 20-byte `INDICATE_STATUS`
+//! `{7, 0x14, 0x4001000b (connect) or 0x4001000c (disconnect), 0, 0}` through a receive section like any message (range
+//! length exactly 20, slot aligned, channel type 1), before queued frames. A type-9 data packet whose NVSP section index
+//! is not `0xffffffff` is a **hybrid** send: the message is the first `size` bytes of that send-buffer section followed
+//! by the bytes of the ranges (index `0xffffffff` with size 0 is the all-ranges shape read before); a contradictory
+//! index and size, a section outside the send buffer or a total over [`MAX_DATA_MESSAGE`] is refused and counted
+//! (`data_hybrid_bad_shape`, `data_bad_section`, `data_unreadable`, `data_bad_layout`), the packet still completed.
+//! `NetvscResponder::with_trailing_pad` appends zero bytes after the frame, counted by `MessageLength` and not by
+//! `DataLength`; the default is none ([`P5_MIN_TRAILING_PAD`] says what the literal P5 reading would need).
+//!
 //! # Receive-buffer sections
 //!
 //! A section of the ring of [`RECV_SECTION_RING`] belongs to the guest from the moment its type-7 packet is published
@@ -202,6 +213,10 @@ pub const MAX_INJECT_QUEUE: usize = 64;
 /// The longest frame [`NetvscLink::inject_frame`] takes: what fits a receive section after the RNDIS header
 /// (`1728 - 44` = 1684). **Chosen**: it is the section size the host advertised, not a limit of the guest.
 pub const MAX_INJECT_FRAME: usize = RECV_SECTION_SIZE as usize - RNDIS_PACKET_HEADER;
+/// The trailing pad (`NetvscResponder::with_trailing_pad`) at which `DataOffset + DataLength <= MessageLength - 0x2c`
+/// holds for a [`NetProfile::WindowsShaped`] frame message (`DataOffset` 0x24): the literal reading of open question P5
+/// in `docs/ghidra-netvsc-datapath-findings.md`. **Unconfirmed** that the Windows guest needs it; the default is no pad.
+pub const P5_MIN_TRAILING_PAD: usize = RNDIS_PACKET_HEADER - 8;
 
 /// NDIS `STATUS_BUFFER_TOO_SHORT` (`0xC0010016`): the status the Windows guest itself reports for a reply longer than
 /// its buffer (`docs/ghidra-netvsc-findings.md` section 3.4). Used under [`NetProfile::WindowsShaped`] when an answer
