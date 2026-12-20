@@ -28,7 +28,9 @@ $files = @(Get-Item (Join-Path $root 'crates\hvworker-vm\tests\linux.rs') -Error
          @(Get-ChildItem (Join-Path $root 'crates\hvworker-sys\tests') -Filter *.rs -ErrorAction SilentlyContinue) +
          @(Get-Item (Join-Path $root 'crates\hvworker\tests\real_net_probe.rs') -ErrorAction SilentlyContinue) +
          @(Get-Item (Join-Path $root 'crates\hvworker\tests\two_guests.rs') -ErrorAction SilentlyContinue) +
-         @(Get-Item (Join-Path $root 'crates\hvworker\tests\multiboot_real.rs') -ErrorAction SilentlyContinue)
+         @(Get-Item (Join-Path $root 'crates\hvworker\tests\multiboot_real.rs') -ErrorAction SilentlyContinue) +
+         @(Get-Item (Join-Path $root 'crates\hvworker\tests\string_mmio_real.rs') -ErrorAction SilentlyContinue) +
+         @(Get-Item (Join-Path $root 'crates\hvworker\tests\multiboot_cli_real.rs') -ErrorAction SilentlyContinue)
 $tests = @()
 foreach ($f in $files) {
     $pkg = if ($f.FullName -match '\\crates\\([^\\]+)\\tests\\') { $Matches[1] } else { continue }
