@@ -60,6 +60,31 @@
 //! does the same with an arbitrary writer for `on_packet`. Without either, `EXECUTE_SRB` is dropped as in stage 1, and
 //! the default responder (used by the real-guest test) is unchanged.
 //!
+//! # Profiles
+//!
+//! [`StorProfile::LinuxObserved`] (the default) is everything above, byte for byte. [`StorProfile::WindowsShaped`]
+//! (select it with [`StorvscResponder::with_profile`]) follows `docs/ghidra-storvsc-findings.md`, which is **from a
+//! decompile of the Windows guest driver; no Windows guest has run against it**:
+//!
+//! - the initial packet size is 48 (M1): `BEGIN_INITIALIZATION` is accepted only at 48 bytes and resets the
+//!   negotiation; every other handshake packet must have exactly the current packet size; the reply has the **same
+//!   length as the request** (M3);
+//! - `QUERY_PROTOCOL_VERSION` is answered with the offered version echoed at offset 12 (M2) when the host serves it,
+//!   else with status `0xC0000059` ([`STATUS_REVISION_MISMATCH`], M4) so the guest tries its next offer. Served:
+//!   `0x0602`, `0x0600` and `0x0501`, the three whose packet, SRB and sense sizes are 64, 52 and 20 (the layout this
+//!   file already builds; `0x0600` only adds a flag the reply leaves clear and multi-channel is never offered).
+//!   Refused: `0x0A00` (nothing is known to differ, but nothing is built for it), `0x0402` and `0x0200` (their 48,
+//!   36 and 18 layout is not built), version 0 and anything else;
+//! - after a served version the packet size is 64;
+//! - `max_transfer_bytes` is validated at construction ([`StorvscResponder::with_max_transfer_bytes`], 1 to
+//!   [`MAX_TRANSFER_BYTES_LIMIT`]; the guest fast-fails otherwise);
+//! - [`answer_srb_for`] never completes more than the `data_transfer_length` the request asked for;
+//! - [`check_condition_completion`] builds the CHECK CONDITION completion the guest accepts (`srb_status` 0x84,
+//!   `scsi_status` 2, fixed-format sense 0x70 of 18 bytes). It is a builder: no command in this file produces it.
+//!
+//! [`enumerate_bus_packet`] builds the unsolicited `ENUMERATE_BUS` packet for adding a disk after boot. It is a
+//! builder only and is not wired to anything.
+//!
 //! # Bounds
 //!
 //! The responder holds a fixed-size [`StorvscStats`] of saturating `u64` counters and nothing the guest chooses grows
@@ -99,7 +124,60 @@ pub mod op {
     pub const QUERY_PROTOCOL_VERSION: u32 = 9;
     /// `QUERY_PROPERTIES`.
     pub const QUERY_PROPERTIES: u32 = 10;
+    /// `ENUMERATE_BUS`: host to guest, "rescan" (from the Windows driver's packet callback).
+    pub const ENUMERATE_BUS: u32 = 0xB;
 }
+
+/// Which guest the responder is shaped for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StorProfile {
+    /// What the Linux `hv_storvsc` driver was seen to accept; the original behaviour, unchanged.
+    #[default]
+    LinuxObserved,
+    /// What the decompile of the Windows `storvsc.sys` requires (`docs/ghidra-storvsc-findings.md`); unverified on a
+    /// running Windows guest.
+    WindowsShaped,
+}
+
+/// The status of a refused protocol version (`STATUS_REVISION_MISMATCH` by memory of the NTSTATUS list; the value is
+/// from the decompile). The Windows guest then offers its next version.
+pub const STATUS_REVISION_MISMATCH: u32 = 0xC000_0059;
+
+/// The packet size before a version is accepted (Windows: the oldest layout).
+pub const INITIAL_PACKET_LEN: usize = 48;
+
+/// Largest `max_transfer_bytes` the Windows guest accepts; larger values are a fast-fail there.
+pub const MAX_TRANSFER_BYTES_LIMIT: u32 = 0x80_0000;
+
+/// Versions [`StorProfile::WindowsShaped`] accepts: the ones with the 64-byte packet layout built here.
+pub const WINDOWS_SERVED_VERSIONS: [u16; 3] = [0x0602, 0x0600, 0x0501];
+
+/// `srb_status` of an error with valid autosense data.
+pub const SRB_ERROR_AUTOSENSE: u8 = 0x84;
+/// `scsi_status` CHECK CONDITION.
+pub const SCSI_CHECK_CONDITION: u8 = 2;
+/// Length of the fixed-format sense data built here (the guest allows at most 0x14).
+pub const SENSE_LEN: u8 = 18;
+
+/// A configuration the guest would reject.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorvscConfigError {
+    /// `max_transfer_bytes` outside `1..=`[`MAX_TRANSFER_BYTES_LIMIT`].
+    MaxTransferBytes(u32),
+}
+
+impl fmt::Display for StorvscConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MaxTransferBytes(v) => write!(
+                f,
+                "max_transfer_bytes {v:#x} is outside 1..={MAX_TRANSFER_BYTES_LIMIT:#x}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for StorvscConfigError {}
 
 /// Largest transfer `answer_srb` will map (the advertised [`MAX_TRANSFER_BYTES`]); a larger `range.len` is refused.
 pub const MAX_DMA_BYTES: u32 = MAX_TRANSFER_BYTES;
@@ -157,6 +235,43 @@ fn completion(srb_status: u8, data_transfer_length: u32) -> Vec<u8> {
     p
 }
 
+/// The completion payload of a CHECK CONDITION: `srb_status` 0x84, `scsi_status` 2, `sense_info_length` 18 and
+/// fixed-format sense (response code 0x70, additional length 10) at offset 28. Transfers no data. The sense key is
+/// masked to four bits. **Not produced by any command here**; a builder for a later stage.
+#[must_use]
+pub fn check_condition_completion(sense_key: u8, asc: u8, ascq: u8) -> Vec<u8> {
+    let mut p = completion(SRB_ERROR_AUTOSENSE, 0);
+    p[15] = SCSI_CHECK_CONDITION;
+    p[21] = SENSE_LEN;
+    p[28] = 0x70;
+    p[30] = sense_key & 0x0f;
+    p[35] = 10;
+    p[40] = asc;
+    p[41] = ascq;
+    p
+}
+
+/// [`check_condition_completion`] as a reply to transaction `transaction_id` (descriptor type 11, flags 0, as
+/// [`answer_srb`]).
+#[must_use]
+pub fn check_condition_reply(transaction_id: u64, sense_key: u8, asc: u8, ascq: u8) -> Reply {
+    Reply {
+        packet_type: PacketKind::Completion.raw(),
+        flags: 0,
+        transaction_id,
+        payload: check_condition_completion(sense_key, asc, ascq),
+    }
+}
+
+/// The unsolicited `ENUMERATE_BUS` packet that makes a Windows guest rescan (add a disk after boot): a 64-byte
+/// `vstor_packet`, operation 0xB, transaction id 0, flags 0, every other byte zero. Not wired to anything.
+#[must_use]
+pub fn enumerate_bus_packet() -> Reply {
+    let mut p = vec![0u8; VSTOR_PACKET_LEN];
+    p[0..4].copy_from_slice(&op::ENUMERATE_BUS.to_le_bytes());
+    Reply::inband(0, p)
+}
+
 /// Splits a transfer of `len` bytes starting at `offset` in the first page into per-page `(gpa, start, end)` pieces of
 /// the data, using the page frame numbers at `pfns(i)`. `None` on any overflow or a missing frame number.
 fn dma_plan(
@@ -196,6 +311,17 @@ fn dma_plan(
 /// then refuses is not undone: when the buffer spans two pages and the second is not backed, the first page keeps its
 /// bytes (the guest's own buffer, for a command it will never see completed) and no completion is returned.
 pub fn answer_srb(packet: &[u8], memory: &mut dyn GuestWrite) -> Option<Reply> {
+    answer_srb_for(packet, memory, StorProfile::LinuxObserved)
+}
+
+/// [`answer_srb`] for a profile. Under [`StorProfile::WindowsShaped`] the data returned is also capped at the
+/// request's own `data_transfer_length` (offset 24; the guest fast-fails on a larger completion), so a request that
+/// asks for 0 bytes gets `None` from an INQUIRY or REPORT LUNS.
+pub fn answer_srb_for(
+    packet: &[u8],
+    memory: &mut dyn GuestWrite,
+    profile: StorProfile,
+) -> Option<Reply> {
     let packet_type = le16(packet, 0)?;
     let data_start = usize::from(le16(packet, 2)?) * 8;
     let transaction_id = le64(packet, 8)?;
@@ -247,7 +373,10 @@ pub fn answer_srb(packet: &[u8], memory: &mut dyn GuestWrite) -> Option<Reply> {
         }
         _ => (0u64, 0u64),
     };
-    let n = u64::try_from(data.len()).ok()?.min(range_len);
+    let mut n = u64::try_from(data.len()).ok()?.min(range_len);
+    if profile == StorProfile::WindowsShaped {
+        n = n.min(u64::from(le32(vstor, 24)?));
+    }
     if n == 0 {
         return None;
     }
@@ -291,6 +420,8 @@ pub struct StorvscStats {
     pub answered_srb: u64,
     /// Packets with any other operation, dropped.
     pub dropped_other_operation: u64,
+    /// `QUERY_PROTOCOL_VERSION` answered with a refusal ([`StorProfile::WindowsShaped`] only); also in `query_version`.
+    pub refused_version: u64,
     /// The version the guest offered most recently (`major_minor`), 0 if none.
     pub last_version_offered: u16,
 }
@@ -317,13 +448,19 @@ impl StorvscStats {
 }
 
 /// Answers the storvsc handshake and nothing else; see the module notes.
-#[derive(Default)]
 pub struct StorvscResponder {
     stats: StorvscStats,
     shared: Option<Arc<Mutex<StorvscStats>>>,
     guest_write: Option<Box<dyn GuestWrite + Send>>,
     /// Stage 2: answer `EXECUTE_SRB` using the memory the probe hands to `on_packet_with_memory`.
     absent_target: bool,
+    profile: StorProfile,
+    /// The `max_transfer_bytes` of the `QUERY_PROPERTIES` reply.
+    max_transfer_bytes: u32,
+    /// Windows profile: the negotiated packet size (48 until a version is served).
+    packet_len: usize,
+    /// Windows profile: the version served, 0 if none.
+    negotiated_version: u16,
 }
 
 /// [`GuestWrite`] over the probe's bounded memory access.
@@ -345,6 +482,21 @@ impl fmt::Debug for StorvscResponder {
     }
 }
 
+impl Default for StorvscResponder {
+    fn default() -> Self {
+        Self {
+            stats: StorvscStats::default(),
+            shared: None,
+            guest_write: None,
+            absent_target: false,
+            profile: StorProfile::LinuxObserved,
+            max_transfer_bytes: MAX_TRANSFER_BYTES,
+            packet_len: INITIAL_PACKET_LEN,
+            negotiated_version: 0,
+        }
+    }
+}
+
 fn bump(counter: &mut u64) {
     *counter = counter.saturating_add(1);
 }
@@ -360,11 +512,59 @@ impl StorvscResponder {
     #[must_use]
     pub fn with_shared_stats(shared: Arc<Mutex<StorvscStats>>) -> Self {
         Self {
-            stats: StorvscStats::default(),
             shared: Some(shared),
-            guest_write: None,
-            absent_target: false,
+            ..Self::default()
         }
+    }
+
+    /// Selects the guest the replies are shaped for (default [`StorProfile::LinuxObserved`]).
+    #[must_use]
+    pub fn with_profile(mut self, profile: StorProfile) -> Self {
+        self.profile = profile;
+        self
+    }
+
+    /// Sets the `max_transfer_bytes` of the `QUERY_PROPERTIES` reply.
+    ///
+    /// # Errors
+    ///
+    /// [`StorvscConfigError::MaxTransferBytes`] when `value` is 0 or above [`MAX_TRANSFER_BYTES_LIMIT`]; the Windows
+    /// guest fast-fails on either, and the Linux note requires non-zero. Checked for both profiles.
+    pub fn with_max_transfer_bytes(mut self, value: u32) -> Result<Self, StorvscConfigError> {
+        if value == 0 || value > MAX_TRANSFER_BYTES_LIMIT {
+            return Err(StorvscConfigError::MaxTransferBytes(value));
+        }
+        self.max_transfer_bytes = value;
+        Ok(self)
+    }
+
+    /// The profile.
+    #[must_use]
+    pub fn profile(&self) -> StorProfile {
+        self.profile
+    }
+
+    /// Windows profile: the version served so far (0 if none).
+    #[must_use]
+    pub fn negotiated_version(&self) -> u16 {
+        self.negotiated_version
+    }
+
+    /// Windows profile: the packet size expected of the guest now (48, then 64 after a served version).
+    #[must_use]
+    pub fn packet_len(&self) -> usize {
+        self.packet_len
+    }
+
+    /// A factory of responders of `profile`, publishing their counters to `shared`.
+    #[must_use]
+    pub fn factory_with_profile(
+        profile: StorProfile,
+        shared: Arc<Mutex<StorvscStats>>,
+    ) -> ProbeResponderFactory {
+        ProbeResponderFactory::new(move || {
+            Box::new(Self::with_shared_stats(Arc::clone(&shared)).with_profile(profile))
+        })
     }
 
     /// Stage 2: answers `EXECUTE_SRB` as an absent target, writing the INQUIRY and REPORT LUNS data through the guest
@@ -397,7 +597,8 @@ impl StorvscResponder {
         packet: &Packet,
         writer: Option<&mut dyn GuestWrite>,
     ) -> Option<Reply> {
-        let reply = writer.and_then(|memory| answer_srb(&packet.bytes, memory));
+        let profile = self.profile;
+        let reply = writer.and_then(|memory| answer_srb_for(&packet.bytes, memory, profile));
         match &reply {
             Some(_) => bump(&mut self.stats.answered_srb),
             None => bump(&mut self.stats.dropped_srb),
@@ -453,25 +654,50 @@ impl StorvscResponder {
         let payload = packet.payload();
         let declared =
             usize::from(packet.length).saturating_sub(usize::from(packet.data_offset)) * 8;
-        if payload.len() != VSTOR_PACKET_LEN || declared != VSTOR_PACKET_LEN {
+        let operation = le32(payload, 0);
+        let expected = match self.profile {
+            StorProfile::LinuxObserved => VSTOR_PACKET_LEN,
+            StorProfile::WindowsShaped if operation == Some(op::BEGIN_INITIALIZATION) => {
+                INITIAL_PACKET_LEN
+            }
+            StorProfile::WindowsShaped => self.packet_len,
+        };
+        if payload.len() != expected || declared != expected {
             bump(&mut self.stats.dropped_length);
             return None;
         }
-        let operation = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
-        let mut reply = vec![0u8; VSTOR_PACKET_LEN];
+        // `expected` is at least 48, so the operation and the version field are present.
+        let operation = operation?;
+        let mut reply = vec![0u8; expected];
         reply[0..4].copy_from_slice(&op::COMPLETE_IO.to_le_bytes());
         // flags (4..8) and status (8..12) stay 0.
         match operation {
-            op::BEGIN_INITIALIZATION => bump(&mut self.stats.begin_init),
+            op::BEGIN_INITIALIZATION => {
+                bump(&mut self.stats.begin_init);
+                // A new initialization starts from the oldest layout again.
+                self.packet_len = INITIAL_PACKET_LEN;
+                self.negotiated_version = 0;
+            }
             op::END_INITIALIZATION => bump(&mut self.stats.end_init),
             op::QUERY_PROTOCOL_VERSION => {
                 bump(&mut self.stats.query_version);
-                self.stats.last_version_offered = u16::from_le_bytes([payload[12], payload[13]]);
+                let offered = le16(payload, 12)?;
+                self.stats.last_version_offered = offered;
+                if self.profile == StorProfile::WindowsShaped {
+                    if WINDOWS_SERVED_VERSIONS.contains(&offered) {
+                        reply[12..14].copy_from_slice(&offered.to_le_bytes());
+                        self.negotiated_version = offered;
+                        self.packet_len = VSTOR_PACKET_LEN;
+                    } else {
+                        reply[8..12].copy_from_slice(&STATUS_REVISION_MISMATCH.to_le_bytes());
+                        bump(&mut self.stats.refused_version);
+                    }
+                }
             }
             op::QUERY_PROPERTIES => {
                 bump(&mut self.stats.query_properties);
                 // max_channel_cnt (16) and flags (20) stay 0.
-                reply[24..28].copy_from_slice(&MAX_TRANSFER_BYTES.to_le_bytes());
+                reply[24..28].copy_from_slice(&self.max_transfer_bytes.to_le_bytes());
             }
             op::EXECUTE_SRB => return self.execute_srb(packet, writer.take()),
             _ => {

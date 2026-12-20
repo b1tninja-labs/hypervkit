@@ -617,3 +617,325 @@ fn the_absent_target_responder_writes_through_the_probe_memory() {
     assert!(d.on_packet_with_memory(&packet, &mut access).is_empty());
     assert_eq!(d.stats().dropped_kind, 1);
 }
+
+// ---- Windows-shaped profile (docs/ghidra-storvsc-findings.md; from a decompile, no Windows guest has run) ----
+
+fn win() -> StorvscResponder {
+    StorvscResponder::new().with_profile(StorProfile::WindowsShaped)
+}
+
+/// A handshake packet of `len` bytes (a multiple of 8) with operation `operation` and `version` at offset 12.
+fn vstor_len(len: usize, operation: u32, version: u16) -> Vec<u8> {
+    let mut p = vec![0u8; len];
+    p[0..4].copy_from_slice(&operation.to_le_bytes());
+    p[4..8].copy_from_slice(&1u32.to_le_bytes());
+    p[12..14].copy_from_slice(&version.to_le_bytes());
+    p
+}
+
+fn status_of(reply: &Reply) -> u32 {
+    u32::from_le_bytes(reply.payload[8..12].try_into().unwrap())
+}
+
+#[test]
+fn the_default_profile_is_linux_and_its_bytes_do_not_change() {
+    assert_eq!(StorProfile::default(), StorProfile::LinuxObserved);
+    let mut r = StorvscResponder::new();
+    assert_eq!(r.profile(), StorProfile::LinuxObserved);
+    // 48-byte packets are still dropped, a 0x0A00 offer is still accepted with zero at offset 12.
+    assert!(
+        r.on_packet(&packet(6, TXID, &vstor_len(48, 7, 0)))
+            .is_empty()
+    );
+    let v = r.on_packet(&packet(6, TXID, &vstor(9, 0x0a00)));
+    assert_eq!(v[0].payload, expected_plain());
+    assert_eq!(r.stats().refused_version, 0);
+}
+
+#[test]
+fn windows_48_byte_begin_and_query_version_are_answered_with_48_bytes() {
+    let mut r = win();
+    let b = r.on_packet(&packet(6, TXID, &vstor_len(48, 7, 0)));
+    assert_eq!(b.len(), 1);
+    assert_eq!(b[0].payload.len(), 48);
+    assert_eq!(&b[0].payload[..12], &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(b[0].transaction_id, TXID);
+    let v = r.on_packet(&packet(6, TXID, &vstor_len(48, 9, 0x0602)));
+    assert_eq!(v[0].payload.len(), 48);
+    assert_eq!(r.stats().dropped(), 0);
+    // A 64-byte BEGIN is not what the guest sends before a version is accepted.
+    let mut r = win();
+    assert!(r.on_packet(&packet(6, 1, &vstor(7, 0))).is_empty());
+    assert_eq!(r.stats().dropped_length, 1);
+}
+
+#[test]
+fn windows_echoes_the_offered_version_and_refuses_the_rest_with_the_mismatch_status() {
+    // The six offers of the Windows guest, in its order, each on a fresh initialization.
+    let offers = [
+        (0x0a00u16, false),
+        (0x0602, true),
+        (0x0600, true),
+        (0x0501, true),
+        (0x0402, false),
+        (0x0200, false),
+    ];
+    for (offer, served) in offers {
+        let mut r = win();
+        let v = r.on_packet(&packet(6, TXID, &vstor_len(48, 9, offer)));
+        let reply = &v[0];
+        assert_eq!(reply.payload.len(), 48, "{offer:#x}");
+        assert_eq!(&reply.payload[0..4], &[1, 0, 0, 0]);
+        if served {
+            assert_eq!(status_of(reply), 0, "{offer:#x}");
+            assert_eq!(
+                u16::from_le_bytes([reply.payload[12], reply.payload[13]]),
+                offer
+            );
+            assert_eq!(r.negotiated_version(), offer);
+        } else {
+            assert_eq!(status_of(reply), 0xC000_0059, "{offer:#x}");
+            assert_eq!(&reply.payload[12..14], &[0, 0]);
+            assert_eq!(r.negotiated_version(), 0);
+            assert_eq!(r.packet_len(), 48);
+            assert_eq!(r.stats().refused_version, 1);
+        }
+    }
+    // The walk of a real offer sequence: 0x0A00 refused, then 0x0602 served.
+    let mut r = win();
+    let first = r.on_packet(&packet(6, 1, &vstor_len(48, 9, 0x0a00)));
+    assert_eq!(status_of(&first[0]), STATUS_REVISION_MISMATCH);
+    let second = r.on_packet(&packet(6, 2, &vstor_len(48, 9, 0x0602)));
+    assert_eq!(status_of(&second[0]), 0);
+    assert_eq!(r.stats().last_version_offered, 0x0602);
+}
+
+#[test]
+fn after_0x0602_the_packets_are_64_bytes_and_so_are_the_replies() {
+    let mut r = win();
+    let _ = r.on_packet(&packet(6, 1, &vstor_len(48, 7, 0)));
+    let v = r.on_packet(&packet(6, 2, &vstor_len(48, 9, 0x0602)));
+    assert_eq!(v[0].payload.len(), 48, "the reply to the offer is 48");
+    assert_eq!(r.packet_len(), 64);
+    // 48-byte packets are now dropped: the guest sends 64.
+    assert!(r.on_packet(&packet(6, 3, &vstor_len(48, 10, 0))).is_empty());
+    let p = r.on_packet(&packet(6, 4, &vstor_len(64, 10, 0)));
+    assert_eq!(p[0].payload.len(), 64);
+    let e = r.on_packet(&packet(6, 5, &vstor_len(64, 8, 0)));
+    assert_eq!(e[0].payload.len(), 64);
+    assert_eq!(r.stats().dropped_length, 1);
+}
+
+#[test]
+fn a_repeated_begin_initialization_starts_over_at_48_bytes() {
+    let mut r = win();
+    let _ = r.on_packet(&packet(6, 1, &vstor_len(48, 9, 0x0602)));
+    assert_eq!(r.packet_len(), 64);
+    let b = r.on_packet(&packet(6, 2, &vstor_len(48, 7, 0)));
+    assert_eq!(b[0].payload.len(), 48);
+    assert_eq!((r.packet_len(), r.negotiated_version()), (48, 0));
+    // Repeating the whole sequence any number of times answers each time.
+    for _ in 0..10 {
+        assert_eq!(r.on_packet(&packet(6, 3, &vstor_len(48, 7, 0))).len(), 1);
+        assert_eq!(
+            r.on_packet(&packet(6, 3, &vstor_len(48, 9, 0x0600))).len(),
+            1
+        );
+    }
+    assert_eq!(r.stats().dropped(), 0);
+}
+
+#[test]
+fn windows_version_zero_and_odd_versions_are_refused() {
+    for v in [0u16, 1, 0x0601, 0x0603, 0x0a01, 0xffff] {
+        let mut r = win();
+        let reply = r.on_packet(&packet(6, 1, &vstor_len(48, 9, v)));
+        assert_eq!(status_of(&reply[0]), STATUS_REVISION_MISMATCH, "{v:#x}");
+        assert_eq!(r.negotiated_version(), 0);
+    }
+}
+
+#[test]
+fn windows_packets_of_the_wrong_length_or_operation_are_dropped_or_ignored() {
+    for len in [0usize, 4, 8, 40, 56, 72, 128] {
+        let mut r = win();
+        let mut payload = vec![0u8; len];
+        if len >= 4 {
+            payload[0] = 7;
+        }
+        assert!(r.on_packet(&packet(6, 1, &payload)).is_empty(), "len {len}");
+        assert_eq!(r.stats().dropped_length, 1);
+    }
+    let mut r = win();
+    for operation in [0u32, 1, 2, 4, 5, 6, 11, 12, 13, 14, 0xffff_ffff] {
+        assert!(
+            r.on_packet(&packet(6, 1, &vstor_len(48, operation, 0)))
+                .is_empty(),
+            "op {operation}"
+        );
+    }
+    assert_eq!(r.stats().dropped_other_operation, 11);
+    // A length field that disagrees with the bytes is dropped as before.
+    let mut p = packet(6, 1, &vstor_len(48, 7, 0));
+    p.length = 12;
+    assert!(r.on_packet(&p).is_empty());
+}
+
+#[test]
+fn max_transfer_bytes_is_validated_at_construction() {
+    for bad in [0u32, MAX_TRANSFER_BYTES_LIMIT + 1, u32::MAX] {
+        assert_eq!(
+            StorvscResponder::new().with_max_transfer_bytes(bad).err(),
+            Some(StorvscConfigError::MaxTransferBytes(bad))
+        );
+    }
+    assert!(
+        StorvscResponder::new()
+            .with_max_transfer_bytes(0)
+            .unwrap_err()
+            .to_string()
+            .contains("max_transfer_bytes")
+    );
+    for good in [1u32, 0x1000, MAX_TRANSFER_BYTES_LIMIT] {
+        let mut r = win().with_max_transfer_bytes(good).unwrap();
+        let _ = r.on_packet(&packet(6, 1, &vstor_len(48, 9, 0x0602)));
+        let p = r.on_packet(&packet(6, 2, &vstor_len(64, 10, 0)));
+        assert_eq!(&p[0].payload[24..28], &good.to_le_bytes());
+        // The 48-byte QUERY_PROPERTIES of an unnegotiated guest carries it too.
+        let mut r = win().with_max_transfer_bytes(good).unwrap();
+        let p = r.on_packet(&packet(6, 2, &vstor_len(48, 10, 0)));
+        assert_eq!(p[0].payload.len(), 48);
+        assert_eq!(&p[0].payload[24..28], &good.to_le_bytes());
+    }
+    // The default constant is inside the range and is what the Linux profile still answers.
+    assert!((1..=MAX_TRANSFER_BYTES_LIMIT).contains(&MAX_TRANSFER_BYTES));
+}
+
+#[test]
+fn windows_never_completes_more_than_the_requested_length() {
+    // The observed INQUIRY asks for 0x24 in the range; the vstor packet's own length decides under Windows.
+    let with_request = |dtl: u32, range: u32| {
+        let mut v = srb(&[0x12, 0, 0, 0, 0x24, 0], 1);
+        v[24..28].copy_from_slice(&dtl.to_le_bytes());
+        gpa_direct(1, range, 0, &[0x10], &v)
+    };
+    for (dtl, range, want) in [(36u32, 36u32, 36u32), (5, 36, 5), (36, 5, 5), (1, 36, 1)] {
+        let mut mem = Mem::default();
+        let r = answer_srb_for(
+            &with_request(dtl, range),
+            &mut mem,
+            StorProfile::WindowsShaped,
+        )
+        .unwrap();
+        let got = u32::from_le_bytes(r.payload[24..28].try_into().unwrap());
+        assert_eq!(got, want, "dtl {dtl} range {range}");
+        assert!(got <= dtl);
+        assert_eq!(
+            mem.writes.iter().map(|w| w.1.len()).sum::<usize>(),
+            usize::try_from(want).unwrap()
+        );
+    }
+    // Asked for nothing: no completion and no write, rather than a longer one.
+    let mut mem = Mem::default();
+    assert!(answer_srb_for(&with_request(0, 36), &mut mem, StorProfile::WindowsShaped).is_none());
+    assert!(mem.writes.is_empty());
+    // The Linux profile is unchanged: the vstor length is not looked at.
+    let r = answer_srb(&with_request(0, 36), &mut Mem::default()).unwrap();
+    assert_eq!(r.payload, completion_bytes(1, 36));
+    // A REPORT LUNS asking for 4 bytes gets 4.
+    let mut cdb = [0u8; 12];
+    cdb[0] = 0xa0;
+    let mut v = srb(&cdb, 1);
+    v[24..28].copy_from_slice(&4u32.to_le_bytes());
+    let p = gpa_direct(1, 4096, 0, &[0x20], &v);
+    let r = answer_srb_for(&p, &mut Mem::default(), StorProfile::WindowsShaped).unwrap();
+    assert_eq!(&r.payload[24..28], &[4, 0, 0, 0]);
+}
+
+#[test]
+fn the_responder_passes_its_profile_to_answer_srb() {
+    let mut v = srb(&[0x12, 0, 0, 0, 0x24, 0], 1);
+    v[24..28].copy_from_slice(&5u32.to_le_bytes());
+    let p = Packet::from_bytes(0, gpa_direct(1, 36, 0, &[0x10], &v)).unwrap();
+    let mut r = win().with_guest_write(Box::new(|_: u64, _: &[u8]| true));
+    let replies = r.on_packet(&p);
+    assert_eq!(&replies[0].payload[24..28], &[5, 0, 0, 0]);
+    let mut r = StorvscResponder::new().with_guest_write(Box::new(|_: u64, _: &[u8]| true));
+    assert_eq!(&r.on_packet(&p)[0].payload[24..28], &[36, 0, 0, 0]);
+}
+
+#[test]
+fn a_check_condition_has_the_bits_the_windows_guest_needs() {
+    for (key, asc, ascq) in [(5u8, 0x25u8, 0u8), (0xf5, 0x20, 0), (3, 0x11, 0x01)] {
+        let r = check_condition_reply(0x42, key, asc, ascq);
+        assert_eq!((r.packet_type, r.flags, r.transaction_id), (11, 0, 0x42));
+        let p = &r.payload;
+        assert_eq!(p.len(), 64);
+        assert_eq!(&p[0..4], &[1, 0, 0, 0]);
+        assert_eq!(p[14], 0x84);
+        assert_ne!(p[14] & 0x80, 0, "autosense bit");
+        assert_eq!(p[15], 2);
+        assert!(p[21] <= 0x14);
+        assert_eq!(p[21], 18);
+        assert_eq!(p[28], 0x70, "fixed format");
+        assert_eq!(p[30], key & 0x0f);
+        assert_eq!(p[35], 10, "additional sense length");
+        assert_eq!((p[40], p[41]), (asc, ascq));
+        assert_eq!(&p[24..28], &[0, 0, 0, 0], "no data");
+        assert_eq!(p[23], 0, "byte 23 stays zero");
+        assert!(28 + usize::from(p[21]) <= p.len());
+    }
+}
+
+#[test]
+fn the_enumerate_bus_packet_is_64_bytes_op_11_txid_0_and_nothing_else() {
+    let r = enumerate_bus_packet();
+    assert_eq!((r.packet_type, r.flags, r.transaction_id), (6, 0, 0));
+    assert_eq!(r.payload.len(), 64);
+    assert_eq!(&r.payload[0..4], &11u32.to_le_bytes());
+    assert!(r.payload[4..].iter().all(|b| *b == 0));
+}
+
+#[test]
+fn hostile_packets_never_panic_and_no_reply_exceeds_64_bytes() {
+    for profile in [StorProfile::LinuxObserved, StorProfile::WindowsShaped] {
+        let mut r = StorvscResponder::new().with_profile(profile);
+        let mut seed = 0x0bad_5eed_dead_beef_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut sent = 0u64;
+        for i in 0..4000 {
+            // Mostly well-formed handshake shapes with random bytes, sometimes pure noise.
+            let len = [0usize, 4, 40, 48, 48, 56, 64, 64, 72][usize::try_from(next() % 9).unwrap()];
+            let mut payload: Vec<u8> = (0..len).map(|_| next().to_le_bytes()[0]).collect();
+            if len >= 4 && next() % 4 != 0 {
+                let ops = [7u32, 8, 9, 10, 3, 0xb, 0, 1];
+                let o = ops[usize::try_from(next() % 8).unwrap()];
+                payload[0..4].copy_from_slice(&o.to_le_bytes());
+            }
+            let mut p = packet(6, next(), &payload);
+            if next() % 8 == 0 {
+                p.length = u16::try_from(next() % 40).unwrap();
+            }
+            if next() % 16 == 0 {
+                p.packet_type = u16::try_from(next() % 16).unwrap();
+            }
+            let replies = r.on_packet(&p);
+            assert!(replies.len() <= 1, "iteration {i}");
+            for reply in &replies {
+                assert!(reply.payload.len() <= 64, "iteration {i}");
+                assert!(reply.payload.len() >= 48, "iteration {i}");
+                assert_eq!(&reply.payload[0..4], &[1, 0, 0, 0]);
+            }
+            sent += 1;
+        }
+        let s = r.stats();
+        assert_eq!(s.packets, sent);
+        assert_eq!(s.replies() + s.dropped(), sent);
+        assert!(r.packet_len() == 48 || r.packet_len() == 64);
+    }
+}
