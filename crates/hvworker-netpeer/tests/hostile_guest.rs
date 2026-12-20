@@ -117,7 +117,7 @@ fn dhcp_cfg(size: u8) -> PeerConfig {
 fn bare() -> (SwitchHandle, SwitchPort, Peer) {
     let h = SwitchHandle::new();
     let other = h.attach().unwrap();
-    let peer = Peer::new(dhcp_cfg(16), h.attach().unwrap()).unwrap();
+    let peer = Peer::new(dhcp_cfg(16), h.attach_host().unwrap()).unwrap();
     (h, other, peer)
 }
 
@@ -139,7 +139,7 @@ fn guest_steals_peer_mac() {
             ip: PEER_IP,
             dhcp: None,
         },
-        h.attach().unwrap(),
+        h.attach_host().unwrap(),
     )
     .unwrap();
     let v_mac = [2, 0, 0, 0, 0, 0xb];
@@ -190,8 +190,8 @@ fn a_second_peer_cannot_take_a_pinned_mac() {
         ip: PEER_IP,
         dhcp: None,
     };
-    let _first = Peer::new(cfg.clone(), h.attach().unwrap()).unwrap();
-    let e = Peer::new(cfg, h.attach().unwrap()).unwrap_err();
+    let _first = Peer::new(cfg.clone(), h.attach_host().unwrap()).unwrap();
+    let e = Peer::new(cfg, h.attach_host().unwrap()).unwrap_err();
     assert_eq!(e, hvworker_netpeer::ConfigError::MacPinRefused);
 }
 
@@ -221,7 +221,7 @@ fn dhcp_starvation_by_one_guest() {
     let h = SwitchHandle::new();
     let atk = h.attach().unwrap();
     let vic = h.attach().unwrap();
-    let mut peer = Peer::new(dhcp_cfg(16), h.attach().unwrap()).unwrap();
+    let mut peer = Peer::new(dhcp_cfg(16), h.attach_host().unwrap()).unwrap();
     // The attacker repeats DISCOVER for 16 chaddr values every 50 s, inside the 60 s offer hold.
     for now in [0u64, 50] {
         for i in 0..16u8 {
@@ -325,17 +325,19 @@ fn naks_are_limited_per_client_and_in_number() {
         p.process_frame(&bad, 6).is_some(),
         "a second later it may be told again"
     );
-    // Many chaddr values in one second: no more than 16 NAKs.
+    // Many chaddr values in one second: the table holds 16 and a new client takes the oldest row, so a real client's
+    // NAK is not starved by the flood (changed from "no more than 16 NAKs per second": the output is now bounded by
+    // the poll size, like every other reply, and the table by NAK_TABLE; see docs/ethernet-nic-plan.md section 17).
     for i in 0..40u8 {
         let _ = p.process_frame(&select([2, 0, 0, 0, 4, i], [10, 0, 0, 120], [0; 4]), 20);
     }
-    assert_eq!(p.counters().dhcp_naks, 2 + 16);
-    assert_eq!(p.counters().drop_dhcp_nak_limited, 1 + 24);
+    assert_eq!(p.counters().dhcp_naks, 2 + 40);
+    assert_eq!(p.counters().drop_dhcp_nak_limited, 1);
     reconciles(&p);
 }
 
 #[test]
-fn a_clock_that_runs_backwards_or_overflows_cannot_rewind_or_panic() {
+fn a_clock_that_runs_backwards_or_leaps_cannot_rewind_freeze_or_panic() {
     let (_h, _o, mut p) = bare();
     let _ = p.poll(100);
     let _ = p.process_frame(&discover([2, 0, 0, 0, 5, 5]), 5);
@@ -345,14 +347,14 @@ fn a_clock_that_runs_backwards_or_overflows_cannot_rewind_or_panic() {
         160,
         "the offer is timed from 100, not 5"
     );
+    // Changed from "now = u64::MAX - 10 is taken and saturates the lease": a forward step above MAX_NOW_STEP is
+    // refused (counted), the clock stays at 100, and the offer made then is timed from 100.
     let _ = p.process_frame(&discover([2, 0, 0, 0, 5, 6]), u64::MAX - 10);
-    // The first offer (expires 160) has run out against u64::MAX; the new row is the only one.
-    assert_eq!(p.leases()[0].expires, u64::MAX, "saturated, no overflow");
-    let sel = select([2, 0, 0, 0, 5, 6], [10, 0, 0, 100], [0; 4]);
-    assert!(p.process_frame(&sel, u64::MAX - 10).is_some());
-    assert_eq!(
-        p.counters().dhcp_acks,
-        1,
-        "binding at the top of the clock does not overflow"
-    );
+    assert_eq!(p.counters().now_jumps_refused, 1);
+    assert_eq!(p.leases().len(), 2, "the first offer did not expire");
+    assert_eq!(p.leases()[1].expires, 160);
+    let sel = select([2, 0, 0, 0, 5, 6], [10, 0, 0, 101], [0; 4]);
+    assert!(p.process_frame(&sel, 101).is_some());
+    assert_eq!(p.counters().dhcp_acks, 1);
+    assert_eq!(p.leases()[1].expires, 101 + 3600, "normal time works after");
 }

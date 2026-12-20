@@ -11,7 +11,7 @@
 )]
 
 use super::*;
-use hvworker_netport::SwitchHandle;
+use hvworker_netport::{SwitchHandle, SwitchPort};
 
 const PEER_MAC: [u8; 6] = [0x02, 0, 0x5e, 0, 0, 0x01];
 const PEER_IP: [u8; 4] = [10, 0, 0, 1];
@@ -62,7 +62,7 @@ impl Net {
     fn new(cfg: PeerConfig) -> Self {
         let h = SwitchHandle::new();
         let host = h.attach().unwrap();
-        let peer = Peer::new(cfg, h.attach().unwrap()).unwrap();
+        let peer = Peer::new(cfg, h.attach_host().unwrap()).unwrap();
         Self {
             h,
             peer,
@@ -454,7 +454,7 @@ fn a_wrong_icmp_or_ip_checksum_is_dropped() {
 fn truncated_and_inconsistent_headers_are_dropped_and_counted_without_panic() {
     let mut p = Peer::new(dhcp_cfg(100, 4, 60), {
         let h = SwitchHandle::new();
-        h.attach().unwrap()
+        h.attach_host().unwrap()
     })
     .unwrap();
     let good = echo_frame(MAC_A, IP_A, b"abcd");
@@ -527,7 +527,11 @@ fn truncated_and_inconsistent_headers_are_dropped_and_counted_without_panic() {
 
 #[test]
 fn frames_not_addressed_to_the_peer_or_of_other_kinds_are_ignored() {
-    let mut p = Peer::new(dhcp_cfg(100, 4, 60), SwitchHandle::new().attach().unwrap()).unwrap();
+    let mut p = Peer::new(
+        dhcp_cfg(100, 4, 60),
+        SwitchHandle::new().attach_host().unwrap(),
+    )
+    .unwrap();
     // unicast to somebody else
     let mut f = echo_frame(MAC_A, IP_A, b"x");
     f[..6].copy_from_slice(&MAC_B);
@@ -695,28 +699,58 @@ fn the_same_client_gets_the_same_address_and_a_requested_one_is_honoured_when_fr
 
 #[test]
 fn the_seventeenth_client_is_refused_and_counted() {
-    let mut n = Net::new(dhcp_cfg(100, 16, 600));
+    // Sixteen clients fill the pool. A port may hold only a quarter of a 16-address pool (4 rows), so they come from
+    // four ports, four each; a fifth port brings the seventeenth.
+    let h = SwitchHandle::new();
+    let mut peer = Peer::new(dhcp_cfg(100, 16, 600), h.attach_host().unwrap()).unwrap();
+    let ports: Vec<SwitchPort> = (0..5).map(|_| h.attach().unwrap()).collect();
+    let mut tick = 0u64;
+    let mut run = |peer: &mut Peer, port: &SwitchPort, frame: &[u8]| -> Vec<Vec<u8>> {
+        port.send(frame).unwrap();
+        tick += 1;
+        let _ = h.pump(tick, 64);
+        let _ = peer.poll(0);
+        tick += 1;
+        let _ = h.pump(tick, 64);
+        let mut v = Vec::new();
+        while let Some(f) = port.take() {
+            // Other clients' broadcast DISCOVERs were flooded here too.
+            if f[6..12] == PEER_MAC {
+                v.push(f);
+            }
+        }
+        v
+    };
     let mut seen = Vec::new();
     for i in 0..16u8 {
         let mac = [0x02, 0, 0x5e, 0, 1, i];
-        let r = decode(&n.one(&discover(mac, u32::from(i), &[]), 0));
+        let port = &ports[usize::from(i / 4)];
+        let r = run(&mut peer, port, &discover(mac, u32::from(i), &[]));
+        let r = decode(r.last().expect("an offer"));
         assert_eq!(r.mtype, 2);
         // Each client completes the exchange: unanswered offers are capped at half the pool (review fix), bound
         // leases are not, and it is the bound leases that fill the pool here.
-        let ack = decode(&n.one(&request_selecting(mac, u32::from(i), r.yiaddr, PEER_IP), 0));
-        assert_eq!(ack.mtype, 5);
+        let ack = run(
+            &mut peer,
+            port,
+            &request_selecting(mac, u32::from(i), r.yiaddr, PEER_IP),
+        );
+        assert_eq!(decode(ack.last().expect("an ack")).mtype, 5);
         seen.push(r.yiaddr);
     }
     seen.sort_unstable();
     seen.dedup();
     assert_eq!(seen.len(), 16, "16 distinct addresses");
-    assert_eq!(n.peer.leases().len(), MAX_LEASES);
+    assert_eq!(peer.leases().len(), MAX_LEASES);
     let mac17 = [0x02, 0, 0x5e, 0, 1, 16];
-    assert!(n.exchange(&discover(mac17, 99, &[]), 0).is_empty());
-    let c = n.peer.counters();
+    // Replies to the other clients may have been broadcast to this port; the seventeenth gets none of its own.
+    while ports[4].take().is_some() {}
+    assert!(run(&mut peer, &ports[4], &discover(mac17, 99, &[])).is_empty());
+    let c = peer.counters();
     assert_eq!(c.drop_dhcp_pool_exhausted, 1);
+    assert_eq!(c.drop_dhcp_source_cap, 0, "no port went over its share");
     assert_eq!(c.dhcp_offers, 16);
-    assert_eq!(n.peer.leases().len(), MAX_LEASES, "the table does not grow");
+    assert_eq!(peer.leases().len(), MAX_LEASES, "the table does not grow");
 }
 
 #[test]
@@ -893,7 +927,7 @@ fn udp_checksums_are_verified_but_zero_means_none_and_other_ports_are_ignored() 
 
 #[test]
 fn bad_configurations_are_refused() {
-    let port = || SwitchHandle::new().attach().unwrap();
+    let port = || SwitchHandle::new().attach_host().unwrap();
     let mk = |f: fn(&mut PeerConfig)| {
         let mut c = dhcp_cfg(100, 16, 60);
         f(&mut c);
@@ -973,7 +1007,7 @@ impl Xorshift {
 fn fuzz_peer() -> Peer {
     Peer::new(
         dhcp_cfg(100, 16, 100),
-        SwitchHandle::new().attach().unwrap(),
+        SwitchHandle::new().attach_host().unwrap(),
     )
     .unwrap()
 }
@@ -1057,4 +1091,21 @@ fn random_dhcp_option_areas_with_valid_checksums_never_panic() {
     }
     check_invariant(&p);
     assert!(p.counters().drop_dhcp_malformed > 0);
+}
+
+#[test]
+fn the_nak_table_never_holds_more_than_its_cap_while_it_evicts() {
+    let mut p = Peer::new(
+        dhcp_cfg(100, 16, 100),
+        SwitchHandle::new().attach_host().unwrap(),
+    )
+    .unwrap();
+    for i in 0..200u8 {
+        let mac = [0x02, 0, 0x5e, 0, 2, i];
+        let f = request_selecting(mac, u32::from(i), [10, 0, 0, 120], PEER_IP);
+        let _ = p.process_frame(&f, 70);
+        assert!(p.nak_log.len() <= NAK_TABLE, "after client {i}");
+    }
+    assert_eq!(p.nak_log.len(), NAK_TABLE);
+    assert_eq!(p.counters().dhcp_naks, 200);
 }

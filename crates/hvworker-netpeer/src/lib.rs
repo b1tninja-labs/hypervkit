@@ -14,7 +14,7 @@
 //!
 //! `ICMPv6` and neighbor discovery are not implemented (listed as future in `README.md`).
 
-use hvworker_netport::SwitchPort;
+use hvworker_netport::{HostPort, PortId};
 
 /// Frames taken from the port by one [`Peer::poll`]. **Chosen**, as the plan's "64 per poll" (section 5).
 pub const MAX_POLL_FRAMES: usize = 64;
@@ -28,6 +28,15 @@ pub const MAX_ECHO_PAYLOAD: usize = 1472;
 pub const OFFER_HOLD_SECS: u64 = 60;
 /// Options walked in one DHCP message; more is malformed. **Chosen.**
 pub const MAX_DHCP_OPTIONS: usize = 64;
+/// The largest forward step of the caller's clock one call accepts, in seconds (2^32, **chosen**; the same idea as the
+/// switch's `MAX_TICK_STEP`). A larger jump is refused, counted in [`PeerCounters::now_jumps_refused`], and the
+/// last accepted time is used instead, so one bogus `now` can neither freeze the peer's clock nor expire every
+/// lease at once. The clock starts at 0, so the first accepted `now` must be below this bound (epoch seconds are
+/// until the year 2106).
+pub const MAX_NOW_STEP: u64 = 1 << 32;
+/// MAC addresses remembered as having held a lease (**chosen**): a client in this list may be offered an address
+/// although half the pool is held by unanswered offers. The oldest entry makes room for a new one.
+pub const KNOWN_GOOD_MAX: usize = MAX_LEASES;
 
 const ETH_HDR: usize = 14;
 const ARP_LEN: usize = 28;
@@ -161,9 +170,15 @@ pub struct PeerCounters {
     pub drop_dhcp_offer_cap: u64,
     /// A NAK withheld by the per-client rate limit.
     pub drop_dhcp_nak_limited: u64,
+    /// A new lease refused because its source port already holds its share of the pool (`max(1, pool_size / 4)`
+    /// rows, bound or offered). Needs the source port: frames given to [`Peer::process_frame`] without one are
+    /// not counted against any source.
+    pub drop_dhcp_source_cap: u64,
     // not frames
     /// Polls or frames given a `now` below the last one seen (the last one is used instead).
     pub now_regressions: u64,
+    /// Polls or frames given a `now` more than [`MAX_NOW_STEP`] above the last one accepted (the last one is used).
+    pub now_jumps_refused: u64,
     /// Replies the switch refused (counted; the peer does not retry).
     pub tx_refused: u64,
     /// Polls that stopped at [`MAX_POLL_FRAMES`] with frames still waiting.
@@ -216,6 +231,7 @@ impl PeerCounters {
             + self.drop_dhcp_pool_exhausted
             + self.drop_dhcp_offer_cap
             + self.drop_dhcp_nak_limited
+            + self.drop_dhcp_source_cap
     }
 }
 
@@ -255,6 +271,7 @@ enum Drop {
     DhcpPoolExhausted,
     DhcpOfferCap,
     DhcpNakLimited,
+    DhcpSourceCap,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -303,6 +320,7 @@ impl PeerCounters {
             Drop::DhcpPoolExhausted => &mut self.drop_dhcp_pool_exhausted,
             Drop::DhcpOfferCap => &mut self.drop_dhcp_offer_cap,
             Drop::DhcpNakLimited => &mut self.drop_dhcp_nak_limited,
+            Drop::DhcpSourceCap => &mut self.drop_dhcp_source_cap,
         };
         *c += 1;
     }
@@ -338,13 +356,15 @@ pub struct LeaseInfo {
     pub bound: bool,
     /// The second (caller's clock) at which the row is gone.
     pub expires: u64,
+    /// The switch port the DISCOVER that made the row came in on; `None` for a frame given without one.
+    pub source: Option<PortId>,
 }
 
 /// The protocol peer.
 #[derive(Debug)]
 pub struct Peer {
     cfg: PeerConfig,
-    port: SwitchPort,
+    port: HostPort,
     ip_id: u16,
     leases: Vec<LeaseInfo>,
     counters: PeerCounters,
@@ -352,9 +372,15 @@ pub struct Peer {
     last_now: u64,
     /// Clients a NAK was sent to, with the second it was sent: at most [`NAK_TABLE`] rows, each live for 1 s.
     nak_log: Vec<([u8; 6], u64)>,
+    /// The port the frame being handled came in on, if the caller said.
+    source: Option<PortId>,
+    /// MACs that were bound before, oldest first, at most [`KNOWN_GOOD_MAX`].
+    known_good: Vec<[u8; 6]>,
 }
 
-/// Clients the NAK rate limiter tracks at once (**chosen**): with a 1 s window it bounds NAKs to 16 per second.
+/// Clients the NAK rate limiter tracks at once (**chosen**). A new client when the table is full takes the place of the
+/// oldest entry, so a flood of chaddr values cannot keep a real client's NAK from being sent; the table (memory) stays
+/// bounded, the NAK output is bounded by the replies of one poll ([`MAX_POLL_FRAMES`]) like any other reply.
 pub const NAK_TABLE: usize = 16;
 /// Seconds between two NAKs to one client (**chosen**).
 pub const NAK_INTERVAL_SECS: u64 = 1;
@@ -516,7 +542,7 @@ impl Peer {
     ///
     /// # Errors
     /// [`ConfigError`] when the settings are not usable.
-    pub fn new(cfg: PeerConfig, port: SwitchPort) -> Result<Self, ConfigError> {
+    pub fn new(cfg: PeerConfig, port: HostPort) -> Result<Self, ConfigError> {
         if cfg.mac[0] & 1 != 0 {
             return Err(ConfigError::MacNotUnicast);
         }
@@ -550,6 +576,8 @@ impl Peer {
             counters: PeerCounters::default(),
             last_now: 0,
             nak_log: Vec::new(),
+            source: None,
+            known_good: Vec::new(),
         })
     }
 
@@ -574,35 +602,55 @@ impl Peer {
     /// Take at most [`MAX_POLL_FRAMES`] frames from the port, answer them, and put the replies on the port's
     /// ingress queue (the switch forwards them at its next pump). `now` is the caller's clock in seconds and
     /// must not go backwards: a lower value is replaced by the highest one seen and counted in
-    /// [`PeerCounters::now_regressions`], so expiry cannot be rewound.
+    /// [`PeerCounters::now_regressions`], so expiry cannot be rewound; a forward step above [`MAX_NOW_STEP`] is
+    /// refused the same way ([`PeerCounters::now_jumps_refused`]). Within those bounds the caller's clock is
+    /// trusted. Each frame is handled with the switch port it came in on, so the DHCP source budget applies.
     pub fn poll(&mut self, now: u64) -> PollReport {
         let now = self.clamp_now(now);
         self.expire(now);
         let mut rep = PollReport::default();
         while rep.frames < MAX_POLL_FRAMES {
-            let Some(f) = self.port.take() else { break };
+            let Some((f, from)) = self.port.port().take_with_source() else {
+                break;
+            };
             rep.frames += 1;
-            if let Some(r) = self.process_frame(&f, now) {
-                if self.port.send(&r).is_ok() {
+            if let Some(r) = self.process_frame_from(&f, now, Some(from)) {
+                if self.port.port().send(&r).is_ok() {
                     rep.sent += 1;
                 } else {
                     self.counters.tx_refused += 1;
                 }
             }
         }
-        if rep.frames == MAX_POLL_FRAMES && self.port.pending() > 0 {
+        if rep.frames == MAX_POLL_FRAMES && self.port.port().pending() > 0 {
             self.counters.polls_limited += 1;
         }
         rep
     }
 
     /// Answer one frame without touching the port: the reply frame, or `None` (counted as a drop or, for a
-    /// silent DHCP outcome, under its reason). This is what [`Peer::poll`] calls per frame.
+    /// silent DHCP outcome, under its reason). The frame has no known source port, so the DHCP per-source budget
+    /// does not apply to it: the caller vouches for it, and so for `now` (within [`MAX_NOW_STEP`] of the last).
+    /// [`Peer::poll`] uses [`Peer::process_frame_from`].
     pub fn process_frame(&mut self, frame: &[u8], now: u64) -> Option<Vec<u8>> {
+        self.process_frame_from(frame, now, None)
+    }
+
+    /// [`Peer::process_frame`] for a frame that came in on switch port `source`: a new DHCP lease is refused when
+    /// that port already holds `max(1, pool_size / 4)` rows (bound or offered; `drop_dhcp_source_cap`).
+    pub fn process_frame_from(
+        &mut self,
+        frame: &[u8],
+        now: u64,
+        source: Option<PortId>,
+    ) -> Option<Vec<u8>> {
         let now = self.clamp_now(now);
         self.counters.rx_frames += 1;
         self.expire(now);
-        match self.handle(frame, now) {
+        self.source = source;
+        let handled = self.handle(frame, now);
+        self.source = None;
+        match handled {
             Ok((k, r)) => {
                 self.counters.count_reply(k);
                 Some(r)
@@ -617,6 +665,9 @@ impl Peer {
     fn clamp_now(&mut self, now: u64) -> u64 {
         if now < self.last_now {
             self.counters.now_regressions += 1;
+            self.last_now
+        } else if now - self.last_now > MAX_NOW_STEP {
+            self.counters.now_jumps_refused += 1;
             self.last_now
         } else {
             self.last_now = now;
@@ -872,6 +923,14 @@ impl Peer {
                 let ip = if let Some(i) = existing {
                     self.leases[i].ip
                 } else {
+                    // A port holds at most a quarter of the pool, bound or offered, so one guest cannot bind every
+                    // address by finishing the exchange with many chaddr values.
+                    if let Some(src) = self.source {
+                        let share = (usize::from(cfg.pool_size) / 4).max(1);
+                        if self.leases.iter().filter(|l| l.source == Some(src)).count() >= share {
+                            return Err(Drop::DhcpSourceCap);
+                        }
+                    }
                     let want = m
                         .requested
                         .filter(|r| self.in_pool(*r) && !self.leases.iter().any(|l| l.ip == *r));
@@ -885,9 +944,12 @@ impl Peer {
                     };
                     // Unanswered offers may hold at most half the pool, so one client cycling chaddr values
                     // cannot pin every address. A repeat DISCOVER from a client that already has a row does not
-                    // refresh its hold: the offer ends `OFFER_HOLD_SECS` after it was first made.
+                    // refresh its hold: the offer ends `OFFER_HOLD_SECS` after it was first made. A client that
+                    // held a lease before is exempt from this cap (not from the per-source one).
                     let unbound = self.leases.iter().filter(|l| !l.bound).count();
-                    if unbound >= (usize::from(cfg.pool_size) / 2).max(1) {
+                    if unbound >= (usize::from(cfg.pool_size) / 2).max(1)
+                        && !self.known_good.contains(&mac)
+                    {
                         return Err(Drop::DhcpOfferCap);
                     }
                     self.leases.push(LeaseInfo {
@@ -895,6 +957,7 @@ impl Peer {
                         ip,
                         bound: false,
                         expires: now.saturating_add(OFFER_HOLD_SECS),
+                        source: self.source,
                     });
                     ip
                 };
@@ -949,6 +1012,13 @@ impl Peer {
         let l = &mut self.leases[i];
         l.bound = true;
         l.expires = now.saturating_add(u64::from(cfg.lease_secs));
+        let mac = l.mac;
+        if !self.known_good.contains(&mac) {
+            if self.known_good.len() >= KNOWN_GOOD_MAX {
+                self.known_good.remove(0);
+            }
+            self.known_good.push(mac);
+        }
     }
 
     /// A NAK to `mac`, at most one per [`NAK_INTERVAL_SECS`] per client and [`NAK_TABLE`] clients at once, so a
@@ -963,8 +1033,12 @@ impl Peer {
     ) -> Result<(Kind, Vec<u8>), Drop> {
         self.nak_log
             .retain(|(_, at)| now < at.saturating_add(NAK_INTERVAL_SECS));
-        if self.nak_log.iter().any(|(m2, _)| *m2 == mac) || self.nak_log.len() >= NAK_TABLE {
+        if self.nak_log.iter().any(|(m2, _)| *m2 == mac) {
             return Err(Drop::DhcpNakLimited);
+        }
+        if self.nak_log.len() >= NAK_TABLE {
+            // The rows are in time order: the first is the oldest.
+            self.nak_log.remove(0);
         }
         self.nak_log.push((mac, now));
         Ok((Kind::Nak, self.dhcp_reply(m, mac, DHCPNAK, [0; 4], cfg)))

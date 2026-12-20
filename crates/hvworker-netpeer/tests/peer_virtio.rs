@@ -94,7 +94,7 @@ impl Rig {
                     lease_secs: 600,
                 }),
             },
-            h.attach().unwrap(),
+            h.attach_host().unwrap(),
         )
         .unwrap();
         Self {

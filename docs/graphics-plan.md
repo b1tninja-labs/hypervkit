@@ -3,7 +3,7 @@
 Written 2026-12-19. A research note. Nothing here was run: no partition, no VM, no Hyper-V script, no build, no test, no
 download, and no file other than this one was written or committed. The kernel image of section 5 was read read-only into
 memory by a script in the session scratchpad (outside the repository); nothing from it was written to disk, and it was never run
-or modified. Question answered: what is needed for the guest to see a display and for the host to show it?
+or modified. Question answered: what is needed for the guest to see a display and for the host to show it? (This paragraph describes the session that wrote sections 0 to 10. The later sections record built parts and guest runs by other agents, each with its own account of what ran; where a later section contradicts a sentence of the earlier ones, the later one is newer. Status at 1687349, 2026-12-19: the boot framebuffer and the virtio-gpu model are built and reachable from the program as `--framebuffer` and `--gpu`; a guest has drawn on the boot framebuffer and has enumerated the virtio-gpu function but not driven it.)
 
 ## 0. How to read the claims
 
@@ -44,7 +44,7 @@ host's choice, in the sense of `AGENTS.md`; none was measured.
   (`device_id`, `device_features`, `queue_max`, `config`, `pci_class`, `config_write`, `reset`, `service(queue, q, mem) -> Served`
   with `notify`, `needs_reset`, `more_work`) `[repo: crates/hvworker-virtio/src/device.rs]`. Devices today: rng, console, block,
   net, vsock, balloon `[repo: lib.rs]`. A PCI slot table in `pci_host.rs` seats console, net and balloon (`CONSOLE_SLOT` is the
-  first device slot, 3).
+  first device slot, 3; since 66a3610 a GPU takes the slot after them, see "PciHost wiring of the virtio-gpu model").
 - The control-plane design reserves "later: `display` (framebuffer) and `input` channels as further named streams, announced in
   `hello.channels`" and states nothing exists for them `[repo: docs/control-plane-design.md §9.1, §2]`. It is a design only; the
   control protocol is not implemented.
@@ -447,9 +447,9 @@ Nothing here is a display for a person yet: there is no window and no stream; th
 ## Milestone 2 device model: virtio-gpu 2D (2026-12-19)
 
 Built: `hvworker_virtio::gpu::GpuDevice` (`crates/hvworker-virtio/src/gpu.rs`), a host-side device model only, with unit
-tests in the module and a test driver, `crates/hvworker-virtio/tests/gpu_driver.rs` (34 tests, the PCI harness of
-`net_driver.rs` copied and adapted, nothing shared). It is **not** wired into `PciHost`, the slot table, `VmConfig` or the
-command line, and no guest has ever driven it: the installed kernel has no virtio-gpu driver (`CONFIG_DRM_VIRTIO_GPU` is not
+tests in the module and a test driver, `crates/hvworker-virtio/tests/gpu_driver.rs` (34 tests when written, 37 listed at 1687349; the PCI harness of
+`net_driver.rs` copied and adapted, nothing shared then, and shared through `tests/common/mod.rs` since 287d584). When it was written it was **not** wired into `PciHost`, the slot table, `VmConfig` or the
+command line (66a3610 added the `PciHost` wiring and f76a9bf the monitor and `--gpu`: the two sections below), and no guest has ever driven it: the installed kernel has no virtio-gpu driver (`CONFIG_DRM_VIRTIO_GPU` is not
 set, section 5), so there is no real-guest check. No partition was started.
 
 What the specification gave `[src: virtio:virtio-1.4§5.7.1 to §5.7.7]` (the tools answered in this session): device ID 16;
@@ -517,13 +517,13 @@ check removed): `transfer_flush_and_detach_refuse_every_bad_value` failed.
 
 ## PciHost wiring of the virtio-gpu model (2026-12-19)
 
-`hvworker_vm::pci_host::PciHost` can carry the 2D GPU of "Milestone 2 device model" as a library API. It is not reachable from the command line or from `VmConfig` yet, and nothing here has run in a guest.
+`hvworker_vm::pci_host::PciHost` can carry the 2D GPU of "Milestone 2 device model" as a library API. It was not reachable from the command line or from `VmConfig` when this section was written (it is since f76a9bf, see "CLI wiring of the virtio-gpu" below), and nothing in this section ran in a guest.
 
 * **API.** `PciExtras { gpu: Option<GpuConfig { width, height }>, net_mac }` and `PciHost::with_extras(&PciDevices, &PciExtras, Option<BoxedNetBackend>)`. `PciDevices` is unchanged on purpose: `VmConfig::pci_devices` builds it with a struct literal, so a new field there breaks `vm.rs`, which another change owns. `PciHost::with_devices` is `with_extras` with defaults.
 * **Slot and identity.** The GPU takes the slot after the last of console, net and balloon (slot 3 when it is alone), in a BAR of the same size as every other device (`0x8000`, `layout::BAR_SIZE`) with a config-change vector and one per queue (3). PCI ids are vendor `0x1AF4`, device `0x1040 + 16 = 0x1050`, from the model's `device_id()` and the transport's rule; class `0x03_80_00` is the model's unconfirmed choice (graphics-plan section 8, item 5).
 * **Counters.** `device_reports()` names the device `"gpu"` and lists 22 counters: the model's `GpuStats` refusal and limit counters (`short_requests`, `oversize_requests`, `chain_too_long`, `no_response_buffer`, `request_unreadable`, `queue_errors`, `backing_fault`, `unsupported`, `calls_command_limited`, `calls_byte_limited`, ...), `resources`, `resource_bytes`, `frame_serial`, `resets`, and the transport's `resets_requested`.
 * **Frame.** `PciHost::gpu_scanout_frame() -> Option<(u32, u32, Vec<u8>)>` returns a copy of the model's scanout frame (`GpuDevice::scanout_frame`): width and height are the host-validated scanout rectangle, the BGRA bytes are guest output. `None` without a GPU or a scanout.
-* **Memory.** The BAR is placed by the guest in the 64-bit window (`MEM64_BASE`, 256 GiB); the host allocates no address. RAM stays below `MEM32_BASE` whenever a PCI device exists. **The caller must count a GPU as a PCI device when it sizes RAM:** `ram_limit` uses `PciDevices::any()`, which is false for a GPU-only host; `vm.rs` has to use `PciDevices::any() || PciExtras::any()` or a GPU-only guest could be given RAM up to `0xFEC0_0000`, over the `0xC000_0000` window.
+* **Memory.** The BAR is placed by the guest in the 64-bit window (`MEM64_BASE`, 256 GiB); the host allocates no address. RAM stays below `MEM32_BASE` whenever a PCI device exists. **The caller must count a GPU as a PCI device when it sizes RAM:** `ram_limit` uses `PciDevices::any()`, which is false for a GPU-only host; `vm.rs` has to use `PciDevices::any() || PciExtras::any()` or a GPU-only guest could be given RAM up to `0xFEC0_0000`, over the `0xC000_0000` window (done by f76a9bf; test `ram_limit_counts_the_extras_as_pci_devices`).
 * **Tests** (`pci_host::tests`): enumeration and class, slot order with all four devices, refusal of sizes the model refuses, configuration space, a `GET_DISPLAY_INFO` round trip through `PciHost::pump`, a create/attach/set-scanout/transfer/flush sequence read back through `gpu_scanout_frame`, malformed requests counted, an unreadable chain, a device reset, a notify before DRIVER_OK, BAR slices. Not tested: MSI-X delivery for the GPU, and any real driver.
 
 ## CLI wiring of the virtio-gpu (2026-12-19)
@@ -567,3 +567,30 @@ A hostile-guest review of `hvworker-virtio` (HEAD 66a3610) found the points belo
   side (Linux `virtio_mb`, QEMU `smp_mb`) is **unconfirmed**, the sources are not in the catalogue. The reordering itself cannot be
   provoked by a unit test (it needs another core on a weakly ordered CPU; x86 hides it), so `the_store_load_fence_sits_between_the_used_side_stores_and_the_driver_side_loads`
   pins the access order (store, `seqcst`, load) in the trace and fails if the fence is removed; whether it is sufficient on ARM is not tested.
+
+
+## GPU review fixes, second pass (2026-12-19)
+
+**Correction to the section "GPU review fixes".** (1) Its bullet "Host work is all counted against the per-call byte budget" overstated
+what is counted. Counted: transfer rows, flush rows, zero-fills and, since this pass, the request copy (`req.len()`, charged when the
+request is read) and each attached backing entry. Not counted: the descriptor-chain walk of `Queue::pop` (bounded by `MAX_CHAIN_BUFFERS`),
+the response encoding and a command's constant bookkeeping. (2) Its fence bullet cites `virtio:virtio-1.4§2.7.13.3.1` for the barrier
+the driver performs before reading the flags or `avail_event`. That section is "Updating idx" (a barrier before the idx update). The rule
+is `virtio:virtio-1.4§2.7.13.4.1` "Driver Requirements: Notifying The Device" (read with `virtio_read`: the driver MUST perform a suitable
+memory barrier before reading flags or avail_event, to avoid missing a notification), with `§2.7.13` step 6 for the same barrier in the
+procedure. The doc comment of `queue.rs::full` cites those two.
+
+* **Transfer cost (LOW).** A row was charged its pixel bytes only, so 1200 rows of one pixel (4 bytes) cost 4.8 KB for 1200 guest-memory
+  reads, and a backing cut into one-byte entries made each read walk several entries for nothing. A row is now charged
+  `max(row bytes, MIN_PIECE_CHARGE x pieces read)` (256 bytes a piece, a row that faults included). Tests in `src/gpu.rs`:
+  `one_pixel_wide_transfers_cost_a_minimum_per_row_and_the_budget_stops_them` (64 chained 1 x 1200 transfers: 55 run, was 64) and
+  `a_backing_cut_into_one_byte_entries_costs_per_entry_walked` (4096 one-byte entries, 1 x 1024: 16 run, was 64; the review's 1 x 1200
+  does not fit a 4096-byte backing, so the resource is 1 x 1024). No pinned assertion changed: a row of 7680 bytes over one entry still
+  costs 7680.
+* **Request copy and attach (LOW).** `complete` charges the length of the request it copied out of guest memory, and `attach` charges
+  `MIN_PIECE_CHARGE` for each entry (two guest reads each). Test: `the_copy_of_the_request_and_the_attached_entries_are_charged` (a
+  header-only command costs 24; a 4096-entry attach costs 65,568 + 4096 x 256; chained attach and detach stop on the budget before 64).
+* **`set_no_notify` fence (LOW).** `Queue::set_no_notify` stored the used-ring flags with no barrier before the caller's next load of the
+  available index. It now ends with the same full fence as `push_used` (also when the store faults). Test:
+  `set_no_notify_fences_after_the_flags_store` (trace: store, `seqcst`). As before, the store-load reordering itself cannot be provoked
+  on x86; the test pins the access order.

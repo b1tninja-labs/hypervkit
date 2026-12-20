@@ -165,6 +165,10 @@ pub struct Counters {
     pub filtered: u64,
     /// Source addresses newly learned on this port.
     pub learned: u64,
+    /// Frames this port had already queued (counted in `rx`) that were dropped at forwarding because their source
+    /// was pinned to another port in the meantime. Not part of [`Counters::dropped_total`]: those are refusals at
+    /// ingress, whose frames are not in `rx`.
+    pub dropped_pinned_late: u64,
 }
 
 impl Counters {
@@ -203,6 +207,9 @@ impl Counters {
         self.egress_full = self.egress_full.saturating_add(o.egress_full);
         self.filtered = self.filtered.saturating_add(o.filtered);
         self.learned = self.learned.saturating_add(o.learned);
+        self.dropped_pinned_late = self
+            .dropped_pinned_late
+            .saturating_add(o.dropped_pinned_late);
     }
 }
 
@@ -231,8 +238,9 @@ pub struct SwitchCounters {
 
 #[derive(Debug, Default)]
 struct Queue {
-    /// The flag marks a group-addressed frame (counted against [`EGRESS_GROUP_FRAMES`] on egress queues).
-    frames: VecDeque<(Arc<[u8]>, bool)>,
+    /// The flag marks a group-addressed frame (counted against [`EGRESS_GROUP_FRAMES`] on egress queues); the
+    /// [`PortId`] is the port the frame came in on.
+    frames: VecDeque<(Arc<[u8]>, bool, PortId)>,
     bytes: usize,
     group_frames: usize,
 }
@@ -246,17 +254,17 @@ impl Queue {
                 .is_some_and(|b| b <= QUEUE_BYTES)
     }
 
-    fn push(&mut self, f: Arc<[u8]>, group: bool) {
+    fn push(&mut self, f: Arc<[u8]>, group: bool, from: PortId) {
         self.bytes = self.bytes.saturating_add(f.len());
         self.group_frames += usize::from(group);
-        self.frames.push_back((f, group));
+        self.frames.push_back((f, group, from));
     }
 
-    fn pop(&mut self) -> Option<Arc<[u8]>> {
-        let (f, group) = self.frames.pop_front()?;
+    fn pop(&mut self) -> Option<(Arc<[u8]>, PortId)> {
+        let (f, group, from) = self.frames.pop_front()?;
         self.bytes = self.bytes.saturating_sub(f.len());
         self.group_frames -= usize::from(group);
-        Some(f)
+        Some((f, from))
     }
 
     fn clear(&mut self) -> usize {
@@ -383,7 +391,7 @@ impl Switch {
     /// Pin `mac` to `port`: a static entry that learning never moves, ages or evicts. A frame that arrives on any
     /// other port with `mac` as its source is dropped at [`Switch::send`] ([`DropReason::PinnedSource`], counted
     /// as `dropped_pinned_source`); a frame queued before the pin is dropped at forwarding and counted in
-    /// `pinned_late_dropped`. Pinning the same address on the same port again is accepted. A pin goes with its
+    /// `pinned_late_dropped` and, on the sending port, `dropped_pinned_late`. Pinning the same address on the same port again is accepted. A pin goes with its
     /// port. At most [`PORT_PIN_MAX`] per port.
     ///
     /// # Errors
@@ -482,7 +490,7 @@ impl Switch {
         }
         p.counters.rx = p.counters.rx.saturating_add(1);
         p.counters.rx_bytes = p.counters.rx_bytes.saturating_add(frame.len() as u64);
-        p.ingress.push(Arc::from(frame), false);
+        p.ingress.push(Arc::from(frame), false, port);
         Ok(())
     }
 
@@ -503,7 +511,7 @@ impl Switch {
                     break 'outer;
                 }
                 let i = (self.cursor + k) % MAX_PORTS;
-                let Some(frame) = self.ports[i].as_mut().and_then(|p| p.ingress.pop()) else {
+                let Some((frame, _)) = self.ports[i].as_mut().and_then(|p| p.ingress.pop()) else {
                     continue;
                 };
                 progressed = true;
@@ -520,8 +528,14 @@ impl Switch {
 
     /// Remove and return the oldest frame delivered to `port`.
     pub fn take(&mut self, port: PortId) -> Option<Vec<u8>> {
-        let f = self.port_mut(port)?.egress.pop()?;
-        Some(f.to_vec())
+        self.take_with_source(port).map(|(f, _)| f)
+    }
+
+    /// [`Switch::take`] and the port the frame came in on. The id may be stale if that port was removed after the
+    /// frame was queued: it then reaches no port, but it still tells two sources apart.
+    pub fn take_with_source(&mut self, port: PortId) -> Option<(Vec<u8>, PortId)> {
+        let (f, from) = self.port_mut(port)?.egress.pop()?;
+        Some((f.to_vec(), from))
     }
 
     /// Discard every frame waiting in the egress queue of `port` without copying it; returns how many.
@@ -693,6 +707,10 @@ impl Switch {
             Some(owner) if usize::from(owner) != from => {
                 self.counters.pinned_late_dropped =
                     self.counters.pinned_late_dropped.saturating_add(1);
+                if let Some(p) = self.ports[from].as_mut() {
+                    p.counters.dropped_pinned_late =
+                        p.counters.dropped_pinned_late.saturating_add(1);
+                }
                 return;
             }
             // The pinned owner's own frame: the static entry is already right, nothing to learn.
@@ -741,7 +759,7 @@ impl Switch {
             p.counters.egress_full = p.counters.egress_full.saturating_add(1);
             return;
         }
-        p.egress.push(Arc::clone(frame), group);
+        p.egress.push(Arc::clone(frame), group, from_id);
         p.counters.tx = p.counters.tx.saturating_add(1);
         p.counters.tx_bytes = p.counters.tx_bytes.saturating_add(frame.len() as u64);
         out.push(Delivery {

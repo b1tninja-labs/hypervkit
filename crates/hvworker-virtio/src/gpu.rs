@@ -134,11 +134,20 @@ pub const MAX_RESOURCES: usize = 8;
 pub const MAX_BACKING_ENTRIES: u32 = 4096;
 /// Commands taken from a queue in one `service` call (chosen, not observed).
 pub const MAX_COMMANDS_PER_CALL: usize = 64;
-/// Bytes of host pixel work in one `service` call before it stops and asks to be served again (chosen, not
-/// observed): one resource's worth. Counted: transfer rows read from guest memory (a row that faults included),
-/// flush rows converted, and the zero-fill of a created resource and of a scanout frame. The command that crosses
-/// the line is finished, so a call does at most this plus one command (at most 1920 x 1200 x 4 bytes).
+/// Bytes of host work in one `service` call before it stops and asks to be served again (chosen, not observed):
+/// one resource's worth. Counted: the request copied out of guest memory, transfer rows read from guest memory (a
+/// row that faults included, at least [`MIN_PIECE_CHARGE`] per backing piece), attached entries (at least
+/// [`MIN_PIECE_CHARGE`] each), flush rows converted, and the zero-fill of a created resource and of a scanout
+/// frame. Not counted: the descriptor-chain walk of `Queue::pop`, the response encoding and the bookkeeping of a
+/// command (all bounded per command by [`MAX_CHAIN_BUFFERS`], a 408-byte response and constant work). The command
+/// that crosses the line is finished, so a call does at most this plus one command (at most 1920 x 1200 x 4
+/// bytes of pixels, or an attach's 4096 entries).
 pub const MAX_COPY_BYTES_PER_CALL: u64 = 16 << 20;
+/// Least bytes one backing piece costs in the call budget (chosen, not observed): a transfer row is charged
+/// `max(row bytes, MIN_PIECE_CHARGE x pieces read)`, so a one-pixel-wide transfer or a backing cut into one-byte
+/// entries cannot make many guest-memory reads look free; an attached entry (two guest reads to validate it) is
+/// charged the same.
+pub const MIN_PIECE_CHARGE: u64 = 256;
 /// Damage rectangles held for the viewer; more merge into the last one (chosen, not observed).
 pub const MAX_DAMAGE_RECTS: usize = 64;
 /// Buffers in one command chain; more is refused (chosen, not observed). A driver needs 2 or 3.
@@ -435,7 +444,19 @@ fn convert_row(format: u32, src: &[u8], dst: &mut [u8]) {
 
 /// Copy `buf.len()` bytes starting `pos` bytes into the backing out of guest memory. False when `pos` and the
 /// length reach past the backing or any piece is not backed by guest memory.
+#[cfg(test)]
 fn read_backing(mem: &dyn GuestMemory, backing: &Backing, pos: u64, buf: &mut [u8]) -> bool {
+    read_backing_counted(mem, backing, pos, buf, &mut 0)
+}
+
+/// [`read_backing`] that also adds the number of backing pieces it visited (a refused one included) to `pieces`.
+fn read_backing_counted(
+    mem: &dyn GuestMemory,
+    backing: &Backing,
+    pos: u64,
+    buf: &mut [u8],
+    pieces: &mut u64,
+) -> bool {
     let Some(end) = pos.checked_add(buf.len() as u64) else {
         return false;
     };
@@ -453,6 +474,7 @@ fn read_backing(mem: &dyn GuestMemory, backing: &Backing, pos: u64, buf: &mut [u
         let Some(e) = backing.entries.get(i) else {
             return false;
         };
+        *pieces += 1;
         let Some(within) = at.checked_sub(e.start) else {
             return false;
         };
@@ -654,12 +676,15 @@ impl GpuDevice {
             self.stats.oversize_requests += 1;
             return Err((Reply::Err(RESP_ERR_INVALID_PARAMETER), fence));
         }
-        chain
+        let req = chain
             .read_limited(mem, MAX_REQUEST_BYTES as u64)
             .map_err(|_| {
                 self.stats.request_unreadable += 1;
                 (Reply::Err(RESP_ERR_UNSPEC), None)
-            })
+            })?;
+        // The copy out of guest memory is host work too.
+        self.charge(req.len() as u64);
+        Ok(req)
     }
 
     /// Serve one chain: read, run, answer, return it to the driver.
@@ -921,6 +946,7 @@ impl GpuDevice {
         let mut total = 0u64;
         for k in 0..n {
             let at = ATTACH_FIXED + ENTRY_LEN * k;
+            self.call_copied = self.call_copied.saturating_add(MIN_PIECE_CHARGE);
             let addr = le64(req, at);
             let len = le32(req, at + 8);
             let ok = len != 0
@@ -996,15 +1022,23 @@ impl GpuDevice {
             return Reply::Err(RESP_ERR_UNSPEC);
         };
         for row in 0..u64::from(rect.height) {
-            // Charged before the read, so a row that faults still counts: a hole at the end of a big backing must
-            // not make every transfer free.
-            self.call_copied = self.call_copied.saturating_add(row_bytes);
             let dst = (u64::from(rect.y) + row) * stride + u64::from(rect.x) * BYTES_PER_PIXEL;
             let Some(slot) = idx(dst).and_then(|d| res.pixels.get_mut(d..d + rb)) else {
+                self.call_copied = self
+                    .call_copied
+                    .saturating_add(row_bytes.max(MIN_PIECE_CHARGE));
                 self.stats.internal_errors += 1;
                 return Reply::Err(RESP_ERR_UNSPEC);
             };
-            if !read_backing(mem, backing, offset + row * stride, slot) {
+            let mut pieces = 0u64;
+            let ok = read_backing_counted(mem, backing, offset + row * stride, slot, &mut pieces);
+            // Charged whether or not the read succeeded, so a row that faults still counts: a hole at the end of a
+            // big backing must not make every transfer free. A one-pixel-wide row, or a row cut into many small
+            // entries, costs at least `MIN_PIECE_CHARGE` per piece read.
+            self.call_copied = self
+                .call_copied
+                .saturating_add(row_bytes.max(MIN_PIECE_CHARGE.saturating_mul(pieces.max(1))));
+            if !ok {
                 self.stats.backing_fault += 1;
                 return Reply::Err(RESP_ERR_INVALID_PARAMETER);
             }
@@ -1209,6 +1243,7 @@ impl VirtioDevice for GpuDevice {
 mod tests {
     use super::*;
     use crate::memory::VecMemory;
+    use crate::{Buffer, QueueLayout};
 
     fn hdr(ty: u32) -> Vec<u8> {
         let mut v = vec![0u8; HDR_LEN];
@@ -1463,6 +1498,131 @@ mod tests {
             d.call_copied,
             2 * 1172 * 7680,
             "the faulting row counts too"
+        );
+    }
+
+    fn transfer_cmd(rect: [u32; 4], id: u32) -> Vec<u8> {
+        let mut r = cmd(CMD_TRANSFER_TO_HOST_2D, &rect);
+        r.extend_from_slice(&0u64.to_le_bytes());
+        r.extend_from_slice(&id.to_le_bytes());
+        r.extend_from_slice(&0u32.to_le_bytes());
+        r
+    }
+
+    /// Transfers of `r` until the call budget is spent or 64 commands ran, as `service` would; returns how many ran.
+    fn transfers_in_one_call(d: &mut GpuDevice, mem: &mut dyn GuestMemory, r: &[u8]) -> usize {
+        d.call_copied = 0;
+        let mut run = 0;
+        while d.call_copied < MAX_COPY_BYTES_PER_CALL && run < MAX_COMMANDS_PER_CALL {
+            assert_eq!(d.execute(CONTROLQ, r, mem), Reply::Ok);
+            run += 1;
+        }
+        run
+    }
+
+    #[test]
+    fn one_pixel_wide_transfers_cost_a_minimum_per_row_and_the_budget_stops_them() {
+        let mut d = dev();
+        let mut mem = VecMemory::new(0x2000);
+        assert_eq!(create(&mut d, 1, FORMAT_B8G8R8X8, 1, 1200), RESP_OK_NODATA);
+        assert_eq!(attach(&mut d, &mut mem, 1, &[(0, 4800)]), RESP_OK_NODATA);
+        // 1 x 1200: 1200 rows of 4 bytes. At 4 bytes a row 64 chained transfers cost 300 KB and all run; at
+        // MIN_PIECE_CHARGE a row each costs 307,200 and the 16 MiB budget stops them at the 55th.
+        let run = transfers_in_one_call(&mut d, &mut mem, &transfer_cmd([0, 0, 1, 1200], 1));
+        assert_eq!(
+            run, 55,
+            "stopped by the byte budget, not by the command limit"
+        );
+        assert_eq!(d.call_copied, 55 * 1200 * MIN_PIECE_CHARGE);
+    }
+
+    #[test]
+    fn a_backing_cut_into_one_byte_entries_costs_per_entry_walked() {
+        let mut d = dev();
+        let mut mem = VecMemory::new(0x2000);
+        assert_eq!(create(&mut d, 1, FORMAT_B8G8R8X8, 1, 1024), RESP_OK_NODATA);
+        let entries: Vec<(u64, u32)> = (0..4096u64).map(|k| (k, 1)).collect();
+        assert_eq!(attach(&mut d, &mut mem, 1, &entries), RESP_OK_NODATA);
+        // 1 x 1024 over 4096 one-byte entries: every 4-byte row walks 4 pieces, so a transfer is 1024 x 4 x 256 =
+        // 1 MiB and the 16 MiB budget stops 64 chained transfers at the 16th (4 KiB a transfer by row bytes alone).
+        let run = transfers_in_one_call(&mut d, &mut mem, &transfer_cmd([0, 0, 1, 1024], 1));
+        assert_eq!(run, 16);
+        assert_eq!(d.call_copied, MAX_COPY_BYTES_PER_CALL);
+    }
+
+    /// Run `req` through `complete` on a real queue and return what the call budget was charged.
+    fn charged_by(d: &mut GpuDevice, mem: &mut VecMemory, req: &[u8]) -> u64 {
+        const REQ: u64 = 0x1_0000;
+        const RESP: u64 = 0x3_0000;
+        let mut q = Queue::new(
+            QueueLayout {
+                size: 8,
+                desc: 0x1000,
+                driver: 0x2000,
+                device: 0x3000,
+            },
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(mem.write(REQ, req));
+        let chain = Chain {
+            head: 0,
+            buffers: vec![
+                Buffer {
+                    addr: REQ,
+                    len: u32::try_from(req.len()).unwrap(),
+                    write: false,
+                },
+                Buffer {
+                    addr: RESP,
+                    len: 512,
+                    write: true,
+                },
+            ],
+        };
+        d.call_copied = 0;
+        let mut out = Served::default();
+        d.complete(CONTROLQ, &chain, &mut q, mem, &mut out);
+        assert_eq!(d.stats().already_attached, 0, "every attach really ran");
+        assert!(!out.needs_reset);
+        d.call_copied
+    }
+
+    #[test]
+    fn the_copy_of_the_request_and_the_attached_entries_are_charged() {
+        let mut d = dev();
+        let mut mem = VecMemory::new(0x4_0000);
+        // A header-only command costs its own length.
+        assert_eq!(
+            charged_by(&mut d, &mut mem, &hdr(CMD_GET_DISPLAY_INFO)),
+            HDR_LEN as u64
+        );
+        // An attach of 4096 one-byte entries: the 65,568-byte request, and MIN_PIECE_CHARGE for each entry.
+        assert_eq!(create(&mut d, 1, FORMAT_B8G8R8X8, 1, 1024), RESP_OK_NODATA);
+        let mut req = cmd(CMD_RESOURCE_ATTACH_BACKING, &[1, 4096]);
+        for k in 0..4096u64 {
+            req.extend_from_slice(&k.to_le_bytes());
+            req.extend_from_slice(&1u32.to_le_bytes());
+            req.extend_from_slice(&0u32.to_le_bytes());
+        }
+        assert_eq!(req.len(), MAX_REQUEST_BYTES);
+        assert_eq!(
+            charged_by(&mut d, &mut mem, &req),
+            MAX_REQUEST_BYTES as u64 + 4096 * MIN_PIECE_CHARGE
+        );
+        assert_eq!(d.stats().bad_backing_entry, 0);
+        // Sixteen of them spend the budget; 64 chained in one call (detach in between) must not run.
+        let mut spent = 0u64;
+        let mut runs = 0;
+        while spent < MAX_COPY_BYTES_PER_CALL && runs < MAX_COMMANDS_PER_CALL {
+            let _ = charged_by(&mut d, &mut mem, &cmd(CMD_RESOURCE_DETACH_BACKING, &[1, 0]));
+            spent += charged_by(&mut d, &mut mem, &req);
+            runs += 2;
+        }
+        assert!(
+            runs < MAX_COMMANDS_PER_CALL,
+            "stopped by the byte budget after {runs}"
         );
     }
 

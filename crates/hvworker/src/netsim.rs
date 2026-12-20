@@ -51,6 +51,24 @@ pub struct NetSim {
 ///
 /// A message when the switch has no port or the peer's settings are refused.
 pub fn build(peer: Option<&PeerOption>) -> Result<NetSim, String> {
+    build_with_guest_mac(peer, hvworker_vm::pci_host::NET_MAC)
+}
+
+/// [`build`] for a guest NIC whose MAC is `guest_mac`.
+///
+/// # Errors
+///
+/// As [`build`], and when `guest_mac` is the peer's MAC: the peer's address is pinned to its own port, so a guest
+/// with that address would be silent on the switch, and the run would look like a broken network.
+pub fn build_with_guest_mac(
+    peer: Option<&PeerOption>,
+    guest_mac: [u8; 6],
+) -> Result<NetSim, String> {
+    if peer.is_some() && guest_mac == PEER_MAC {
+        return Err(format!(
+            "the guest NIC MAC {guest_mac:02x?} is the net peer's MAC: pick another guest MAC"
+        ));
+    }
     let handle = SwitchHandle::new();
     let guest_port = handle
         .attach()
@@ -59,7 +77,7 @@ pub fn build(peer: Option<&PeerOption>) -> Result<NetSim, String> {
         None => None,
         Some(option) => {
             let port = handle
-                .attach()
+                .attach_host()
                 .map_err(|e| format!("switch port for the peer: {e:?}"))?;
             let cfg = PeerConfig {
                 mac: PEER_MAC,
@@ -233,6 +251,33 @@ mod tests {
         );
         assert_eq!(sim.handle.tick_regressions(), 0);
         assert_eq!(sim.handle.tick_jumps(), 0);
+    }
+
+    #[test]
+    fn a_guest_nic_with_the_peers_mac_is_refused_with_a_clear_message() {
+        let err = build_with_guest_mac(Some(&option()), PEER_MAC)
+            .err()
+            .expect("refused");
+        assert!(err.contains("net peer's MAC"), "{err}");
+        assert!(
+            err.contains("02, 00, 00, 00, 00, 02"),
+            "names the address: {err}"
+        );
+        // Without a peer nothing is pinned, so the address is nobody's.
+        assert!(build_with_guest_mac(None, PEER_MAC).is_ok());
+        // Another MAC is fine, and the default guest MAC is not the peer's.
+        assert!(build_with_guest_mac(Some(&option()), [2, 0, 0, 0, 0, 3]).is_ok());
+        assert_ne!(NET_MAC, PEER_MAC);
+        assert!(build(Some(&option())).is_ok());
+    }
+
+    #[test]
+    fn the_guest_port_cannot_take_the_peers_address() {
+        // A guest that sends from the peer's MAC is refused at the switch; the guest's backend has no way to pin.
+        let sim = build(Some(&option())).unwrap();
+        let spoof = arp_request(PEER_MAC, [10, 0, 2, 15], PEER_IP);
+        assert!(sim.guest_port.send(&spoof).is_err());
+        assert_eq!(sim.handle.counters().totals.dropped_pinned_source, 1);
     }
 
     #[test]

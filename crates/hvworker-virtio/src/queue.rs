@@ -238,7 +238,8 @@ fn release() {
 /// The device stores the used index (and, with EVENT_IDX, `avail_event`) and then loads what the driver wrote
 /// (`used_event`, the available flags, and on the next [`Queue::pop`] the available index); the driver does the
 /// mirror image, storing its available index (or `used_event`) and then loading the device's `avail_event` (or
-/// flags) after its own barrier (`virtio:virtio-1.4§2.7.13`, the driver must barrier before checking suppression; `§2.7.13.3.1`). Without
+/// flags) after its own barrier (`virtio:virtio-1.4§2.7.13.4.1`: the driver MUST perform a suitable memory barrier before
+/// reading flags or avail_event; `§2.7.13` step 6 says the same of checking suppression after the idx update). Without
 /// a full barrier on this side both can read the other's old value: the device sees no new buffer and the driver
 /// sees no request for a notification, and the queue stalls until something else kicks it. That the device side
 /// needs the same barrier is what Linux's `virtio_mb` and QEMU's `smp_mb` do; the specification text read here
@@ -545,7 +546,13 @@ impl Queue {
         no_notify: bool,
     ) -> Result<(), QueueError> {
         let v = u16::from(no_notify && !self.event_idx) * USED_F_NO_NOTIFY;
-        write_mem(mem, self.layout.device, &v.to_le_bytes())
+        let r = write_mem(mem, self.layout.device, &v.to_le_bytes());
+        // The store of the flags must not be satisfied after the load of the available index that the caller makes
+        // next (to see a buffer added while the flag was set): the same store-then-load barrier as in `push_used`,
+        // see `full`. The driver's own barrier before reading the flags pairs with it
+        // (`virtio:virtio-1.4§2.7.13.4.1`).
+        full();
+        r
     }
 }
 
@@ -1116,6 +1123,31 @@ mod tests {
                 format!("read {AVAIL:#x}"),
             ]
         );
+    }
+
+    #[test]
+    fn set_no_notify_fences_after_the_flags_store() {
+        for event_idx in [false, true] {
+            let mut m = Spy(VecMemory::new(0x4000));
+            let q = Queue::new(layout(4), false, event_idx).unwrap();
+            for no_notify in [true, false] {
+                let _ = trace::take();
+                q.set_no_notify(&mut m, no_notify).unwrap();
+                assert_eq!(
+                    trace::take(),
+                    [format!("write {USED:#x}"), "seqcst".to_string()],
+                    "event_idx {event_idx}, no_notify {no_notify}: store, then the full fence"
+                );
+            }
+        }
+        // A store that faults is fenced too (the caller reads the available index next either way).
+        let mut m = Spy(VecMemory::new(0x4000));
+        let mut l = layout(4);
+        l.device = 0x10_0000;
+        let q = Queue::new(l, false, false).unwrap();
+        let _ = trace::take();
+        assert!(q.set_no_notify(&mut m, true).is_err());
+        assert!(trace::take().contains(&"seqcst".to_string()));
     }
 
     #[test]

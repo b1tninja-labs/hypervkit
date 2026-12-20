@@ -8,16 +8,16 @@ more `hvworker_netport::SwitchPort`. No partition, no socket, no thread, no cloc
 ```rust
 let handle = SwitchHandle::new();
 let mut peer = Peer::new(PeerConfig { mac, ip, dhcp: Some(DhcpConfig { pool_first, pool_size, router, lease_secs }) },
-                         handle.attach()?)?;
+                         handle.attach_host()?)?;   // a HostPort: the only port type that can pin a MAC
 // per round, the caller's loop:
 handle.pump(tick, 64);          // switch forwards the guest's frames to the peer's port
 peer.poll(now_secs);            // peer takes <= 64 frames, answers, queues replies on its port
 handle.pump(tick + 1, 64);      // switch forwards the replies
 ```
 
-* `Peer::new(cfg, port) -> Result<Peer, ConfigError>`; `poll(now) -> PollReport`; `process_frame(&[u8], now) -> Option<Vec<u8>>`
-  (one frame, no port; what `poll` calls); `counters() -> PeerCounters`; `leases() -> &[LeaseInfo]`; `checksum(&[u8]) -> u16`.
-* `now` is the caller's clock in seconds. Lease rows are gone at `expires` (`now >= expires`). A lower `now` only delays expiry.
+* `Peer::new(cfg, host_port) -> Result<Peer, ConfigError>`; `poll(now) -> PollReport`; `process_frame(&[u8], now) -> Option<Vec<u8>>`
+  (one frame, no port, no source budget) and `process_frame_from(&[u8], now, Some(source_port))` (what `poll` calls); `counters() -> PeerCounters`; `leases() -> &[LeaseInfo]`; `checksum(&[u8]) -> u16`.
+* `now` is the caller's clock in seconds. Lease rows are gone at `expires` (`now >= expires`). A lower `now` only delays expiry; a step forward above `MAX_NOW_STEP` (2^32) is refused and counted (`now_jumps_refused`). A port may hold at most `max(1, pool_size / 4)` leases (`drop_dhcp_source_cap`); see `docs/ethernet-nic-plan.md` section 17 for what that does and does not protect.
 * Replies are unpadded (an ARP reply is 42 bytes); the switch accepts 14..=9014.
 
 ## Supported protocols

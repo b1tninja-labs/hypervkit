@@ -25,8 +25,9 @@
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use hvworker_netswitch::Delivery;
+pub use hvworker_netswitch::PortId;
 use hvworker_netswitch::{Counters, PinError, SendError, Switch, SwitchCounters, SwitchError};
-use hvworker_netswitch::{Delivery, PortId};
 use hvworker_virtio::net::NetBackend;
 use hvworker_vm::netvsc::{FrameSink, InjectRefused, MAX_INJECT_QUEUE, NetvscLink};
 
@@ -107,6 +108,14 @@ impl SwitchHandle {
             stats: Mutex::new(PortStats::default()),
             deliver: Mutex::new(None),
         })))
+    }
+
+    /// Attach a host-owned device (a protocol peer): a new port that can pin addresses.
+    ///
+    /// # Errors
+    /// [`SwitchError::PortLimit`] when the switch has no free port.
+    pub fn attach_host(&self) -> Result<HostPort, SwitchError> {
+        self.attach().map(HostPort)
     }
 
     /// Run [`Switch::poll`] at tick `now` for at most `budget` ingress frames.
@@ -268,23 +277,25 @@ impl SwitchPort {
         r
     }
 
-    /// Pin `mac` to this port (see [`Switch::pin_mac`]): learning cannot move it, and a frame with it as source from
-    /// any other port is dropped. Meant for the host-owned attachment (a protocol peer), never for a guest NIC.
-    ///
-    /// # Errors
-    /// What the switch said.
-    pub fn pin_mac(&self, mac: [u8; 6]) -> Result<(), PinError> {
+    fn pin_mac(&self, mac: [u8; 6]) -> Result<(), PinError> {
         self.0.handle.lock().switch.pin_mac(self.0.id, mac)
     }
 
     /// The oldest frame the switch delivered to this port.
     #[must_use]
     pub fn take(&self) -> Option<Vec<u8>> {
-        let f = self.0.handle.lock().switch.take(self.0.id)?;
+        self.take_with_source().map(|(f, _)| f)
+    }
+
+    /// [`SwitchPort::take`] and the switch port the frame came in on, which a protocol peer uses to budget per
+    /// source. The id may name a port that has since been removed.
+    #[must_use]
+    pub fn take_with_source(&self) -> Option<(Vec<u8>, PortId)> {
+        let (f, from) = self.0.handle.lock().switch.take_with_source(self.0.id)?;
         let mut s = self.stats_mut();
         s.rx_frames = s.rx_frames.saturating_add(1);
         s.rx_bytes = s.rx_bytes.saturating_add(f.len() as u64);
-        Some(f)
+        Some((f, from))
     }
 
     /// Frames waiting for the device.
@@ -325,6 +336,36 @@ impl SwitchPort {
         s.flushed = s.flushed.saturating_add(n as u64);
         s.resets = s.resets.saturating_add(1);
         n
+    }
+}
+
+/// The host-owned attachment of the switch: a [`SwitchPort`] that may also pin a MAC address. Only
+/// [`SwitchHandle::attach_host`] makes one, and a guest NIC is built from a plain [`SwitchPort`], which has no way to
+/// pin, so a guest-facing backend cannot take an address from the host by construction.
+///
+/// ```compile_fail
+/// use hvworker_netport::SwitchHandle;
+/// let guest_port = SwitchHandle::new().attach().unwrap();
+/// // A plain port has no `pin_mac`: only `HostPort` does.
+/// let _ = guest_port.pin_mac([2, 0, 0, 0, 0, 1]);
+/// ```
+#[derive(Clone, Debug)]
+pub struct HostPort(SwitchPort);
+
+impl HostPort {
+    /// Pin `mac` to this port (see [`Switch::pin_mac`]): learning cannot move it, and a frame with it as source from
+    /// any other port is dropped.
+    ///
+    /// # Errors
+    /// What the switch said.
+    pub fn pin_mac(&self, mac: [u8; 6]) -> Result<(), PinError> {
+        self.0.pin_mac(mac)
+    }
+
+    /// The port, for sending, taking and counters. It cannot pin.
+    #[must_use]
+    pub fn port(&self) -> &SwitchPort {
+        &self.0
     }
 }
 

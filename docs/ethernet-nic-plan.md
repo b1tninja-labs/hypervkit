@@ -421,7 +421,7 @@ Every cap is **chosen**, not observed.
   its own address (`drop_ip_self_source`).
 * **DHCP offer starvation (MED).** A repeat DISCOVER no longer extends an offer's hold (`OFFER_HOLD_SECS` runs from the first offer),
   and unanswered offers may hold at most half the pool (`max(1, pool_size / 2)`; `drop_dhcp_offer_cap`). Bound leases do not count
-  towards the cap. One guest cycling chaddr values can still hold half the pool for 60 s at a time and no longer all of it for ever.
+  towards the cap. One guest cycling chaddr values can still hold half the pool for 60 s at a time and no longer all of it for ever. **Partial**: the cap does not limit bound leases or new clients, so a guest that completes the exchange for many chaddr values still binds the pool; section 17 adds the per-source budget.
   Test: `dhcp_starvation_by_one_guest` (the review's probe, now asserting the victim is offered an address at 61 s),
   `unanswered_offers_hold_at_most_half_the_pool`.
 * **Echo source (LOW).** An echo from 127/8, or from the network or broadcast address of the peer's /24, is not answered
@@ -430,7 +430,7 @@ Every cap is **chosen**, not observed.
   (read through `rfc_read`, paragraph 5 of "DHCPREQUEST message") says `ciaddr` MUST be zero in SELECTING; for DISCOVER the same
   holds by table 5 of that RFC (**unconfirmed**: the table text was not read). The reply goes to `yiaddr` and `chaddr` (or the broadcast
   address), never to a guest-chosen address, and an ACK's `ciaddr` field is zero. A NAK is sent at most once per second of the injected
-  clock per `chaddr`, with at most 16 clients tracked (so 16 NAKs per second at most; `drop_dhcp_nak_limited`). A NAK is built only
+  clock per `chaddr`, with at most 16 clients tracked (`drop_dhcp_nak_limited`; section 17 replaces refuse-new by evict-oldest, so "16 NAKs per second at most" no longer holds). A NAK is built only
   for a client the peer has a row for, or for a REQUEST that names the peer as server (the code already required this).
 * **Clock (LOW).** `now + hold` and `now + lease` saturate; the peer keeps the highest `now` it saw and uses it when given a lower one
   (`PeerCounters::now_regressions`). A lease or offer saturated at `u64::MAX` is expired at `now == u64::MAX` (`now < expires`).
@@ -494,3 +494,51 @@ the guest's socket sees it. Unconfirmed: the DHCP REQUEST and ACK (the probe sto
 configures an address (the program uses raw frames, not `ip`); anything about a Windows or another Linux guest; checksum offload,
 multiple queues or frames above the MTU; long runs. The peer's replies were checked by field matching at fixed offsets, not by a full
 parse.
+
+
+## 17. Second review pass: DHCP budget per source, clock bound, pin capability (2026-12-19)
+
+A second read-only review of the fixes of section 15 (HEAD ec5ce34 and 0053f68) found the points below. Each has a test that fails
+without its fix (a one-line mutation in a scratch copy; the list is in the report of this change). Every cap is **chosen**, not
+observed.
+
+* **DHCP per-source budget (MED).** The half-pool cap of section 15 limits only *unanswered* offers. A guest that completes DISCOVER and
+  a SELECTING REQUEST for 16 chaddr values binds all 16 addresses for `lease_secs` and renews them. The switch now tells the peer which
+  port each frame came in on (`Switch::take_with_source`, `SwitchPort::take_with_source`; the existing `take` is unchanged), and the
+  peer refuses a new lease to a port that already holds `max(1, pool_size / 4)` rows, bound or offered (`drop_dhcp_source_cap`,
+  `Peer::process_frame_from`). A renewal uses an existing row and is never refused by it. A client whose MAC was bound before (at most
+  `KNOWN_GOOD_MAX` = 16 remembered, the oldest forgotten first) is exempt from the half-pool offer cap only, not from the per-source
+  share. **What this protects and what it does not.** Protected: one port can no longer hold more than a quarter of the pool, so with
+  four or more ports the others keep three quarters; with `pool_size` 1 to 3 the share is one row, so a single port can still hold the
+  whole 1-address pool. Not protected: several ports used by one guest (each gets its share), a guest that owns every port, and any
+  frame given to `Peer::process_frame` without a source (the caller vouches for it and no share applies); a known-good MAC list that a
+  hostile guest fills with its own MACs only widens the exemption from the offer cap, which the share still bounds. Section 15's
+  statement that one guest "can still hold half the pool for 60 s at a time" is now: at most the share, bound or offered. Tests:
+  `hvworker-netpeer/tests/review2.rs`.
+* **Clock bound (LOW).** `Peer::poll` and `Peer::process_frame` take the caller's `now` on trust within a bound: a forward step above
+  `MAX_NOW_STEP` (2^32 s, the idea of the switch's `MAX_TICK_STEP`) is refused, counted in `PeerCounters::now_jumps_refused`, and the last
+  accepted time is used, so one huge `now` can neither freeze the clock at `u64::MAX` nor expire every lease. The clock starts at 0, so
+  the first accepted `now` must be below 2^32 (epoch seconds are until 2106). A caller that passed milliseconds would be refused on
+  every call and be visible in the counter. The `hvworker` binary passes seconds.
+* **NAK table evicts (LOW).** A new client takes the place of the oldest of the `NAK_TABLE` rows instead of being refused when the table
+  is full, so a flood of chaddr values cannot keep a real client's NAK from being sent. Memory stays bounded; the number of NAKs per
+  second is no longer capped at 16 but is bounded by the replies of one poll (64), as for every other reply, and a client whose row was
+  evicted may be told again inside its second.
+* **Pin capability (LOW).** `SwitchPort::pin_mac` is no longer public. `SwitchHandle::attach_host()` returns a `HostPort`, the only type
+  with `pin_mac`; `Peer::new` takes a `HostPort`, and the guest NIC backends (`SwitchBackend`, `NetvscPort`) take a plain `SwitchPort`, so a
+  guest-facing backend cannot pin (a `compile_fail` doctest on `HostPort`). `hvworker::netsim::build` refuses a guest NIC MAC equal to the
+  peer's MAC with a message (`build_with_guest_mac`). That a holder of a `SwitchPort` could still be handed a `HostPort` by code in the
+  wiring is not prevented: the type separates roles, it is not a security boundary against the host's own code.
+* **Late drops are counted per port (LOW).** A frame queued before its source was pinned elsewhere is dropped at forwarding. It is now
+  also counted on the sending port as `Counters::dropped_pinned_late` (not part of `dropped_total`, whose frames are not in `rx`), beside
+  the switch-wide `pinned_late_dropped`, so a port's `rx` closes against delivered, `egress_full`, filtered, late drops and what is still
+  queued. A pinned destination whose egress queue is full counts `egress_full` and is never flooded.
+
+**Pinned assertions changed.** (1) `hvworker-netpeer/src/tests.rs::the_seventeenth_client_is_refused_and_counted`: sixteen clients can no
+longer come from one port (share 4), so they come from four ports, four each, and the seventeenth from a fifth; the sixteen distinct
+addresses, 16 offers and one `drop_dhcp_pool_exhausted` are unchanged, and `drop_dhcp_source_cap` is asserted zero. (2)
+`hostile_guest.rs::naks_are_limited_per_client_and_in_number`: forty NAKs in one second now all go out (`dhcp_naks` 2 + 40, was 2 + 16;
+`drop_dhcp_nak_limited` 1, was 1 + 24) because the table evicts; the per-client once-a-second assertions are unchanged. (3)
+`hostile_guest.rs::a_clock_that_runs_backwards_or_overflows_cannot_rewind_or_panic` (renamed `..._or_leaps_...`): `now = u64::MAX - 10` used
+to be taken and saturate the lease at `u64::MAX`; it is now refused (`now_jumps_refused` 1), the second offer expires at 160 and a
+SELECTING at 101 binds to 3701. The regression half of the test is unchanged.
