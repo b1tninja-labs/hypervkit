@@ -138,6 +138,9 @@ pub enum ChipsetError {
     DuplicateSource,
     /// The RTC's interrupt is not an ISA interrupt (0 to 15).
     RtcIrq,
+    /// [`PowerManagement::slp_typ_s5`] is above 7: `SLP_TYP` is 3 bits wide, and a wider value written into the control
+    /// register would run into `SLP_EN`.
+    SleepType,
 }
 
 impl Chipset {
@@ -410,7 +413,8 @@ pub struct PowerManagement {
     pub pm1a_cnt_blk: u16,
     /// `SCI_INT`: the interrupt the SCI is wired to. The guest model never raises it.
     pub sci_int: u16,
-    /// The `SLP_TYPa` value in `\_S5_` (3 bits).
+    /// The `SLP_TYPa` value in `\_S5_` (3 bits; [`build_with_pm`] and [`build_with_chipset`] refuse a value above 7 with
+    /// [`ChipsetError::SleepType`]).
     pub slp_typ_s5: u8,
     /// Describe the hardware-reduced sleep registers instead of PM1a: `HW_REDUCED_ACPI` stays set (so the guest installs no
     /// SCI handler, which it cannot do without an interrupt controller), `SLEEP_CONTROL_REG` is `sleep_control` and
@@ -427,6 +431,15 @@ impl PowerManagement {
     pub const EVT_LEN: u8 = 4;
     /// Length of the control block in bytes (`PM1_CNT_LEN`, which must be at least 2).
     pub const CNT_LEN: u8 = 2;
+    /// Largest `SLP_TYP` value: the field is 3 bits wide (PM1 control register bits 12:10, sleep control register bits 4:2).
+    pub const MAX_SLP_TYP: u8 = 7;
+
+    fn validate(&self) -> Result<(), ChipsetError> {
+        if self.slp_typ_s5 > Self::MAX_SLP_TYP {
+            return Err(ChipsetError::SleepType);
+        }
+        Ok(())
+    }
 }
 
 /// A Generic Address Structure for a register in system I/O space (address space id 1), 16 bits wide, access size word
@@ -685,15 +698,19 @@ pub fn build_with_pci(base: u64, cpus: u8, pci: Option<PciBridge>) -> Result<Tab
 ///
 /// # Errors
 ///
-/// [`PciError`] as for [`build_with_pci`].
+/// [`BuildError::Pci`] as for [`build_with_pci`], or [`BuildError::Chipset`] with [`ChipsetError::SleepType`] when
+/// `slp_typ_s5` is above 7.
 pub fn build_with_pm(
     base: u64,
     cpus: u8,
     pci: Option<PciBridge>,
     pm: Option<PowerManagement>,
-) -> Result<Tables, PciError> {
+) -> Result<Tables, BuildError> {
     if let Some(bridge) = &pci {
-        bridge.validate()?;
+        bridge.validate().map_err(BuildError::Pci)?;
+    }
+    if let Some(pm) = &pm {
+        pm.validate().map_err(BuildError::Chipset)?;
     }
     Ok(assemble(base, cpus, pci, pm, None))
 }
@@ -725,6 +742,9 @@ pub fn build_with_chipset(
     }
     if let Some(chipset) = chipset {
         chipset.validate().map_err(BuildError::Chipset)?;
+    }
+    if let Some(pm) = &pm {
+        pm.validate().map_err(BuildError::Chipset)?;
     }
     Ok(assemble(base, cpus, pci, pm, chipset))
 }

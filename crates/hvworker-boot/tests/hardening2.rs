@@ -621,6 +621,7 @@ fn pm(rng: &mut Rng) -> PowerManagement {
         pm1a_evt_blk: rng.edge16(),
         pm1a_cnt_blk: rng.edge16(),
         sci_int: rng.edge16(),
+        // Above 7 is refused (the oracle in `acpi_scenario` says so); about one in four draws is out of range.
         slp_typ_s5: if rng.below(4) == 0 {
             rng.byte()
         } else {
@@ -744,6 +745,13 @@ fn acpi_scenario(seed: u64) -> u64 {
                 chip.as_ref()
                     .map_or(Ok(()), chipset_oracle)
                     .map_err(BuildError::Chipset)
+            })
+            .and_then(|()| {
+                if power.is_some_and(|p| p.slp_typ_s5 > 7) {
+                    Err(BuildError::Chipset(ChipsetError::SleepType))
+                } else {
+                    Ok(())
+                }
             });
         let got = acpi::build_with_chipset(base, cpus, pci, power, chip.as_ref());
         match (&got, &expected) {
@@ -993,7 +1001,7 @@ fn pci_window_edges_are_accepted_or_refused_exactly() {
 
 #[test]
 fn power_management_registers_round_trip_for_every_sleep_type_and_port() {
-    for slp in 0..=255u8 {
+    for slp in 0..=7u8 {
         for hw_reduced in [false, true] {
             let p = PowerManagement {
                 pm1a_evt_blk: u16::from(slp) * 257,
@@ -1008,6 +1016,33 @@ fn power_management_registers_round_trip_for_every_sleep_type_and_port() {
             let layout = validate_tables(&t);
             check_fadt(&layout.fadt, Some(&p));
             check_dsdt(&layout.dsdt, None, Some(&p), None);
+        }
+    }
+}
+
+#[test]
+fn a_sleep_type_wider_than_three_bits_is_refused_with_every_port_value() {
+    for slp in 8..=255u8 {
+        for hw_reduced in [false, true] {
+            let p = PowerManagement {
+                pm1a_evt_blk: u16::from(slp) * 257,
+                pm1a_cnt_blk: !(u16::from(slp) * 257),
+                sci_int: u16::MAX - u16::from(slp),
+                slp_typ_s5: slp,
+                hw_reduced,
+                sleep_control: u16::from(slp) << 8,
+                sleep_status: 0xFFFF,
+            };
+            assert_eq!(
+                acpi::build_with_pm(0xE0000, 4, None, Some(p)).unwrap_err(),
+                BuildError::Chipset(ChipsetError::SleepType),
+                "{slp}"
+            );
+            assert_eq!(
+                acpi::build_with_chipset(0xE0000, 4, None, Some(p), None).unwrap_err(),
+                BuildError::Chipset(ChipsetError::SleepType),
+                "{slp}"
+            );
         }
     }
 }

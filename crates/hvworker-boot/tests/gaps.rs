@@ -212,7 +212,6 @@ fn the_plan_wrappers_agree_with_each_other_when_the_optional_parts_are_none() {
 }
 
 #[test]
-#[ignore = "known bug: PowerManagement::slp_typ_s5 is documented as 3 bits but 8 to 255 are accepted verbatim (acpi.rs name_s5); a value of 8 or more shifted into PM1a_CNT bits 12:10 sets SLP_EN (bit 13) and more. Existing test power_management_registers_round_trip_for_every_sleep_type_and_port expects Ok for 0..=255, so a fix must change both"]
 fn a_sleep_type_wider_than_three_bits_is_refused() {
     let pm = |slp_typ_s5| PowerManagement {
         pm1a_evt_blk: 0x600,
@@ -225,4 +224,10 @@ fn a_sleep_type_wider_than_three_bits_is_refused() {
     };
     assert!(boot::plan_with_pm(&kernel(), &[1], "", 64 << 20, 1, None, Some(pm(7))).is_ok());
     assert!(boot::plan_with_pm(&kernel(), &[1], "", 64 << 20, 1, None, Some(pm(8))).is_err());
+    assert_eq!(
+        boot::plan_with_pm(&kernel(), &[1], "", 64 << 20, 1, None, Some(pm(255))),
+        Err(BootError::Chipset(
+            hvworker_boot::acpi::ChipsetError::SleepType
+        ))
+    );
 }
