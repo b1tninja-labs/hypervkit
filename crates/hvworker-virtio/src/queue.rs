@@ -232,6 +232,25 @@ fn release() {
     trace::event("release");
 }
 
+/// A full (sequentially consistent) fence: the store-then-load barrier. A release or acquire fence does not order an
+/// earlier store before a later load, and that is the one thing the notification-suppression protocol needs.
+///
+/// The device stores the used index (and, with EVENT_IDX, `avail_event`) and then loads what the driver wrote
+/// (`used_event`, the available flags, and on the next [`Queue::pop`] the available index); the driver does the
+/// mirror image, storing its available index (or `used_event`) and then loading the device's `avail_event` (or
+/// flags) after its own barrier (`virtio:virtio-1.4§2.7.13`, the driver must barrier before checking suppression; `§2.7.13.3.1`). Without
+/// a full barrier on this side both can read the other's old value: the device sees no new buffer and the driver
+/// sees no request for a notification, and the queue stalls until something else kicks it. That the device side
+/// needs the same barrier is what Linux's `virtio_mb` and QEMU's `smp_mb` do; the specification text read here
+/// states the rule for the driver only, and the kernel and QEMU sources are not in the catalogue, so the device
+/// half is **unconfirmed**. A store-load reordering cannot be provoked in a unit test (it needs another thread on
+/// a weakly ordered CPU, and x86 hides it); the tests pin where the fence sits in the access order instead.
+fn full() {
+    fence(Ordering::SeqCst);
+    #[cfg(test)]
+    trace::event("seqcst");
+}
+
 /// A per-thread log of memory accesses and fences, so a unit test can see their order.
 #[cfg(test)]
 mod trace {
@@ -505,9 +524,14 @@ impl Queue {
                 at(used, 4 + 8 * u64::from(self.layout.size))?,
                 &avail_event,
             )?;
+            // Store (used idx, avail_event), then load (used_event, and the available index at the next pop): the
+            // store-load barrier, see `full`. The driver's own barrier pairs with it.
+            full();
             let used_event = read_u16(mem, at(avail, 4 + 2 * u64::from(self.layout.size))?)?;
             Ok(need_event(used_event, new, old))
         } else {
+            // The used index was stored just before; the flags load must not be satisfied ahead of that store.
+            full();
             let flags = read_u16(mem, avail)?;
             Ok(flags & AVAIL_F_NO_INTERRUPT == 0)
         }
@@ -1052,6 +1076,45 @@ mod tests {
                 format!("write {:#x}", USED + 2),
             ],
             "the element is written, then the release, then the index"
+        );
+    }
+
+    #[test]
+    fn the_store_load_fence_sits_between_the_used_side_stores_and_the_driver_side_loads() {
+        // EVENT_IDX: used idx store, avail_event store, full fence, used_event load.
+        let mut m = Spy(VecMemory::new(0x4000));
+        put_desc(&mut m.0, DESC, 0, d(0x100, 4, 0, 0));
+        avail(&mut m.0, 0, 0, 1);
+        let mut q = Queue::new(layout(4), false, true).unwrap();
+        let c = q.pop(&m).unwrap().unwrap();
+        let _ = trace::take();
+        q.push_used(&mut m, c.head, 0).unwrap();
+        assert_eq!(
+            trace::take(),
+            [
+                format!("write {:#x}", USED + 4),
+                "release".to_string(),
+                format!("write {:#x}", USED + 2),
+                format!("write {:#x}", USED + 4 + 8 * 4),
+                "seqcst".to_string(),
+                format!("read {:#x}", AVAIL + 4 + 2 * 4),
+            ]
+        );
+        // Without EVENT_IDX: used idx store, full fence, flags load.
+        let mut m = Spy(VecMemory::new(0x4000));
+        put_desc(&mut m.0, DESC, 0, d(0x100, 4, 0, 0));
+        avail(&mut m.0, 0, 0, 1);
+        let mut q = Queue::new(layout(4), false, false).unwrap();
+        let c = q.pop(&m).unwrap().unwrap();
+        let _ = trace::take();
+        q.push_used(&mut m, c.head, 0).unwrap();
+        assert_eq!(
+            trace::take()[2..],
+            [
+                format!("write {:#x}", USED + 2),
+                "seqcst".to_string(),
+                format!("read {AVAIL:#x}"),
+            ]
         );
     }
 

@@ -35,6 +35,9 @@ pub const DEFAULT_MOVE_HOLD_TICKS: u64 = 10;
 /// Group-addressed frames (broadcast, multicast, unknown-unicast flood) one egress queue holds at most (**chosen**): a
 /// storm of them cannot fill the 256-frame queue against known unicast.
 pub const EGRESS_GROUP_FRAMES: usize = 64;
+/// Pinned (static) addresses one port may own (**chosen**, not observed). A pin is never moved, aged or evicted by
+/// learning; the cap keeps the static table at 8 ports times 4 entries.
+pub const PORT_PIN_MAX: usize = 4;
 /// Upper bound on queued frame bytes over the whole switch (8 ports, ingress plus egress, 1 MiB each).
 pub const TOTAL_MEMORY_CAP: usize = MAX_PORTS * QUEUE_BYTES * 2;
 
@@ -79,6 +82,21 @@ pub enum DropReason {
     LinkLocalGroup,
     /// Source MAC is all zero.
     ZeroSource,
+    /// Source MAC is pinned to another port ([`Switch::pin_mac`]): a spoof of a static address.
+    PinnedSource,
+}
+
+/// Error from [`Switch::pin_mac`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinError {
+    /// The port is not present.
+    NoSuchPort,
+    /// The address is a group address or all zero.
+    BadMac,
+    /// The address is already pinned to another port.
+    PinnedElsewhere,
+    /// The port already owns [`PORT_PIN_MAX`] pins.
+    PortLimit,
 }
 
 /// Error from [`Switch::add_port`].
@@ -137,6 +155,8 @@ pub struct Counters {
     pub dropped_link_local: u64,
     /// Dropped: all-zero source.
     pub dropped_zero_source: u64,
+    /// Dropped: source address pinned to another port.
+    pub dropped_pinned_source: u64,
     /// Group-addressed frame not delivered because the egress queue already held [`EGRESS_GROUP_FRAMES`] of them.
     pub storm_dropped: u64,
     /// Not delivered because the destination's egress queue was full.
@@ -158,6 +178,7 @@ impl Counters {
             .saturating_add(self.queue_full)
             .saturating_add(self.dropped_link_local)
             .saturating_add(self.dropped_zero_source)
+            .saturating_add(self.dropped_pinned_source)
     }
 
     fn add(&mut self, o: &Counters) {
@@ -175,6 +196,9 @@ impl Counters {
         self.dropped_zero_source = self
             .dropped_zero_source
             .saturating_add(o.dropped_zero_source);
+        self.dropped_pinned_source = self
+            .dropped_pinned_source
+            .saturating_add(o.dropped_pinned_source);
         self.storm_dropped = self.storm_dropped.saturating_add(o.storm_dropped);
         self.egress_full = self.egress_full.saturating_add(o.egress_full);
         self.filtered = self.filtered.saturating_add(o.filtered);
@@ -199,6 +223,10 @@ pub struct SwitchCounters {
     pub quota_evicted: u64,
     /// Polls run.
     pub polls: u64,
+    /// [`Switch::pin_mac`] calls refused (counted, never silent).
+    pub pin_refused: u64,
+    /// Frames that were queued before their source was pinned to another port and were dropped at forwarding.
+    pub pinned_late_dropped: u64,
 }
 
 #[derive(Debug, Default)]
@@ -253,11 +281,18 @@ struct Entry {
     last_seen: u64,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Pin {
+    mac: [u8; 6],
+    port: u8,
+}
+
 /// The switch. All state is owned; memory is bounded by [`TOTAL_MEMORY_CAP`] plus the MAC table.
 #[derive(Debug)]
 pub struct Switch {
     ports: [Option<Port>; MAX_PORTS],
     table: Vec<Entry>,
+    pins: Vec<Pin>,
     age_ticks: u64,
     cursor: usize,
     counters: SwitchCounters,
@@ -286,6 +321,7 @@ impl Switch {
         Switch {
             ports: Default::default(),
             table: Vec::new(),
+            pins: Vec::new(),
             age_ticks,
             cursor: 0,
             counters: SwitchCounters::default(),
@@ -340,7 +376,57 @@ impl Switch {
         };
         self.retired.add(&p.counters);
         self.table.retain(|e| e.port != port.slot);
+        self.pins.retain(|p| p.port != port.slot);
         true
+    }
+
+    /// Pin `mac` to `port`: a static entry that learning never moves, ages or evicts. A frame that arrives on any
+    /// other port with `mac` as its source is dropped at [`Switch::send`] ([`DropReason::PinnedSource`], counted
+    /// as `dropped_pinned_source`); a frame queued before the pin is dropped at forwarding and counted in
+    /// `pinned_late_dropped`. Pinning the same address on the same port again is accepted. A pin goes with its
+    /// port. At most [`PORT_PIN_MAX`] per port.
+    ///
+    /// # Errors
+    /// [`PinError`]; every refusal except `NoSuchPort` is counted in `pin_refused`.
+    pub fn pin_mac(&mut self, port: PortId, mac: [u8; 6]) -> Result<(), PinError> {
+        if self.port(port).is_none() {
+            return Err(PinError::NoSuchPort);
+        }
+        let slot = port.slot;
+        let refuse = |s: &mut Self, e: PinError| {
+            s.counters.pin_refused = s.counters.pin_refused.saturating_add(1);
+            Err(e)
+        };
+        if mac[0] & 1 != 0 || mac == [0u8; 6] {
+            return refuse(self, PinError::BadMac);
+        }
+        if let Some(p) = self.pins.iter().find(|p| p.mac == mac) {
+            return if p.port == slot {
+                Ok(())
+            } else {
+                refuse(self, PinError::PinnedElsewhere)
+            };
+        }
+        if self.pins.iter().filter(|p| p.port == slot).count() >= PORT_PIN_MAX {
+            return refuse(self, PinError::PortLimit);
+        }
+        // The address may have been learned on some port already: the pin replaces that entry.
+        self.table.retain(|e| e.mac != mac);
+        self.pins.push(Pin { mac, port: slot });
+        Ok(())
+    }
+
+    /// The port `mac` is pinned to, if any.
+    #[must_use]
+    pub fn pinned(&self, mac: [u8; 6]) -> Option<PortId> {
+        self.pins
+            .iter()
+            .find(|p| p.mac == mac)
+            .map(|p| self.id_of(usize::from(p.port)))
+    }
+
+    fn pin_owner(&self, mac: &[u8]) -> Option<u8> {
+        self.pins.iter().find(|p| p.mac == mac).map(|p| p.port)
     }
 
     /// Number of ports present.
@@ -354,6 +440,11 @@ impl Switch {
     /// # Errors
     /// [`SendError::NoSuchPort`], or [`SendError::Dropped`] with the reason (counted on the port).
     pub fn send(&mut self, port: PortId, frame: &[u8]) -> Result<(), SendError> {
+        let spoof = frame.len() >= MIN_FRAME
+            && self
+                .pins
+                .iter()
+                .any(|n| n.mac == frame[6..12] && n.port != port.slot);
         let p = self.port_mut(port).ok_or(SendError::NoSuchPort)?;
         let reason = if frame.is_empty() {
             Some(DropReason::Empty)
@@ -367,6 +458,8 @@ impl Switch {
             Some(DropReason::ZeroSource)
         } else if is_link_local_group(&frame[0..6]) {
             Some(DropReason::LinkLocalGroup)
+        } else if spoof {
+            Some(DropReason::PinnedSource)
         } else if !p.ingress.fits(frame.len()) {
             Some(DropReason::QueueFull)
         } else {
@@ -382,6 +475,7 @@ impl Switch {
                 DropReason::QueueFull => &mut c.queue_full,
                 DropReason::LinkLocalGroup => &mut c.dropped_link_local,
                 DropReason::ZeroSource => &mut c.dropped_zero_source,
+                DropReason::PinnedSource => &mut c.dropped_pinned_source,
             };
             *n = n.saturating_add(1);
             return Err(SendError::Dropped(r));
@@ -473,6 +567,9 @@ impl Switch {
     /// The port a live (not expired at `now`) entry maps `mac` to.
     #[must_use]
     pub fn lookup(&self, mac: [u8; 6], now: u64) -> Option<PortId> {
+        if let Some(p) = self.pinned(mac) {
+            return Some(p);
+        }
         self.table
             .iter()
             .find(|e| e.mac == mac && !self.expired(e, now))
@@ -591,7 +688,17 @@ impl Switch {
         let mut src = [0u8; 6];
         dst.copy_from_slice(&frame[0..6]);
         src.copy_from_slice(&frame[6..12]);
-        self.learn(src, from, now);
+        match self.pin_owner(&src) {
+            // A frame queued before its source was pinned elsewhere: dropped, counted.
+            Some(owner) if usize::from(owner) != from => {
+                self.counters.pinned_late_dropped =
+                    self.counters.pinned_late_dropped.saturating_add(1);
+                return;
+            }
+            // The pinned owner's own frame: the static entry is already right, nothing to learn.
+            Some(_) => {}
+            None => self.learn(src, from, now),
+        }
         let group = dst[0] & 1 != 0;
         let target = if group { None } else { self.lookup(dst, now) };
         match target {

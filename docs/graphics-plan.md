@@ -540,3 +540,30 @@ check removed): `transfer_flush_and_detach_refuse_every_bad_value` failed.
   0000:00:03.0: enabling device (0000 -> 0002)`; report `pci device gpu slot 3: status 0x1 driver_ok_seen false ... [("resets", 1)]`.
   The kernel has no virtio-gpu driver (no gpu or drm line other than `ACPI: bus type drm_connector registered`), so nothing was
   drawn and no snapshot was taken; no claim about scanout on a guest.
+
+## GPU review fixes (2026-12-19)
+
+A hostile-guest review of `hvworker-virtio` (HEAD 66a3610) found the points below. Caps are **chosen**.
+
+* **Host work is all counted against the per-call byte budget (MED).** `MAX_COPY_BYTES_PER_CALL` (16 MiB) counted only the rows of a
+  transfer that finished. A chain of 64 maximal commands could therefore make the host zero-fill or convert about 590 MB in one
+  `service` call. Now counted: the zero-fill of `RESOURCE_CREATE_2D` and of the scanout frame in `SET_SCANOUT`, every row
+  `RESOURCE_FLUSH` converts, and every transfer row, charged before it is read so the row that faults (and the rows before it) counts
+  (`backing_fault`). When the budget is spent the call stops with `more_work` set and `calls_byte_limited` counts it, as for transfers.
+  The command that crosses the line still finishes, so a call does at most 16 MiB plus one command (at most 1920 x 1200 x 4 bytes).
+  Tests (`tests/gpu_driver.rs`): `sixty_four_maximal_creates_are_stopped_by_the_byte_budget` (3 served), `..._set_scanouts_...` (2),
+  `..._flushes_...` (2), each checking the pump serves the rest; `src/gpu.rs`: `a_transfer_that_faults_late_still_counts_the_rows_it_read_against_the_call_budget`.
+* **The scanout frame is opaque (LOW).** `convert_row` writes alpha 0xff for every format; an A format's guest alpha is not carried to
+  the viewer, which may composite the frame. Pinned assertions changed for this: `tests/gpu_driver.rs::every_listed_format_is_accepted_and_displayed_as_bgra`
+  (alpha of the four A formats 40/10/40/10 became 0xff), `a_scanout_that_shows_a_part_of_the_resource_gets_a_frame_of_that_size`
+  (`[16, 8, 24, 0]` and `[19, 9, 28, 0]` became alpha 0xff, message "alpha comes from the guest" replaced) and, in `src/gpu.rs`,
+  `every_format_swizzles_to_bgra` (same four values). The colour channels in all three are unchanged. Reason: forcing was chosen over
+  documenting, because the guest controls that byte and nothing in the host uses it.
+* **Store-load fences in the queue (LOW-MED).** `Queue::push_used` stored the used index and `avail_event` and then loaded `used_event`
+  (or the available flags) with only a release fence before the index; a release fence does not order a store before a later load. A
+  full `SeqCst` fence now sits after the `avail_event` store and before the `used_event` load (EVENT_IDX) and between the used-index
+  store and the flags load (otherwise); it also covers the available-index load of the next `pop`, which is the re-read after the
+  `avail_event` store. Specification: `virtio:virtio-1.4§2.7.13` and `§2.7.13.3.1` state the barrier rule for the driver; the device
+  side (Linux `virtio_mb`, QEMU `smp_mb`) is **unconfirmed**, the sources are not in the catalogue. The reordering itself cannot be
+  provoked by a unit test (it needs another core on a weakly ordered CPU; x86 hides it), so `the_store_load_fence_sits_between_the_used_side_stores_and_the_driver_side_loads`
+  pins the access order (store, `seqcst`, load) in the trace and fails if the fence is removed; whether it is sufficient on ARM is not tested.

@@ -134,9 +134,10 @@ pub const MAX_RESOURCES: usize = 8;
 pub const MAX_BACKING_ENTRIES: u32 = 4096;
 /// Commands taken from a queue in one `service` call (chosen, not observed).
 pub const MAX_COMMANDS_PER_CALL: usize = 64;
-/// Bytes of pixels copied in one `service` call before it stops and asks to be served again (chosen, not
-/// observed): one resource's worth. The command that crosses the line is finished, so a call copies at most this
-/// plus one transfer (at most 1920 x 1200 x 4 bytes).
+/// Bytes of host pixel work in one `service` call before it stops and asks to be served again (chosen, not
+/// observed): one resource's worth. Counted: transfer rows read from guest memory (a row that faults included),
+/// flush rows converted, and the zero-fill of a created resource and of a scanout frame. The command that crosses
+/// the line is finished, so a call does at most this plus one command (at most 1920 x 1200 x 4 bytes).
 pub const MAX_COPY_BYTES_PER_CALL: u64 = 16 << 20;
 /// Damage rectangles held for the viewer; more merge into the last one (chosen, not observed).
 pub const MAX_DAMAGE_RECTS: usize = 64;
@@ -417,16 +418,18 @@ fn swizzle(format: u32) -> Option<([usize; 3], Option<usize>)> {
     })
 }
 
-/// Convert one row of `format` pixels into BGRA; an X format gets alpha 0xff.
+/// Convert one row of `format` pixels into BGRA. The frame is always opaque: alpha is 0xff for every format, an A
+/// format's guest-supplied alpha included (review fix: a viewer that composites the frame would otherwise let the
+/// guest make its own display, or the window behind it, transparent). The alpha byte is not carried to the viewer.
 fn convert_row(format: u32, src: &[u8], dst: &mut [u8]) {
-    let Some(([b, g, r], a)) = swizzle(format) else {
+    let Some(([b, g, r], _alpha)) = swizzle(format) else {
         return;
     };
     for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
         d[0] = s[b];
         d[1] = s[g];
         d[2] = s[r];
-        d[3] = a.map_or(0xff, |a| s[a]);
+        d[3] = 0xff;
     }
 }
 
@@ -589,6 +592,11 @@ impl GpuDevice {
     /// [`MAX_DAMAGE_RECTS`], the overflow merged into the last one.
     pub fn take_damage(&mut self) -> Vec<Rect> {
         std::mem::take(&mut self.damage)
+    }
+
+    /// Count `bytes` of host work (pixels copied, converted or zero-filled) against this call's budget.
+    fn charge(&mut self, bytes: u64) {
+        self.call_copied = self.call_copied.saturating_add(bytes);
     }
 
     fn find(&self, id: u32) -> Option<usize> {
@@ -814,6 +822,7 @@ impl GpuDevice {
             self.stats.over_memory_cap += 1;
             return Reply::Err(RESP_ERR_OUT_OF_MEMORY);
         };
+        self.charge(bytes);
         self.total_bytes += bytes;
         self.resources.push((
             id,
@@ -872,6 +881,7 @@ impl GpuDevice {
             self.stats.over_memory_cap += 1;
             return Reply::Err(RESP_ERR_OUT_OF_MEMORY);
         };
+        self.charge(bytes);
         self.scanout = Some(Scanout {
             resource_id: id,
             rect,
@@ -986,6 +996,9 @@ impl GpuDevice {
             return Reply::Err(RESP_ERR_UNSPEC);
         };
         for row in 0..u64::from(rect.height) {
+            // Charged before the read, so a row that faults still counts: a hole at the end of a big backing must
+            // not make every transfer free.
+            self.call_copied = self.call_copied.saturating_add(row_bytes);
             let dst = (u64::from(rect.y) + row) * stride + u64::from(rect.x) * BYTES_PER_PIXEL;
             let Some(slot) = idx(dst).and_then(|d| res.pixels.get_mut(d..d + rb)) else {
                 self.stats.internal_errors += 1;
@@ -996,7 +1009,6 @@ impl GpuDevice {
                 return Reply::Err(RESP_ERR_INVALID_PARAMETER);
             }
         }
-        self.call_copied += row_bytes * u64::from(rect.height);
         self.stats.transfers += 1;
         Reply::Ok
     }
@@ -1044,6 +1056,7 @@ impl GpuDevice {
                 return Reply::Err(RESP_ERR_UNSPEC);
             };
             convert_row(res.format, src, dst);
+            self.call_copied = self.call_copied.saturating_add(rb as u64);
         }
         let damage = Rect {
             x: inter.x - sc.rect.x,
@@ -1265,16 +1278,17 @@ mod tests {
 
     #[test]
     fn every_format_swizzles_to_bgra() {
-        // One pixel whose bytes are 10, 20, 30, 40 in memory order.
+        // One pixel whose bytes are 10, 20, 30, 40 in memory order. The converted frame is opaque for every format
+        // (review fix): the 40 of an A format is not carried.
         let px = [10u8, 20, 30, 40];
         let expect = [
-            (FORMAT_B8G8R8A8, [10, 20, 30, 40]),
+            (FORMAT_B8G8R8A8, [10, 20, 30, 0xff]),
             (FORMAT_B8G8R8X8, [10, 20, 30, 0xff]),
-            (FORMAT_A8R8G8B8, [40, 30, 20, 10]),
+            (FORMAT_A8R8G8B8, [40, 30, 20, 0xff]),
             (FORMAT_X8R8G8B8, [40, 30, 20, 0xff]),
-            (FORMAT_R8G8B8A8, [30, 20, 10, 40]),
+            (FORMAT_R8G8B8A8, [30, 20, 10, 0xff]),
             (FORMAT_X8B8G8R8, [20, 30, 40, 0xff]),
-            (FORMAT_A8B8G8R8, [20, 30, 40, 10]),
+            (FORMAT_A8B8G8R8, [20, 30, 40, 0xff]),
             (FORMAT_R8G8B8X8, [30, 20, 10, 0xff]),
         ];
         for (f, want) in expect {
@@ -1394,6 +1408,62 @@ mod tests {
         );
         assert_eq!(d.stats().backing_fault, 1);
         assert_eq!(d.stats().internal_errors, 0);
+    }
+
+    /// Guest memory with a hole `1.0..1.1` (from, to) in the middle.
+    struct LateHole(VecMemory, u64, u64);
+
+    impl GuestMemory for LateHole {
+        fn read(&self, gpa: u64, buf: &mut [u8]) -> bool {
+            !(gpa < self.2 && gpa + buf.len() as u64 > self.1) && self.0.read(gpa, buf)
+        }
+        fn write(&mut self, gpa: u64, buf: &[u8]) -> bool {
+            self.0.write(gpa, buf)
+        }
+    }
+
+    #[test]
+    fn a_transfer_that_faults_late_still_counts_the_rows_it_read_against_the_call_budget() {
+        let mut d = dev();
+        let total = 1920u64 * 1200 * 4;
+        // Rows are 7680 bytes; row 1171 starts at 8,993,280 and crosses the hole at 9,000,000, so rows 0..1171 are
+        // read and then the transfer faults: about 9 MB of work per command, none of it answered with success.
+        let mut mem = LateHole(
+            VecMemory::new(usize::try_from(total).unwrap()),
+            9_000_000,
+            9_100_000,
+        );
+        assert_eq!(
+            create(&mut d, 1, FORMAT_B8G8R8X8, 1920, 1200),
+            RESP_OK_NODATA
+        );
+        assert_eq!(
+            attach(&mut d, &mut mem, 1, &[(0, u32::try_from(total).unwrap())]),
+            RESP_OK_NODATA
+        );
+        let mut r = cmd(CMD_TRANSFER_TO_HOST_2D, &[0, 0, 1920, 1200]);
+        r.extend_from_slice(&0u64.to_le_bytes());
+        r.extend_from_slice(&1u32.to_le_bytes());
+        r.extend_from_slice(&0u32.to_le_bytes());
+        d.call_copied = 0;
+        let mut run = 0;
+        while d.call_copied < MAX_COPY_BYTES_PER_CALL && run < MAX_COMMANDS_PER_CALL {
+            assert_eq!(
+                d.execute(CONTROLQ, &r, &mut mem),
+                Reply::Err(RESP_ERR_INVALID_PARAMETER)
+            );
+            run += 1;
+        }
+        assert_eq!(d.stats().backing_fault, run as u64);
+        assert_eq!(
+            run, 2,
+            "two faulting transfers spend the 16 MiB budget; 64 of them must not run in one call"
+        );
+        assert_eq!(
+            d.call_copied,
+            2 * 1172 * 7680,
+            "the faulting row counts too"
+        );
     }
 
     #[test]

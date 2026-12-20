@@ -100,6 +100,8 @@ pub enum ConfigError {
     PoolContainsPeer,
     /// `lease_secs` is zero.
     LeaseZero,
+    /// The switch refused to pin the peer's MAC to its port (already pinned to another port, or the port is gone).
+    MacPinRefused,
 }
 
 /// Drop reasons and replies, per kind. Every frame the peer takes from its port ends in exactly one counter
@@ -117,6 +119,8 @@ pub struct PeerCounters {
     // drops, link layer
     pub drop_runt: u64,
     pub drop_bad_source: u64,
+    /// Ethernet source is the peer's own MAC (a spoof, or a loop).
+    pub drop_self_source: u64,
     pub drop_not_for_us: u64,
     pub drop_ethertype: u64,
     // drops, ARP
@@ -130,11 +134,15 @@ pub struct PeerCounters {
     pub drop_ip_fragment: u64,
     pub drop_ip_not_for_us: u64,
     pub drop_ip_bad_source: u64,
+    /// IPv4 source is the peer's own address.
+    pub drop_ip_self_source: u64,
     pub drop_ip_proto: u64,
     // drops, ICMP
     pub drop_icmp_malformed: u64,
     pub drop_icmp_bad_checksum: u64,
     pub drop_icmp_unsupported: u64,
+    /// Echo source is loopback (127/8) or the network or broadcast address of the peer's /24.
+    pub drop_icmp_bad_source: u64,
     pub drop_echo_oversize: u64,
     // drops, UDP
     pub drop_udp_malformed: u64,
@@ -149,7 +157,13 @@ pub struct PeerCounters {
     pub drop_dhcp_other_server: u64,
     pub drop_dhcp_unknown_client: u64,
     pub drop_dhcp_pool_exhausted: u64,
+    /// A new offer refused because half the pool is already held by unanswered offers.
+    pub drop_dhcp_offer_cap: u64,
+    /// A NAK withheld by the per-client rate limit.
+    pub drop_dhcp_nak_limited: u64,
     // not frames
+    /// Polls or frames given a `now` below the last one seen (the last one is used instead).
+    pub now_regressions: u64,
     /// Replies the switch refused (counted; the peer does not retry).
     pub tx_refused: u64,
     /// Polls that stopped at [`MAX_POLL_FRAMES`] with frames still waiting.
@@ -170,6 +184,7 @@ impl PeerCounters {
     pub fn total_drops(&self) -> u64 {
         self.drop_runt
             + self.drop_bad_source
+            + self.drop_self_source
             + self.drop_not_for_us
             + self.drop_ethertype
             + self.drop_arp_malformed
@@ -181,10 +196,12 @@ impl PeerCounters {
             + self.drop_ip_fragment
             + self.drop_ip_not_for_us
             + self.drop_ip_bad_source
+            + self.drop_ip_self_source
             + self.drop_ip_proto
             + self.drop_icmp_malformed
             + self.drop_icmp_bad_checksum
             + self.drop_icmp_unsupported
+            + self.drop_icmp_bad_source
             + self.drop_echo_oversize
             + self.drop_udp_malformed
             + self.drop_udp_bad_checksum
@@ -197,6 +214,8 @@ impl PeerCounters {
             + self.drop_dhcp_other_server
             + self.drop_dhcp_unknown_client
             + self.drop_dhcp_pool_exhausted
+            + self.drop_dhcp_offer_cap
+            + self.drop_dhcp_nak_limited
     }
 }
 
@@ -204,6 +223,7 @@ impl PeerCounters {
 enum Drop {
     Runt,
     BadSource,
+    SelfSource,
     NotForUs,
     Ethertype,
     ArpMalformed,
@@ -215,10 +235,12 @@ enum Drop {
     IpFragment,
     IpNotForUs,
     IpBadSource,
+    IpSelfSource,
     IpProto,
     IcmpMalformed,
     IcmpBadChecksum,
     IcmpUnsupported,
+    IcmpBadSource,
     EchoOversize,
     UdpMalformed,
     UdpBadChecksum,
@@ -231,6 +253,8 @@ enum Drop {
     DhcpOtherServer,
     DhcpUnknownClient,
     DhcpPoolExhausted,
+    DhcpOfferCap,
+    DhcpNakLimited,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -247,6 +271,7 @@ impl PeerCounters {
         let c = match d {
             Drop::Runt => &mut self.drop_runt,
             Drop::BadSource => &mut self.drop_bad_source,
+            Drop::SelfSource => &mut self.drop_self_source,
             Drop::NotForUs => &mut self.drop_not_for_us,
             Drop::Ethertype => &mut self.drop_ethertype,
             Drop::ArpMalformed => &mut self.drop_arp_malformed,
@@ -258,10 +283,12 @@ impl PeerCounters {
             Drop::IpFragment => &mut self.drop_ip_fragment,
             Drop::IpNotForUs => &mut self.drop_ip_not_for_us,
             Drop::IpBadSource => &mut self.drop_ip_bad_source,
+            Drop::IpSelfSource => &mut self.drop_ip_self_source,
             Drop::IpProto => &mut self.drop_ip_proto,
             Drop::IcmpMalformed => &mut self.drop_icmp_malformed,
             Drop::IcmpBadChecksum => &mut self.drop_icmp_bad_checksum,
             Drop::IcmpUnsupported => &mut self.drop_icmp_unsupported,
+            Drop::IcmpBadSource => &mut self.drop_icmp_bad_source,
             Drop::EchoOversize => &mut self.drop_echo_oversize,
             Drop::UdpMalformed => &mut self.drop_udp_malformed,
             Drop::UdpBadChecksum => &mut self.drop_udp_bad_checksum,
@@ -274,6 +301,8 @@ impl PeerCounters {
             Drop::DhcpOtherServer => &mut self.drop_dhcp_other_server,
             Drop::DhcpUnknownClient => &mut self.drop_dhcp_unknown_client,
             Drop::DhcpPoolExhausted => &mut self.drop_dhcp_pool_exhausted,
+            Drop::DhcpOfferCap => &mut self.drop_dhcp_offer_cap,
+            Drop::DhcpNakLimited => &mut self.drop_dhcp_nak_limited,
         };
         *c += 1;
     }
@@ -319,7 +348,16 @@ pub struct Peer {
     ip_id: u16,
     leases: Vec<LeaseInfo>,
     counters: PeerCounters,
+    /// The highest `now` seen; a lower one is replaced by it.
+    last_now: u64,
+    /// Clients a NAK was sent to, with the second it was sent: at most [`NAK_TABLE`] rows, each live for 1 s.
+    nak_log: Vec<([u8; 6], u64)>,
 }
+
+/// Clients the NAK rate limiter tracks at once (**chosen**): with a 1 s window it bounds NAKs to 16 per second.
+pub const NAK_TABLE: usize = 16;
+/// Seconds between two NAKs to one client (**chosen**).
+pub const NAK_INTERVAL_SECS: u64 = 1;
 
 // ---- checksums (RFC 791 section 3.1, RFC 792, RFC 768) ---------------------------------------------------------
 
@@ -500,12 +538,18 @@ impl Peer {
                 return Err(ConfigError::LeaseZero);
             }
         }
+        // The peer's address is static: a guest on another port must not be able to take it over by sending frames
+        // with it as the source (the switch would otherwise learn it onto the guest's port).
+        port.pin_mac(cfg.mac)
+            .map_err(|_| ConfigError::MacPinRefused)?;
         Ok(Self {
             cfg,
             port,
             ip_id: 0,
             leases: Vec::new(),
             counters: PeerCounters::default(),
+            last_now: 0,
+            nak_log: Vec::new(),
         })
     }
 
@@ -529,8 +573,10 @@ impl Peer {
 
     /// Take at most [`MAX_POLL_FRAMES`] frames from the port, answer them, and put the replies on the port's
     /// ingress queue (the switch forwards them at its next pump). `now` is the caller's clock in seconds and
-    /// must not go backwards (a lower value only delays expiry).
+    /// must not go backwards: a lower value is replaced by the highest one seen and counted in
+    /// [`PeerCounters::now_regressions`], so expiry cannot be rewound.
     pub fn poll(&mut self, now: u64) -> PollReport {
+        let now = self.clamp_now(now);
         self.expire(now);
         let mut rep = PollReport::default();
         while rep.frames < MAX_POLL_FRAMES {
@@ -553,6 +599,7 @@ impl Peer {
     /// Answer one frame without touching the port: the reply frame, or `None` (counted as a drop or, for a
     /// silent DHCP outcome, under its reason). This is what [`Peer::poll`] calls per frame.
     pub fn process_frame(&mut self, frame: &[u8], now: u64) -> Option<Vec<u8>> {
+        let now = self.clamp_now(now);
         self.counters.rx_frames += 1;
         self.expire(now);
         match self.handle(frame, now) {
@@ -564,6 +611,16 @@ impl Peer {
                 self.counters.count_drop(d);
                 None
             }
+        }
+    }
+
+    fn clamp_now(&mut self, now: u64) -> u64 {
+        if now < self.last_now {
+            self.counters.now_regressions += 1;
+            self.last_now
+        } else {
+            self.last_now = now;
+            now
         }
     }
 
@@ -581,6 +638,9 @@ impl Peer {
         let src = mac6(f, 6);
         if src[0] & 1 != 0 {
             return Err(Drop::BadSource);
+        }
+        if src == self.cfg.mac {
+            return Err(Drop::SelfSource);
         }
         if dst != self.cfg.mac && dst != BCAST_MAC {
             return Err(Drop::NotForUs);
@@ -654,6 +714,9 @@ impl Peer {
         }
         let src = ip4(b, 12);
         let dst = ip4(b, 16);
+        if src == self.cfg.ip {
+            return Err(Drop::IpSelfSource);
+        }
         let payload = &b[ihl..total];
         match b[9] {
             PROTO_ICMP => {
@@ -662,6 +725,12 @@ impl Peer {
                 }
                 if src == [0; 4] || src == BCAST_IP || src[0] >= 224 {
                     return Err(Drop::IpBadSource);
+                }
+                // Loopback, and the network and broadcast addresses of the peer's /24, are no echo source: the
+                // reply would be sent to an address that names no host.
+                if src[0] == 127 || (src[..3] == self.cfg.ip[..3] && (src[3] == 0 || src[3] == 255))
+                {
+                    return Err(Drop::IcmpBadSource);
                 }
                 self.handle_icmp(payload, src, eth_src)
             }
@@ -784,7 +853,13 @@ impl Peer {
         let Some(cfg) = self.cfg.dhcp.clone() else {
             return Err(Drop::DhcpDisabled);
         };
-        let m = parse_dhcp(d)?;
+        let mut m = parse_dhcp(d)?;
+        // RFC 2131 section 4.3.2 (SELECTING: 'ciaddr' MUST be zero) and, unconfirmed, table 5 (DISCOVER: 0): the
+        // client has no address yet, so a guest-supplied 'ciaddr' is not an address to answer to. The reply goes
+        // to 'yiaddr' (or the broadcast address), never to a value the guest chose.
+        if m.mtype == DHCPDISCOVER || (m.mtype == DHCPREQUEST && m.server_id.is_some()) {
+            m.ciaddr = [0; 4];
+        }
         let mac = mac6(&m.chaddr, 0);
         if mac != eth_src {
             return Err(Drop::DhcpChaddrMismatch);
@@ -808,20 +883,21 @@ impl Peer {
                     let Some(ip) = pick else {
                         return Err(Drop::DhcpPoolExhausted);
                     };
+                    // Unanswered offers may hold at most half the pool, so one client cycling chaddr values
+                    // cannot pin every address. A repeat DISCOVER from a client that already has a row does not
+                    // refresh its hold: the offer ends `OFFER_HOLD_SECS` after it was first made.
+                    let unbound = self.leases.iter().filter(|l| !l.bound).count();
+                    if unbound >= (usize::from(cfg.pool_size) / 2).max(1) {
+                        return Err(Drop::DhcpOfferCap);
+                    }
                     self.leases.push(LeaseInfo {
                         mac,
                         ip,
                         bound: false,
-                        expires: now + OFFER_HOLD_SECS,
+                        expires: now.saturating_add(OFFER_HOLD_SECS),
                     });
                     ip
                 };
-                if let Some(i) = existing {
-                    let l = &mut self.leases[i];
-                    if !l.bound {
-                        l.expires = now + OFFER_HOLD_SECS;
-                    }
-                }
                 Ok((Kind::Offer, self.dhcp_reply(&m, mac, DHCPOFFER, ip, &cfg)))
             }
             DHCPREQUEST => {
@@ -843,7 +919,7 @@ impl Peer {
                             self.bind(i, now, &cfg);
                             Ok((Kind::Ack, self.dhcp_reply(&m, mac, DHCPACK, want, &cfg)))
                         }
-                        _ => Ok((Kind::Nak, self.dhcp_reply(&m, mac, DHCPNAK, [0; 4], &cfg))),
+                        _ => self.nak(&m, mac, now, &cfg),
                     };
                 }
                 // INIT-REBOOT, RENEWING, REBINDING: no server identifier.
@@ -862,7 +938,7 @@ impl Peer {
                         self.bind(i, now, &cfg);
                         Ok((Kind::Ack, self.dhcp_reply(&m, mac, DHCPACK, addr, &cfg)))
                     }
-                    Some(_) => Ok((Kind::Nak, self.dhcp_reply(&m, mac, DHCPNAK, [0; 4], &cfg))),
+                    Some(_) => self.nak(&m, mac, now, &cfg),
                 }
             }
             _ => Err(Drop::DhcpUnsupportedType),
@@ -872,7 +948,26 @@ impl Peer {
     fn bind(&mut self, i: usize, now: u64, cfg: &DhcpConfig) {
         let l = &mut self.leases[i];
         l.bound = true;
-        l.expires = now + u64::from(cfg.lease_secs);
+        l.expires = now.saturating_add(u64::from(cfg.lease_secs));
+    }
+
+    /// A NAK to `mac`, at most one per [`NAK_INTERVAL_SECS`] per client and [`NAK_TABLE`] clients at once, so a
+    /// guest cannot make the peer broadcast without bound. A NAK is built only for a client the peer knows or for a
+    /// REQUEST that names the peer as server (both callers).
+    fn nak(
+        &mut self,
+        m: &DhcpMsg,
+        mac: [u8; 6],
+        now: u64,
+        cfg: &DhcpConfig,
+    ) -> Result<(Kind, Vec<u8>), Drop> {
+        self.nak_log
+            .retain(|(_, at)| now < at.saturating_add(NAK_INTERVAL_SECS));
+        if self.nak_log.iter().any(|(m2, _)| *m2 == mac) || self.nak_log.len() >= NAK_TABLE {
+            return Err(Drop::DhcpNakLimited);
+        }
+        self.nak_log.push((mac, now));
+        Ok((Kind::Nak, self.dhcp_reply(m, mac, DHCPNAK, [0; 4], cfg)))
     }
 
     /// OFFER, ACK or NAK: the fields of RFC 2131 table 3, options in the order type, server identifier, lease

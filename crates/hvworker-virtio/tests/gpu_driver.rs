@@ -802,10 +802,10 @@ fn a_scanout_that_shows_a_part_of_the_resource_gets_a_frame_of_that_size() {
     let at = |x: usize, y: usize| f[(y * 32 + x) * 4..(y * 32 + x) * 4 + 4].to_vec();
     assert_eq!(
         at(0, 0),
-        [16, 8, 24, 0],
-        "alpha comes from the guest in an A format"
+        [16, 8, 24, 0xff],
+        "alpha is forced opaque in an A format too (review fix: it used to come from the guest, here 0)"
     );
-    assert_eq!(at(3, 1), [19, 9, 28, 0]);
+    assert_eq!(at(3, 1), [19, 9, 28, 0xff]);
     assert_eq!(
         at(4, 0),
         [0, 0, 0, 0],
@@ -819,14 +819,19 @@ fn a_scanout_that_shows_a_part_of_the_resource_gets_a_frame_of_that_size() {
 
 #[test]
 fn every_listed_format_is_accepted_and_displayed_as_bgra() {
+    // The frame is opaque for every format: an A format's alpha (here 40) is not carried (review fix).
     let formats = [
-        (gpu::FORMAT_B8G8R8A8, [10u8, 20, 30, 40], [10u8, 20, 30, 40]),
+        (
+            gpu::FORMAT_B8G8R8A8,
+            [10u8, 20, 30, 40],
+            [10u8, 20, 30, 0xff],
+        ),
         (gpu::FORMAT_B8G8R8X8, [10, 20, 30, 40], [10, 20, 30, 0xff]),
-        (gpu::FORMAT_A8R8G8B8, [10, 20, 30, 40], [40, 30, 20, 10]),
+        (gpu::FORMAT_A8R8G8B8, [10, 20, 30, 40], [40, 30, 20, 0xff]),
         (gpu::FORMAT_X8R8G8B8, [10, 20, 30, 40], [40, 30, 20, 0xff]),
-        (gpu::FORMAT_R8G8B8A8, [10, 20, 30, 40], [30, 20, 10, 40]),
+        (gpu::FORMAT_R8G8B8A8, [10, 20, 30, 40], [30, 20, 10, 0xff]),
         (gpu::FORMAT_X8B8G8R8, [10, 20, 30, 40], [20, 30, 40, 0xff]),
-        (gpu::FORMAT_A8B8G8R8, [10, 20, 30, 40], [20, 30, 40, 10]),
+        (gpu::FORMAT_A8B8G8R8, [10, 20, 30, 40], [20, 30, 40, 0xff]),
         (gpu::FORMAT_R8G8B8X8, [10, 20, 30, 40], [30, 20, 10, 0xff]),
     ];
     for (fmt, px, want) in formats {
@@ -1551,6 +1556,67 @@ fn a_service_call_stops_after_about_one_resources_worth_of_copying() {
     assert!(!w.dev.more_work());
     assert_eq!(w.dev.device().stats().transfers, 3);
     assert_eq!(w.dev.device().stats().errors, 0);
+}
+
+/// Queue 64 maximal commands (`make(i)` is command `i`), kick once, and check the call stopped on the byte budget
+/// after `served` of them, with the rest left for the pump (review fix: every kind of host work is counted, not just
+/// transfers).
+fn a_chain_of_64_stops_on_the_byte_budget(
+    w: &mut World<GpuDevice>,
+    served: usize,
+    make: impl Fn(u64) -> Vec<u8>,
+) {
+    for i in 0..64 {
+        queue_cmd(w, CTRL, i, &make(i), 64);
+    }
+    w.kick(CTRL);
+    assert_eq!(
+        drain(w, CTRL),
+        served,
+        "the call stopped on the byte budget"
+    );
+    assert!(w.dev.more_work());
+    assert_eq!(w.dev.device().stats().calls_byte_limited, 1);
+    assert_eq!(w.dev.device().stats().calls_command_limited, 0);
+    // The rest is not lost: the pump serves it, a call at a time.
+    let mut left = 64 - served;
+    let mut rounds = 0;
+    while w.dev.more_work() {
+        w.pump();
+        left -= drain(w, CTRL);
+        rounds += 1;
+        assert!(rounds < 64);
+    }
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn sixty_four_maximal_creates_are_stopped_by_the_byte_budget() {
+    let mut w = world_with(256, MEM_LEN);
+    let f = gpu::FORMAT_B8G8R8A8;
+    // create, unref, create ...: each create zero-fills 9,216,000 bytes. The second passes 16 MiB: three commands.
+    a_chain_of_64_stops_on_the_byte_budget(&mut w, 3, |i| {
+        if i % 2 == 0 {
+            create(1, f, 1920, 1200)
+        } else {
+            unref(1)
+        }
+    });
+}
+
+#[test]
+fn sixty_four_maximal_set_scanouts_are_stopped_by_the_byte_budget() {
+    let mut w = world_with(256, MEM_LEN);
+    ok(&mut w, &create(1, gpu::FORMAT_B8G8R8A8, 1920, 1200));
+    a_chain_of_64_stops_on_the_byte_budget(&mut w, 2, |_| set_scanout([0, 0, 1920, 1200], 0, 1));
+}
+
+#[test]
+fn sixty_four_maximal_flushes_are_stopped_by_the_byte_budget() {
+    let mut w = world_with(256, MEM_LEN);
+    ok(&mut w, &create(1, gpu::FORMAT_B8G8R8A8, 1920, 1200));
+    ok(&mut w, &set_scanout([0, 0, 1920, 1200], 0, 1));
+    a_chain_of_64_stops_on_the_byte_budget(&mut w, 2, |_| flush([0, 0, 1920, 1200], 1));
 }
 
 #[test]

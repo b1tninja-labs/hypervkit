@@ -25,7 +25,7 @@
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use hvworker_netswitch::{Counters, SendError, Switch, SwitchCounters, SwitchError};
+use hvworker_netswitch::{Counters, PinError, SendError, Switch, SwitchCounters, SwitchError};
 use hvworker_netswitch::{Delivery, PortId};
 use hvworker_virtio::net::NetBackend;
 use hvworker_vm::netvsc::{FrameSink, InjectRefused, MAX_INJECT_QUEUE, NetvscLink};
@@ -266,6 +266,15 @@ impl SwitchPort {
             Err(_) => s.tx_refused = s.tx_refused.saturating_add(1),
         }
         r
+    }
+
+    /// Pin `mac` to this port (see [`Switch::pin_mac`]): learning cannot move it, and a frame with it as source from
+    /// any other port is dropped. Meant for the host-owned attachment (a protocol peer), never for a guest NIC.
+    ///
+    /// # Errors
+    /// What the switch said.
+    pub fn pin_mac(&self, mac: [u8; 6]) -> Result<(), PinError> {
+        self.0.handle.lock().switch.pin_mac(self.0.id, mac)
     }
 
     /// The oldest frame the switch delivered to this port.

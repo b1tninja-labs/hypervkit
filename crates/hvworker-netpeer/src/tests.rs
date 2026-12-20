@@ -701,6 +701,10 @@ fn the_seventeenth_client_is_refused_and_counted() {
         let mac = [0x02, 0, 0x5e, 0, 1, i];
         let r = decode(&n.one(&discover(mac, u32::from(i), &[]), 0));
         assert_eq!(r.mtype, 2);
+        // Each client completes the exchange: unanswered offers are capped at half the pool (review fix), bound
+        // leases are not, and it is the bound leases that fill the pool here.
+        let ack = decode(&n.one(&request_selecting(mac, u32::from(i), r.yiaddr, PEER_IP), 0));
+        assert_eq!(ack.mtype, 5);
         seen.push(r.yiaddr);
     }
     seen.sort_unstable();

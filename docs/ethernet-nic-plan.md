@@ -400,3 +400,42 @@ A virtio-net device behind `hvworker_vm::PciHost` can use `hvworker_netport::Swi
   enabling device (0000 -> 0002)`, report `pci device net slot 3: status 0xf driver_ok_seen true ... transmitted 0, received 0`,
   `net pump: 389 calls`, 270 poll wake-ups. The console shows no network interface name; the device reached DRIVER_OK and sent
   nothing, so ARP/DHCP on a guest is unconfirmed.
+
+## 15. Peer review fixes (2026-12-19)
+
+A hostile-guest review of the switch, the wiring and the peer (HEAD 66a3610) found the points below. Each has a test that fails
+without its fix (checked by a one-line mutation of a scratch copy; the mutation list is in the report of this change, not here).
+Every cap is **chosen**, not observed.
+
+* **Pinned MAC (HIGH).** A guest could send frames whose source was the peer's MAC; after the move hold (10 ticks) the switch moved
+  the peer's entry to the guest's port, so frames meant for the peer reached the guest. `Switch::pin_mac(port, mac)` makes a static
+  entry: never moved, aged or evicted by learning, at most `PORT_PIN_MAX` (4) per port, outside the 256-entry learned table and
+  outside the per-port quota. A frame whose source is pinned to another port is refused at `Switch::send` (`DropReason::PinnedSource`,
+  `Counters::dropped_pinned_source`, part of `dropped_total`); a frame already queued when the pin was made is dropped at forwarding
+  (`SwitchCounters::pinned_late_dropped`). A refused pin (group or zero address, another port holds it, port limit) is counted in
+  `SwitchCounters::pin_refused`. A pin goes with its port. `SwitchPort::pin_mac` is the wiring; `Peer::new` pins its own MAC, and a
+  second peer with the same MAC is refused (`ConfigError::MacPinRefused`). Guest NIC ports pin nothing. Tests:
+  `hvworker-netpeer/tests/hostile_guest.rs::guest_steals_peer_mac` (the review's probe), `a_second_peer_cannot_take_a_pinned_mac`;
+  `hvworker-netswitch/tests/pinned.rs`.
+* **Peer defence in depth.** The peer drops a frame whose Ethernet source is its own MAC (`drop_self_source`) or whose IPv4 source is
+  its own address (`drop_ip_self_source`).
+* **DHCP offer starvation (MED).** A repeat DISCOVER no longer extends an offer's hold (`OFFER_HOLD_SECS` runs from the first offer),
+  and unanswered offers may hold at most half the pool (`max(1, pool_size / 2)`; `drop_dhcp_offer_cap`). Bound leases do not count
+  towards the cap. One guest cycling chaddr values can still hold half the pool for 60 s at a time and no longer all of it for ever.
+  Test: `dhcp_starvation_by_one_guest` (the review's probe, now asserting the victim is offered an address at 61 s),
+  `unanswered_offers_hold_at_most_half_the_pool`.
+* **Echo source (LOW).** An echo from 127/8, or from the network or broadcast address of the peer's /24, is not answered
+  (`drop_icmp_bad_source`); the peer's own address is `drop_ip_self_source`.
+* **DHCP replies and NAKs (LOW).** The guest's `ciaddr` is ignored in DISCOVER and in a SELECTING REQUEST: RFC 2131 section 4.3.2
+  (read through `rfc_read`, paragraph 5 of "DHCPREQUEST message") says `ciaddr` MUST be zero in SELECTING; for DISCOVER the same
+  holds by table 5 of that RFC (**unconfirmed**: the table text was not read). The reply goes to `yiaddr` and `chaddr` (or the broadcast
+  address), never to a guest-chosen address, and an ACK's `ciaddr` field is zero. A NAK is sent at most once per second of the injected
+  clock per `chaddr`, with at most 16 clients tracked (so 16 NAKs per second at most; `drop_dhcp_nak_limited`). A NAK is built only
+  for a client the peer has a row for, or for a REQUEST that names the peer as server (the code already required this).
+* **Clock (LOW).** `now + hold` and `now + lease` saturate; the peer keeps the highest `now` it saw and uses it when given a lower one
+  (`PeerCounters::now_regressions`). A lease or offer saturated at `u64::MAX` is expired at `now == u64::MAX` (`now < expires`).
+
+**Pinned assertion changed.** `hvworker-netpeer/src/tests.rs::the_seventeenth_client_is_refused_and_counted` asserted that sixteen
+DISCOVERs from sixteen clients fill the pool and the seventeenth gets no offer. With the offer cap only eight unanswered offers
+exist, so each client now completes its exchange (a SELECTING REQUEST, ACK checked) before the next; the pool-exhausted assertion,
+the sixteen distinct addresses and the 16 offers are unchanged.
