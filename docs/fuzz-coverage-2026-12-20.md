@@ -124,7 +124,7 @@ with a model (an oracle written from the module notes, not from the code under t
 
 ### Real bugs found
 
-**None.** The models matched on every generated case. One observation, not a crash, in `hvworker-vmbus`
+**None.** The models matched on every generated case. One observation, not a defect, in `hvworker-vmbus`
 `Host::gpadl_header`: a header refused because its relid was rescinded returns early and leaves an older GPADL of the
 same handle in place, while the later refusal paths (byte cap, incomplete-GPADL cap) remove the older one first. The
 two outcomes differ for the same handle value; whichever is intended, the host stays within its caps either way.
