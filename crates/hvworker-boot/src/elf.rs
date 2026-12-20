@@ -143,7 +143,10 @@ impl GuestMemory for [u8] {
 /// What a successful load placed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Loaded {
-    /// `e_entry`, not interpreted (whether it is physical or virtual is unconfirmed).
+    /// The entry point as a guest-physical address: `e_entry`, translated by the `p_paddr - p_vaddr` offset of the
+    /// `PT_LOAD` segment whose virtual range holds it, and unchanged when no segment holds it. A kernel linked
+    /// above the load address (gnumach: `e_entry` 0xC1000000, `p_paddr` 0x01000000) is entered where a
+    /// boot loader enters it. The translation is a loader's convention, **unconfirmed** against the Multiboot text.
     pub entry: u32,
     /// The number of segments placed.
     pub segments: usize,
@@ -157,6 +160,7 @@ pub struct Loaded {
 struct Seg {
     index: usize,
     offset: u64,
+    vaddr: u64,
     paddr: u64,
     filesz: u64,
     memsz: u64,
@@ -242,6 +246,7 @@ fn validate(image: &[u8], mem_size: u64) -> Result<(u32, Vec<Seg>), ElfError> {
             continue;
         }
         let offset = u64::from(rd(4)?);
+        let vaddr = u64::from(rd(8)?);
         let paddr = u64::from(rd(12)?);
         let filesz = u64::from(rd(16)?);
         let memsz = u64::from(rd(20)?);
@@ -274,6 +279,7 @@ fn validate(image: &[u8], mem_size: u64) -> Result<(u32, Vec<Seg>), ElfError> {
         segs.push(Seg {
             index,
             offset,
+            vaddr,
             paddr,
             filesz,
             memsz,
@@ -283,7 +289,19 @@ fn validate(image: &[u8], mem_size: u64) -> Result<(u32, Vec<Seg>), ElfError> {
         return Err(ElfError::NoLoadSegments);
     }
     check_overlap(&segs)?;
-    Ok((entry, segs))
+    Ok((translate_entry(entry, &segs), segs))
+}
+
+/// `e_entry` as a physical address: shifted by the segment's `p_paddr - p_vaddr` when a segment's virtual range holds it.
+fn translate_entry(entry: u32, segs: &[Seg]) -> u32 {
+    let e = u64::from(entry);
+    for s in segs {
+        if e >= s.vaddr && e - s.vaddr < s.memsz {
+            // `paddr + memsz` was checked against the memory size, so the sum fits in 32 bits.
+            return u32::try_from(s.paddr + (e - s.vaddr)).unwrap_or(entry);
+        }
+    }
+    entry
 }
 
 /// Validate `image` and place its `PT_LOAD` segments in `mem`: file bytes copied, the `p_memsz` tail zeroed.

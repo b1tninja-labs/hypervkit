@@ -371,6 +371,32 @@ fn with_a_window_armed_the_cancel_is_repeated_only_every_armed_recheck() {
 }
 
 #[test]
+fn an_injection_spends_the_window_request_so_the_next_vector_is_not_throttled() {
+    // Observed 2026-12-20 with gnumach: one early request with IF clear left the window armed for good (no window exit
+    // ever came), every later cancel waited for `EXTINT_ARMED_RECHECK` and the 100 Hz tick arrived at about 65 Hz.
+    let (mut m, clock) = monitor_with(1);
+    let hv = Fake::new(2); // IF clear: the window is requested
+    m.deliver_extint(&hv, Some(0));
+    assert!(m.chipset.as_ref().unwrap().extint_window_armed());
+    *hv.rflags.lock().unwrap() = IF | 2; // the guest executed sti; the periodic cancel finds it parked
+    m.service_parked(&hv, WakeReason::Cancelled, Some(0));
+    assert_eq!(queued(&m), None);
+    assert_eq!(counts(&m).injected, 1);
+    assert!(
+        !m.chipset.as_ref().unwrap().extint_window_armed(),
+        "the injection spent the request"
+    );
+    // The guest's handler ends with an EOI; the next PIT period ends: a new vector waits, and the processor is cancelled at once, twice, with no wait.
+    out(m.chipset.as_mut().unwrap(), 0x20, 0x20);
+    clock.advance(Duration::from_millis(11));
+    assert!(m.chipset.as_mut().unwrap().sync().is_empty());
+    assert_eq!(queued(&m), Some(0x20));
+    m.deliver_extint(&hv, None);
+    m.deliver_extint(&hv, None);
+    assert_eq!(hv.cancels(), [0, 0]);
+}
+
+#[test]
 fn nothing_happens_without_a_waiting_vector_or_without_the_route() {
     let (mut m, _) = monitor_with(0);
     let hv = Fake::new(IF);

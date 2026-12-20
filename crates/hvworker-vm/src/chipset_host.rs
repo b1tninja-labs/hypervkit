@@ -541,6 +541,10 @@ impl ChipsetHost {
         if let Some(e) = self.legacy.as_mut().and_then(|l| l.extint.as_mut()) {
             e.queue.pop_front();
             e.counts.injected = e.counts.injected.saturating_add(1);
+            // The request for a window was for the vector now delivered, and no window exit is observed to spend it
+            // (`docs/hurd-r6-gnumach-boot-2026-12-20.md`): left armed it throttled every later cancel to one in 10 ms and
+            // gnumach's 100 Hz tick arrived at about 65 Hz. A vector still waiting asks again (`deliver_extint`).
+            e.window_armed = false;
         }
     }
 
