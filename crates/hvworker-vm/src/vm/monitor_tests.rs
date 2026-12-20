@@ -4052,3 +4052,251 @@ mod display_wiring {
         assert!(d.video.refused_invalid >= 1, "{:?}", d.video);
     }
 }
+
+// ---- BEGIN guest-closes-an-IC-channel tests ----
+//
+// The question these answer: when the guest CLOSEs an integration-component channel, or UNLOADs the connection, does the
+// host stop servicing the old ring and renegotiate from scratch when the channel is opened again? Before the fix to
+// `discover_channels` it did neither: `Monitor::channels` was only ever pushed to, so an IC channel (and the engine's
+// negotiated state) outlived the guest's CLOSE and a reopened relid was skipped as "already present".
+mod ic_channel_close {
+    use super::*;
+    use crate::services::pipe_packet;
+    use crate::vm::GuestDialect;
+    use hvworker_hv::ic::engine::EngineConfig;
+    use hvworker_hv::ic::{self, IcHeader};
+    use hvworker_vmbus::Ring;
+
+    const HB: u32 = 1;
+    const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    struct Rig {
+        m: Monitor,
+        hv: Fake,
+        clock: Arc<ManualClock>,
+        send: Ring,
+        recv: Ring,
+    }
+
+    fn windows() -> VmConfig {
+        VmConfig {
+            dialect: GuestDialect::Windows,
+            ic_engine_config: EngineConfig {
+                heartbeat_interval_ms: 1_000,
+                heartbeat_miss_limit: 3,
+                ..EngineConfig::default()
+            },
+            ..VmConfig::default()
+        }
+    }
+
+    fn connect(m: &mut Monitor, hv: &Fake) {
+        guest_posts(m, hv, 0, &contact(0));
+        guest_posts(m, hv, 0, &message::request_offers());
+    }
+
+    fn open_heartbeat_ring(m: &mut Monitor, hv: &Fake, with_gpadl: bool) {
+        if with_gpadl {
+            let pfns: Vec<u64> = (0x30..0x38).collect();
+            for payload in message::gpadl_messages(HB, 0xe1, &pfns).unwrap() {
+                guest_posts(m, hv, 0, &payload);
+            }
+        }
+        guest_posts(m, hv, 0, &open(HB, 0xe1, 0));
+    }
+
+    fn rig(config: &VmConfig) -> Rig {
+        let hv = Fake::new(1);
+        let (mut m, clock) = monitor(1);
+        m.configure_services(config);
+        connect(&mut m, &hv);
+        open_heartbeat_ring(&mut m, &hv, true);
+        let (send, recv) = m.host.rings(HB).unwrap();
+        Rig {
+            m,
+            hv,
+            clock,
+            send,
+            recv,
+        }
+    }
+
+    impl Rig {
+        fn advance(&mut self, ms: u64) {
+            self.clock.advance(MS(ms));
+            self.m.service(&self.hv, WakeReason::Timer);
+        }
+
+        /// What the host has written to the (old or new) guest receive ring since the last call.
+        fn host_wrote(&mut self) -> Vec<(IcHeader, Vec<u8>)> {
+            self.recv
+                .read(&mut Mem(&mut self.m.memory))
+                .iter()
+                .map(|packet| {
+                    let body = &packet[24..];
+                    let header = IcHeader::parse_prefix(body).unwrap();
+                    let end = ic::HEADER_SIZE + usize::from(header.payload_size);
+                    (header, body[ic::HEADER_SIZE..end].to_vec())
+                })
+                .collect()
+        }
+
+        /// The guest answers the host's negotiation request, as a Windows guest would, and the host takes it.
+        fn answer_negotiation(&mut self) {
+            let wrote = self.host_wrote();
+            let (request, payload) = wrote
+                .iter()
+                .find(|(h, _)| h.msg_type == ic::NEGOTIATE_TYPE)
+                .expect("a negotiation request")
+                .clone();
+            let (frames, messages) = ic::negotiate::parse(&payload).unwrap();
+            let frame = ic::negotiate::pick_highest(&frames, &frames).unwrap();
+            let message = ic::negotiate::pick_highest(&messages, &messages).unwrap();
+            let reply = ic::negotiate::build(&[frame], &[message]).unwrap();
+            let header = request.reply(u16::try_from(reply.len()).unwrap(), 0);
+            let bytes = ic::write_packet(&header, &reply).unwrap();
+            assert!(
+                self.send
+                    .write(&mut Mem(&mut self.m.memory), &pipe_packet(&bytes))
+            );
+            self.m.service(&self.hv, WakeReason::Timer);
+        }
+
+        /// The guest closes the channel and, as a real one does, leaves the old ring empty and its indices equal.
+        fn close(&mut self) {
+            guest_posts(&mut self.m, &self.hv, 0, &message::close(HB));
+            let _ = self.host_wrote();
+        }
+
+        /// The guest reopens the heartbeat channel on the same ring memory and takes a fresh pair of rings.
+        fn reopen(&mut self, with_gpadl: bool) {
+            open_heartbeat_ring(&mut self.m, &self.hv, with_gpadl);
+            let (send, recv) = self.m.host.rings(HB).unwrap();
+            self.send = send;
+            self.recv = recv;
+        }
+    }
+
+    #[test]
+    fn linux_a_close_before_the_negotiation_leaves_the_closed_ring_untouched() {
+        let mut r = rig(&VmConfig::default());
+        assert_eq!(r.m.channels.len(), 1);
+        r.close();
+        r.advance(1_500);
+        assert!(r.m.channels.is_empty(), "the closed IC channel is dropped");
+        assert!(
+            r.host_wrote().is_empty(),
+            "nothing is written into a ring the guest closed"
+        );
+    }
+
+    #[test]
+    fn linux_a_reopened_heartbeat_channel_is_renegotiated_from_scratch() {
+        let mut r = rig(&VmConfig::default());
+        r.advance(400);
+        assert_eq!(r.host_wrote().len(), 1, "the first negotiation request");
+        assert_eq!(r.m.channels[0].stage, 1);
+        r.close();
+        r.reopen(false);
+        assert_eq!(r.m.channels.len(), 1);
+        assert_eq!(r.m.channels[0].stage, 0, "a fresh channel, not the old one");
+        r.advance(400);
+        let wrote = r.host_wrote();
+        assert_eq!(wrote.len(), 1, "a new negotiation request after the reopen");
+        assert_eq!(wrote[0].0.msg_type, ic::NEGOTIATE_TYPE);
+    }
+
+    #[test]
+    fn linux_an_unload_then_a_new_connection_renegotiates_the_channel() {
+        let mut r = rig(&VmConfig::default());
+        r.advance(400);
+        assert_eq!(r.host_wrote().len(), 1);
+        guest_posts(&mut r.m, &r.hv, 0, &message::unload());
+        let _ = r.host_wrote();
+        assert!(r.m.channels.is_empty(), "UNLOAD drops the IC channels");
+        r.advance(1_500);
+        assert!(r.host_wrote().is_empty(), "nothing after the UNLOAD");
+        connect(&mut r.m, &r.hv);
+        r.reopen(true);
+        assert_eq!(r.m.channels[0].stage, 0);
+        r.advance(400);
+        let wrote = r.host_wrote();
+        assert_eq!(wrote.len(), 1);
+        assert_eq!(wrote[0].0.msg_type, ic::NEGOTIATE_TYPE);
+    }
+
+    #[test]
+    fn windows_engine_a_close_stops_the_heartbeats_into_the_old_ring() {
+        let mut r = rig(&windows());
+        r.advance(400);
+        r.answer_negotiation();
+        r.advance(1);
+        assert!(
+            r.host_wrote()
+                .iter()
+                .any(|(h, _)| h.msg_type == ic::heartbeat::MESSAGE_TYPE),
+            "the engine sends a heartbeat once negotiated"
+        );
+        r.close();
+        for _ in 0..4 {
+            r.advance(1_100);
+            assert!(
+                r.host_wrote().is_empty(),
+                "a heartbeat was written into the closed ring"
+            );
+        }
+        assert!(r.m.channels.is_empty());
+        let engine = r.m.report(Ending::Deadline, Duration::ZERO).engine.unwrap();
+        assert_eq!(
+            engine.send_failed, 0,
+            "the engine was told, not left to fail"
+        );
+    }
+
+    #[test]
+    fn windows_engine_a_reopened_heartbeat_channel_renegotiates_and_beats_again() {
+        let mut r = rig(&windows());
+        r.advance(400);
+        r.answer_negotiation();
+        r.advance(1_100);
+        let _ = r.host_wrote();
+        r.close();
+        r.advance(1_100);
+        r.reopen(false);
+        r.advance(400);
+        // `answer_negotiation` finds the new negotiation request in the reopened ring or fails.
+        r.answer_negotiation();
+        r.advance(1_100);
+        assert!(
+            r.host_wrote()
+                .iter()
+                .any(|(h, _)| h.msg_type == ic::heartbeat::MESSAGE_TYPE),
+            "heartbeats resume on the renegotiated channel"
+        );
+    }
+
+    #[test]
+    fn windows_engine_an_unload_stops_the_heartbeats_and_a_new_connection_renegotiates() {
+        let mut r = rig(&windows());
+        r.advance(400);
+        r.answer_negotiation();
+        r.advance(1);
+        let _ = r.host_wrote();
+        guest_posts(&mut r.m, &r.hv, 0, &message::unload());
+        let _ = r.host_wrote();
+        for _ in 0..3 {
+            r.advance(1_100);
+            assert!(
+                r.host_wrote().is_empty(),
+                "a heartbeat was written after the UNLOAD"
+            );
+        }
+        connect(&mut r.m, &r.hv);
+        r.reopen(true);
+        r.advance(400);
+        let wrote = r.host_wrote();
+        assert_eq!(wrote.len(), 1, "{wrote:?}");
+        assert_eq!(wrote[0].0.msg_type, ic::NEGOTIATE_TYPE);
+    }
+}
+// ---- END guest-closes-an-IC-channel tests ----

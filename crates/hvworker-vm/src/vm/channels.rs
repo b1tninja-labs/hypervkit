@@ -146,6 +146,31 @@ impl Monitor {
         }
     }
 
+    /// Forgets every integration-component channel whose relid is no longer in `opened`: the guest sent CLOSE, or UNLOAD
+    /// reset the connection. Its rings are the guest's again, so nothing may be written into them, and a later OPEN of the
+    /// relid must start a new channel that negotiates from scratch. Under the engine the service's negotiated versions go
+    /// too, so its schedule stops instead of failing to send into a ring that is gone.
+    fn drop_closed_ic_channels(&mut self, opened: &[(u32, u32)]) {
+        let mut gone = Vec::new();
+        self.channels.retain(|channel| {
+            let open = opened.iter().any(|(relid, _)| *relid == channel.relid);
+            if !open {
+                gone.push((channel.relid, channel.kind, channel.is_engine()));
+            }
+            open
+        });
+        for (relid, kind, engine) in gone {
+            self.channel_vp.remove(&relid);
+            if engine {
+                if let Some(host) = self.engine.as_mut() {
+                    host.engine_mut().clear_negotiated(kind.engine_service());
+                }
+            }
+            self.vmbus_log
+                .push(format!("channel {relid} closed; {kind:?} service dropped"));
+        }
+    }
+
     /// Starts an exchange on every channel the guest has opened since the last call, and notes the processor named by
     /// its OPEN message for the channel's event flag. A probe channel's processor follows each OPEN, and a probe the guest
     /// has closed (or unloaded) is no longer polled.
@@ -158,6 +183,7 @@ impl Monitor {
             .collect();
         self.probes_open
             .retain(|relid| opened.iter().any(|(open, _)| open == relid));
+        self.drop_closed_ic_channels(&opened);
         for (relid, target) in opened {
             if self.channels.iter().any(|c| c.relid == relid) {
                 continue;
