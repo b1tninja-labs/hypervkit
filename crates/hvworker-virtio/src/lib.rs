@@ -9,6 +9,7 @@
 #![allow(clippy::doc_markdown)] // register and feature names are prose, not code
 #![allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 
+pub mod ata;
 pub mod balloon;
 pub mod blk;
 pub mod console;
@@ -22,6 +23,7 @@ pub mod queue;
 pub mod rng;
 pub mod vsock;
 
+pub use ata::AtaDisk;
 pub use balloon::BalloonDevice;
 pub use blk::{BlkDevice, BlkError, BlockBackend, MemBackend, ReadOnlyMemBackend};
 pub use console::ConsoleDevice;
