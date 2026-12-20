@@ -94,3 +94,43 @@ icsvc.dll, icsvcvss.dll, vmrdvcore.dll, rdvvmtransport.dll, winhvplatform.dll, v
 vmchipset.dll, vmprox.dll, vmdynmem.dll, ntoskrnl.exe. For a GUI-wide effect, in Ghidra choose Edit > Symbol Server Config and
 set the symbol storage directory to the cache path (same layout), then run Analysis > Auto Analyze with "PDB Universal"
 enabled (or File > Load PDB File... for a single program) for full local/parameter data when a PDB has it.
+
+## Update (later 2026-12-20): six more programs imported, PDBs applied
+
+Imported read-only from `C:\Windows\System32` (nothing copied into any repository) into project `hyperv`, then each PDB from the
+cache applied with `DefaultPdbApplicator.applyNoAnalysisState` (transaction per program). The program's recorded PDB GUID+age
+equalled the cache key in every case. Function counts are internal functions (externals excluded; the bridge's
+`get_function_count` includes them, e.g. 793 against 603 for netvsc.sys).
+
+| program | project path | functions before | `FUN_` before | functions after | `FUN_` after | saved |
+|---|---|---|---|---|---|---|
+| netvsc.sys | /guest/netvsc.sys | 603 | 593 | 603 | 0 | yes |
+| storvsc.sys | /guest/storvsc.sys | 115 | 110 | 115 | 0 | yes |
+| Vid.sys | /Vid.sys | 1875 | 1872 | 1875 | 0 | yes |
+| storvsp.sys | /storvsp.sys | 456 | 448 | 456 | 0 | yes |
+| vmicrdv.dll | /vmicrdv.dll | 605 | 597 | 656 | 0 | yes |
+| WinHvPlatform.dll | /WinHvPlatform.dll | 1218 | 1117 | 1377 | 0 | yes |
+| ntoskrnl.exe | /ntoskrnl.exe | 31202 | 27958 | 31202 | 203 | **no** (see below) |
+
+Keys used (cache path `<name>.pdb/<key>/<name>.pdb`): NetVsc `58B2BCF1B04C872330D75481BA9B2E491`, storvsc
+`4176538BB78DBC1518E75A725F9030B71`, Vid (the `vid.sys` one) `3156DD0CA24FF46D085F0028AB7610D61` (the cache's other Vid key,
+`3134F53C94F1BD4DB485205994E172411`, belongs to `vid.dll`), storvsp `9EF80A87C62BD63E5AA6152BDF35BAAA1`, vmicrdv
+`7CF59DD6CF693BFF523A1854AB0A51CB1`, WinHvPlatform `F9F242CC17561718748B52387C9FAE891`, ntkrnlmp
+`21A72870B43DE2BD731DCBDAA3A5643F1`. No PDB was downloaded in this pass.
+
+Public PDBs carry no types for the drivers (data type counts stayed at 58 to 76); ntoskrnl.exe's PDB added about 7150 types
+(80 to 7232).
+
+- Auto-analysis state: netvsc.sys finished (54083 instructions). For storvsc.sys (0 instructions, as noted on 2026-12-19),
+  Vid.sys, storvsp.sys, vmicrdv.dll and WinHvPlatform.dll `analysis_status` keeps reporting `analyzing: true`; call-graph and
+  xref tools are unreliable there, the decompiler works. The PDB names still land on function entries.
+- ntoskrnl.exe: PDB applied, auto-analysis still running when this was written (function count 31202, then 35490 and growing),
+  and `save_program` answers "Unable to lock due to active transaction". It is **not saved**; applying again is not needed, but
+  the save must be retried after analysis ends. Treat its names as unsaved.
+- vmbkmcl.sys: old-to-new names for the addresses the notes cite are in `docs/vmbkmcl-pdb-names-2026-12-20.md`.
+- Uses: `docs/netvsc-validator-ghidra-2026-12-20.md` (netvsc validators, P5, and a storvsc pass).
+
+### Not done (after this update)
+
+Still not imported, so not applied: vmms.exe, icsvc.dll, icsvcvss.dll, vmrdvcore.dll, rdvvmtransport.dll, vmcompute.exe,
+vmuidevices.dll, vmchipset.dll, vmprox.dll, vmdynmem.dll; and the ntoskrnl.exe save above.
