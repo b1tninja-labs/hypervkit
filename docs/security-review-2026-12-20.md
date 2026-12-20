@@ -19,7 +19,7 @@ initrd, ELF, module or disk image the operator names).
 | Low | 5 | F3, F4, F5, F6, F7 |
 | Info | 5 | F8 to F12 |
 
-**Status at 39bc014 (2026-12-20):** fixed since this review: F1 (1e234ea), F3 (60b6a15), F4, F5 (a5c4de0), F7 (1e234ea) and F12; fixed in part: F6 (1e234ea, a95df0c) and F8 (a5c4de0, 5cfee29); open: **F2** (an owner decision), F9 to F11 as written. Each finding below carries its own dated note; the text of the findings is as read at `cab3d04`. Nothing was confirmed on a real partition. Tests: `hvworker-guestlink/tests/relay_hardening.rs` (14) and `link_caps.rs` (14), `hvworker-vm/tests/disk_open_hardening.rs` (10); passed 2026-12-20 on a `git archive` copy of 39bc014.
+**Status at 39bc014 (2026-12-20):** fixed since this review: F1 (1e234ea), F3 (60b6a15), F4, F5 (a5c4de0), F7 (1e234ea) and F12; fixed in part: F6 (1e234ea, a95df0c) and F8 (a5c4de0, 5cfee29); open: **F2** (an owner decision), F9 to F11 as written. Each finding below carries its own dated note; the text of the findings is as read at `cab3d04`. Nothing was confirmed on a real partition. Tests: `hvworker-guestlink/tests/relay_hardening.rs` (14) and `link_caps.rs` (14), `hvworker-vm/tests/disk_open_hardening.rs` (10); passed 2026-12-20 on a `git archive` copy of 39bc014. **Update (e380474, 23520b2, 2026-12-20):** F8 stays fixed in part, with one more site pinned by a test (see the note under F8); the status of the other findings is unchanged.
 
 
 Items **confirmed** below were reproduced by a throwaway test or probe; **by reading** means the code path was read and no
@@ -151,6 +151,8 @@ run was made; **speculation** is labelled.
 reachable today, but a debug build would panic and a release build wrap. Use `saturating_add` as the rest of the project does.
 
 **Update 2026-12-20 (a5c4de0, 5cfee29): F8 is fixed in part.** The six `chipset_host` counters named here, the PCI delivery counters, the hypercall counters and the exit counters now use `saturating_add`; other host-side `+= 1` on guest-driven counts were not re-audited. Tests: `a_hypercall_counter_saturates_instead_of_wrapping` and the chipset host saturation tests; passed 2026-12-20 on a `git archive` copy of 39bc014.
+
+**Update 2026-12-20 (e380474, 23520b2): F8 is still fixed in part, and more of it is now pinned by tests.** `crates/hvworker-vm/tests/pci_dropped.rs` (4 tests, no code change) reads `PciHost::dropped` through its public field: a new host has dropped nothing, an `INTx` the host cannot deliver is counted once and noted, the level stays asserted until read so each poll counts one more, and the counter saturates at `u32::MAX` instead of wrapping (`the_counter_saturates_at_u32_max_instead_of_wrapping`). The two increment sites of `deliver_msi` in `vm/exits.rs` (lines 133 and 151) are not reachable from that file; the refused-request site is read by `vm::exits::dispatch_tests::a_refused_msi_is_counted_as_dropped_and_noted` (23520b2). **The undecodable-message site (line 133) still has no behavioural test**; it is held only by the source scan `no_guest_driven_counter_in_the_exit_handlers_uses_a_plain_increment` (no `+= 1` in `exits.rs`). Other host-side `+= 1` on guest-driven counts were still not re-audited. The half-built GPADL bound of e380474 (`MAX_INCOMPLETE_GPADLS`, `MAX_INCOMPLETE_GPADL_AGE`) answers the dead-slot part of `docs/bounds-audit-2026-12-20.md` U6; it is not one of the numbered findings of this review. Passed 2026-12-20 on a `git archive` copy of 73127af.
 
 
 ### F9 (Info): guest-controlled string I/O holds

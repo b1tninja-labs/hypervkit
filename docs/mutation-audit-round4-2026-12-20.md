@@ -137,4 +137,27 @@ existing test before writing its proposed test.
 
 2eeeafa wrote tests for 11 of the 29 survivor rows: **13** `the_low_available_region_ends_at_0x9f000`, **15** `zeroing_up_to_exactly_the_end_of_memory_succeeds`, **16** `read_file_capped_reads_a_file_under_the_cap_and_refuses_one_over_it` (all in `multiboot_boot/tests.rs`); **17 and 18** `closing_one_of_two_ic_channels_keeps_the_other_and_forgets_the_closed_ones_processor`, **19** `a_poll_delivers_at_most_eight_events_per_device`, **20** `a_full_key_queue_counts_the_dropped_event`, **21** `the_video_probe_publishes_the_vram_address_and_the_mode` (all in `monitor_tests.rs`); **27** `hvworker-boot/tests/survivors4.rs::the_stack_top_of_a_run_past_4_gib_is_0xfffffff0`; **28 and 29** `hvworker/tests/survivors4_cli.rs` (2 tests). All pass (passed 2026-12-20 on a `git archive` copy of 39bc014). **The audit was not re-run against them**, so no mutant is recorded as killed by a mutation run; the tests follow the proposals of this document and the table is the audit's own.
 
-**Remaining survivors:** rows **1 to 12** (`exits.rs`: the post-answer tail of `handle_exit`, the `pump_net` and `pump_console` guard, the power-off condition, the PCI delivery counters and the `in_range` and `clamp_vp` boundaries), the largest cluster and a real gap; about six `Fake`-hypervisor tests are proposed above and none is written. The suspected-equivalent rows **14** (`CHUNK`), **22 to 24** (duplicated `publish` statements), **25** (`load_result` `<` to `<=`) and **26** (the release fence in `ring.rs`) have no test and are not expected to get one. The decoder, ring guard, clock mask, bridge and CLI parser stay as pinned as the counts above say.
+**Remaining survivors (as of 2eeeafa; rows 1 to 12 are written since 23520b2, see the next section):** rows **1 to 12** (`exits.rs`: the post-answer tail of `handle_exit`, the `pump_net` and `pump_console` guard, the power-off condition, the PCI delivery counters and the `in_range` and `clamp_vp` boundaries), the largest cluster and a real gap; about six `Fake`-hypervisor tests are proposed above and none is written. The suspected-equivalent rows **14** (`CHUNK`), **22 to 24** (duplicated `publish` statements), **25** (`load_result` `<` to `<=`) and **26** (the release fence in `ring.rs`) have no test and are not expected to get one. The decoder, ring guard, clock mask, bridge and CLI parser stay as pinned as the counts above say.
+
+## Update 2026-12-20 (23520b2, 73127af): rows 1 to 12 have tests, audit not re-run
+
+23520b2 adds `crates/hvworker-vm/src/vm/exits/dispatch_tests.rs` (declared from `exits.rs`; 10 tests, no behaviour change), the file proposed above as work item 1. It drives `Monitor::handle_exit` with a recording `Hypervisor` and fake exit contexts, no partition. Row by row:
+
+| Rows | Test |
+|---|---|
+| 1 | `handle_exit_posts_one_queued_message_before_answering` |
+| 2, 3 | `a_memory_access_exit_moves_net_frames_and_console_input_and_a_port_exit_does_not` |
+| 4 | `power_off_ends_the_run_only_on_the_io_port_exit_that_wrote_it` |
+| 5 | `every_exit_delivers_pending_msi_chipset_lines_and_housekeeping` |
+| 6 | `delivered_msis_are_counted_per_device` |
+| 7 | `only_the_first_twenty_msi_deliveries_are_noted` |
+| 8 | `a_refused_msi_is_counted_as_dropped_and_noted` |
+| 9 | `an_mmio_access_in_the_chipset_window_without_a_chipset_is_not_claimed` |
+| 10 | `port_counts_include_pci_config_ports_and_string_accesses` |
+| 11, 12 | `a_target_equal_to_the_cpu_count_is_out_of_range` (checks `in_range` and `clamp_vp`) |
+
+All ten pass (2026-12-20, `cargo test --workspace --no-fail-fast` on a `git archive` copy of 73127af: 2396 passed, 0 failed). The commit's author reports that all 19 mutants of these rows were killed when each was applied by hand; the table above lists 18 mutants for rows 1 to 12 (1, 2, 2, 1, 3, 1, 2, 1, 1, 2, 1 and 1), and the difference is not accounted for. **This pass re-ran no mutant and the audit was not re-run**, so the kill is the author's figure and no row is recorded as killed by a mutation run of this document's driver.
+
+**State of the 29 rows:** 23 have a test written (rows 1 to 13, 15 to 21 and 27 to 29: 23520b2 and 2eeeafa). **Remaining survivors are only the six suspected-equivalent rows:** 14 (`CHUNK`, `1 << 13` to `1 << 14`), 22 to 24 (the duplicated `publish` statements of `synthdev_wiring.rs`), 25 (`access_size < reg_size` to `<=` in `load_result`) and 26 (the release fence in `ring.rs`). No test is proposed for 25 and 26; rows 14 and 22 to 24 have a proposal above (a write-size recorder, a read of the shared state between a packet and a poll) that no one has written. One site is still without a behavioural test although it is a counter: the undecodable-message branch of `deliver_msi` (`exits.rs:133`, `pci.dropped += 1`), which the audit did not list and `docs/security-review-2026-12-20.md` F8 records.
+
+73127af adds no mutation work. Its real-partition tests (`string_mmio_real.rs`, `multiboot_cli_real.rs`) are ignored tests and are not part of any mutant's test run here.
