@@ -273,6 +273,8 @@ the status column of section 6. Nothing here assumes their outcome.
 
 ## 12. RFC: organising code per target
 
+**The main proposal of this document is sections 12.6 to 12.10** (layers, dependency rules, the machine profile, the legacy and hyperhurd profile, and a migration path that keeps the Linux golden tests byte-identical); 12.1 to 12.5 are the options it chooses among.
+
 Offered for the other target sessions and the owner to respond to. **No code moves in phase 1.** The facts that drive it: the workspace
 has **no Cargo features** at all (**code**: no `[features]` table in `Cargo.toml` or any `crates/*/Cargo.toml`); the target is selected at
 run time by `VmConfig` fields and CLI flags; the guest-OS identity is currently split across `GuestDialect {Linux, Windows}`,
@@ -314,6 +316,133 @@ build without legacy code, that is a later decision, and L-B's module layout is 
 ### 12.5 What the other targets are asked
 
 See section 13.
+
+### 12.6 The layers (the main proposal; 12.1 to 12.5 above are the options it chooses among)
+
+The owner's direction (relayed 2026-12-20) is to make the per-target structure the main deliverable: layers, a first-class machine
+profile, dependency rules and a migration path. Everything here is a **design**; no code moved. Facts it starts from (**code**, read
+from `Cargo.toml` files and the module tree at 76797ae): `hvworker-vm` depends on `-sys`, `-boot`, `-hv`, `-vmbus`, `-netvsc`,
+`-pci`, `-chipset` and `-virtio`; `hvworker-sys` (the only `unsafe`) depends on `-boot`, `-hv` and `-vmbus` (the reason is **not
+checked** here; a layering rule in 12.7 would forbid it); the target is chosen at run time by `VmConfig` fields (`dialect`,
+`multiboot`, `legacy_irq`, `legacy_pc`, `ide`, `ide_compat`, `com1_input`, `multiboot_smp_tables`, a dozen `windows_*` fields) whose
+legality is spread over `check_multiboot`, `check_multiboot_smp`, `check_legacy` and `check_windows` in `vm/config.rs`, and over the
+CLI parser, which holds the same rules a second time.
+
+| Layer | Question it answers | Contains (today's location in brackets) |
+|---|---|---|
+| **L0 core** | how a guest runs on WHP at all | WHP bindings and exit decode (`hvworker-sys`); guest memory; the `Hypervisor` trait and run loop, exit dispatch, scheduling and the monitor (`vm/{hypervisor,run_loop,schedule,monitor,exits}`); the port and MMIO **bus mechanism** (`bus`, `mmio_bridge`, `string_io`, `mmio_string`); `RunReport` and its counters; the backend **traits** (`BlockBackend`, the net `FrameSink`/`SwitchPort`, the console sink); the serial text pipe |
+| **L1 platform** | what machine the guest believes it is on | boot path: `LinuxDirect` (`hvworker-boot::boot`, `setup`), `MultibootDirect` (`multiboot`, `elf`, `loader`, `bootinfo`, `vm::multiboot_*`), later `BiosTrap` or firmware; tables (`acpi`, `smp_tables`); memory-map policy (`ram_limit`, reserved windows, A20 policy); CPU policy (`clock_mask`, `msr`, `--unknown-msr`, whether Hyper-V CPUID leaves are shown); interrupt controller (local APIC emulation mode, 8259 injection `vm::extint`, I/O APIC); timers (PIT, HPET, RTC, reference TSC); PCI topology (`pci_host` empty bus, host bridge, MCFG); chipset glue (CMOS map, 8042, port 0x92, DMA, VGA stubs: `hvworker-chipset`) |
+| **L2 guest interface** | what the guest's drivers talk to | **hyperv**: `hvworker-hv` (constants, IC codecs and engine), `hvworker-vmbus`, `-netvsc`, hypercall table, SynIC, `storvsc`, `synthdev`, offers; **virtio**: `hvworker-virtio` transports and devices, `-testkit` (dev only); **legacy PC**: 16550 with receive, IDE PIO (`ata`), the future legacy NIC; network backends `-netswitch`, `-netport`, `-netpeer`; `-guestlink` |
+| **L3 machine** | which combination, declared once | the new `MachineProfile` (12.8): data only; presets; one validator; the assembler that builds a `Vm` from a profile and backends |
+| **L4 front end** | how a person or test names it | `hvworker` CLI (`cli.rs`): flags become a profile name plus overrides |
+
+A layer is a **dependency level, not a crate**. The split into crates stays as it is until 12.7's rules find a violation worth a move.
+
+### 12.7 Dependency direction rules
+
+1. **Downward only**: L4 → L3 → L2 → L1 → L0. A lower layer never names a higher one. `hvworker-sys` (L0) must not depend on `hvworker-hv`, `hvworker-vmbus` or `hvworker-boot`; if it needs a constant from them, the constant moves down or is passed in (to be checked in phase 2: why the dependency exists is unread).
+2. **Siblings talk through L0 traits.** An L2 family (hyperv, virtio, legacy PC) does not import another family. A device gets its interrupt line through an `IrqLine`-style trait the platform supplies (the `chipset_host` already routes IRQ 4 and 14 this way for the legacy devices); it gets its memory through the guest-memory trait; its disk through `BlockBackend`. The `ata` model, which today sits in `hvworker-virtio` and only needs `BlockBackend`, is the one existing sibling-in-the-wrong-home (12.3).
+3. **L1 never imports L2.** A platform component (a PIC, a table builder) must not know a Hurd or a VMBus. Platform code that must host an L2 device (PCI host, port bus) holds it behind a trait object.
+4. **A profile is data.** L3's `MachineProfile` has no behaviour, no `unsafe`, no clock reads and no third-party dependency (the workspace has none; serde is not proposed). "Declarative" here means Rust values and a single `match`-free assembler, not a file format (owner question L8).
+5. **Behaviour switches live in the layer they change.** A flag that alters bytes of a wire format is an enum in the crate that writes the bytes (`IcProfile`, `StorProfile`, as the Windows document's 7.2 says), and L3 only selects the variant. A flag that is really a platform choice (the legacy chipset) is not a field of an L2 type.
+6. **Default means unchanged.** The profile for today's behaviour (`linux-direct`) is the all-default value; no layer may read "which target is this" to decide a default; it reads its own selection.
+7. **Enforcement** (phase 2, not now): a test that parses `cargo metadata --no-deps` and fails on a dependency edge that the layer table forbids, with today's violations listed as a dated allow-list that only shrinks, in the style of the project's mutation-audit and fuzz-coverage documents.
+
+### 12.8 The machine profile (L3)
+
+A **machine profile** is the declared answer to "what machine is this run": boot path, platform set, guest-interface set, backends,
+limits. It replaces the truth that today is spread over fields, flags and four `check_*` functions with one value and one validator.
+A sketch, not an API (field names are proposals; each member is an enum whose first variant is today's default):
+
+```
+MachineProfile {
+    name:       &'static str,                 // "linux-direct", "windows-hyperv", "legacy-pc", "hurd-i386"
+    boot:       BootPath,                     // LinuxDirect | MultibootDirect | BiosTrap (future) | Firmware (future)
+    cpu:        CpuPolicy,                    // entry mode, show_hyperv_leaves, unknown_msr, clock_mask / frequency MSRs
+    platform:   PlatformSet {
+                    interrupts: Interrupts,   // LapicOnly | Pic8259Inject | IoApic | Both
+                    timers:     Timers,       // bitset: Pit0, Pit2, Hpet, Rtc, RefTsc
+                    tables:     Tables,       // AcpiLinux | AcpiProfileL (Windows doc) | MpAndAcpi | None
+                    pci:        Pci,          // None | Empty | HostBridge | Mcfg
+                    pc_misc:    bool,         // CMOS map, 8042+A20, 0x92, DMA, VGA stubs
+                    reset:      ResetPolicy,  // EndRun (today, legacy) | Ignore | Restart (L4)
+                },
+    interface:  InterfaceSet {
+                    hyperv:  Option<HypervProfile>,   // dialect + the per-wire-format profiles (the Windows document's ProfileSet)
+                    virtio:  VirtioSet,               // console, net, balloon, gpu, vsock: today's PCI fields
+                    legacy:  LegacySet,               // com1_rx, ide {compat}, nic: Option<LegacyNic>
+                },
+    limits:     Limits,                       // memory, vCPUs, timeout: the envelope, as data
+}
+```
+
+- **`GuestDialect` becomes `HypervProfile.dialect`** (and keeps selecting the five wire-format profiles through the Windows document's single `dialect.rs` table). `hyperv: None` is the Windows document's "Path P" surface: a Windows-on-plain-PC machine is then **a combination** (`legacy` platform set, `AcpiProfileL`, no Hyper-V), not a new target, which is why section 12.9's legacy platform is also the Windows document's Path P platform.
+- **One validator** `MachineProfile::validate() -> Result<(), ProfileError>` holds every rule that is now a usage error ("`--ide-disk` needs `--legacy-irq`", "`--windows-disk` needs the Windows dialect", "`--multiboot-kernel` refuses every Linux, PCI, framebuffer, VMBus and Windows option"). A rule becomes a property of a combination (`boot = MultibootDirect` forbids `hyperv: Some(_)`, `pci: HostBridge` forbids `LinuxDirect`'s framebuffer, and so on) stated once, tested once as a table.
+- **Presets** are `const` values; a preset's tests are its pin (12.10).
+- **Overrides** are the CLI's remaining flags (`--mem-mib`, `--cpus`, `--ide-compat`, a disk path): they modify a preset, and `validate` runs after.
+- **What the profile does not hold:** file paths, secrets, host addresses (those are run inputs, as `--kernel` is), and any per-run state.
+
+### 12.9 The legacy (hyperhurd) machine profile
+
+`legacy-pc` is the **class** profile; `hurd-i386` is a preset of it with the Hurd's choices. Both are proposals; each member is gated as
+section 6 and the owner questions say, and every register fact in the models is **unconfirmed**.
+
+| Member | `legacy-pc` (the class) | `hurd-i386` (hyperhurd) |
+|---|---|---|
+| **boot** | `MultibootDirect`: ELF32 kernel, modules, command line; Multiboot 1 | same; the kernel, `ext2fs.static` and `exec.static` are owner-supplied files outside `D:\hurd` (Q4); module command lines are data copied faithfully; `BiosTrap` is a later variant (L2, Q7) |
+| **cpu** | 32-bit protected flat entry, paging off, IF clear; default Hyper-V leaves unchanged; `unknown_msr = Fault` | same; 1 vCPU first (Q6); `show_hyperv_leaves` stays default until gnumach is seen to mind |
+| **interrupts** | `Pic8259Inject` into processor 0 | same; a local APIC / I/O APIC build is a later variant |
+| **timers** | PIT channels 0 and 2, RTC with the CMOS map | same |
+| **tables** | none (uniprocessor), or `MpAndAcpi` when `cpus ≥ 2` | none first; `MpAndAcpi` with the SMP rung (R11) |
+| **pci** | `Empty` (or `HostBridge` once a NIC needs it) | `Empty` first; `HostBridge` with the NIC (Q8) |
+| **pc_misc** | on: CMOS map, 8042 with A20, port 0x92, DMA registers, VGA stubs | on |
+| **reset** | `EndRun` | `EndRun` (a reboot ends the run; L4) |
+| **hyperv** | `None` surface requested; today the monitor still exposes the leaves to every guest (12.9 note below) | same |
+| **virtio** | none | none |
+| **legacy interface** | COM1 with receive and IRQ4; IDE PIO read-only, `strict`; no NIC | COM1 console (Q9), IDE over a **copy** (Q3: P1 read-only now, P2 overlay later), `ide_compat = legacy` **only if** a run shows the old driver needs it |
+| **limits** | 64 MiB default for stubs; 1 vCPU | 256 MiB first, then Q6's answer; a run cap above 60 s only by Q6 |
+
+**Flags it replaces or absorbs** (the flags remain as aliases, below): `--legacy-irq` (becomes "the platform set of this profile";
+legal only with `boot = MultibootDirect`, as `check_legacy` says today), `--multiboot-smp-tables` (becomes `tables = MpAndAcpi`, chosen
+automatically when `--cpus ≥ 2` under this profile, off with an explicit override), `--ide-compat` (a field of `legacy.ide`), and
+the cross-flag usage errors above. **Flags it keeps** because they name run inputs and not machine shape: `--multiboot-kernel <path>`,
+`--multiboot-module <path>=<string>`, `--multiboot-cmdline`, `--ide-disk <path>`, `--mem-mib`, `--cpus`, `--timeout-secs`,
+`--verbose`, `--follow`.
+
+Note on the Hyper-V surface: the profile can *declare* `hyperv: None`, but **today the monitor offers the Hyper-V CPUID leaves, SynIC
+and VMBus to every guest** (`docs/hurd-plan.md` section 2.1). Honouring the declaration is a behaviour change that needs its own
+default-off field and a failing test first, and is only worth doing if gnumach is seen to misbehave on the leaves (**unconfirmed**).
+Until then the profile records the intent and the assembler does not act on it.
+
+### 12.10 Migration path (each step a separate commit; `linux_golden` byte-identical at every step)
+
+Pins that already exist and gate every step: `crates/hvworker-vm/tests/linux_golden.rs`, `crates/hvworker/tests/linux_golden_cli.rs`,
+the Windows "changes nothing but its own fields" tests, the four gates, and `cargo +1.85 check`. No step starts a partition. No step
+mixes a rename with a behaviour change.
+
+| Step | Change | Proves | Risk |
+|---|---|---|---|
+| **M0** | pin before moving: a test that `VmConfig::default()` plus today's CLI defaults equals the `linux-direct` value the profile will have (a table of fields and expected values), and one test per existing opt-in combination that records the `check_*` result (an allow/deny matrix of the current rules) | the rules are written down in a test before anything moves | none; tests only |
+| **M1** | add `MachineProfile`, the enums and `into_config(&self) -> VmConfig` as **data and a conversion only**, in a new module of `hvworker-vm` (not a crate); nothing calls it | `profile.into_config()` equals the hand-written `VmConfig` for each preset, field by field | a second copy of the truth for a while; mitigated by the equality tests |
+| **M2** | `MachineProfile::validate` ported from `check_multiboot`, `check_legacy`, `check_windows`, with the M0 matrix as its test; the old `check_*` functions call it and stay | one source for the rules, old entry points unchanged | message text may differ; keep the strings that tests and the CLI print |
+| **M3** | the CLI builds a profile: `--machine <name>` (default `linux-direct`, implicit), with every present flag kept as an alias and parsed to the same `VmConfig` as before; `device_combinations.rs`-style tests assert alias equivalence (`--legacy-irq` + Multiboot flags ≡ `--machine legacy-pc`) | the new front end is a pure re-spelling | help text, usage-error wording |
+| **M4** | `Vm` boots from `profile.into_config()`; `VmConfig` remains the internal form and public for tests | the assembler path is exercised by the golden tests | the largest behavioural surface; the golden tests are the guard |
+| **M5** | module namespaces of 12.2 with `pub use` shims at the old paths | greppable layers | doc churn (docs cite module paths) |
+| **M6** | extractions of 12.3: `ata` out of `hvworker-virtio`; cut `hvworker-sys`'s edges to higher layers if rule 1's check finds them removable | rule 1 and 2 hold | cross-crate moves; one per commit |
+| **M7** | the layer check of rule 7 as a test, allow-list dated | the rules cannot rot silently | an over-strict test blocks unrelated work: allow-list first |
+
+Rollback is a revert of one commit. M0 to M3 add code only; M4 is the first step that changes a call path, and by then M0, M2 and M3
+have made the equality of old and new a tested fact. **The Linux transcript never depends on the new code until M4, and at M4 it
+depends on a conversion that M1's tests have already shown to be the identity for `linux-direct`.**
+
+### 12.11 Where this agrees and disagrees with the Windows document's section 7
+
+(`docs/targets/windows.md` section 7, read 2026-12-20; the Linux document did not exist.)
+
+- **Agree:** no Cargo features for behaviour (their 7.3, my 12.4); profile enums stay with their wire format (7.2, my rule 5); one table selects them (7.2's `dialect.rs` is the `hyperv` member of the profile); a pin per target (7.6, my 12.10); device crates named for the device (7.4, the `hvworker-ata` suggestion).
+- **Extend:** their two axes (boot method and dialect) become members of one profile (`boot`, `hyperv`), plus the platform set the third axis they call "opt-in devices". Their `hypervisor_surface: {Hyper-V, None}` is my `hyperv: Option<_>`, and I suggest it is added with the profile, not "only when Path P is built", because the legacy profile needs to *say* `None` even before the monitor acts on it.
+- **Differ:** their recommendation is L1 (status quo) for wire formats and L2 (`vm/target/{windows,legacy}/`) for monitor glue when a target's glue exceeds a few hundred lines. I propose layer namespaces (12.2, step M5) instead of per-target directories, because the legacy platform is shared with Windows' Path P: a `target/legacy/` directory would make Windows import from it. Per-layer paths avoid that. If the Windows session prefers per-target glue, the two can coexist as long as rule 3 (L1 never imports L2) holds.
+- **Open between us:** whether the profile validator replaces or sits beside their `ProfileSet` test ("the Linux `ProfileSet` equals the all-`Default` set"); proposed: the same test, placed in M0.
 
 ## 13. Cross-target questions
 
@@ -358,6 +487,9 @@ conflicts found. Re-read both and replace this section's status when they land.
 | L5 | Is the module-path split of 12.2 and/or the `hvworker-ata` extraction of 12.3 wanted now, or after R6? | after R6 |
 | L6 | Should the legacy RTC read host time by default under `--legacy-irq` (today it does) or be set like `guest_clock`? | unchanged |
 | L7 | May the legacy run cap be raised for a Hurd boot, and to what? (part of Q6) | 60 s |
+| L8 | Is a machine profile Rust data only (recommended: no dependency), or a text file the program reads (a parser of owner-edited input, and a dependency or a hand parser)? | Rust data |
+| L9 | May the program grow `--machine <name>` with the existing flags kept as aliases (12.10 step M3)? | no new flag until the owner says |
+| L10 | Is a layer-check test (12.7 rule 7) wanted, with a dated allow-list? | no |
 
 ## 15. What was read, and how
 
