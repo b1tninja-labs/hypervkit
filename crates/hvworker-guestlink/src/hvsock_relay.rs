@@ -1,0 +1,395 @@
+//! [`HvSockRelay`]: a loopback TCP listener in front of a [`GuestLink`], the shape [`crate::LinkHandle::serve_loopback`]
+//! has for the virtio-vsock link, built for the Hyper-V socket link ([`crate::HvSockLink`]) of rung R7 of
+//! `docs/windows-guest-services-plan.md`.
+//!
+//! Each accepted local connection is mapped to one channel opened with [`GuestLink::open`] on the configured
+//! port, so the link's own rules apply first: an [`crate::HvSockLink`] whose allow-list is empty (the default)
+//! refuses every open with `PermissionDenied` and the local socket is closed at once. Nothing is reachable until
+//! a caller allows a port. The relay is generic over [`GuestLink`] and does not look at the bytes.
+//!
+//! Unlike the vsock relay the channels have no waker and no monitor thread to pump them: one thread per
+//! connection moves bytes in both directions, on a non-blocking socket, and sleeps a millisecond when neither
+//! direction progressed. Memory per connection is two chunks ([`CHUNK`]) here plus whatever the link's
+//! [`crate::hvsock::HvConfig`] budgets hold; a direction that cannot make progress stops reading its source, so a
+//! slow local reader backs up into the link's receive budget and a flooding local writer backs up into the kernel's
+//! TCP window. Nothing is dropped silently. A local FIN is a half close of the channel
+//! ([`crate::GuestChannel::shutdown`]); the channel's end of stream is a FIN to the local client.
+//!
+//! The listener binds `127.0.0.1` and refuses any other address ([`HvSockRelay::serve_on`]); like the vsock relay it
+//! has **no access control**. The accept thread is stopped through `Listener::stop`, bounded in time, and the
+//! connection threads are joined within a deadline and detached after it (they exit by themselves within a poll).
+
+use std::io::{self, Error, ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crate::channel::{ChannelState, GuestChannel, GuestLink};
+use crate::hvsock_link::MAX_HVSOCK_CONNECTIONS;
+use crate::pipe::lock;
+use crate::relay::Listener;
+
+/// Largest piece moved at once in either direction.
+const CHUNK: usize = 16 * 1024;
+/// Pause when neither direction of a connection progressed.
+const IDLE: Duration = Duration::from_millis(1);
+/// How long [`HvSockRelay::stop`] waits for the connection threads before it detaches them.
+const JOIN_DEADLINE: Duration = Duration::from_secs(3);
+/// Default cap on local connections (the host's choice).
+pub const DEFAULT_RELAY_CONNECTIONS: usize = 16;
+
+/// Limits of an [`HvSockRelay`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HvSockRelayConfig {
+    /// Most live local connections, clamped to `1..=`[`MAX_HVSOCK_CONNECTIONS`]. A connection over the cap is closed
+    /// at once and counted.
+    pub max_connections: usize,
+}
+
+impl Default for HvSockRelayConfig {
+    fn default() -> Self {
+        Self {
+            max_connections: DEFAULT_RELAY_CONNECTIONS,
+        }
+    }
+}
+
+/// Counters of the relay; every refusal is counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HvSockRelayStats {
+    /// Local connections that got a channel.
+    pub accepted: u64,
+    /// Local connections closed because the relay was at its cap.
+    pub refused_at_cap: u64,
+    /// Local connections closed because the link refused the open (not allowed, link at its cap, queue full).
+    pub refused_by_link: u64,
+    /// Local connections closed because a socket or thread could not be set up.
+    pub setup_failed: u64,
+    /// Connections that ended with both sides finished.
+    pub completed: u64,
+    /// Connections cut short: the channel failed, the local socket failed, or the relay stopped.
+    pub aborted: u64,
+}
+
+#[derive(Default)]
+struct Counters {
+    accepted: AtomicU64,
+    refused_at_cap: AtomicU64,
+    refused_by_link: AtomicU64,
+    setup_failed: AtomicU64,
+    completed: AtomicU64,
+    aborted: AtomicU64,
+}
+
+struct Inner {
+    link: Arc<dyn GuestLink>,
+    port: u32,
+    max: usize,
+    stop: AtomicBool,
+    live: AtomicUsize,
+    conns: Mutex<Vec<JoinHandle<()>>>,
+    counters: Counters,
+}
+
+/// Releases a connection slot when its thread ends, even by a panic.
+struct Slot(Arc<Inner>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.live.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// A loopback listener relaying each local client to one channel of a [`GuestLink`] port.
+pub struct HvSockRelay {
+    inner: Arc<Inner>,
+    listener: Option<Listener>,
+    addr: SocketAddr,
+}
+
+impl HvSockRelay {
+    /// Listen on `127.0.0.1:bind_port` (0 picks a free port) and relay each local client to `port` of `link`.
+    ///
+    /// # Errors
+    /// The bind or thread error.
+    pub fn serve(
+        link: Arc<dyn GuestLink>,
+        bind_port: u16,
+        port: u32,
+        cfg: HvSockRelayConfig,
+    ) -> io::Result<Self> {
+        let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, bind_port));
+        Self::serve_on(link, addr, port, cfg)
+    }
+
+    /// [`Self::serve`] on an explicit address, which must be a loopback address: anything else, the unspecified
+    /// addresses included, is refused before a socket is created.
+    ///
+    /// # Errors
+    /// `InvalidInput` for a non-loopback address, else the bind or thread error.
+    pub fn serve_on(
+        link: Arc<dyn GuestLink>,
+        addr: SocketAddr,
+        port: u32,
+        cfg: HvSockRelayConfig,
+    ) -> io::Result<Self> {
+        if !addr.ip().is_loopback() {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "the relay binds loopback addresses only",
+            ));
+        }
+        let tcp = TcpListener::bind(addr)?;
+        let bound = tcp.local_addr()?;
+        let inner = Arc::new(Inner {
+            link,
+            port,
+            max: cfg.max_connections.clamp(1, MAX_HVSOCK_CONNECTIONS),
+            stop: AtomicBool::new(false),
+            live: AtomicUsize::new(0),
+            conns: Mutex::new(Vec::new()),
+            counters: Counters::default(),
+        });
+        let shared = inner.clone();
+        let listener = Listener::spawn(tcp, "guestlink-hv-accept", move |l, stop| {
+            accept_loop(l, &shared, stop);
+        })?;
+        Ok(Self {
+            inner,
+            listener: Some(listener),
+            addr: bound,
+        })
+    }
+
+    /// The bound address.
+    #[must_use]
+    pub fn local_addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Live local connections.
+    #[must_use]
+    pub fn live_connections(&self) -> usize {
+        self.inner.live.load(Ordering::Acquire)
+    }
+
+    /// The counters.
+    #[must_use]
+    pub fn stats(&self) -> HvSockRelayStats {
+        let c = &self.inner.counters;
+        HvSockRelayStats {
+            accepted: c.accepted.load(Ordering::Acquire),
+            refused_at_cap: c.refused_at_cap.load(Ordering::Acquire),
+            refused_by_link: c.refused_by_link.load(Ordering::Acquire),
+            setup_failed: c.setup_failed.load(Ordering::Acquire),
+            completed: c.completed.load(Ordering::Acquire),
+            aborted: c.aborted.load(Ordering::Acquire),
+        }
+    }
+
+    /// Stop accepting, end every connection (their channels are dropped, which cancels them, and their sockets
+    /// closed) and join the threads. Bounded: the accept thread gets two seconds and the
+    /// connection threads three, and a thread that has not finished by then is detached. Idempotent.
+    pub fn stop(&mut self) {
+        self.inner.stop.store(true, Ordering::Release);
+        if let Some(mut l) = self.listener.take() {
+            l.stop();
+        }
+        let end = Instant::now() + JOIN_DEADLINE;
+        loop {
+            let mut conns = lock(&self.inner.conns);
+            conns.retain(|t| !t.is_finished());
+            if conns.is_empty() || Instant::now() >= end {
+                // Dropping the handles detaches what is left.
+                conns.clear();
+                return;
+            }
+            drop(conns);
+            thread::sleep(IDLE);
+        }
+    }
+}
+
+impl Drop for HvSockRelay {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn accept_loop(listener: &TcpListener, inner: &Arc<Inner>, stop: &AtomicBool) {
+    loop {
+        let accepted = listener.accept();
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
+        match accepted {
+            Ok((stream, peer)) => {
+                if peer.ip().is_loopback() {
+                    serve_client(inner, stream);
+                }
+            }
+            Err(e)
+                if e.kind() == ErrorKind::ConnectionAborted
+                    || e.kind() == ErrorKind::Interrupted => {}
+            Err(_) => thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+/// One local client: reserve a slot, open the channel, start its thread. Any failure closes the client (the
+/// stream is dropped) and is counted.
+fn serve_client(inner: &Arc<Inner>, stream: TcpStream) {
+    let c = &inner.counters;
+    if inner.live.fetch_add(1, Ordering::AcqRel) >= inner.max {
+        inner.live.fetch_sub(1, Ordering::AcqRel);
+        c.refused_at_cap.fetch_add(1, Ordering::AcqRel);
+        return;
+    }
+    let slot = Slot(inner.clone());
+    let Ok(channel) = inner.link.open(inner.port) else {
+        c.refused_by_link.fetch_add(1, Ordering::AcqRel);
+        return;
+    };
+    if stream.set_nonblocking(true).is_err() {
+        c.setup_failed.fetch_add(1, Ordering::AcqRel);
+        return;
+    }
+    let _ = stream.set_nodelay(true);
+    let me = inner.clone();
+    let spawned = thread::Builder::new()
+        .name("guestlink-hv-conn".into())
+        .spawn(move || {
+            let _slot = slot;
+            let done = pump(&me.stop, stream, channel);
+            let counter = if done {
+                &me.counters.completed
+            } else {
+                &me.counters.aborted
+            };
+            counter.fetch_add(1, Ordering::AcqRel);
+        });
+    match spawned {
+        Ok(t) => {
+            c.accepted.fetch_add(1, Ordering::AcqRel);
+            let mut conns = lock(&inner.conns);
+            conns.retain(|t| !t.is_finished());
+            conns.push(t);
+        }
+        Err(_) => {
+            // The closure, with the slot, stream and channel in it, was dropped by the failed spawn.
+            c.setup_failed.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// Move bytes between `s` and `ch` until both sides are finished (`true`) or something failed or `stop` was
+/// raised (`false`). Both are closed on return: the stream by drop, the channel by drop (a cancel if it is live).
+fn pump(stop: &AtomicBool, mut s: TcpStream, mut ch: Box<dyn GuestChannel>) -> bool {
+    // Local to channel: bytes read from the socket and not yet taken by the channel.
+    let mut up: Vec<u8> = Vec::new();
+    let mut up_off = 0;
+    // Channel to local: bytes read from the channel and not yet taken by the socket.
+    let mut down: Vec<u8> = Vec::new();
+    let mut down_off = 0;
+    let mut buf = vec![0u8; CHUNK];
+    let (mut local_eof, mut shut_sent) = (false, false);
+    let (mut chan_eof, mut fin_sent) = (false, false);
+    let mut write_dead = false;
+    let finished = loop {
+        if stop.load(Ordering::Acquire) {
+            break false;
+        }
+        let mut progress = false;
+
+        // Local to channel.
+        if up_off == up.len() && !local_eof && !write_dead {
+            match s.read(&mut buf) {
+                Ok(0) => {
+                    local_eof = true;
+                    progress = true;
+                }
+                Ok(n) => {
+                    up.clear();
+                    up.extend_from_slice(&buf[..n]);
+                    up_off = 0;
+                    progress = true;
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(e) if e.kind() == ErrorKind::Interrupted => progress = true,
+                Err(_) => break false,
+            }
+        }
+        if up_off < up.len() {
+            match ch.write(&up[up_off..]) {
+                Ok(0) => {}
+                Ok(n) => {
+                    up_off += n;
+                    progress = true;
+                }
+                Err(_) => {
+                    // The guest takes no more (it shut its receive side, or the connection ended); what the
+                    // channel can still deliver is read below.
+                    write_dead = true;
+                    up.clear();
+                    up_off = 0;
+                    let _ = s.shutdown(Shutdown::Read);
+                    progress = true;
+                }
+            }
+        }
+        if local_eof && up_off == up.len() && !shut_sent {
+            let _ = ch.shutdown();
+            shut_sent = true;
+            progress = true;
+        }
+
+        // Channel to local.
+        if down_off == down.len() && !chan_eof {
+            match ch.read(CHUNK) {
+                Ok(Some(v)) if v.is_empty() => {}
+                Ok(Some(v)) => {
+                    down = v;
+                    down_off = 0;
+                    progress = true;
+                }
+                Ok(None) => {
+                    chan_eof = true;
+                    progress = true;
+                }
+                Err(_) => break false,
+            }
+        }
+        if down_off < down.len() {
+            match s.write(&down[down_off..]) {
+                Ok(0) => break false,
+                Ok(n) => {
+                    down_off += n;
+                    progress = true;
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(e) if e.kind() == ErrorKind::Interrupted => progress = true,
+                Err(_) => break false,
+            }
+        }
+        if chan_eof && down_off == down.len() && !fin_sent {
+            let _ = s.shutdown(Shutdown::Write);
+            fin_sent = true;
+            progress = true;
+        }
+
+        let channel_over = matches!(ch.state(), ChannelState::Closed(_));
+        if fin_sent && ((local_eof && shut_sent) || write_dead || channel_over) {
+            break true;
+        }
+        if !progress {
+            thread::sleep(IDLE);
+        }
+    };
+    let _ = s.shutdown(Shutdown::Both);
+    finished
+}
+
+#[cfg(test)]
+mod tests;

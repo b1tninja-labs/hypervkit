@@ -9,7 +9,7 @@
 //!
 //! Differences from the relay behind [`crate::LinkHandle`]: there is no `VsockBackend` and no socket thread, so
 //! nothing here needs a [`crate::Waker`]; the peer is polled by whoever owns it. `LinkHandle::serve_loopback` is a
-//! method of the relay's handle and is not reused: a loopback listener for this link is not built.
+//! method of the relay's handle and is not reused: [`crate::HvSockRelay`] is the loopback listener for this link.
 //!
 //! The service-id allow-list is empty by default: [`GuestLink::open`] on a port nobody allowed is refused with
 //! `PermissionDenied` and counted. [`HvSockLink::allow`] takes the id as the caller supplies it (a Windows service

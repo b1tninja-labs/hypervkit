@@ -2,16 +2,15 @@
 //! or `Drop`, and a listener that is created and dropped must not leave a thread behind.
 
 use std::sync::mpsc;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{MutexGuard, PoisonError};
 
 use super::*;
 use crate::waker::NoopWaker;
 
-/// The accept-thread counter is global, so the tests that read it run one at a time.
-static SERIAL: Mutex<()> = Mutex::new(());
-
+/// The accept-thread counter is global, so the tests that read it run one at a time (the Hyper-V socket relay's
+/// tests share this lock).
 fn serial() -> MutexGuard<'static, ()> {
-    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+    ACCEPT_SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn threads() -> usize {

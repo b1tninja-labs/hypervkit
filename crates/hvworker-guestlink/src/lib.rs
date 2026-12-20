@@ -36,6 +36,7 @@ mod channel;
 pub mod frame;
 pub mod hvsock;
 mod hvsock_link;
+mod hvsock_relay;
 pub mod hvsock_wire;
 mod pipe;
 mod relay;
@@ -45,6 +46,9 @@ pub use channel::{CarrierEnd, ChannelState, CloseCause, GuestChannel, GuestLink}
 pub use hvsock_link::{
     ConnId, DEFAULT_HVSOCK_CONNECTIONS, HvSockError, HvSockLink, HvSockPeer, HvSockStats,
     MAX_HVSOCK_CONNECTIONS, PeerEvent, close_cause,
+};
+pub use hvsock_relay::{
+    DEFAULT_RELAY_CONNECTIONS, HvSockRelay, HvSockRelayConfig, HvSockRelayStats,
 };
 pub use relay::{
     DEFAULT_CONN_BUFFER, DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_CONNECTIONS, LinkHandle,

@@ -470,23 +470,12 @@ impl LinkHandle {
         }
         let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, bind_port))?;
         let addr = listener.local_addr()?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread = {
-            let shared = self.shared.clone();
-            let stop = stop.clone();
-            let guard = AcceptGuard::new();
-            thread::Builder::new()
-                .name("guestlink-accept".into())
-                .spawn(move || {
-                    let _guard = guard;
-                    accept_loop(&listener, &shared, &stop, guest_port);
-                })?
-        };
-        *slot = Some(Listener {
-            addr,
-            stop,
-            thread: Some(thread),
-        });
+        let shared = self.shared.clone();
+        *slot = Some(Listener::spawn(
+            listener,
+            "guestlink-accept",
+            move |l, stop| accept_loop(l, &shared, stop, guest_port),
+        )?);
         Ok(addr)
     }
 
@@ -611,6 +600,16 @@ const STOP_POLL: Duration = Duration::from_millis(2);
 /// Accept threads that have not yet returned, detached ones included (what a test counts to see growth).
 static ACCEPT_THREADS: AtomicUsize = AtomicUsize::new(0);
 
+/// Held by every unit test that reads [`accept_threads`], in this module and in the Hyper-V socket relay's.
+#[cfg(test)]
+pub(crate) static ACCEPT_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Accept threads alive now, detached ones included.
+#[cfg(test)]
+pub(crate) fn accept_threads() -> usize {
+    ACCEPT_THREADS.load(Ordering::Acquire)
+}
+
 /// Counts one accept thread for as long as it lives, even if it panics.
 struct AcceptGuard;
 
@@ -628,11 +627,34 @@ impl Drop for AcceptGuard {
 }
 
 impl Listener {
+    /// Start an accept thread named `name` over `listener`, counted in [`accept_threads`] for as long as it
+    /// lives. `body` runs on the thread and must return soon after the flag it is given is raised. Shared with the
+    /// Hyper-V socket loopback relay, so both stop through [`Self::stop`].
+    pub(crate) fn spawn(
+        listener: TcpListener,
+        name: &str,
+        body: impl FnOnce(&TcpListener, &AtomicBool) + Send + 'static,
+    ) -> io::Result<Self> {
+        let addr = listener.local_addr()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let guard = AcceptGuard::new();
+        let flag = stop.clone();
+        let thread = thread::Builder::new().name(name.into()).spawn(move || {
+            let _guard = guard;
+            body(&listener, &flag);
+        })?;
+        Ok(Self {
+            addr,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
     /// Raise the flag and wake the accept thread; returns `true` when the thread was joined and `false` when it
     /// did not finish within [`STOP_DEADLINE`] and was detached (it exits by itself the next time `accept`
     /// returns). Never blocks longer than the deadline plus one connect timeout, so `Drop` cannot hang on it.
     /// Calling it again is a no-op that returns `true`.
-    fn stop(&mut self) -> bool {
+    pub(crate) fn stop(&mut self) -> bool {
         let addr = self.addr;
         self.stop_within(STOP_DEADLINE, &mut || {
             // The accept call blocks; a connection to ourselves wakes it so it sees the flag. A single attempt
