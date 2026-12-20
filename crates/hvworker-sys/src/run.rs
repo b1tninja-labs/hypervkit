@@ -6,7 +6,7 @@
 
 #![allow(unsafe_code)]
 
-use crate::{HResult, Partition, ffi};
+use crate::{HResult, IO_CONTEXT_WORDS, IoPortContext, Partition, ffi};
 use core::ffi::c_void;
 
 /// `WHvX64RegisterRax`, `WHvX64RegisterRip`, `WHvX64RegisterRflags`, `WHvX64RegisterCs` (`WHV_REGISTER_NAME`).
@@ -226,6 +226,13 @@ pub struct ExitContext {
     pub instruction_length: u8,
     /// The memory-access detail when `reason` is [`EXIT_MEMORY_ACCESS`]; see [`ExitContext::memory_access`].
     memory: Option<MemoryAccess>,
+    /// Union words 8 to 11 (the `Ds` and `Es` registers of an I/O port exit), which `union_words` does not keep; see
+    /// [`ExitContext::io_port_access`].
+    io_tail: [u64; 4],
+    /// `WHV_VP_EXIT_CONTEXT.ExecutionState`.
+    execution_state: u16,
+    /// `WHV_VP_EXIT_CONTEXT.Cs`.
+    vp_cs: SegmentInfo,
 }
 
 /// `WHV_MEMORY_ACCESS_TYPE` (`WinHvPlatformDefs.h:2483-2488`), from `WHV_MEMORY_ACCESS_INFO.AccessType` (2 bits).
@@ -347,7 +354,28 @@ impl ExitContext {
             } else {
                 None
             },
+            io_tail: core::array::from_fn(|i| context[6 + 8 + i]),
+            execution_state: u16::try_from(context[1] & 0xffff).unwrap_or(0),
+            vp_cs: SegmentInfo {
+                base: context[2],
+                limit: u32::try_from(context[3] & 0xffff_ffff).unwrap_or(0),
+                selector: u16::try_from((context[3] >> 32) & 0xffff).unwrap_or(0),
+                attributes: u16::try_from(context[3] >> 48).unwrap_or(0),
+            },
         }
+    }
+
+    /// The whole I/O port context (string-instruction fields, segments, instruction bytes), if this is an
+    /// [`EXIT_IO_PORT`] exit. `port`, `rax` and `union_words` are unchanged for the callers that use them.
+    #[must_use]
+    pub fn io_port_access(&self) -> Option<IoPortContext> {
+        if self.reason != EXIT_IO_PORT {
+            return None;
+        }
+        let mut words = [0u64; IO_CONTEXT_WORDS];
+        words[..8].copy_from_slice(&self.union_words);
+        words[8..].copy_from_slice(&self.io_tail);
+        IoPortContext::decode(&words).map(|io| io.with_vp_context(self.execution_state, self.vp_cs))
     }
 
     /// The memory-access detail, if this is a [`EXIT_MEMORY_ACCESS`] exit.

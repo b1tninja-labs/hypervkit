@@ -256,6 +256,7 @@ mod capabilities;
 mod cpuid;
 mod dirty;
 mod interrupt;
+mod io;
 pub mod mmio;
 mod msr;
 mod regs;
@@ -269,6 +270,7 @@ pub use capabilities::{
 pub use cpuid::{CPUID_RESULT2_SIZE, CpuidOutput, PROPERTY_CPUID_RESULT_LIST2};
 pub use dirty::{MAP_EXECUTE, MAP_READ, MAP_TRACK_DIRTY_PAGES, MAP_WRITE, dirty_bitmap_words};
 pub use interrupt::{DestinationMode, InterruptControl, InterruptType, TriggerMode};
+pub use io::{IO_CONTEXT_WORDS, IoPortContext, SegmentOverride};
 pub use msr::{
     EXIT_MSR_ACCESS, MSR_ACTION_ENTRY_SIZE, MsrAccess, MsrAction, MsrActionEntry,
     PROPERTY_MSR_ACTION_LIST, PROPERTY_X64_MSR_EXIT_BITMAP, REG_PENDING_EVENT, encode_action_list,

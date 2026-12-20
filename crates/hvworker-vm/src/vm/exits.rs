@@ -1,8 +1,9 @@
 //! What the monitor does with an exit: I/O ports, memory-mapped chipset and PCI access, MSRs and hypercalls, and the interrupts
 //! the exits leave to deliver.
 
+use super::string_io::{StringMemory, StringPort, answer_string_io};
 use super::{EXIT_APIC_EOI, Ending, Hypervisor, Mem, Monitor, Step, next_rip};
-use crate::bus::IoAccess;
+use crate::bus::{IoAccess, PortBus};
 use crate::chipset_host::ChipsetHost;
 use crate::hypercall::Effect;
 use crate::msr::MsrOutcome;
@@ -10,7 +11,7 @@ use crate::pci_host::PciHost;
 use hvworker_sys::mmio::{self, MmioKind};
 use hvworker_sys::{
     EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, EXIT_MEMORY_ACCESS, EXIT_MSR_ACCESS, ExitContext,
-    HResult, InterruptControl, REG_PENDING_EVENT, RegisterValue, reg,
+    GuestMemory, HResult, InterruptControl, IoPortContext, REG_PENDING_EVENT, RegisterValue, reg,
 };
 
 impl Monitor {
@@ -49,7 +50,17 @@ impl Monitor {
             )));
         }
         let answered = match exit.reason {
-            EXIT_IO_PORT => self.io_exit(hv, vp, exit, next),
+            // A string instruction (`ins`, `outs`, with or without `rep`) takes its own path; every other port exit is
+            // answered exactly as before.
+            EXIT_IO_PORT => match exit.io_port_access().filter(|ctx| ctx.string_op) {
+                Some(ctx) => match self.string_io_exit(hv, vp, &ctx, next) {
+                    Ok(done) => done,
+                    Err(why) => {
+                        return Step::End(Ending::Unhandled(format!("{why}: {exit:x?}")));
+                    }
+                },
+                None => self.io_exit(hv, vp, exit, next),
+            },
             EXIT_MEMORY_ACCESS => match self.memory_exit(hv, vp, exit) {
                 Ok(done) => done,
                 Err(why) => {
@@ -258,6 +269,27 @@ impl Monitor {
         )
     }
 
+    /// A string port exit (`ins`/`outs`): moves the elements between guest memory and the port devices
+    /// ([`answer_string_io`]) and writes the registers back. `Ok` carries the result of answering; `Err` says why the exit
+    /// cannot be answered, which ends the run. The counters of the answer (elements moved, a cap reached) are dropped
+    /// here: the run report has no field for them yet.
+    fn string_io_exit(
+        &mut self,
+        hv: &impl Hypervisor,
+        vp: u32,
+        ctx: &IoPortContext,
+        next: u64,
+    ) -> Result<Result<(), HResult>, String> {
+        let mut memory = GuestStringMemory(&mut self.memory);
+        let mut ports = MonitorPorts {
+            bus: &mut self.bus,
+            pci: self.pci.as_mut(),
+            chipset: self.chipset.as_mut(),
+        };
+        answer_string_io(hv, vp, next, ctx, &mut memory, &mut ports)
+            .map(|answered| answered.map(|_summary| ()))
+    }
+
     /// An MSR exit, answered from the table in `crate::msr`; `None` when the table does not cover the access.
     pub(super) fn msr_exit(
         &mut self,
@@ -347,5 +379,67 @@ impl Monitor {
     /// The processor named by an OPEN's target, or processor 0 when it names none of this VM's.
     pub(super) fn clamp_vp(&self, target: u32) -> u32 {
         if target < self.cpus { target } else { 0 }
+    }
+}
+
+/// Guest memory for a string instruction: guest-physical address `gpa` is the offset into the one block, as for the
+/// VMBus rings. With paging on the exit is refused before this is used.
+struct GuestStringMemory<'a>(&'a mut GuestMemory);
+
+impl StringMemory for GuestStringMemory<'_> {
+    fn read(&mut self, addr: u64, out: &mut [u8]) -> Result<(), super::string_io::MemFault> {
+        let at = usize::try_from(addr).map_err(|_| super::string_io::MemFault)?;
+        let bytes = self
+            .0
+            .read(at, out.len())
+            .ok_or(super::string_io::MemFault)?;
+        out.copy_from_slice(&bytes);
+        Ok(())
+    }
+
+    fn write(&mut self, addr: u64, data: &[u8]) -> Result<(), super::string_io::MemFault> {
+        let at = usize::try_from(addr).map_err(|_| super::string_io::MemFault)?;
+        if self.0.write(at, data) {
+            Ok(())
+        } else {
+            Err(super::string_io::MemFault)
+        }
+    }
+}
+
+/// The port devices of the monitor behind one string instruction: the same three-way routing as `io_exit` (the chipset's
+/// ports, the PCI configuration ports, the port bus), one element at a time.
+struct MonitorPorts<'a> {
+    bus: &'a mut PortBus,
+    pci: Option<&'a mut PciHost>,
+    chipset: Option<&'a mut ChipsetHost>,
+}
+
+impl MonitorPorts<'_> {
+    fn access(&mut self, port: u16, access: IoAccess, rax: u64) -> u64 {
+        match (self.pci.as_deref_mut(), self.chipset.as_deref_mut()) {
+            (_, Some(chipset)) if chipset.claims_port_here(port) => {
+                chipset.serve_port(self.bus, port, access, rax)
+            }
+            (Some(pci), _) if PciHost::claims_port(port) => {
+                self.bus.count(port);
+                pci.port_io(port, access, rax)
+            }
+            _ => self.bus.handle(port, access, rax),
+        }
+    }
+}
+
+impl StringPort for MonitorPorts<'_> {
+    fn port_in(&mut self, port: u16, size: u8) -> u32 {
+        let access = IoAccess { write: false, size };
+        // With `rax` 0 the merged result is the value read, masked to the width.
+        let merged = self.access(port, access, 0);
+        u32::try_from(merged & u64::from(access.mask())).unwrap_or(0)
+    }
+
+    fn port_out(&mut self, port: u16, size: u8, value: u32) {
+        let access = IoAccess { write: true, size };
+        self.access(port, access, u64::from(value));
     }
 }

@@ -7,7 +7,10 @@
 //! 10.0.26100.0, read in place 2026-12-19 (`docs/sources.md` S9). The direction flag is not in that context: it is
 //! `RFLAGS` bit 10, which the caller reads from the register file.
 //!
-//! This module is the arithmetic only. It is **not** called from the exit loop yet; see `docs/hurd-plan.md` R3.
+//! [`run_string_io`] is the arithmetic only. [`request_from_context`] and `answer_string_io` adapt it to the exit
+//! context and the register file, and `exits.rs` calls them for a port exit whose `StringOp` bit is set and for no other;
+//! see `docs/hurd-plan.md` R3. No partition has produced a string exit yet, so the context offsets are **unconfirmed**
+//! against a real exit.
 //!
 //! # Contract
 //!
@@ -24,6 +27,9 @@
 //!   guest re-executes the instruction, which is how the hardware itself resumes an interrupted `rep`. Whether WHP
 //!   accepts a partial completion that way (registers written, `RIP` unchanged) is **unconfirmed**.
 //! * Elements completed before a fault stay completed and the returned registers reflect them.
+
+use super::hypervisor::Hypervisor;
+use hvworker_sys::{HResult, IoPortContext, RegisterValue, SegmentOverride, reg};
 
 /// The most elements one call moves. The host's choice, not an observed value: 4096 elements of at most 4 bytes is
 /// 16 KiB per exit. The caller should count each [`StringIoStatus::CapReached`] in the run report.
@@ -241,6 +247,161 @@ pub fn run_string_io(
     out.done = done;
     out.status = status;
     out
+}
+
+/// Why a string I/O exit cannot be answered; the run ends with the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StringIoRefusal {
+    /// `StringOp` is not set: the caller took the wrong path.
+    NotString,
+    /// `AccessSize` is not 1, 2 or 4 (the raw 3-bit value).
+    BadSize(u8),
+    /// A segment override this adapter does not have the base of (the context carries `Ds` and `Es` only).
+    SegmentOverride(SegmentOverride),
+}
+
+impl std::fmt::Display for StringIoRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotString => write!(f, "not a string I/O exit"),
+            Self::BadSize(raw) => write!(f, "string I/O with access size {raw}"),
+            Self::SegmentOverride(s) => {
+                write!(
+                    f,
+                    "string I/O with a {s:?} segment override (only Ds and Es are known)"
+                )
+            }
+        }
+    }
+}
+
+/// Builds the request for [`run_string_io`] from the exit context and `RFLAGS.DF`.
+///
+/// The segment base is that of `Es` for `ins` and of `Ds` for `outs`, or of `Es` for an `outs` with the `0x26` prefix;
+/// in 64-bit mode both bases are zero (the processor ignores them there). The address width comes from
+/// [`IoPortContext::address_bits`]. Any other segment override is refused rather than guessed.
+///
+/// # Errors
+/// [`StringIoRefusal`] when the context is not a string operation, has an element size other than 1, 2 or 4, or carries
+/// an override whose base the context does not have.
+pub fn request_from_context(
+    ctx: &IoPortContext,
+    df: bool,
+) -> Result<StringIoRequest, StringIoRefusal> {
+    if !ctx.string_op {
+        return Err(StringIoRefusal::NotString);
+    }
+    let size = ctx
+        .size_bytes()
+        .ok_or(StringIoRefusal::BadSize(ctx.access_size))?;
+    let addr_width = match ctx.address_bits() {
+        16 => AddrWidth::Bits16,
+        32 => AddrWidth::Bits32,
+        _ => AddrWidth::Bits64,
+    };
+    let (_, over) = ctx.prefixes();
+    let seg_base = if ctx.is_write {
+        match over {
+            None | Some(SegmentOverride::Ds) => ctx.ds.base,
+            Some(SegmentOverride::Es) => ctx.es.base,
+            // In 64-bit mode the processor ignores these overrides (and every base but `Fs` and `Gs`).
+            Some(SegmentOverride::Cs | SegmentOverride::Ss) if ctx.mode_64() => ctx.ds.base,
+            Some(other) => return Err(StringIoRefusal::SegmentOverride(other)),
+        }
+    } else {
+        // `ins` always stores through `Es`; an override prefix does not apply to it.
+        ctx.es.base
+    };
+    Ok(StringIoRequest {
+        port: ctx.port,
+        write: ctx.is_write,
+        size,
+        rep: ctx.rep_prefix,
+        df,
+        addr_width,
+        rcx: ctx.rcx,
+        rsi: ctx.rsi,
+        rdi: ctx.rdi,
+        seg_base: if ctx.mode_64() { 0 } else { seg_base },
+    })
+}
+
+/// What one answered string exit did, for the caller's counters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StringIoSummary {
+    /// Elements moved.
+    pub elements: u64,
+    /// [`MAX_STRING_ELEMENTS`] moved and more remain: `RIP` was left on the instruction.
+    pub cap_reached: bool,
+}
+
+/// `RFLAGS.DF` (bit 10).
+const RFLAGS_DF: u64 = 1 << 10;
+/// `CR0.PG` (bit 31).
+const CR0_PG: u64 = 1 << 31;
+
+/// Answers one string I/O exit of processor `vp`: reads `RFLAGS` and `CR0`, builds the request, runs it against `mem` and
+/// `dev`, then writes back `Rcx` (with `rep`), `Rsi` or `Rdi`, and `Rip` (advanced to `next_rip` only when the
+/// instruction finished; left alone after a [`StringIoStatus::CapReached`] so the guest re-executes it with the
+/// remaining count, **unconfirmed** against WHP).
+///
+/// `Ok(Err(_))` is a failed register read or write; `Err(text)` is an exit that cannot be answered (a refused request, a
+/// paging-on guest, an offset wrap, a memory fault) and ends the run. Nothing is written back in that case: the guest
+/// state a fault leaves is not resumed. With paging on (`CR0.PG`) the linear address would need a translation this path
+/// does not do, so it is refused rather than used as a physical address.
+///
+/// # Errors
+/// As above, the `Err` text.
+pub(super) fn answer_string_io(
+    hv: &impl Hypervisor,
+    vp: u32,
+    next_rip: u64,
+    ctx: &IoPortContext,
+    mem: &mut dyn StringMemory,
+    dev: &mut dyn StringPort,
+) -> Result<Result<StringIoSummary, HResult>, String> {
+    let regs = hv
+        .get_registers(vp, &[reg::RFLAGS, reg::CR0])
+        .map_err(|e| format!("reading RFLAGS and CR0 for a string I/O exit: {e:?}"))?;
+    let (Some(rflags), Some(cr0)) = (regs.first(), regs.get(1)) else {
+        return Err("RFLAGS and CR0 not returned for a string I/O exit".to_string());
+    };
+    if cr0.as_u64() & CR0_PG != 0 {
+        return Err(
+            "string I/O with paging on (CR0.PG): linear addresses are not translated".into(),
+        );
+    }
+    let req = request_from_context(ctx, rflags.as_u64() & RFLAGS_DF != 0)
+        .map_err(|why| why.to_string())?;
+    let out = run_string_io(&req, mem, dev);
+    let finished = match out.status {
+        StringIoStatus::Complete => true,
+        StringIoStatus::CapReached => false,
+        stopped => {
+            return Err(format!(
+                "string I/O on port {:#x} stopped after {} of {} elements: {stopped:?}",
+                req.port,
+                out.done,
+                if req.rep { req.rcx } else { 1 },
+            ));
+        }
+    };
+    let mut writes = Vec::with_capacity(3);
+    if req.rep {
+        writes.push((reg::RCX, RegisterValue::from_u64(out.rcx)));
+    }
+    if req.write {
+        writes.push((reg::RSI, RegisterValue::from_u64(out.rsi)));
+    } else {
+        writes.push((reg::RDI, RegisterValue::from_u64(out.rdi)));
+    }
+    if finished {
+        writes.push((reg::RIP, RegisterValue::from_u64(next_rip)));
+    }
+    Ok(hv.set_registers(vp, &writes).map(|()| StringIoSummary {
+        elements: out.done,
+        cap_reached: !finished,
+    }))
 }
 
 #[cfg(test)]
