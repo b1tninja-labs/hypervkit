@@ -20,8 +20,9 @@
 //!   is indirect: ACPI Table 5.26 says its INTI flags "are identical to the flags used in the MPS version 1.4
 //!   specification, Table 4-10", polarity in bits 1:0 and trigger in bits 3:2, which agrees with the flags written here.
 //!
-//! See `docs/smp-tables-2026-12-20.md` for every field, its status and what a kernel reads. Nothing here is wired into
-//! the VM; whether gnumach finds its processors through these tables is **unknown** until a guest boots.
+//! See `docs/smp-tables-2026-12-20.md` for every field, its status and what a kernel reads. Nothing here touches the VM;
+//! the Multiboot boot mode places the result behind `--multiboot-smp-tables`. Whether gnumach finds its processors through
+//! these tables is **unknown** until a guest boots.
 
 // Counts are capped at 255 and lengths far below 2^32.
 #![allow(clippy::cast_possible_truncation)]

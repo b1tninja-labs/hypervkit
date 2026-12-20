@@ -26,6 +26,7 @@ use hvworker_boot::bootinfo::{
 use hvworker_boot::elf::{GuestMemory as BootMemory, MAX_LOAD_BYTES};
 use hvworker_boot::loader::{self, LoadError, LoadRequest, MAX_MODULE_BYTES, ModuleImage};
 use hvworker_boot::multiboot::{self, MultibootError};
+use hvworker_boot::smp_tables::{self, AcpiAt, Layout, MpAt, SmpError, SmpParams};
 use hvworker_sys::{Entry32, HResult, Partition, RegisterValue};
 use hvworker_virtio::blk::{BlkError, BlockBackend};
 use std::fmt;
@@ -137,6 +138,14 @@ pub enum MultibootBootError {
     Load(LoadError),
     /// The GDT or the entry registers were refused.
     Entry(EntryError),
+    /// The processor-discovery tables were asked for with fewer than two processors.
+    SmpCpus(u8),
+    /// The processor-discovery tables were refused by the builder.
+    SmpTables(SmpError),
+    /// The processor-discovery tables would overlap the named placement.
+    SmpOverlap(&'static str),
+    /// The guest memory refused a write of the processor-discovery tables.
+    SmpMemoryRefused,
 }
 
 impl fmt::Display for MultibootBootError {
@@ -179,6 +188,17 @@ impl fmt::Display for MultibootBootError {
             ),
             Self::Load(e) => write!(f, "multiboot: {e}"),
             Self::Entry(e) => write!(f, "multiboot: entry state refused ({e:?})"),
+            Self::SmpCpus(n) => write!(
+                f,
+                "multiboot: the SMP tables need at least 2 processors, not {n}"
+            ),
+            Self::SmpTables(e) => write!(f, "multiboot: the SMP tables were refused ({e})"),
+            Self::SmpOverlap(what) => {
+                write!(f, "multiboot: the SMP tables would overlap the {what}")
+            }
+            Self::SmpMemoryRefused => {
+                f.write_str("multiboot: the guest memory refused the SMP tables")
+            }
         }
     }
 }
@@ -286,6 +306,25 @@ pub struct ModuleReport {
     pub string_bytes: usize,
 }
 
+/// Where the processor-discovery tables went ([`MultibootReport::smp_tables`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SmpTablesReport {
+    /// Processors the tables describe.
+    pub cpus: u8,
+    /// First byte of the placed tables ([`SMP_TABLES_BASE`]; the RSDP).
+    pub base: u32,
+    /// One past the last byte of the placed tables.
+    pub end: u32,
+    /// The MP floating pointer.
+    pub fps: u32,
+    /// The MP configuration table.
+    pub mpc: u32,
+    /// The RSDP.
+    pub rsdp: u32,
+    /// The MADT.
+    pub madt: u32,
+}
+
 /// What a Multiboot boot loaded where, and the counters of it. Plain data; no path, no string, no image byte.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MultibootReport {
@@ -315,6 +354,8 @@ pub struct MultibootReport {
     pub entry_esp: u32,
     /// Registers written to processor 0 by [`Prepared::apply`]; 0 until then.
     pub registers_set: usize,
+    /// The processor-discovery tables, when they were asked for ([`prepare_with_smp`]); `None` otherwise.
+    pub smp_tables: Option<SmpTablesReport>,
 }
 
 impl MultibootReport {
@@ -367,6 +408,13 @@ impl MultibootReport {
             "  registers set on processor 0: {}",
             self.registers_set
         );
+        if let Some(t) = &self.smp_tables {
+            let _ = writeln!(
+                out,
+                "multiboot smp tables: {} cpus at {:#010x}",
+                t.cpus, t.base
+            );
+        }
         out
     }
 }
@@ -422,6 +470,69 @@ pub fn prepare<M: BootMemory + ?Sized>(
     boot: &MultibootBoot,
     mem: &mut M,
 ) -> Result<Prepared, MultibootBootError> {
+    prepare_with_smp(boot, mem, None)
+}
+
+/// First byte of the processor-discovery tables: the start of the BIOS area, 0xE0000.
+pub const SMP_TABLES_BASE: u32 = 0xE_0000;
+/// One past the last byte of the BIOS area, 1 MiB.
+pub const SMP_TABLES_LIMIT: u32 = 0x10_0000;
+/// Where the MP floating pointer goes: the start of the range the MP scan covers, 0xF0000.
+const SMP_FPS_AT: u64 = 0xF_0000;
+
+fn align16(n: u64) -> u64 {
+    (n + 15) & !15
+}
+
+/// The addresses and parameters of the tables for `cpus` processors: ACPI (RSDP, RSDT, XSDT, MADT) from 0xE0000, the MP
+/// floating pointer at 0xF0000 and its configuration table right after it; local APIC at 0xFEE00000 and I/O APIC at the
+/// chipset's base with the id `cpus`; no ISA override, because the chipset wires ISA interrupt n to pin n.
+///
+/// # Errors
+///
+/// [`MultibootBootError::SmpCpus`] below two processors, [`MultibootBootError::SmpTables`] from the builder.
+pub fn smp_plan(cpus: u8) -> Result<(SmpParams, Layout), MultibootBootError> {
+    if cpus < 2 {
+        return Err(MultibootBootError::SmpCpus(cpus));
+    }
+    let mut params = SmpParams::new(u16::from(cpus));
+    params.ioapic_base = u32::try_from(crate::chipset_host::IOAPIC_BASE)
+        .map_err(|_| MultibootBootError::SmpTables(SmpError::BadApicBase))?;
+    params.overrides.clear();
+    let sz = smp_tables::sizes(&params).map_err(MultibootBootError::SmpTables)?;
+    let start = u64::from(SMP_TABLES_BASE);
+    let root32 = align16(start + sz.rsdp as u64);
+    let root64 = align16(root32 + sz.rsdt as u64);
+    let madt = align16(root64 + sz.xsdt as u64);
+    let layout = Layout {
+        area: smp_tables::Area::Bios,
+        mp: Some(MpAt {
+            fps: SMP_FPS_AT,
+            mpc: SMP_FPS_AT + align16(sz.fps as u64),
+        }),
+        acpi: Some(AcpiAt {
+            rsdp: start,
+            rsdt: params.include_rsdt.then_some(root32),
+            xsdt: root64,
+            madt,
+        }),
+    };
+    Ok((params, layout))
+}
+
+/// [`prepare`], and when `smp_cpus` is `Some(n)` also writes the processor-discovery tables for `n` processors into the
+/// BIOS area ([`smp_plan`]). The BIOS area is inside the layout's reserved range 0x9F000 to 1 MiB, so a kernel that
+/// reads the memory map never treats it as free; it is checked against the kernel, the modules, the information block
+/// and the GDT as well, and a refusal leaves the tables unwritten.
+///
+/// # Errors
+///
+/// As [`prepare`], and the `Smp*` variants of [`MultibootBootError`].
+pub fn prepare_with_smp<M: BootMemory + ?Sized>(
+    boot: &MultibootBoot,
+    mem: &mut M,
+    smp_cpus: Option<u8>,
+) -> Result<Prepared, MultibootBootError> {
     boot.validate()?;
     if mem.size() != boot.ram_bytes() {
         return Err(MultibootBootError::MemorySize {
@@ -450,7 +561,7 @@ pub fn prepare<M: BootMemory + ?Sized>(
     .map_err(MultibootBootError::Load)?;
     place_gdt(mem, &placement, &layout, DEFAULT_GDT_BASE).map_err(MultibootBootError::Entry)?;
     let entry = entry32(&placement.entry, DEFAULT_GDT_BASE).map_err(MultibootBootError::Entry)?;
-    let report = MultibootReport {
+    let mut report = MultibootReport {
         ram_mib: boot.ram_mib,
         kernel_file_bytes: boot.kernel.len(),
         kernel_low: placement.kernel_low,
@@ -473,8 +584,77 @@ pub fn prepare<M: BootMemory + ?Sized>(
         entry_eip: entry.eip,
         entry_esp: entry.esp,
         registers_set: 0,
+        smp_tables: None,
     };
+    if let Some(cpus) = smp_cpus {
+        report.smp_tables = Some(place_smp_tables(&placement, &layout, cpus, mem)?);
+    }
     Ok(Prepared { entry, report })
+}
+
+/// Builds and writes the tables, after checking their span against every other placement.
+fn place_smp_tables<M: BootMemory + ?Sized>(
+    placement: &loader::Placement,
+    layout: &[RamRegion],
+    cpus: u8,
+    mem: &mut M,
+) -> Result<SmpTablesReport, MultibootBootError> {
+    let (params, tl) = smp_plan(cpus)?;
+    let blocks = smp_tables::build(&params, &tl).map_err(MultibootBootError::SmpTables)?;
+    let base = u64::from(SMP_TABLES_BASE);
+    let limit = u64::from(SMP_TABLES_LIMIT);
+    let end = blocks
+        .iter()
+        .map(|(a, b)| a + b.len() as u64)
+        .max()
+        .unwrap_or(base);
+    // The span must lie in one Reserved region of the memory map (so no kernel treats it as free).
+    let reserved = layout
+        .iter()
+        .any(|r| r.kind == RamKind::Reserved && r.base <= base && limit <= r.base + r.len);
+    if !reserved || end > limit {
+        return Err(MultibootBootError::SmpOverlap("memory map"));
+    }
+    let hits = |lo: u64, hi: u64| lo < limit && base < hi;
+    if hits(placement.kernel_low, placement.kernel_high) {
+        return Err(MultibootBootError::SmpOverlap("kernel"));
+    }
+    if placement
+        .modules
+        .iter()
+        .any(|&(s, e)| hits(u64::from(s), u64::from(e)))
+    {
+        return Err(MultibootBootError::SmpOverlap("modules"));
+    }
+    if hits(
+        u64::from(placement.bootinfo_addr),
+        u64::from(placement.bootinfo_end),
+    ) {
+        return Err(MultibootBootError::SmpOverlap("information block"));
+    }
+    let gdt = u64::from(DEFAULT_GDT_BASE);
+    if hits(gdt, gdt + u64::from(GDT_BYTES)) {
+        return Err(MultibootBootError::SmpOverlap("GDT"));
+    }
+    for (addr, bytes) in &blocks {
+        if !mem.write(*addr, bytes) {
+            return Err(MultibootBootError::SmpMemoryRefused);
+        }
+    }
+    let mp = tl.mp.ok_or(MultibootBootError::SmpOverlap("memory map"))?;
+    let acpi = tl
+        .acpi
+        .ok_or(MultibootBootError::SmpOverlap("memory map"))?;
+    let at = |a: u64| u32::try_from(a).unwrap_or(u32::MAX);
+    Ok(SmpTablesReport {
+        cpus,
+        base: SMP_TABLES_BASE,
+        end: at(end),
+        fps: at(mp.fps),
+        mpc: at(mp.mpc),
+        rsdp: at(acpi.rsdp),
+        madt: at(acpi.madt),
+    })
 }
 
 /// [`prepare`] then [`Prepared::apply`], for a caller that has the processor already.

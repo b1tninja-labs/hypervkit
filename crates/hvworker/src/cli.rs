@@ -241,6 +241,7 @@ impl fmt::Debug for RunOptions {
             tsc_hz,
             multiboot,
             legacy_irq,
+            multiboot_smp_tables,
             ide_disk,
             ide_compat,
         } = self;
@@ -281,6 +282,7 @@ impl fmt::Debug for RunOptions {
             .field("tsc_hz", tsc_hz)
             .field("multiboot", multiboot)
             .field("legacy_irq", legacy_irq)
+            .field("multiboot_smp_tables", multiboot_smp_tables)
             .field("ide_disk", &ide_disk.as_ref().map(|_| Hidden))
             .field("ide_compat", ide_compat)
             .finish()
@@ -374,6 +376,9 @@ pub struct RunOptions {
     /// Attach the legacy interrupt devices (`--legacy-irq`: the chipset, the 8254 channel 0, the 8259 pair and a receive-capable
     /// COM1); needs `--multiboot-kernel`.
     pub legacy_irq: bool,
+    /// Place the MP and ACPI processor-discovery tables in the BIOS area (`--multiboot-smp-tables`); needs `--multiboot-kernel`
+    /// and `--cpus` of at least 2.
+    pub multiboot_smp_tables: bool,
     /// A read-only disk image on the legacy IDE channel (`--ide-disk`); needs `--legacy-irq`. Opened by `main`; the path
     /// appears in no report.
     pub ide_disk: Option<PathBuf>,
@@ -620,6 +625,7 @@ pub fn device_config(options: &RunOptions) -> VmConfig {
         tsc_hz: options.tsc_hz,
         chipset: options.legacy_irq,
         legacy_irq: options.legacy_irq,
+        multiboot_smp_tables: options.multiboot_smp_tables,
         ide_compat: options.ide_compat,
         ..VmConfig::default()
     }
@@ -769,6 +775,11 @@ RUN OPTIONS:
     --multiboot-cmdline <text>
                             the kernel command line of the information structure (at most {max_mcmd} bytes); default
                             none. Needs --multiboot-kernel
+    --multiboot-smp-tables  place an Intel MultiProcessor floating pointer and configuration table and an ACPI RSDP, RSDT,
+                            XSDT and MADT in the BIOS area (0xE0000 to 0xFFFFF, reserved in the memory map) for the
+                            --cpus processors, local APIC 0xFEE00000, I/O APIC 0xFEC00000, so a kernel that scans for
+                            them finds its application processors; off by default. **Unverified.** Needs
+                            --multiboot-kernel and --cpus of at least 2
     --legacy-irq            attach the legacy interrupt devices: the 8254 channel 0, the 8259 pair and a
                             receive-capable COM1, with the chipset (I/O APIC, HPET, CMOS RTC); off by default. Needs
                             --multiboot-kernel
@@ -895,6 +906,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let mut ide_disk = None;
     let mut ide_compat = None;
     let mut legacy_irq = false;
+    let mut multiboot_smp_tables = false;
     let mut mb_modules: Vec<&str> = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     let mut probe_values: Vec<&str> = Vec::new();
@@ -914,6 +926,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             | "--net-switch"
             | "--ic-engine"
             | "--legacy-irq"
+            | "--multiboot-smp-tables"
             | "--windows-frequency-msrs"
             | "--windows-reference-tsc" => {
                 let slot = match flag {
@@ -928,6 +941,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--net-switch" => &mut net_switch,
                     "--ic-engine" => &mut ic_engine,
                     "--legacy-irq" => &mut legacy_irq,
+                    "--multiboot-smp-tables" => &mut multiboot_smp_tables,
                     "--windows-frequency-msrs" => &mut windows_frequency_msrs,
                     "--windows-reference-tsc" => &mut windows_reference_tsc,
                     _ => &mut kvp,
@@ -1035,6 +1049,9 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         },
     )?;
     let ide_compat = parse_ide_compat(ide_compat, ide_disk.is_some())?;
+    if multiboot_smp_tables && multiboot.is_none() {
+        return usage("--multiboot-smp-tables needs --multiboot-kernel");
+    }
     // With `--multiboot-kernel` there is no `--kernel` (`parse_multiboot` refused both); the placeholder is never read.
     let Some(kernel) = kernel.or(multiboot.as_ref().map(|_| "")) else {
         return usage("--kernel is required (a path, or 'wsl'), or --multiboot-kernel");
@@ -1172,6 +1189,9 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         )?)
         .unwrap_or(DEFAULT_CPUS),
     };
+    if multiboot_smp_tables && cpus < 2 {
+        return usage("--multiboot-smp-tables needs --cpus of at least 2");
+    }
     let mem_mib = mem_mib.map_or(Ok(DEFAULT_MEM_MIB), |v| {
         number("--mem-mib", v, MIN_MEM_MIB, MAX_MEM_MIB)
     })?;
@@ -1365,6 +1385,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         tsc_hz,
         multiboot,
         legacy_irq,
+        multiboot_smp_tables,
         ide_disk,
         ide_compat,
     };

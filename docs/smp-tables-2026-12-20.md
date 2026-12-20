@@ -2,8 +2,9 @@
 
 `crates/hvworker-boot/src/smp_tables.rs` builds, as pure bytes, the two things a Multiboot kernel may scan the BIOS area for
 to find its application processors: an Intel MultiProcessor Specification (MP) floating pointer with its configuration
-table, and a minimal ACPI set. Nothing is wired into `Vm` or the CLI; `smp_tables::build` returns `Vec<(gpa, bytes)>` and a
-later change places it. Background: `docs/smp-startup-2026-12-20.md` (the gnumach/Hurd blocker: the Multiboot path builds
+table, and a minimal ACPI set. `smp_tables::build` returns `Vec<(gpa, bytes)>`; the Multiboot boot mode places it behind the opt-in
+`--multiboot-smp-tables` (`VmConfig::multiboot_smp_tables`; `docs/multiboot-smp-tables-real-run-2026-12-20.md`). The Linux boot
+path does not use it. Background: `docs/smp-startup-2026-12-20.md` (the gnumach/Hurd blocker: the Multiboot path builds
 neither), `docs/hurd-plan.md`.
 
 ## Source status

@@ -206,6 +206,12 @@ pub struct VmConfig {
     /// together with a Linux kernel, PCI devices, the framebuffer, the Windows profile and the `VMBus` services
     /// ([`VmConfig::check_multiboot`]). **Unverified**: no partition has run this.
     pub multiboot: Option<MultibootBoot>,
+    /// Place the processor-discovery tables (an MP floating pointer and configuration table, and an RSDP with RSDT, XSDT and
+    /// MADT) in the BIOS area 0xE0000 to 0xFFFFF for as many processors as the boot has, so a Multiboot kernel that scans
+    /// for them finds its application processors. `false` by default. Needs [`VmConfig::multiboot`] and at least two
+    /// processors ([`VmConfig::check_multiboot_smp`]). The local APIC is at 0xFEE00000 and the I/O APIC at the chipset's base.
+    /// **Unverified**: whether a kernel finds its processors through them is settled only by a partition run.
+    pub multiboot_smp_tables: bool,
     // ---- multiboot: end ----
     // ---- hypercall_profile: begin (own block) ----
     /// The hypercall dispatcher's profile ([`HypercallProfile`]). [`HypercallProfile::LinuxObserved`] by default.
@@ -757,6 +763,29 @@ impl VmConfig {
         }
         if !self.probe.is_empty() {
             return refuse("VMBus probe channels");
+        }
+        Ok(())
+    }
+}
+
+impl VmConfig {
+    /// Why [`VmConfig::multiboot_smp_tables`] cannot be honoured for a boot with `cpus` processors, if it cannot: it needs
+    /// [`VmConfig::multiboot`] and at least two processors. `Ok` when the field is unset.
+    ///
+    /// # Errors
+    ///
+    /// A message naming what is missing.
+    pub fn check_multiboot_smp(&self, cpus: u8) -> Result<(), String> {
+        if !self.multiboot_smp_tables {
+            return Ok(());
+        }
+        if self.multiboot.is_none() {
+            return Err("multiboot_smp_tables needs multiboot".to_owned());
+        }
+        if cpus < 2 {
+            return Err(format!(
+                "multiboot_smp_tables needs at least 2 processors, not {cpus}"
+            ));
         }
         Ok(())
     }

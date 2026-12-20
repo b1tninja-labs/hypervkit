@@ -882,6 +882,7 @@ const FLAGS: &[&str] = &[
     "--multiboot-kernel",
     "--multiboot-module",
     "--multiboot-cmdline",
+    "--multiboot-smp-tables",
     "--legacy-irq",
     "--ide-disk",
     "--ide-compat",

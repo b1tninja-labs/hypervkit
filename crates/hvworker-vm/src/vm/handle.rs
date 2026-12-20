@@ -185,6 +185,9 @@ impl Vm {
         check_ram(ram, config)?;
         config.check_legacy().map_err(VmError::Pci)?;
         config.check_multiboot().map_err(VmError::Multiboot)?;
+        config
+            .check_multiboot_smp(cpus)
+            .map_err(VmError::Multiboot)?;
         if let Some(boot) = &config.multiboot {
             if !kernel.is_empty() || !initrd.is_empty() || !cmdline.is_empty() {
                 return Err(VmError::Multiboot(
@@ -245,9 +248,10 @@ impl Vm {
 
         let mut multiboot = match &config.multiboot {
             Some(boot) => Some(
-                multiboot_boot::prepare(
+                multiboot_boot::prepare_with_smp(
                     boot,
                     &mut multiboot_boot::SysMemory::new(&mut memory, ram),
+                    config.multiboot_smp_tables.then_some(cpus),
                 )
                 .map_err(|e| VmError::Multiboot(e.to_string()))?,
             ),
@@ -356,6 +360,7 @@ impl Vm {
                     config.ide_compat,
                 )
                 .with_extint_delivery()
+                .with_legacy_pc(ram)
             } else {
                 host
             }

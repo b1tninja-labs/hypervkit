@@ -639,3 +639,251 @@ fn read_file_capped_reads_a_file_under_the_cap_and_refuses_one_over_it() {
     assert_eq!(roomy.unwrap().len(), 10);
 }
 // ---- END round 4 survivors: multiboot_boot.rs ----
+
+// ---- BEGIN multiboot SMP tables ----
+fn smp_prepare(cpus: Option<u8>) -> (MultibootBoot, Vec<u8>, Prepared) {
+    let b = boot(vec![
+        ("ext2fs", vec![0xA1; 0x2001]),
+        ("exec", vec![0xB2; 0x10]),
+    ]);
+    let mut mem = ram(&b);
+    let p = prepare_with_smp(&b, mem.as_mut_slice(), cpus).unwrap();
+    (b, mem, p)
+}
+
+fn find16(mem: &[u8], sig: &[u8], from: usize, to: usize) -> Option<usize> {
+    (from..to).step_by(16).find(|&a| mem[a..].starts_with(sig))
+}
+
+fn sum(b: &[u8]) -> u8 {
+    b.iter().fold(0u8, |a, x| a.wrapping_add(*x))
+}
+
+#[test]
+fn without_the_smp_option_the_bios_area_is_untouched_and_the_report_is_unchanged() {
+    let (_, mem, p) = smp_prepare(None);
+    assert_eq!(p.report.smp_tables, None);
+    assert!(mem[0xE_0000..0x10_0000].iter().all(|b| *b == 0xEE));
+    assert!(!p.report.text().contains("smp"));
+    // The default entry point is the same call.
+    let (_, mem2, p2) = standard();
+    assert_eq!(p2.report, p.report);
+    assert_eq!(mem2, mem);
+}
+
+#[test]
+fn the_tables_for_n_cpus_are_placed_in_the_bios_area_and_found_by_a_scan() {
+    for cpus in [2u8, 3, 4, 8, 64] {
+        let (_, mem, p) = smp_prepare(Some(cpus));
+        let r = p.report.smp_tables.expect("placed");
+        assert_eq!((r.cpus, r.base), (cpus, 0xE_0000));
+        assert_eq!((r.rsdp, r.fps, r.mpc), (0xE_0000, 0xF_0000, 0xF_0010));
+        assert!(r.madt > r.rsdp && r.end <= 0x10_0000);
+        // Floating pointer: scan 0xF0000.. for _MP_.
+        let fps = find16(&mem, b"_MP_", 0xF_0000, 0x10_0000).expect("_MP_");
+        assert_eq!(fps, 0xF_0000);
+        assert_eq!(sum(&mem[fps..fps + 16]), 0);
+        let mpc = w32(&mem, fps as u64 + 4) as usize;
+        assert_eq!(&mem[mpc..mpc + 4], b"PCMP");
+        let len = usize::from(u16::from_le_bytes([mem[mpc + 4], mem[mpc + 5]]));
+        assert_eq!(sum(&mem[mpc..mpc + len]), 0);
+        assert_eq!(w32(&mem, mpc as u64 + 36), 0xFEE0_0000);
+        // Processor entries: type 0, 20 bytes, after the 44-byte header.
+        let procs = (0..usize::from(cpus))
+            .filter(|i| mem[mpc + 44 + i * 20] == 0)
+            .count();
+        assert_eq!(procs, usize::from(cpus));
+        // RSDP: scan 0xE0000.. for "RSD PTR ".
+        let rsdp = find16(&mem, b"RSD PTR ", 0xE_0000, 0x10_0000).expect("RSD PTR");
+        assert_eq!(rsdp, 0xE_0000);
+        assert_eq!(sum(&mem[rsdp..rsdp + 20]), 0);
+        assert_eq!(sum(&mem[rsdp..rsdp + 36]), 0);
+        let xsdt = usize::try_from(u64::from_le_bytes(
+            mem[rsdp + 24..rsdp + 32].try_into().unwrap(),
+        ))
+        .unwrap();
+        assert_eq!(&mem[xsdt..xsdt + 4], b"XSDT");
+        let madt = usize::try_from(u64::from_le_bytes(
+            mem[xsdt + 36..xsdt + 44].try_into().unwrap(),
+        ))
+        .unwrap();
+        assert_eq!(u32::try_from(madt).unwrap(), r.madt);
+        assert_eq!(&mem[madt..madt + 4], b"APIC");
+        let mlen = w32(&mem, madt as u64 + 4) as usize;
+        assert_eq!(sum(&mem[madt..madt + mlen]), 0);
+        assert_eq!(w32(&mem, madt as u64 + 36), 0xFEE0_0000);
+        let lapics = (44..mlen)
+            .step_by(1)
+            .scan(44usize, |at, _| {
+                if *at >= mlen {
+                    return None;
+                }
+                let (t, l) = (mem[madt + *at], usize::from(mem[madt + *at + 1]));
+                *at += l;
+                Some(t)
+            })
+            .filter(|t| *t == 0)
+            .count();
+        assert_eq!(lapics, usize::from(cpus));
+        // The I/O APIC is the chipset's.
+        let io = mem[madt + 44 + usize::from(cpus) * 8..][..12].to_vec();
+        assert_eq!((io[0], io[1], io[2]), (1, 12, cpus));
+        assert_eq!(
+            u32::from_le_bytes(io[4..8].try_into().unwrap()),
+            u32::try_from(crate::chipset_host::IOAPIC_BASE).unwrap()
+        );
+        assert_eq!(
+            p.report.text().lines().last().unwrap(),
+            format!("multiboot smp tables: {cpus} cpus at 0x000e0000")
+        );
+    }
+}
+
+#[test]
+fn the_tables_overlap_nothing_the_loader_or_the_entry_placed() {
+    let (_, _, p) = smp_prepare(Some(4));
+    let r = p.report;
+    let t = r.smp_tables.unwrap();
+    let (lo, hi) = (u64::from(t.base), u64::from(t.end));
+    let clear = |a: u64, b: u64| b <= lo || hi <= a;
+    assert!(clear(r.kernel_low, r.kernel_high));
+    for m in &r.modules {
+        assert!(clear(u64::from(m.start), u64::from(m.end)));
+    }
+    assert!(clear(u64::from(r.info_addr), u64::from(r.info_end)));
+    assert!(clear(u64::from(r.gdt_base), u64::from(r.gdt_base) + 32));
+    // Nothing the tables replaced below the area changed either: the GDT is as the plain boot wrote it.
+    let (_, plain, _) = standard();
+    let (_, with, _) = smp_prepare(Some(4));
+    assert_eq!(plain[..0xE_0000], with[..0xE_0000]);
+    assert_eq!(plain[0x10_0000..], with[0x10_0000..]);
+}
+
+#[test]
+fn the_bios_area_is_reserved_in_the_memory_map_the_guest_is_given() {
+    let (b, mem, p) = smp_prepare(Some(2));
+    let t = p.report.smp_tables.unwrap();
+    let reserved = b.layout().into_iter().any(|r| {
+        r.kind == RamKind::Reserved
+            && r.base <= u64::from(t.base)
+            && u64::from(t.end) <= r.base + r.len
+    });
+    assert!(reserved);
+    // The information block's own memory map carries it as reserved (type 2) and never as available (type 1).
+    let flags = w32(&mem, u64::from(p.report.info_addr));
+    assert_ne!(flags & 0x40, 0, "mmap flag");
+    let (len, addr) = (
+        w32(&mem, u64::from(p.report.info_addr) + 44),
+        u64::from(w32(&mem, u64::from(p.report.info_addr) + 48)),
+    );
+    let mut at = 0;
+    while at < len {
+        let e = addr + u64::from(at);
+        let size = w32(&mem, e);
+        let base = w32(&mem, e + 4);
+        let blen = w32(&mem, e + 12);
+        let kind = w32(&mem, e + 20);
+        if kind == 1 {
+            assert!(u64::from(base) + u64::from(blen) <= 0xE_0000 || base >= 0x10_0000);
+        }
+        at += size + 4;
+    }
+}
+
+#[test]
+fn the_smp_tables_are_refused_below_two_cpus_and_the_refusal_writes_nothing() {
+    for cpus in [0u8, 1] {
+        let b = boot(Vec::new());
+        let mut mem = ram(&b);
+        let e = prepare_with_smp(&b, mem.as_mut_slice(), Some(cpus)).unwrap_err();
+        assert_eq!(e, MultibootBootError::SmpCpus(cpus));
+        assert!(e.to_string().contains("at least 2 processors"));
+        assert!(mem[0xE_0000..0x10_0000].iter().all(|b| *b == 0xEE));
+    }
+}
+
+#[test]
+fn the_configuration_check_needs_multiboot_and_two_cpus() {
+    let c = VmConfig {
+        multiboot_smp_tables: true,
+        ..VmConfig::default()
+    };
+    assert_eq!(
+        c.check_multiboot_smp(4).unwrap_err(),
+        "multiboot_smp_tables needs multiboot"
+    );
+    let c = VmConfig {
+        multiboot_smp_tables: true,
+        ..config()
+    };
+    assert_eq!(c.check_multiboot_smp(2), Ok(()));
+    assert!(c.check_multiboot_smp(1).unwrap_err().contains("at least 2"));
+    // Unset: nothing is checked, with any count.
+    assert_eq!(config().check_multiboot_smp(1), Ok(()));
+    assert_eq!(VmConfig::default().check_multiboot_smp(0), Ok(()));
+}
+
+#[test]
+fn a_kernel_linked_into_the_bios_area_is_refused_by_the_loader_before_the_tables_are_placed() {
+    let b = MultibootBoot {
+        kernel: kernel_at(0xE_8000, 0x100, 0).into(),
+        ..boot(Vec::new())
+    };
+    let mut mem = ram(&b);
+    assert!(matches!(
+        prepare_with_smp(&b, mem.as_mut_slice(), Some(2)),
+        Err(MultibootBootError::Load(_))
+    ));
+}
+
+#[test]
+fn the_overlap_check_names_what_it_would_overlap() {
+    let b = boot(Vec::new());
+    let layout = b.layout();
+    let mut mem = ram(&b);
+    let mut placement = loader::load(
+        &LoadRequest {
+            kernel: &b.kernel,
+            cmdline: "",
+            modules: &[],
+            layout: &layout,
+        },
+        mem.as_mut_slice(),
+    )
+    .unwrap();
+    placement.kernel_low = 0xE_0000;
+    placement.kernel_high = 0xE_0010;
+    placement.modules = vec![];
+    placement.bootinfo_addr = 0x20_0000;
+    placement.bootinfo_end = 0x20_0100;
+    let e = place_smp_tables(&placement, &layout, 2, mem.as_mut_slice()).unwrap_err();
+    assert_eq!(e, MultibootBootError::SmpOverlap("kernel"));
+    let mut pl = placement.clone();
+    pl.kernel_low = 0x10_0000;
+    pl.kernel_high = 0x10_0010;
+    pl.modules = vec![(0xF_FFF0, 0x10_0010)];
+    assert_eq!(
+        place_smp_tables(&pl, &layout, 2, mem.as_mut_slice()).unwrap_err(),
+        MultibootBootError::SmpOverlap("modules")
+    );
+    pl.modules = vec![];
+    pl.bootinfo_addr = 0xE_F000;
+    pl.bootinfo_end = 0xE_F010;
+    assert_eq!(
+        place_smp_tables(&pl, &layout, 2, mem.as_mut_slice()).unwrap_err(),
+        MultibootBootError::SmpOverlap("information block")
+    );
+    // A memory map without the reserved hole refuses too.
+    pl.bootinfo_addr = 0x20_0000;
+    pl.bootinfo_end = 0x20_0100;
+    let all_free = vec![RamRegion {
+        base: 0,
+        len: b.ram_bytes(),
+        kind: RamKind::Available,
+    }];
+    assert_eq!(
+        place_smp_tables(&pl, &all_free, 2, mem.as_mut_slice()).unwrap_err(),
+        MultibootBootError::SmpOverlap("memory map")
+    );
+}
+// ---- END multiboot SMP tables ----

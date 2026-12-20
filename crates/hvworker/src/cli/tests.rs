@@ -1868,3 +1868,89 @@ fn the_help_text_describes_ide_compat() {
     assert!(help.contains("Needs --ide-disk"), "{help}");
 }
 // ---- ide_compat: end ----
+
+// ---- multiboot_smp_tables: begin ----
+#[test]
+fn multiboot_smp_tables_parses_with_a_multiboot_kernel_and_two_cpus_and_reaches_the_config() {
+    let o = run(&[
+        "--multiboot-kernel",
+        "k",
+        "--cpus",
+        "2",
+        "--multiboot-smp-tables",
+    ])
+    .unwrap();
+    assert!(o.multiboot_smp_tables);
+    assert!(device_config(&o).multiboot_smp_tables);
+    let o = run(&[
+        "--multiboot-kernel",
+        "k",
+        "--cpus",
+        "8",
+        "--multiboot-smp-tables",
+    ])
+    .unwrap();
+    assert!(o.multiboot_smp_tables);
+    // Off by default, with and without a multiboot kernel.
+    for args in [
+        &["--multiboot-kernel", "k", "--cpus", "2"][..],
+        &["--kernel", "k"][..],
+    ] {
+        let o = run(args).unwrap();
+        assert!(
+            !o.multiboot_smp_tables && !device_config(&o).multiboot_smp_tables,
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn multiboot_smp_tables_is_refused_without_its_prerequisites() {
+    let table: &[(&[&str], &str)] = &[
+        (
+            &["--multiboot-smp-tables"],
+            "--multiboot-smp-tables needs --multiboot-kernel",
+        ),
+        (
+            &["--kernel", "k", "--cpus", "2", "--multiboot-smp-tables"],
+            "--multiboot-smp-tables needs --multiboot-kernel",
+        ),
+        (
+            &["--multiboot-kernel", "k", "--multiboot-smp-tables"],
+            "--multiboot-smp-tables needs --cpus of at least 2",
+        ),
+        (
+            &[
+                "--multiboot-kernel",
+                "k",
+                "--cpus",
+                "1",
+                "--multiboot-smp-tables",
+            ],
+            "--multiboot-smp-tables needs --cpus of at least 2",
+        ),
+        (
+            &[
+                "--multiboot-kernel",
+                "k",
+                "--cpus",
+                "2",
+                "--multiboot-smp-tables",
+                "--multiboot-smp-tables",
+            ],
+            "--multiboot-smp-tables given twice",
+        ),
+    ];
+    for (args, want) in table {
+        let e = err(args);
+        assert!(e.contains(want), "{args:?}: {e}");
+    }
+}
+
+#[test]
+fn the_help_text_describes_multiboot_smp_tables() {
+    let help = help_text();
+    assert!(help.contains("    --multiboot-smp-tables "), "{help}");
+    assert!(help.contains("--cpus of at least 2"), "{help}");
+}
+// ---- multiboot_smp_tables: end ----
