@@ -482,4 +482,6 @@ impl MmioDevice for MonitorMmio<'_> {
 }
 
 #[cfg(test)]
+mod dispatch_tests;
+#[cfg(test)]
 mod tests;
