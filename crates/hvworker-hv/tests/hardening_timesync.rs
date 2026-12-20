@@ -123,9 +123,25 @@ fn negotiation_replies_that_are_short_empty_oversized_or_unoffered() {
             Err(IcError::Truncated)
         );
     }
-    // Zero counts, a count past the cap, and a length that disagrees with the counts.
+    // Both counts zero in 8 bytes is the guest's "no common version" answer, not a malformed packet (confirmed by
+    // decompile, docs/ghidra-icsvc-findings.md section 3). A count past the cap and a length that disagrees with the
+    // counts stay Invalid, and so does one zero count.
     let mut p = vec![0u8; 8];
-    assert_eq!(timesync::parse_negotiate_reply(&p), Err(IcError::Invalid));
+    assert_eq!(
+        timesync::parse_negotiate_reply(&p),
+        Err(IcError::NoCommonVersion)
+    );
+    p[4] = 1;
+    assert_eq!(
+        timesync::parse_negotiate_reply(&p),
+        Err(IcError::NoCommonVersion),
+        "reserved bytes are not examined"
+    );
+    p[4] = 0;
+    assert_eq!(
+        timesync::parse_negotiate_reply(&[0u8; 12]),
+        Err(IcError::Invalid)
+    );
     p[0] = 65;
     p[2] = 1;
     assert_eq!(timesync::parse_negotiate_reply(&p), Err(IcError::Invalid));

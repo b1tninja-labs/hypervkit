@@ -13,7 +13,12 @@
 //!
 //! The pipe header (flags 1, u32 size) lives in the transport, not in `hvworker_hv::ic`; the framing tests here pin
 //! its layout from the observed document and check that the IC codec refuses a packet that still carries it.
-//! `timesync` is not covered: it is another change's module.
+//! `timesync` is covered only through the Windows-shaped sample (`Codec::TimesyncWindows`); the Linux sample has its own
+//! hardening and fuzz files.
+//!
+//! The Windows rows follow `docs/ghidra-icsvc-findings.md`, a read of the guest's `icsvc.dll`: **confirmed by decompile**,
+//! not observed. No Windows guest has run against this codec. A row changed from its earlier assumption names the findings
+//! section that justifies the change.
 //!
 //! No third-party dependencies, fixed seeds, bounded iteration counts.
 #![allow(clippy::cast_possible_truncation, clippy::doc_markdown)]
@@ -23,9 +28,10 @@
     clippy::assert_is_empty
 )]
 
+use hvworker_hv::ic::IcProfile;
 use hvworker_hv::ic::{
     self, HEADER_SIZE, IcError, IcHeader, IcVersion, IcVersions, MAX_PACKET, MAX_PAYLOAD,
-    REPLY_FLAGS, REQUEST_FLAGS, heartbeat, kvp, negotiate, shutdown,
+    REPLY_FLAGS, REQUEST_FLAGS, heartbeat, kvp, negotiate, shutdown, timesync,
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -52,7 +58,13 @@ enum Tier {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Codec {
     Heartbeat,
+    /// The heartbeat reply read under `IcProfile::WindowsShaped` (16 bytes or more).
+    HeartbeatWindows,
     Negotiate,
+    /// A negotiation reply, where two zero counts are "no common version".
+    NegotiateReply,
+    /// A time-sync sample or echo read under `IcProfile::WindowsShaped` (24 bytes, flags 1 or 2).
+    TimesyncWindows,
     Shutdown,
     /// Only the operation and pool at the front of a KVP payload.
     KvpHeader,
@@ -164,6 +176,21 @@ fn decode(codec: Codec, packet: &[u8]) -> Result<String, IcError> {
     );
     let detail = match codec {
         Codec::Heartbeat => format!("seq={}", heartbeat::seq(payload)?),
+        Codec::HeartbeatWindows => format!(
+            "seq={}",
+            heartbeat::seq_for(IcProfile::WindowsShaped, payload)?
+        ),
+        Codec::NegotiateReply => {
+            let (f, m) = negotiate::parse_reply(payload)?;
+            format!("frames={} msgs={}", vers(&f), vers(&m))
+        }
+        Codec::TimesyncWindows => {
+            let t = timesync::TimeSample::from_payload_for(IcProfile::WindowsShaped, payload)?;
+            format!(
+                "parent={} ref={} flags={}",
+                t.parent_time, t.reference_time, t.flags
+            )
+        }
         Codec::Negotiate => {
             let (f, m) = negotiate::parse(payload)?;
             format!("frames={} msgs={}", vers(&f), vers(&m))
@@ -291,20 +318,30 @@ fn windows_rows() -> Vec<Row> {
     use Tier::{Assumed as A, Derived as D};
     let mut rows = Vec::new();
 
-    // U2: heartbeat payload size. The host binary sends 16, the Linux guest answered 40; hvworker uses 40 only.
+    // U2 (findings section 4, confirmed by decompile): the guest replies 16 bytes and accepts a request of 16 or more.
     rows.push(ok(
         (
             W,
             "heartbeat_reply_40",
-            "U2: a Windows guest answers a 40-byte heartbeat like Linux",
+            "U2: a Windows guest answers a 40-byte heartbeat like Linux (the Linux-profile codec)",
             A,
             Heartbeat,
         ),
         reply(V3, 1, V3, 0, 1, &heartbeat::build_request(5)),
         "type=1 status=0x0 reply=true tid=1 seq=5",
     ));
+    rows.push(ok(
+        (W, "heartbeat_reply_16", "U2: CHANGED from heartbeat_reply_16_refused_today by ghidra-icsvc-findings.md section 4: the Windows guest replies exactly 16 bytes (u64 request+1, u32 state, 4 reserved), which the Windows-shaped codec accepts", D, HeartbeatWindows),
+        reply(V3, 1, V3, 0, 1, &[5, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]),
+        "type=1 status=0x0 reply=true tid=1 seq=5",
+    ));
+    rows.push(ok(
+        (W, "heartbeat_reply_40_windows_codec", "U2: findings section 4: bytes beyond 16 are not examined, so a 40-byte reply also reads under the Windows-shaped codec", D, HeartbeatWindows),
+        reply(V3, 1, V3, 0, 1, &heartbeat::build_request(5)),
+        "type=1 status=0x0 reply=true tid=1 seq=5",
+    ));
     rows.push(err(
-        (W, "heartbeat_reply_16_refused_today", "U2: a Windows guest may answer 16 bytes (the host binary's size); the codec refuses it today, so a codec change that accepts 16 must update U2", A, Heartbeat),
+        (W, "heartbeat_reply_16_refused_by_linux_codec", "U2: findings section 4: the Linux-observed codec still refuses a 16-byte payload (it pins the recorded 0x28)", A, Heartbeat),
         reply(V3, 1, V3, 0, 1, &[5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
         IcError::SizeMismatch,
     ));
@@ -312,12 +349,23 @@ fn windows_rows() -> Vec<Row> {
         (
             W,
             "heartbeat_reply_empty_payload",
-            "U2: a header-only heartbeat reply is not a valid payload",
+            "U2: a header-only heartbeat reply is not a valid payload (findings section 4: the reply is 16 bytes); CHANGED to the Windows-shaped codec, whose error is Truncated",
             A,
-            Heartbeat,
+            HeartbeatWindows,
         ),
         reply_header_only(V3, 1, V3),
-        IcError::SizeMismatch,
+        IcError::Truncated,
+    ));
+    rows.push(err(
+        (
+            W,
+            "heartbeat_reply_15_bytes",
+            "U2: findings section 4: the guest validator needs 16 bytes",
+            D,
+            HeartbeatWindows,
+        ),
+        reply(V3, 1, V3, 0, 1, &[5; 15]),
+        IcError::Truncated,
     ));
 
     // U5: shutdown reply shapes.
@@ -349,6 +397,32 @@ fn windows_rows() -> Vec<Row> {
             &vec![0u8; shutdown::PAYLOAD_SIZE],
         ),
         "type=3 status=0x80004005 reply=true tid=1 refused",
+    ));
+    rows.push(ok(
+        (
+            W,
+            "shutdown_reply_header_only",
+            "U5: findings section 6, confirmed by decompile: the Windows guest sends payload size 0 and the status in the header",
+            D,
+            Shutdown,
+        ),
+        reply_header_only(V3, 3, V32),
+        "type=3 status=0x0 reply=true tid=1 accepted",
+    ));
+    rows.push(ok(
+        (
+            W,
+            "shutdown_reply_header_only_failure",
+            "U5: findings section 6: failure is the Win32 error as 0x8007xxxx in the header, here 0x80070032 (hibernate unavailable), payload size 0",
+            D,
+            Shutdown,
+        ),
+        {
+            let mut h = IcHeader::parse_prefix(&reply_header_only(V3, 3, V32)).unwrap();
+            h.status = 0x8007_0032;
+            h.to_bytes().to_vec()
+        },
+        "type=3 status=0x80070032 reply=true tid=1 refused",
     ));
     rows.push(ok(
         (
@@ -406,13 +480,88 @@ fn windows_rows() -> Vec<Row> {
     rows.push(err(
         (
             W,
-            "kvp_negotiation_reply_empty_list",
-            "U7: a negotiation reply with a zero version count is refused as Invalid",
+            "kvp_negotiation_reply_one_zero_count",
+            "U7: CHANGED (was kvp_negotiation_reply_empty_list, Invalid via the request parser) by ghidra-icsvc-findings.md section 3: a reply with exactly one zero count and a length that fits is still Invalid; only both counts zero in 8 bytes is the guest's refusal",
             A,
-            Negotiate,
+            NegotiateReply,
         ),
         reply(V0, 0, V0, 0, 1, &[0, 0, 1, 0, 0, 0, 0, 0, 3, 0, 0, 0]),
         IcError::Invalid,
+    ));
+    rows.push(err(
+        (
+            W,
+            "negotiation_failure_reply_is_no_common_version",
+            "U7: findings section 3, confirmed by decompile: failure is status 0 with an 8-byte all-zero payload (both counts zero); it is NoCommonVersion, not Invalid",
+            D,
+            NegotiateReply,
+        ),
+        reply(V0, 0, V0, 0, 1, &negotiate::failure_reply_payload()),
+        IcError::NoCommonVersion,
+    ));
+    rows.push(ok(
+        (
+            W,
+            "negotiation_success_reply_16_bytes",
+            "U7: findings section 3: success is 16 bytes, one frame and one message version, header versions 0.0",
+            D,
+            NegotiateReply,
+        ),
+        reply(V0, 0, V0, 0, 1, &negotiate::build(&[V3], &[V5]).unwrap()),
+        "type=0 status=0x0 reply=true tid=1 frames=[3.0] msgs=[5.0]",
+    ));
+
+    // U3 (findings section 5, confirmed by decompile): the sample is 24 bytes, flags 1 or 2, and the guest echoes it.
+    let sample = |flags: u8| {
+        timesync::TimeSample {
+            parent_time: 133_000_000_000_000_000,
+            reference_time: 7,
+            flags,
+            leap: 0,
+            stratum: 1,
+        }
+        .to_payload_for(IcProfile::WindowsShaped)
+        .unwrap()
+    };
+    rows.push(ok(
+        (
+            W,
+            "timesync_echo_24_flags_2",
+            "U3: findings section 5: a sample of 24 bytes with flags 2 (sample)",
+            D,
+            TimesyncWindows,
+        ),
+        reply(V3, 4, V4, 0, 1, &sample(2)),
+        "type=4 status=0x0 reply=true tid=1 parent=133000000000000000 ref=7 flags=2",
+    ));
+    rows.push(ok(
+        (W, "timesync_echo_24_flags_1", "U3: findings section 5: flags 1 (sync) is accepted by the guest, which then steps its clock (owner question W15)", D, TimesyncWindows),
+        reply(V3, 4, V4, 0, 1, &sample(1)),
+        "type=4 status=0x0 reply=true tid=1 parent=133000000000000000 ref=7 flags=1",
+    ));
+    let mut zero_flags = sample(2);
+    zero_flags[16] = 0;
+    rows.push(err(
+        (
+            W,
+            "timesync_flags_0_refused",
+            "U3: findings section 5: flags 0 (probe) fails the guest's constraint check",
+            D,
+            TimesyncWindows,
+        ),
+        reply(V3, 4, V4, 0, 1, &zero_flags),
+        IcError::Invalid,
+    ));
+    rows.push(err(
+        (
+            W,
+            "timesync_22_bytes_refused",
+            "U3: findings section 5: the guest needs at least 0x18 bytes; the Linux sample is 22",
+            D,
+            TimesyncWindows,
+        ),
+        reply(V3, 4, V4, 0, 1, &sample(2)[..22]),
+        IcError::Truncated,
     ));
 
     // U8: enumerate answers (layout derived from the host binary; which items Windows publishes is the assumption).
@@ -616,6 +765,10 @@ struct Mutation {
 fn any(_: &Row) -> bool {
     true
 }
+/// A header-only reply (the Windows shutdown reply) has no payload to cut or to declare empty.
+fn has_payload(r: &Row) -> bool {
+    r.bytes.len() > HEADER_SIZE
+}
 fn shutdown_row(r: &Row) -> bool {
     r.codec == Codec::Shutdown
 }
@@ -653,7 +806,7 @@ fn mutations() -> Vec<Mutation> {
             apply: |b| {
                 b.pop();
             },
-            applies: any,
+            applies: has_payload,
             expect: Some(SizeMismatch),
         },
         Mutation {
@@ -665,7 +818,7 @@ fn mutations() -> Vec<Mutation> {
         Mutation {
             name: "payload_size_field_zero",
             apply: |b| set_at(b, 10, &[0, 0]),
-            applies: any,
+            applies: has_payload,
             expect: Some(SizeMismatch),
         },
         Mutation {
@@ -888,6 +1041,9 @@ impl Rng {
 fn seeded_garbage_never_panics_through_any_codec() {
     let codecs = [
         Codec::Heartbeat,
+        Codec::HeartbeatWindows,
+        Codec::NegotiateReply,
+        Codec::TimesyncWindows,
         Codec::Negotiate,
         Codec::Shutdown,
         Codec::KvpHeader,

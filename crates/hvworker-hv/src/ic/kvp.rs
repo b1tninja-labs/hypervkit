@@ -1,4 +1,4 @@
-use super::IcError;
+use super::{IcError, IcProfile};
 
 /// Message type of every KVP message.
 pub const MESSAGE_TYPE: u16 = 2;
@@ -22,8 +22,10 @@ pub const TYPE_QWORD: u32 = 11;
 /// Operations seen host to guest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
-    /// Get a key (0). **Unconfirmed**: the number and the layout come from memory of public Linux headers; the
-    /// operation was not seen in either direction in the recorded notes.
+    /// Get a key (0). **Linux/unconfirmed**: the number and the layout come from memory of public Linux headers; the
+    /// operation was not seen in either direction in the recorded notes. The Windows guest does not implement it: an
+    /// operation outside 1 to 5 ends in an invalid-argument error and no reply (confirmed by decompile,
+    /// `docs/ghidra-icsvc-findings.md` section 7), see [`Operation::is_answered_by`].
     Get,
     /// Set a key (1).
     Set,
@@ -273,7 +275,32 @@ pub fn parse_key_only(payload: &[u8], expect: Operation) -> Result<(u8, Vec<u8>)
     Ok((pool, key.to_vec()))
 }
 
-/// Builds a get request. **Unconfirmed**: operation 0, pool at +1, key size at +4, key at +8, the delete layout; no
+impl Operation {
+    /// True when a guest of `profile` is expected to answer this operation. The Windows guest answers 1 (set), 2 (delete)
+    /// and 3 (enumerate) from its registry-backed store and never operation 0 (findings section 7, confirmed by
+    /// decompile); the Linux profile keeps every operation this module knows.
+    #[must_use]
+    pub const fn is_answered_by(self, profile: IcProfile) -> bool {
+        match profile {
+            IcProfile::LinuxObserved => !matches!(self, Self::Other(_)),
+            IcProfile::WindowsShaped => matches!(self, Self::Set | Self::Delete | Self::Enumerate),
+        }
+    }
+}
+
+/// Builds a get request for `profile`: the [`build_get`] bytes for [`IcProfile::LinuxObserved`]; never for
+/// [`IcProfile::WindowsShaped`], whose guest has no get operation (findings section 7).
+///
+/// # Errors
+/// As [`build_get`]; [`IcError::Invalid`] for the Windows profile.
+pub fn build_get_for(profile: IcProfile, pool: u8, key: &[u8]) -> Result<Vec<u8>, IcError> {
+    if !Operation::Get.is_answered_by(profile) {
+        return Err(IcError::Invalid);
+    }
+    build_get(pool, key)
+}
+
+/// Builds a get request. **Linux/unconfirmed**: operation 0, pool at +1, key size at +4, key at +8, the delete layout; no
 /// get message appears in the recorded notes.
 ///
 /// # Errors
@@ -423,7 +450,8 @@ impl KvpStore {
     /// Applies one KVP request payload and returns the reply to send.
     ///
     /// The set, delete and enumerate layouts are the recorded host-to-guest ones; **that a guest-initiated request
-    /// uses the same layouts is unconfirmed** (no guest-initiated KVP operation was recovered), as is the get
+    /// uses the same layouts is unconfirmed** (no guest-initiated KVP operation was recovered; the decompiled Windows
+    /// guest never originates one, findings section 7, so serving them is a Linux/unconfirmed behaviour), as is the get
     /// request (see [`build_get`]). A get reply uses the enumerate reply layout with index 0. Statuses other than
     /// [`STATUS_NO_MORE_ITEMS`] are chosen here.
     pub fn handle_request(&mut self, payload: &[u8]) -> KvpReply {

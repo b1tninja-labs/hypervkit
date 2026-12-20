@@ -19,6 +19,16 @@
 //! - **Heartbeat payload size**: the C# `IcHeartbeat` says 16 bytes; the real reply says 0x28 (40): a u64 sequence number
 //!   (the guest adds one) followed by 32 bytes not interpreted here. This module uses 40.
 //! - **Reply flags**: 5 (bits 0 and 2), as the C# `IsReply` says; requests carry 3.
+//!
+//! # Two guests: [`IcProfile`]
+//!
+//! Everything above is what a **Linux** guest was seen to do. The Windows guest side was read, not run:
+//! `docs/ghidra-icsvc-findings.md` is a read-only decompile of `icsvc.dll`, and **no Windows guest has run against this
+//! codec**. Where Windows differs, the codec keeps both behaviours behind [`IcProfile`]: the plain functions
+//! (`heartbeat::seq`, `ShutdownRequest::to_payload`, `timesync::negotiate_packet`, ...) are the
+//! [`IcProfile::LinuxObserved`] ones and produce exactly the bytes the Linux observations pin; the `*_for` functions take a
+//! profile, and [`IcProfile::WindowsShaped`] selects what the decompile says the Windows guest requires. Every Windows
+//! claim in these modules is "confirmed by decompile" with a findings section number, never "observed".
 
 // Every narrowing cast below follows a bounds check on the same value (key, value, chunk, version-list lengths).
 #![allow(clippy::cast_possible_truncation)]
@@ -38,6 +48,9 @@ pub enum IcError {
     Invalid,
     /// Frame or message versions are neither zero nor the negotiated pair.
     VersionMismatch,
+    /// A negotiation reply whose two counts are zero: the guest found no common version (confirmed by decompile,
+    /// `docs/ghidra-icsvc-findings.md` section 3: status 0 and an 8-byte all-zero payload, not an error status).
+    NoCommonVersion,
 }
 
 impl fmt::Display for IcError {
@@ -48,6 +61,7 @@ impl fmt::Display for IcError {
             Self::SizeMismatch => "IC payload size does not match the packet",
             Self::Invalid => "invalid IC field",
             Self::VersionMismatch => "IC version does not match the negotiated pair",
+            Self::NoCommonVersion => "the guest found no common IC version",
         })
     }
 }
@@ -56,9 +70,10 @@ impl std::error::Error for IcError {}
 
 /// Size of the IC header.
 pub const HEADER_SIZE: usize = 0x14;
-/// Largest payload a request may carry.
+/// Largest payload a request may carry. The Windows guest agrees: a read must satisfy `length - 0x14 <= 0x33ec`
+/// (confirmed by decompile, `docs/ghidra-icsvc-findings.md` sections 3 and 10).
 pub const MAX_PAYLOAD: usize = 0x33ec;
-/// Largest whole packet (header plus payload) the reader accepts.
+/// Largest whole packet (header plus payload) the reader accepts (0x3400; the same Windows bound, findings section 3).
 pub const MAX_PACKET: usize = 0x3400;
 /// Flags value requests are sent with.
 pub const REQUEST_FLAGS: u8 = 3;
@@ -66,6 +81,33 @@ pub const REQUEST_FLAGS: u8 = 3;
 pub const REPLY_FLAGS: u8 = 5;
 /// Message type of version negotiation.
 pub const NEGOTIATE_TYPE: u16 = 0;
+
+/// Which guest a `*_for` codec function is shaped for.
+///
+/// [`Self::LinuxObserved`] (the default) reproduces the bytes recorded from a real Linux guest (`docs/vmbus-observed.md`).
+/// [`Self::WindowsShaped`] follows the decompile of the Windows guest's `icsvc.dll` (`docs/ghidra-icsvc-findings.md`);
+/// **no Windows guest has run**, so it is "confirmed by decompile", not observed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum IcProfile {
+    /// What a Linux `hv_utils` guest was seen to accept and send. The default: today's bytes.
+    #[default]
+    LinuxObserved,
+    /// What the Windows guest's code requires (findings sections 3 to 6).
+    WindowsShaped,
+}
+
+impl IcProfile {
+    /// The frame and message versions the header of a **negotiation request** carries. Linux was observed answering a
+    /// request with frame 1.0 and message 0.0; the Windows guest refuses a negotiation unless both are 0.0 (findings
+    /// section 3; whether a Linux guest also accepts 0.0 was not observed, which is why this is a profile and not a change).
+    #[must_use]
+    pub const fn negotiate_header_versions(self) -> (IcVersion, IcVersion) {
+        match self {
+            Self::LinuxObserved => (IcVersion::new(1, 0), IcVersion::new(0, 0)),
+            Self::WindowsShaped => (IcVersion::new(0, 0), IcVersion::new(0, 0)),
+        }
+    }
+}
 
 /// A version as negotiation carries it: u16 major, then u16 minor (wire u32 is `major | minor << 16`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -264,18 +306,18 @@ pub mod heartbeat;
 /// Data exchange (KVP) messages the host sends: message type 2, fixed payload.
 pub mod kvp;
 
-/// Shutdown (message type 3). **Everything in this module is unconfirmed**: the recorded notes name the shutdown device
-/// (`ICShutdownVdevDevice`) and nothing else about it, so the type number comes from the task statement and the payload
-/// layout (reason code, timeout, flags, message) from memory of public Linux headers, not from a source read in this
-/// project. Treat it as a plan to check against a guest, not as an observation.
+/// Shutdown (message type 3). The Linux side is partly observed (the negotiation and a reply, `docs/vmbus-observed.md`);
+/// the payload layout (reason code, timeout, flags, message) was first written from memory of public Linux headers and
+/// is now **confirmed by decompile for Windows** (`docs/ghidra-icsvc-findings.md` section 6: 0x80c bytes, flags below 6,
+/// UTF-16LE message, header-only reply). No Windows guest has run.
 pub mod shutdown;
 
 /// Guest service interface (file copy) messages the host sends: message type 7, first u32 is the operation, then 16
 /// zero bytes. Job ids are the 16 wire bytes (a .NET `Guid` written with `TryWriteBytes` gives the same bytes).
 pub mod guest_service;
 
-/// Time synchronisation (message type 4): the negotiation request, the 22-byte sample and a `ClockSource`. The sample bytes
-/// are those the monitor has sent a real Linux guest; the field meanings and every Windows behaviour are unconfirmed (U3, U4).
+/// Time synchronisation (message type 4): the negotiation request, the 22-byte Linux-observed sample, the 24-byte
+/// Windows-shaped sample (confirmed by decompile, findings section 5) and a `ClockSource`. No Windows guest has run.
 pub mod timesync;
 
 #[cfg(test)]

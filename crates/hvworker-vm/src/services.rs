@@ -4,9 +4,18 @@
 //! An [`IcChannel`] is one opened VMBus channel seen from the host: it reads the guest's send ring and writes the guest's
 //! receive ring. It is a small state machine ([`IcChannel::stage`]) stepped by [`IcChannel::service`] and holds no
 //! reference to a partition: the caller raises the guest's event flag through the closure it passes in.
+//!
+//! A channel speaks the [`IcProfile::LinuxObserved`] dialect by default: exactly the bytes the Linux runs recorded in
+//! `docs/vmbus-observed.md`. [`IcChannel::with_profile`] selects [`IcProfile::WindowsShaped`], which follows the decompile
+//! of the Windows guest's `icsvc.dll` (`docs/ghidra-icsvc-findings.md` sections 3 to 6, "confirmed by decompile"): a
+//! negotiation header of 0.0 and 0.0, a 16-byte heartbeat request, a 24-byte time-sync sample taken from a
+//! [`ClockSource`] the caller supplies (there is no constant-time default), and a UTF-16 shutdown message. **No Windows
+//! guest has run**; nothing here is observed from one.
 
-use hvworker_hv::ic::{self, IcHeader, IcVersion};
+use hvworker_hv::ic::timesync::{self, ClockSource, TimeSample};
+use hvworker_hv::ic::{self, IcHeader, IcProfile, IcVersion, IcVersions};
 use hvworker_vmbus::{PageMemory, Ring};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The heartbeat device class, as the mixed-endian bytes of 57164f39-9115-4e78-ab55-382f3bd5422d.
@@ -99,8 +108,18 @@ impl IcKind {
         matches!(self, Self::Shutdown | Self::Kvp)
     }
 
-    /// The message versions the negotiation request offers.
+    /// The message versions the negotiation request offers (the Linux-observed lists).
+    #[cfg(test)]
     fn message_versions(self) -> Vec<IcVersion> {
+        self.message_versions_for(IcProfile::LinuxObserved)
+    }
+
+    /// The message versions the negotiation request of `profile` offers: as [`Self::message_versions`] except that a
+    /// Windows time-sync offer is 4.0 only (the one version the guest lists, findings section 3).
+    fn message_versions_for(self, profile: IcProfile) -> Vec<IcVersion> {
+        if profile == IcProfile::WindowsShaped && self == Self::TimeSync {
+            return timesync::offered_message_versions(profile).to_vec();
+        }
         let pairs: &[(u16, u16)] = match self {
             Self::Shutdown => &SHUTDOWN_MESSAGE_VERSIONS,
             Self::Kvp => &KVP_MESSAGE_VERSIONS,
@@ -126,6 +145,16 @@ pub struct IcResults {
     /// The status in the guest's reply to the KVP probe request; `None` until it replied. With no daemon answering, the
     /// guest driver itself fails the request with `0x80004005` after its timeout (`docs/kvp-investigation.md` section 8).
     pub kvp_reply: Option<u32>,
+}
+
+/// A shared clock a Windows-shaped time-sync channel reads its samples from.
+#[derive(Clone)]
+struct SharedClock(Arc<dyn ClockSource + Send + Sync>);
+
+impl std::fmt::Debug for SharedClock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SharedClock")
+    }
 }
 
 /// One opened channel, from the host's side.
@@ -155,6 +184,10 @@ pub struct IcChannel {
     logged_packets: u32,
     /// Guest packets this channel took from its ring over its life.
     packets_read: u64,
+    /// Which guest's dialect the channel speaks; the default is the Linux-observed one.
+    profile: IcProfile,
+    /// The clock a Windows-shaped time-sync sample is read from; `None` sends no sample.
+    clock: Option<SharedClock>,
 }
 
 /// A pipe header (flags 1 and the message size) followed by `message`; IC messages on a ring carry it
@@ -211,7 +244,30 @@ impl IcChannel {
             diagnosed: false,
             logged_packets: 0,
             packets_read: 0,
+            profile: IcProfile::LinuxObserved,
+            clock: None,
         }
+    }
+
+    /// Selects the dialect the channel speaks (the default is [`IcProfile::LinuxObserved`], today's bytes).
+    #[must_use]
+    pub fn with_profile(mut self, profile: IcProfile) -> Self {
+        self.profile = profile;
+        self
+    }
+
+    /// Supplies the clock a Windows-shaped time-sync sample is built from. Without one a Windows-shaped time-sync channel
+    /// negotiates and sends nothing: no constant parent time is ever substituted.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn ClockSource + Send + Sync>) -> Self {
+        self.clock = Some(SharedClock(clock));
+        self
+    }
+
+    /// The dialect the channel speaks.
+    #[must_use]
+    pub fn profile(&self) -> IcProfile {
+        self.profile
     }
 
     /// Guest packets this channel has taken from its ring.
@@ -286,6 +342,19 @@ impl IcChannel {
         log.push(signal(self.relid));
     }
 
+    /// The negotiation request of this channel's profile, with its pipe header: frames 1.0 and 3.0, the kind's message
+    /// versions, and the header versions [`IcProfile::negotiate_header_versions`] gives.
+    fn negotiation_request(&self) -> Option<Vec<u8>> {
+        ic::negotiate::request_packet(
+            self.profile,
+            &[IcVersion::new(1, 0), IcVersion::new(3, 0)],
+            &self.kind.message_versions_for(self.profile),
+            1,
+        )
+        .ok()
+        .map(|p| pipe_packet(&p))
+    }
+
     /// Steps the exchange at clock time `now`: sends the negotiation request once [`NEGOTIATE_DELAY`] has passed, then
     /// answers each packet the guest has written. Every request written is followed by `signal(relid)`, which raises the
     /// guest's event flag and returns a line for the log.
@@ -298,12 +367,7 @@ impl IcChannel {
         signal: &mut impl FnMut(u32) -> String,
     ) {
         if self.stage == 0 && self.age(now) > NEGOTIATE_DELAY {
-            let packet = ic::negotiate::build(
-                &[IcVersion::new(1, 0), IcVersion::new(3, 0)],
-                &self.kind.message_versions(),
-            )
-            .ok()
-            .and_then(|payload| ic_request(ic::NEGOTIATE_TYPE, (1, 0), (0, 0), &payload));
+            let packet = self.negotiation_request();
             self.send_request(memory, "negotiate", packet, log, signal);
             self.stage = 1;
         }
@@ -364,13 +428,15 @@ impl IcChannel {
                 self.on_host_driven_packet(&header, body, results, log, log_it);
                 continue;
             }
+            if self.profile == IcProfile::WindowsShaped {
+                self.on_windows_packet(&header, body, memory, results, log, signal);
+                continue;
+            }
             let timesync = self.kind == IcKind::TimeSync;
             if self.stage == 1 && header.msg_type == ic::NEGOTIATE_TYPE && timesync {
-                // ictimesync_ref_data: parent time u64, reference time u64, flags (1 = sync), leap, stratum, pad.
-                let mut payload = Vec::new();
-                payload.extend_from_slice(&134_100_000_000_000_000u64.to_le_bytes());
-                payload.extend_from_slice(&0u64.to_le_bytes());
-                payload.extend_from_slice(&[1, 0, 1, 0, 0, 0]);
+                // ictimesync_ref_data: parent time u64, reference time u64, flags (1 = sync), leap, stratum, pad: the
+                // 22 bytes of `TimeSample::LEGACY`, unchanged since the first Linux run.
+                let payload = TimeSample::LEGACY.to_payload();
                 let request = ic_request(TIMESYNC_TYPE, (3, 0), (4, 0), &payload);
                 self.send_request(memory, "timesync", request, log, signal);
                 self.stage = 2;
@@ -400,6 +466,90 @@ impl IcChannel {
         }
     }
 
+    /// Reads a guest packet on a Windows-shaped heartbeat or time-sync channel (stage 1 to 3). A negotiation reply of two
+    /// zero counts is "no common version" and leaves the channel at stage 1; otherwise the chosen pair is used in the one
+    /// request this channel sends. Replies are read by the Windows rules: a heartbeat reply of 16 bytes or more, a
+    /// time-sync echo of 24 bytes (findings sections 3 to 5).
+    fn on_windows_packet(
+        &mut self,
+        header: &IcHeader,
+        body: &[u8],
+        memory: &mut impl PageMemory,
+        results: &mut IcResults,
+        log: &mut Vec<String>,
+        signal: &mut impl FnMut(u32) -> String,
+    ) {
+        let timesync = self.kind == IcKind::TimeSync;
+        let payload = payload_of(header, body);
+        if self.stage == 1 && header.msg_type == ic::NEGOTIATE_TYPE {
+            let (frame, message) = match ic::negotiate::parse_reply(payload) {
+                Ok((f, m)) => (f.first().copied(), m.first().copied()),
+                Err(ic::IcError::NoCommonVersion) => {
+                    log.push(format!("ic {:?} negotiation: no common version", self.kind));
+                    return;
+                }
+                Err(_) => (None, None),
+            };
+            let offered = self.kind.message_versions_for(self.profile);
+            let (Some(frame), Some(message)) = (frame, message) else {
+                log.push(format!(
+                    "ic {:?} negotiation reply not understood",
+                    self.kind
+                ));
+                return;
+            };
+            if header.status != 0 || !offered.contains(&message) {
+                log.push(format!(
+                    "ic {:?} negotiation reply refused: status {:#x}, chose ({frame:?}, {message:?})",
+                    self.kind, header.status
+                ));
+                return;
+            }
+            let versions = IcVersions { frame, message };
+            self.versions = Some((frame, message));
+            let (what, request) = if timesync {
+                let sample = self.clock.as_ref().and_then(|c| {
+                    timesync::build_windows_sample(&*c.0, timesync::FLAG_SAMPLE, false).ok()
+                });
+                let Some(sample) = sample else {
+                    log.push("ic timesync: no clock source, no sample sent".to_owned());
+                    return;
+                };
+                let request = sample.to_payload_for(self.profile).ok().and_then(|p| {
+                    ic_request(
+                        TIMESYNC_TYPE,
+                        (versions.frame.major, versions.frame.minor),
+                        (versions.message.major, versions.message.minor),
+                        &p,
+                    )
+                });
+                ("timesync", request)
+            } else {
+                let seq = ic::heartbeat::next_seq(self.profile, None);
+                (
+                    "heartbeat",
+                    ic_request(
+                        ic::heartbeat::MESSAGE_TYPE,
+                        (versions.frame.major, versions.frame.minor),
+                        (versions.message.major, versions.message.minor),
+                        &ic::heartbeat::build_request_for(self.profile, seq),
+                    ),
+                )
+            };
+            self.send_request(memory, what, request, log, signal);
+            self.stage = 2;
+        } else if self.stage == 2 && timesync && header.msg_type == TIMESYNC_TYPE {
+            results.timesync_ok =
+                header.status == 0 && TimeSample::from_payload_for(self.profile, payload).is_ok();
+            log.push(format!("timesync reply flags {}", header.flags));
+            self.stage = 3;
+        } else if self.stage == 2 && !timesync && header.msg_type == ic::heartbeat::MESSAGE_TYPE {
+            results.heartbeat_reply = ic::heartbeat::seq_for(self.profile, payload).ok();
+            log.push(format!("heartbeat reply seq {:?}", results.heartbeat_reply));
+            self.stage = 3;
+        }
+    }
+
     /// Reads a guest packet on a shutdown or KVP channel: the negotiation reply (stage 1 to 3) or the answer to the host's
     /// one request (stage 4 to 5).
     fn on_host_driven_packet(
@@ -421,6 +571,11 @@ impl IcChannel {
             let chosen = ic::negotiate::parse(payload)
                 .ok()
                 .and_then(|(frame, message)| Some((*frame.first()?, *message.first()?)));
+            if header.status == 0
+                && ic::negotiate::parse_reply(payload) == Err(ic::IcError::NoCommonVersion)
+            {
+                log.push(format!("ic {:?} negotiation: no common version", self.kind));
+            }
             if log_it || (header.status == 0 && chosen.is_some()) {
                 log.push(format!(
                     "ic {:?} negotiation reply status {:#x} chose {chosen:?}",
@@ -482,7 +637,7 @@ impl IcChannel {
                     flags: 0,
                     message: "hvworker shutdown request".to_owned(),
                 }
-                .to_payload()
+                .to_payload_for(self.profile)
                 .ok();
                 (
                     "shutdown",

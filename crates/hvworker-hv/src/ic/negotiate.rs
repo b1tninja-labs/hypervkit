@@ -1,4 +1,4 @@
-use super::{IcError, IcVersion};
+use super::{IcError, IcHeader, IcProfile, IcVersion, NEGOTIATE_TYPE, write_packet};
 
 /// Framework versions the host was seen to offer.
 pub const HOST_FRAME_VERSIONS: [IcVersion; 2] = [IcVersion::new(1, 0), IcVersion::new(3, 0)];
@@ -63,4 +63,55 @@ pub fn pick(ours: &[IcVersion], theirs: &[IcVersion]) -> Option<IcVersion> {
 #[must_use]
 pub fn pick_highest(ours: &[IcVersion], theirs: &[IcVersion]) -> Option<IcVersion> {
     ours.iter().filter(|v| theirs.contains(v)).max().copied()
+}
+
+/// Payload size of the reply a guest sends when it found no common version: two zero counts and the four reserved bytes
+/// (confirmed by decompile for Windows, `docs/ghidra-icsvc-findings.md` section 3).
+pub const FAILURE_REPLY_SIZE: usize = 8;
+
+/// The payload of a "no common version" reply: eight zero bytes, sent with status 0.
+#[must_use]
+pub const fn failure_reply_payload() -> [u8; FAILURE_REPLY_SIZE] {
+    [0; FAILURE_REPLY_SIZE]
+}
+
+/// Parses a negotiation **reply**. As [`parse`], except that an all-zero 8-byte payload (both counts zero) is the guest's
+/// "no common version" answer and returns [`IcError::NoCommonVersion`] rather than [`IcError::Invalid`]
+/// (findings section 3: failure is status 0 with both counts zero, not an error status). A reply with one count zero, or
+/// zero counts and more bytes, is still [`IcError::Invalid`].
+///
+/// # Errors
+/// As [`parse`], plus [`IcError::NoCommonVersion`].
+pub fn parse_reply(payload: &[u8]) -> Result<(Vec<IcVersion>, Vec<IcVersion>), IcError> {
+    if payload.len() == FAILURE_REPLY_SIZE && payload[..4] == [0; 4] {
+        return Err(IcError::NoCommonVersion);
+    }
+    parse(payload)
+}
+
+/// The header of a negotiation request for `profile` (type 0, request flags): frame and message versions per
+/// [`IcProfile::negotiate_header_versions`].
+#[must_use]
+pub fn request_header(profile: IcProfile, payload_size: u16, transaction_id: u8) -> IcHeader {
+    let (frame, message) = profile.negotiate_header_versions();
+    let mut h = IcHeader::request(NEGOTIATE_TYPE, payload_size, transaction_id);
+    h.frame = frame;
+    h.message = message;
+    h
+}
+
+/// A whole negotiation request packet (header then payload) offering `frame` and `message` versions.
+///
+/// # Errors
+/// As [`build`].
+pub fn request_packet(
+    profile: IcProfile,
+    frame: &[IcVersion],
+    message: &[IcVersion],
+    transaction_id: u8,
+) -> Result<Vec<u8>, IcError> {
+    let payload = build(frame, message)?;
+    // `build` caps both lists at 64 versions, so the payload is far under u16::MAX.
+    let size = u16::try_from(payload.len()).map_err(|_| IcError::TooLong)?;
+    write_packet(&request_header(profile, size, transaction_id), &payload)
 }

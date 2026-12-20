@@ -577,17 +577,20 @@ fn signal(partition: &Partition, relid: u32, log: &mut Vec<String>) {
     log.push(format!("signal event flag {relid}: {result:?}"));
 }
 
+/// Linux hv_utils reads the IC header after an 8-byte pipe header: flags (1) and the message size.
+fn pipe(message: &[u8]) -> Vec<u8> {
+    let mut packet = Vec::with_capacity(8 + message.len());
+    packet.extend_from_slice(&1u32.to_le_bytes());
+    packet.extend_from_slice(&u32::try_from(message.len()).expect("size").to_le_bytes());
+    packet.extend_from_slice(message);
+    packet
+}
+
 fn request(kind: u16, frame: (u16, u16), message: (u16, u16), payload: &[u8]) -> Vec<u8> {
     let mut header = IcHeader::request(kind, u16::try_from(payload.len()).expect("size"), 1);
     header.frame = IcVersion::new(frame.0, frame.1);
     header.message = IcVersion::new(message.0, message.1);
-    let message = ic::write_packet(&header, payload).expect("ic packet");
-    // Linux hv_utils reads the IC header after an 8-byte pipe header: flags (1) and the message size.
-    let mut packet = Vec::with_capacity(8 + message.len());
-    packet.extend_from_slice(&1u32.to_le_bytes());
-    packet.extend_from_slice(&u32::try_from(message.len()).expect("size").to_le_bytes());
-    packet.extend_from_slice(&message);
-    packet
+    pipe(&ic::write_packet(&header, payload).expect("ic packet"))
 }
 
 fn service(
@@ -599,12 +602,15 @@ fn service(
     timesync_replied: &mut bool,
 ) {
     if ch.stage == 0 && ch.opened.elapsed() > Duration::from_millis(300) {
-        let payload = ic::negotiate::build(
+        // The Linux-observed negotiation request: frame 1.0 / message 0.0 header, offers 1.0, 3.0 and 3.0, 4.0.
+        let message = ic::negotiate::request_packet(
+            ic::IcProfile::LinuxObserved,
             &[IcVersion::new(1, 0), IcVersion::new(3, 0)],
             &[IcVersion::new(3, 0), IcVersion::new(4, 0)],
+            1,
         )
-        .expect("negotiate payload");
-        let packet = request(ic::NEGOTIATE_TYPE, (1, 0), (0, 0), &payload);
+        .expect("negotiate packet");
+        let packet = pipe(&message);
         let wrote = ch.recv.write(&mut Mem(memory), &packet);
         log.push(format!("ic negotiate written: {wrote}"));
         signal(partition, ch.relid, log);
@@ -621,11 +627,8 @@ fn service(
             };
             log.push(format!("ic reply header {header:?}"));
             if ch.stage == 1 && header.msg_type == ic::NEGOTIATE_TYPE && ch.relid == 2 {
-                // ictimesync_ref_data: parent time u64, reference time u64, flags (1 = sync), leap, stratum, pad.
-                let mut payload = Vec::new();
-                payload.extend_from_slice(&134_100_000_000_000_000u64.to_le_bytes());
-                payload.extend_from_slice(&0u64.to_le_bytes());
-                payload.extend_from_slice(&[1, 0, 1, 0, 0, 0]);
+                // ictimesync_ref_data: the 22 bytes of the Linux-observed sample (flags 1 = sync).
+                let payload = ic::timesync::TimeSample::LEGACY.to_payload();
                 let packet = request(TIMESYNC_TYPE, (3, 0), (4, 0), &payload);
                 let wrote = ch.recv.write(&mut Mem(memory), &packet);
                 log.push(format!("ic timesync written: {wrote}"));

@@ -1,7 +1,14 @@
 //! Time synchronisation (message type 4): the negotiation request the host sends on a time-sync channel, the 22-byte
 //! sample payload, and a `ClockSource` that supplies the two clocks a sample carries.
 //!
-//! What is observed and what is not. The sample layout and the request headers below are exactly the bytes the
+//! Two profiles ([`IcProfile`]). The plain functions and constants are the **Linux-observed** ones (22-byte sample, flags
+//! 1, negotiation header frame 1.0, offers 3.0 and 4.0). The `*_for` functions with [`IcProfile::WindowsShaped`] follow the
+//! decompile of the Windows guest's `icsvc.dll` (`docs/ghidra-icsvc-findings.md` sections 3 and 5, "confirmed by
+//! decompile"): a 24-byte sample, flags 1 or 2 only (0 is refused), message version 4.0 only, a 24-byte echo reply, a
+//! negotiation header of 0.0 and 0.0, and a `ClockSource` that must be supplied (no constant-time default). **No
+//! Windows guest has run against any of it.**
+//!
+//! What is observed and what is not (Linux). The sample layout and the request headers below are exactly the bytes the
 //! monitor's inline builder has sent since the first Linux run (`hvworker-vm` `services.rs`, `hvworker-sys`
 //! `tests/linux.rs`): frame 3.0, message 4.0, a 22-byte payload of parent time, reference time, flags 1, leap 0,
 //! stratum 1 and three zero bytes. A real Linux guest answered that request with status 0 and reply flags 5
@@ -15,7 +22,9 @@
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use super::{IcError, IcHeader, IcVersion, MAX_PAYLOAD, NEGOTIATE_TYPE, negotiate, write_packet};
+use super::{
+    IcError, IcHeader, IcProfile, IcVersion, IcVersions, MAX_PAYLOAD, negotiate, write_packet,
+};
 
 /// Message type of time synchronisation (the value the monitor has sent and a Linux guest answered).
 pub const MESSAGE_TYPE: u16 = 4;
@@ -30,19 +39,27 @@ pub const OFFERED_FRAME_VERSIONS: [IcVersion; 2] = [IcVersion::new(1, 0), IcVers
 /// Message versions the negotiation request offers (as the monitor has offered them; unconfirmed for Windows, U4).
 pub const OFFERED_MESSAGE_VERSIONS: [IcVersion; 2] = [IcVersion::new(3, 0), IcVersion::new(4, 0)];
 
-/// Flags value 0. Unconfirmed (U3): from memory, "probe", a sample the guest is not asked to apply.
+/// Flags value 0. From memory, "probe". **The Windows guest refuses it**: flags must be 1 or 2, any other value fails the
+/// guest's constraint check and the sample is dropped without a reply (confirmed by decompile, findings section 5).
 pub const FLAG_PROBE: u8 = 0;
-/// Flags bit 0. Unconfirmed (U3) beyond the observation that a Linux guest answered a request carrying it with status 0:
-/// from memory, "sync", a sample the guest is asked to apply.
+/// Flags bit 0, "sync": a Linux guest answered a request carrying it with status 0. A Windows guest **steps its clock with
+/// `SetSystemTime`** on it (confirmed by decompile, findings section 5), which is the owner's question W15.
 pub const FLAG_SYNC: u8 = 1;
-/// Flags bit 1. Unconfirmed (U3): from memory, "sample", a periodic sample.
+/// Flags bit 1, "sample": the Windows guest only hands the sample to its time provider unless the difference exceeds its
+/// window (confirmed by decompile, findings section 5).
 pub const FLAG_SAMPLE: u8 = 2;
+/// Payload size of a Windows-shaped sample (and of the guest's echo reply): at least 0x18 bytes, so 24 here (findings
+/// section 5).
+pub const WINDOWS_PAYLOAD_SIZE: usize = 24;
+/// Message versions a Windows-shaped negotiation offers: 4.0 only, the one version the guest lists (findings section 3;
+/// an offer of 3.0 alone would get a no-common-version reply).
+pub const WINDOWS_OFFERED_MESSAGE_VERSIONS: [IcVersion; 1] = [IcVersion::new(4, 0)];
 /// The flag bits this module has a name for. Bits outside it are carried as they are and reported by
 /// [`TimeSample::has_unknown_flags`]; whether a guest accepts them is unconfirmed (U3).
 pub const KNOWN_FLAG_BITS: u8 = FLAG_SYNC | FLAG_SAMPLE;
 
 /// Ticks of [`ClockSource::host_utc`] between 1601-01-01 and 1970-01-01 (100 ns units). The 1601 epoch of the parent time
-/// is unconfirmed (U3); it is what the monitor's constant already looks like (a 2025 date in 100 ns units).
+/// is confirmed by decompile for Windows (findings section 5: the guest feeds `parent + elapsed` to `FileTimeToSystemTime`).
 pub const UNIX_EPOCH_AS_TICKS: u64 = 116_444_736_000_000_000;
 
 /// Parent time the monitor's inline builder sent: a constant, kept as the default so the bytes do not change.
@@ -54,12 +71,13 @@ pub const LEGACY_LEAP: u8 = 0;
 /// Stratum field the monitor's inline builder sent.
 pub const LEGACY_STRATUM: u8 = 1;
 
-/// The two clocks a sample carries. Both are 100 ns tick counts; the epoch of the first is 1601 and the base of the second
-/// is the hypervisor reference counter, both **unconfirmed** (U3).
+/// The two clocks a sample carries. Both are 100 ns tick counts; the epoch of the first is 1601 (confirmed by decompile for
+/// Windows, findings section 5) and the second is the hypervisor reference counter.
 pub trait ClockSource {
-    /// Host UTC as 100 ns ticks since 1601-01-01 (unconfirmed, U3).
+    /// Host UTC as 100 ns ticks since 1601-01-01.
     fn host_utc(&self) -> u64;
-    /// The partition reference time in 100 ns ticks (unconfirmed, U3: how a guest uses it).
+    /// The partition reference time in 100 ns ticks. A Windows guest drops a sample whose reference time is **not strictly
+    /// less** than its own reference counter (findings section 5; see [`TimeSample::reference_time_is_below`]).
     fn reference_time(&self) -> u64;
 }
 
@@ -133,13 +151,13 @@ impl ClockSource for SystemClock {
     }
 }
 
-/// One time sample. Layout (the first 22 bytes the monitor sends; field names unconfirmed, U3): parent time +0, reference
-/// time +8, flags +16, leap +17, stratum +18, three reserved bytes +19.
+/// One time sample. Layout (the first 22 bytes the monitor sends to a Linux guest; the Windows guest requires 24, see
+/// [`TimeSample::to_payload_for`]): parent time +0, reference time +8, flags +16, leap +17, stratum +18, reserved +19.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimeSample {
-    /// Host UTC in 100 ns ticks (epoch unconfirmed, U3).
+    /// Host UTC in 100 ns ticks since 1601 (findings section 5).
     pub parent_time: u64,
-    /// Reference time in 100 ns ticks (unconfirmed, U3).
+    /// Reference time in 100 ns ticks.
     pub reference_time: u64,
     /// See [`FLAG_PROBE`], [`FLAG_SYNC`] and [`FLAG_SAMPLE`].
     pub flags: u8,
@@ -161,7 +179,7 @@ impl TimeSample {
 
     /// Builds a sample from `clock` with the given flags and the leap and stratum the monitor has always sent.
     #[must_use]
-    pub fn from_clock(clock: &impl ClockSource, flags: u8) -> Self {
+    pub fn from_clock(clock: &(impl ClockSource + ?Sized), flags: u8) -> Self {
         Self {
             parent_time: clock.host_utc(),
             reference_time: clock.reference_time(),
@@ -169,6 +187,19 @@ impl TimeSample {
             leap: LEGACY_LEAP,
             stratum: LEGACY_STRATUM,
         }
+    }
+
+    /// True when a Windows guest would reject this sample's flags: anything but 1 or 2 (findings section 5).
+    #[must_use]
+    pub const fn flags_refused_by_windows(&self) -> bool {
+        self.flags != FLAG_SYNC && self.flags != FLAG_SAMPLE
+    }
+
+    /// True when a Windows guest whose own reference counter reads `guest_reference_now` would take the sample: the guest
+    /// requires the sample's reference time to be strictly less than its own (findings section 5).
+    #[must_use]
+    pub const fn reference_time_is_below(&self, guest_reference_now: u64) -> bool {
+        self.reference_time < guest_reference_now
     }
 
     /// True when `flags` has a bit outside [`KNOWN_FLAG_BITS`].
@@ -222,6 +253,86 @@ impl TimeSample {
         })
     }
 
+    /// Serialises the payload for `profile`: the 22 bytes of [`Self::to_payload`] for [`IcProfile::LinuxObserved`]; for
+    /// [`IcProfile::WindowsShaped`] 24 bytes (five reserved bytes at +0x13) and only flags 1 or 2.
+    ///
+    /// # Errors
+    /// [`IcError::Invalid`] for Windows flags other than [`FLAG_SYNC`] and [`FLAG_SAMPLE`], so [`FLAG_PROBE`] is never sent.
+    pub fn to_payload_for(&self, profile: IcProfile) -> Result<Vec<u8>, IcError> {
+        match profile {
+            IcProfile::LinuxObserved => Ok(self.to_payload().to_vec()),
+            IcProfile::WindowsShaped => {
+                if self.flags_refused_by_windows() {
+                    return Err(IcError::Invalid);
+                }
+                let mut p = vec![0u8; WINDOWS_PAYLOAD_SIZE];
+                p[..PAYLOAD_SIZE].copy_from_slice(&self.to_payload());
+                Ok(p)
+            }
+        }
+    }
+
+    /// Reads a payload for `profile`. Windows: exactly [`WINDOWS_PAYLOAD_SIZE`] bytes (the echo the guest replies with),
+    /// flags 1 or 2, reserved bytes not examined (the guest does not constrain them).
+    ///
+    /// # Errors
+    /// [`IcError::Truncated`], [`IcError::TooLong`] or [`IcError::SizeMismatch`] for the wrong length;
+    /// [`IcError::Invalid`] for Windows flags other than 1 or 2.
+    pub fn from_payload_for(profile: IcProfile, payload: &[u8]) -> Result<Self, IcError> {
+        if profile == IcProfile::LinuxObserved {
+            return Self::from_payload(payload);
+        }
+        if payload.len() > MAX_PAYLOAD {
+            return Err(IcError::TooLong);
+        }
+        if payload.len() < WINDOWS_PAYLOAD_SIZE {
+            return Err(IcError::Truncated);
+        }
+        if payload.len() != WINDOWS_PAYLOAD_SIZE {
+            return Err(IcError::SizeMismatch);
+        }
+        let u64at = |i: usize| {
+            let mut b = [0u8; 8];
+            b.copy_from_slice(&payload[i..i + 8]);
+            u64::from_le_bytes(b)
+        };
+        let s = Self {
+            parent_time: u64at(0),
+            reference_time: u64at(8),
+            flags: payload[16],
+            leap: payload[17],
+            stratum: payload[18],
+        };
+        if s.flags_refused_by_windows() {
+            return Err(IcError::Invalid);
+        }
+        Ok(s)
+    }
+
+    /// Whole sample request packet for `profile` carrying the negotiated `versions`.
+    ///
+    /// # Errors
+    /// As [`Self::to_payload_for`]; for Windows [`IcError::VersionMismatch`] when either version is zero or the message
+    /// major is below 4 (the guest does nothing and sends no reply below 4, findings section 5).
+    pub fn to_packet_for(
+        &self,
+        profile: IcProfile,
+        versions: &IcVersions,
+        transaction_id: u8,
+    ) -> Result<Vec<u8>, IcError> {
+        let payload = self.to_payload_for(profile)?;
+        if profile == IcProfile::WindowsShaped
+            && (versions.frame == IcVersion::new(0, 0) || versions.message.major < 4)
+        {
+            return Err(IcError::VersionMismatch);
+        }
+        let size = u16::try_from(payload.len()).map_err(|_| IcError::TooLong)?;
+        let mut header = IcHeader::request(MESSAGE_TYPE, size, transaction_id);
+        header.frame = versions.frame;
+        header.message = versions.message;
+        write_packet(&header, &payload)
+    }
+
     /// Whole sample request packet (IC header, then payload) with frame [`FRAME_VERSION`], message [`MESSAGE_VERSION`] and
     /// the request flags, the headers the monitor has sent.
     #[must_use]
@@ -248,41 +359,95 @@ impl TimeSample {
 /// Builds the sample for `clock` with `flags`. The default clock is [`FixedClock::LEGACY`], which with [`FLAG_SYNC`] gives
 /// the bytes of the inline builder.
 #[must_use]
-pub fn build_sample(clock: &impl ClockSource, flags: u8) -> TimeSample {
+pub fn build_sample(clock: &(impl ClockSource + ?Sized), flags: u8) -> TimeSample {
     TimeSample::from_clock(clock, flags)
+}
+
+/// Builds a Windows-shaped sample from `clock`; there is no default clock, so no constant parent time reaches a Windows
+/// guest by accident. `flags` must be [`FLAG_SAMPLE`] or [`FLAG_SYNC`]; [`FLAG_SYNC`] makes the guest **step its clock**
+/// (findings section 5) and is refused unless `allow_clock_step` is true, which is the owner's question W15.
+///
+/// # Errors
+/// [`IcError::Invalid`] for flags the guest refuses (0 and anything above 2), or for [`FLAG_SYNC`] without
+/// `allow_clock_step`.
+pub fn build_windows_sample(
+    clock: &(impl ClockSource + ?Sized),
+    flags: u8,
+    allow_clock_step: bool,
+) -> Result<TimeSample, IcError> {
+    let s = TimeSample::from_clock(clock, flags);
+    if s.flags_refused_by_windows() || (flags == FLAG_SYNC && !allow_clock_step) {
+        return Err(IcError::Invalid);
+    }
+    Ok(s)
+}
+
+/// The message versions a negotiation request of `profile` offers.
+#[must_use]
+pub const fn offered_message_versions(profile: IcProfile) -> &'static [IcVersion] {
+    match profile {
+        IcProfile::LinuxObserved => &OFFERED_MESSAGE_VERSIONS,
+        IcProfile::WindowsShaped => &WINDOWS_OFFERED_MESSAGE_VERSIONS,
+    }
 }
 
 /// The negotiation request payload for a time-sync channel: [`OFFERED_FRAME_VERSIONS`] and [`OFFERED_MESSAGE_VERSIONS`].
 #[must_use]
 pub fn negotiate_payload() -> Vec<u8> {
+    negotiate_payload_for(IcProfile::LinuxObserved)
+}
+
+/// The negotiation request payload of `profile`.
+#[must_use]
+pub fn negotiate_payload_for(profile: IcProfile) -> Vec<u8> {
     // Both lists are non-empty and far under the cap, so `build` cannot refuse.
-    negotiate::build(&OFFERED_FRAME_VERSIONS, &OFFERED_MESSAGE_VERSIONS).unwrap_or_default()
+    negotiate::build(&OFFERED_FRAME_VERSIONS, offered_message_versions(profile)).unwrap_or_default()
 }
 
 /// The whole negotiation request packet: type 0, frame 1.0, message 0.0, request flags (the header the monitor has sent).
 #[must_use]
 pub fn negotiate_packet(transaction_id: u8) -> Vec<u8> {
-    let payload = negotiate_payload();
-    let mut header = IcHeader::request(
-        NEGOTIATE_TYPE,
-        u16::try_from(payload.len()).unwrap_or(0),
+    negotiate_packet_for(IcProfile::LinuxObserved, transaction_id)
+}
+
+/// The whole negotiation request packet of `profile`; the header versions are [`IcProfile::negotiate_header_versions`]
+/// (frame 1.0 for Linux as observed, 0.0 and 0.0 for Windows as the guest requires).
+#[must_use]
+pub fn negotiate_packet_for(profile: IcProfile, transaction_id: u8) -> Vec<u8> {
+    negotiate::request_packet(
+        profile,
+        &OFFERED_FRAME_VERSIONS,
+        offered_message_versions(profile),
         transaction_id,
-    );
-    header.frame = IcVersion::new(1, 0);
-    write_packet(&header, &payload).unwrap_or_default()
+    )
+    .unwrap_or_default()
 }
 
 /// Reads the versions a guest's negotiation reply chose: the first framework and first message version, as the monitor
 /// reads every IC reply. Both must be among what [`negotiate_payload`] offered.
 ///
 /// # Errors
-/// What [`negotiate::parse`] returns; [`IcError::VersionMismatch`] when the reply names a version that was not offered.
+/// What [`negotiate::parse_reply`] returns ([`IcError::NoCommonVersion`] for the guest's zero-count refusal);
+/// [`IcError::VersionMismatch`] when the reply names a version that was not offered.
 pub fn parse_negotiate_reply(payload: &[u8]) -> Result<super::IcVersions, IcError> {
-    let (frame, message) = negotiate::parse(payload)?;
+    parse_negotiate_reply_for(IcProfile::LinuxObserved, payload)
+}
+
+/// As [`parse_negotiate_reply`], checking against the lists `profile` offers.
+///
+/// # Errors
+/// As [`parse_negotiate_reply`].
+pub fn parse_negotiate_reply_for(
+    profile: IcProfile,
+    payload: &[u8],
+) -> Result<super::IcVersions, IcError> {
+    let (frame, message) = negotiate::parse_reply(payload)?;
     let (Some(&frame), Some(&message)) = (frame.first(), message.first()) else {
         return Err(IcError::Invalid);
     };
-    if !OFFERED_FRAME_VERSIONS.contains(&frame) || !OFFERED_MESSAGE_VERSIONS.contains(&message) {
+    if !OFFERED_FRAME_VERSIONS.contains(&frame)
+        || !offered_message_versions(profile).contains(&message)
+    {
         return Err(IcError::VersionMismatch);
     }
     Ok(super::IcVersions { frame, message })

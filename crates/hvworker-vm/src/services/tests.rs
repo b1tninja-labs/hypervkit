@@ -1,4 +1,5 @@
 use super::*;
+use hvworker_hv::ic::timesync::{self, ClockSource, TimeSample};
 use hvworker_vmbus::SparseMemory;
 
 /// A channel over two four-page rings in sparse memory.
@@ -439,4 +440,313 @@ fn a_full_receive_ring_is_logged_as_not_written_and_the_exchange_moves_on() {
     );
     assert_eq!(log, ["ic negotiate written: false", "signal 2"]);
     assert_eq!(channel.stage, 1);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The Windows-shaped profile (docs/ghidra-icsvc-findings.md sections 3 to 6: confirmed by decompile; no Windows guest
+// has run, so every guest reply below is scripted from the findings, not observed)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// A guest reply with no payload (the Windows shutdown reply), written to the guest's send ring.
+fn guest_reply_header_only(send: &Ring, memory: &mut SparseMemory, msg_type: u16, status: u32) {
+    let mut header = IcHeader::request(msg_type, 0, 1);
+    header.flags = 5;
+    header.status = status;
+    assert!(send.write(memory, &pipe_packet(&header.to_bytes())));
+}
+
+fn windows_channel(kind: IcKind) -> (IcChannel, SparseMemory, Ring, Ring) {
+    let (channel, memory, send, recv) = channel(kind);
+    (
+        channel.with_profile(IcProfile::WindowsShaped),
+        memory,
+        send,
+        recv,
+    )
+}
+
+/// A fixed clock that is not the legacy constant.
+#[derive(Debug)]
+struct TestClock;
+
+impl ClockSource for TestClock {
+    fn host_utc(&self) -> u64 {
+        133_700_000_000_000_000
+    }
+    fn reference_time(&self) -> u64 {
+        1234
+    }
+}
+
+/// Negotiates a Windows-shaped channel: the guest chooses frame 3.0 and `message`. Returns what the host sent first.
+fn windows_negotiated(
+    kind: IcKind,
+    clock: bool,
+    message: (u16, u16),
+) -> (IcChannel, SparseMemory, Ring, Ring, IcResults, Vec<String>) {
+    let (mut channel, mut memory, send, recv) = windows_channel(kind);
+    if clock {
+        channel = channel.with_clock(Arc::new(TestClock));
+    }
+    let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+    let later = Duration::from_secs(2);
+    step(&mut channel, &mut memory, later, &mut results, &mut signals);
+    let first = recv.read(&mut memory);
+    let header = IcHeader::parse_prefix(&first[0][IC_AT..]).unwrap();
+    assert_eq!(
+        (header.msg_type, header.frame, header.message),
+        (
+            ic::NEGOTIATE_TYPE,
+            IcVersion::new(0, 0),
+            IcVersion::new(0, 0)
+        ),
+        "findings section 3: the guest drops a negotiation whose header versions are not 0.0 and 0.0"
+    );
+    let reply = ic::negotiate::build(
+        &[IcVersion::new(3, 0)],
+        &[IcVersion::new(message.0, message.1)],
+    )
+    .unwrap();
+    guest_reply(&send, &mut memory, ic::NEGOTIATE_TYPE, 0, &reply);
+    let log = step(&mut channel, &mut memory, later, &mut results, &mut signals);
+    (channel, memory, send, recv, results, log)
+}
+
+#[test]
+fn the_default_channel_still_negotiates_with_frame_1_0_and_the_linux_offers() {
+    let (mut channel, mut memory, _, recv) = channel(IcKind::TimeSync);
+    assert_eq!(channel.profile(), IcProfile::LinuxObserved);
+    let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+    step(
+        &mut channel,
+        &mut memory,
+        Duration::from_secs(2),
+        &mut results,
+        &mut signals,
+    );
+    let request = recv.read(&mut memory);
+    let header = IcHeader::parse_prefix(&request[0][IC_AT..]).unwrap();
+    assert_eq!(
+        (header.frame, header.message),
+        (IcVersion::new(1, 0), IcVersion::new(0, 0))
+    );
+    let offered = ic::negotiate::parse(payload_of(&header, &request[0][IC_AT..])).unwrap();
+    assert_eq!(
+        offered.1,
+        [IcVersion::new(3, 0), IcVersion::new(4, 0)],
+        "Linux offers 3.0 and 4.0 for time sync"
+    );
+}
+
+#[test]
+fn a_windows_time_sync_channel_offers_4_0_only_and_sends_a_24_byte_sample_from_its_clock() {
+    let (mut channel, mut memory, send, recv, mut results, log) =
+        windows_negotiated(IcKind::TimeSync, true, (4, 0));
+    assert!(
+        log.contains(&"ic timesync written: true".to_string()),
+        "{log:?}"
+    );
+    assert_eq!(channel.stage, 2);
+    let request = recv.read(&mut memory);
+    let header = IcHeader::parse_prefix(&request[0][IC_AT..]).unwrap();
+    assert_eq!(
+        (header.msg_type, header.frame, header.message),
+        (TIMESYNC_TYPE, IcVersion::new(3, 0), IcVersion::new(4, 0))
+    );
+    let payload = payload_of(&header, &request[0][IC_AT..]);
+    assert_eq!(payload.len(), 24);
+    let sample = TimeSample::from_payload_for(IcProfile::WindowsShaped, payload).unwrap();
+    assert_eq!(
+        (sample.parent_time, sample.reference_time, sample.flags),
+        (133_700_000_000_000_000, 1234, timesync::FLAG_SAMPLE),
+        "the sample comes from the supplied clock, as flags 2: no clock step without the owner's word"
+    );
+    assert_ne!(sample.parent_time, timesync::LEGACY_PARENT_TIME);
+    // The guest echoes the 24 bytes with status 0.
+    guest_reply(&send, &mut memory, TIMESYNC_TYPE, 0, payload);
+    let (mut signals, later) = (Signals(Vec::new()), Duration::from_secs(2));
+    step(&mut channel, &mut memory, later, &mut results, &mut signals);
+    assert_eq!(channel.stage, 3);
+    assert!(results.timesync_ok);
+}
+
+#[test]
+fn a_windows_time_sync_offer_is_4_0_only() {
+    let (mut channel, mut memory, _, recv) = windows_channel(IcKind::TimeSync);
+    let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+    step(
+        &mut channel,
+        &mut memory,
+        Duration::from_secs(2),
+        &mut results,
+        &mut signals,
+    );
+    let request = recv.read(&mut memory);
+    let header = IcHeader::parse_prefix(&request[0][IC_AT..]).unwrap();
+    let offered = ic::negotiate::parse(payload_of(&header, &request[0][IC_AT..])).unwrap();
+    assert_eq!(offered.1, [IcVersion::new(4, 0)]);
+    assert_eq!(offered.0, [IcVersion::new(1, 0), IcVersion::new(3, 0)]);
+}
+
+#[test]
+fn a_windows_time_sync_channel_without_a_clock_sends_no_sample() {
+    let (channel, mut memory, _, recv, results, log) =
+        windows_negotiated(IcKind::TimeSync, false, (4, 0));
+    assert_eq!(channel.stage, 1, "negotiated but nothing sent");
+    assert!(recv.read(&mut memory).is_empty());
+    assert!(log.iter().any(|l| l.contains("no clock source")), "{log:?}");
+    assert!(!results.timesync_ok);
+}
+
+#[test]
+fn a_windows_time_sync_echo_that_is_not_24_bytes_is_not_a_success() {
+    let (mut channel, mut memory, send, recv, mut results, _) =
+        windows_negotiated(IcKind::TimeSync, true, (4, 0));
+    recv.read(&mut memory);
+    guest_reply(&send, &mut memory, TIMESYNC_TYPE, 0, &[1; 22]);
+    let mut signals = Signals(Vec::new());
+    step(
+        &mut channel,
+        &mut memory,
+        Duration::from_secs(2),
+        &mut results,
+        &mut signals,
+    );
+    assert_eq!(channel.stage, 3);
+    assert!(!results.timesync_ok);
+}
+
+#[test]
+fn a_windows_heartbeat_channel_sends_16_bytes_with_seq_1_and_reads_a_16_byte_reply() {
+    let (mut channel, mut memory, send, recv, mut results, log) =
+        windows_negotiated(IcKind::Heartbeat, false, (3, 0));
+    assert!(
+        log.contains(&"ic heartbeat written: true".to_string()),
+        "{log:?}"
+    );
+    let request = recv.read(&mut memory);
+    let header = IcHeader::parse_prefix(&request[0][IC_AT..]).unwrap();
+    assert_eq!(
+        (header.frame, header.message),
+        (IcVersion::new(3, 0), IcVersion::new(3, 0)),
+        "the negotiated pair, not zeros"
+    );
+    let payload = payload_of(&header, &request[0][IC_AT..]);
+    assert_eq!(payload.len(), 16);
+    assert!(ic::heartbeat::is_valid_request_for(
+        IcProfile::WindowsShaped,
+        payload
+    ));
+    assert_eq!(
+        ic::heartbeat::seq_for(IcProfile::WindowsShaped, payload),
+        Ok(1)
+    );
+    // The guest replies with 16 bytes: request + 1, state 1.
+    let mut reply = vec![0u8; 16];
+    reply[..8].copy_from_slice(&2u64.to_le_bytes());
+    reply[8..12].copy_from_slice(&1u32.to_le_bytes());
+    guest_reply(&send, &mut memory, ic::heartbeat::MESSAGE_TYPE, 0, &reply);
+    let mut signals = Signals(Vec::new());
+    step(
+        &mut channel,
+        &mut memory,
+        Duration::from_secs(2),
+        &mut results,
+        &mut signals,
+    );
+    assert_eq!(channel.stage, 3);
+    assert_eq!(results.heartbeat_reply, Some(2));
+}
+
+#[test]
+fn a_windows_negotiation_with_no_common_version_leaves_the_channel_waiting() {
+    for kind in [IcKind::Heartbeat, IcKind::TimeSync] {
+        let (mut channel, mut memory, send, recv) = windows_channel(kind);
+        channel = channel.with_clock(Arc::new(TestClock));
+        let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+        let later = Duration::from_secs(2);
+        step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        recv.read(&mut memory);
+        guest_reply(
+            &send,
+            &mut memory,
+            ic::NEGOTIATE_TYPE,
+            0,
+            &ic::negotiate::failure_reply_payload(),
+        );
+        let log = step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        assert!(
+            log.iter().any(|l| l.contains("no common version")),
+            "{kind:?}: {log:?}"
+        );
+        assert_eq!(channel.stage, 1);
+        assert!(recv.read(&mut memory).is_empty(), "nothing is sent");
+        assert_eq!(results, IcResults::default());
+    }
+}
+
+#[test]
+fn a_windows_shutdown_channel_sends_utf16_with_the_negotiated_versions_and_reads_a_header_only_reply()
+ {
+    let (mut channel, mut memory, send, recv, mut results, _) =
+        windows_negotiated(IcKind::Shutdown, false, (3, 2));
+    assert_eq!(channel.stage, 3);
+    assert!(results.shutdown_negotiated);
+    channel.request_shutdown();
+    let mut signals = Signals(Vec::new());
+    let later = Duration::from_secs(5);
+    step(&mut channel, &mut memory, later, &mut results, &mut signals);
+    let packets = recv.read(&mut memory);
+    let header = IcHeader::parse_prefix(&packets[0][IC_AT..]).unwrap();
+    assert_eq!(
+        (header.frame, header.message),
+        (IcVersion::new(3, 0), IcVersion::new(3, 2))
+    );
+    let payload = payload_of(&header, &packets[0][IC_AT..]);
+    let request =
+        ic::shutdown::ShutdownRequest::from_payload_for(IcProfile::WindowsShaped, payload).unwrap();
+    assert_eq!(request.message, "hvworker shutdown request");
+    assert_eq!(&payload[12..14], &u16::from(b'h').to_le_bytes());
+    // The guest answers with no payload and a status.
+    guest_reply_header_only(&send, &mut memory, ic::shutdown::MESSAGE_TYPE, 0);
+    step(&mut channel, &mut memory, later, &mut results, &mut signals);
+    assert_eq!(channel.stage, 5);
+    assert_eq!(results.shutdown_reply, Some(0));
+}
+
+#[test]
+fn a_windows_shutdown_refusal_status_is_recorded_from_a_header_only_reply() {
+    let (mut channel, mut memory, send, _, mut results, _) =
+        windows_negotiated(IcKind::Shutdown, false, (3, 2));
+    channel.request_shutdown();
+    let mut signals = Signals(Vec::new());
+    let later = Duration::from_secs(5);
+    step(&mut channel, &mut memory, later, &mut results, &mut signals);
+    guest_reply_header_only(&send, &mut memory, ic::shutdown::MESSAGE_TYPE, 0x8007_0032);
+    step(&mut channel, &mut memory, later, &mut results, &mut signals);
+    assert_eq!(results.shutdown_reply, Some(0x8007_0032));
+}
+
+#[test]
+fn a_shutdown_negotiation_reply_of_two_zero_counts_is_logged_as_no_common_version() {
+    // The same note on the host-driven path, for either profile (the log is the only change there).
+    let (mut channel, mut memory, send, recv) = channel(IcKind::Shutdown);
+    let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+    let later = Duration::from_secs(2);
+    step(&mut channel, &mut memory, later, &mut results, &mut signals);
+    recv.read(&mut memory);
+    guest_reply(
+        &send,
+        &mut memory,
+        ic::NEGOTIATE_TYPE,
+        0,
+        &ic::negotiate::failure_reply_payload(),
+    );
+    let log = step(&mut channel, &mut memory, later, &mut results, &mut signals);
+    assert!(
+        log.iter().any(|l| l.contains("no common version")),
+        "{log:?}"
+    );
+    assert_eq!(channel.stage, 1);
+    assert!(!results.shutdown_negotiated);
 }
