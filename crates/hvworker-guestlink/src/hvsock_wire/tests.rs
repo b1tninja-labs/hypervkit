@@ -329,7 +329,8 @@ fn a_release_event_removes_the_pending_entry() {
 fn the_pending_table_prunes_entries_whose_release_event_was_dropped() {
     // Two connections allowed, so the link keeps 8 events. Fill the queue so that the release of the first
     // connection is dropped (events_dropped), leaving a stale pending entry.
-    let link = HvSockLink::new(small(), 2);
+    // The overflow set is switched off (capacity 0, the behaviour before F6 was closed) so the release really is lost.
+    let link = HvSockLink::new(small(), 2).with_overflow_cap(0);
     link.allow(PORT, service());
     let mut wire = HvSockWire::new(link.peer(), V52, endpoint()).with_pending_cap(2);
     let first = link.open(PORT).unwrap();

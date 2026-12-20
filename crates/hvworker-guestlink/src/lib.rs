@@ -44,8 +44,8 @@ mod waker;
 
 pub use channel::{CarrierEnd, ChannelState, CloseCause, GuestChannel, GuestLink};
 pub use hvsock_link::{
-    ConnId, DEFAULT_HVSOCK_CONNECTIONS, HvSockError, HvSockLink, HvSockPeer, HvSockStats,
-    MAX_HVSOCK_CONNECTIONS, PeerEvent, close_cause,
+    ConnId, DEFAULT_HVSOCK_CONNECTIONS, HVSOCK_TOTAL_MEMORY_CAP, HvSockError, HvSockLink,
+    HvSockPeer, HvSockStats, MAX_HVSOCK_CONNECTIONS, PeerEvent, close_cause,
 };
 pub use hvsock_relay::{
     DEFAULT_HV_CONNECT_TIMEOUT, DEFAULT_HV_IDLE_TIMEOUT, DEFAULT_RELAY_CONNECTIONS, HvSockRelay,
@@ -54,6 +54,6 @@ pub use hvsock_relay::{
 pub use relay::{
     DEFAULT_CONN_BUFFER, DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_CONNECTIONS, LinkHandle,
     MAX_CONN_BUFFER, MAX_CONNECT_TIMEOUT, MAX_RELAY_CONNECTIONS, MIN_CONN_BUFFER,
-    MIN_CONNECT_TIMEOUT, PumpReport, Relay, RelayConfig, RelayStats,
+    MIN_CONNECT_TIMEOUT, PumpReport, RELAY_TOTAL_BUFFER_CAP, Relay, RelayConfig, RelayStats,
 };
 pub use waker::{NoopWaker, Waker};

@@ -22,6 +22,11 @@ pub const DEFAULT_CONN_BUFFER: usize = 256 * 1024;
 pub const MIN_CONN_BUFFER: usize = 4 * 1024;
 /// Largest per-direction buffer.
 pub const MAX_CONN_BUFFER: usize = 4 * 1024 * 1024;
+/// Default total the relay's per-connection buffers may add up to (the host's choice; the model is the switch's
+/// `TOTAL_MEMORY_CAP`): `max_connections * 2 * conn_buffer` stays within [`RelayConfig::total_memory_cap`], which
+/// defaults to this. The default 128 MiB is exactly 256 connections at the default [`DEFAULT_CONN_BUFFER`]; the worst
+/// case of the two maxima, 256 x 2 x [`MAX_CONN_BUFFER`], would be 2 GiB, and is clamped to 16 connections.
+pub const RELAY_TOTAL_BUFFER_CAP: usize = 128 * 1024 * 1024;
 /// Seconds a connection may wait for the guest's answer to REQUEST unless [`RelayConfig::connect_timeout`] says
 /// otherwise.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -58,6 +63,29 @@ pub struct RelayConfig {
     /// with [`CloseCause::Timeout`]. Clamped to [`MIN_CONNECT_TIMEOUT`] to [`MAX_CONNECT_TIMEOUT`]. Without it a
     /// guest that never answers would hold a connection slot for ever.
     pub connect_timeout: Duration,
+    /// The most bytes all connections' buffers may be sized for together (two directions of
+    /// [`Self::conn_buffer`] per connection). [`Relay::new`] lowers `max_connections` to
+    /// `total_memory_cap / (2 * conn_buffer)` (never below 1) when the product would exceed it
+    /// ([`Self::effective_max_connections`]); the buffer size is left alone. Default [`RELAY_TOTAL_BUFFER_CAP`].
+    pub total_memory_cap: usize,
+}
+
+impl RelayConfig {
+    /// The connection cap this configuration yields: `max_connections` clamped to `1..=`[`MAX_RELAY_CONNECTIONS`],
+    /// then to `total_memory_cap / (2 * conn_buffer)` with `conn_buffer` clamped to
+    /// [`MIN_CONN_BUFFER`]..=[`MAX_CONN_BUFFER`] first (integer division, at least one). Every step is checked: a
+    /// product that overflows `usize` leaves one connection.
+    #[must_use]
+    pub fn effective_max_connections(&self) -> usize {
+        let buf = self.conn_buffer.clamp(MIN_CONN_BUFFER, MAX_CONN_BUFFER);
+        let by_memory = match buf.checked_mul(2) {
+            Some(per) => (self.total_memory_cap / per).max(1),
+            None => 1,
+        };
+        self.max_connections
+            .clamp(1, MAX_RELAY_CONNECTIONS)
+            .min(by_memory)
+    }
 }
 
 impl Default for RelayConfig {
@@ -67,6 +95,7 @@ impl Default for RelayConfig {
             conn_buffer: DEFAULT_CONN_BUFFER,
             shutdown_timeout: Duration::from_secs(30),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            total_memory_cap: RELAY_TOTAL_BUFFER_CAP,
         }
     }
 }
@@ -139,7 +168,7 @@ impl Relay {
     #[must_use]
     pub fn new(cfg: RelayConfig, waker: Arc<dyn Waker>) -> (Self, LinkHandle) {
         let cfg = RelayConfig {
-            max_connections: cfg.max_connections.clamp(1, MAX_RELAY_CONNECTIONS),
+            max_connections: cfg.effective_max_connections(),
             conn_buffer: cfg.conn_buffer.clamp(MIN_CONN_BUFFER, MAX_CONN_BUFFER),
             connect_timeout: cfg
                 .connect_timeout

@@ -36,6 +36,12 @@ use crate::hvsock::{
 pub const DEFAULT_HVSOCK_CONNECTIONS: usize = 16;
 /// Largest cap a link accepts (the host's choice).
 pub const MAX_HVSOCK_CONNECTIONS: usize = 256;
+/// Default total memory the link's connections may be budgeted together (the host's choice; the model is the
+/// switch's `TOTAL_MEMORY_CAP`). Each connection is budgeted `tx_ring + rx_ring` bytes ([`HvConfig`]), so the
+/// connection cap is clamped to `total / (tx_ring + rx_ring)`, never below one ([`HvSockLink::effective_max_connections`]).
+/// With the default rings (2 x 64 KiB) the whole 256-connection maximum is 32 MiB and nothing is clamped; at two
+/// 16 MiB rings the cap leaves 2 connections instead of the 8 GiB that 256 would be.
+pub const HVSOCK_TOTAL_MEMORY_CAP: usize = 64 * 1024 * 1024;
 
 /// A connection's number, chosen by the link and told to the peer in [`PeerEvent::ConnectRequest`].
 pub type ConnId = u64;
@@ -92,8 +98,12 @@ pub struct HvSockStats {
     pub refused_at_cap: u64,
     /// Opens refused because the peer's event queue was full.
     pub refused_queue_full: u64,
-    /// [`PeerEvent::Closed`] events dropped because the queue was full.
+    /// [`PeerEvent::Closed`] events that did not fit the event queue. They are not lost: each went to the overflow
+    /// set ([`HvSockPeer::next_redelivered`]) unless it was then evicted ([`Self::closed_evicted`]).
     pub events_dropped: u64,
+    /// [`PeerEvent::Closed`] events lost for good: the overflow set was full, so its oldest entry (or, with a
+    /// capacity of zero, the new one) was evicted.
+    pub closed_evicted: u64,
     /// Peer protocol violations (each reset a connection).
     pub violations: u64,
     /// Connections ended by [`HvSockLink::time_out_connecting`].
@@ -107,7 +117,14 @@ struct Entry {
 
 struct Inner {
     cfg: HvConfig,
+    /// What the caller asked for, before the memory clamp.
+    requested_connections: usize,
+    /// The connection cap in force: `requested_connections` after both clamps.
     max_connections: usize,
+    total_memory_cap: usize,
+    /// `Closed` events that did not fit `events`, oldest first, bounded by [`Inner::overflow_cap`].
+    overflow: VecDeque<PeerEvent>,
+    overflow_cap_override: Option<usize>,
     allow: BTreeMap<u32, ServiceId>,
     conns: BTreeMap<ConnId, Entry>,
     next_id: ConnId,
@@ -120,11 +137,25 @@ impl Inner {
         self.max_connections * 4
     }
 
+    fn overflow_cap(&self) -> usize {
+        self.overflow_cap_override.unwrap_or(self.max_events())
+    }
+
     fn push_closed(&mut self, id: ConnId, cause: Cause) {
+        let ev = PeerEvent::Closed { id, cause };
         if self.events.len() >= self.max_events() {
             self.stats.events_dropped += 1;
+            if self.overflow_cap() == 0 {
+                self.stats.closed_evicted += 1;
+                return;
+            }
+            if self.overflow.len() >= self.overflow_cap() {
+                self.overflow.pop_front();
+                self.stats.closed_evicted += 1;
+            }
+            self.overflow.push_back(ev);
         } else {
-            self.events.push_back(PeerEvent::Closed { id, cause });
+            self.events.push_back(ev);
         }
     }
 
@@ -195,13 +226,23 @@ pub struct HvSockLink {
 
 impl HvSockLink {
     /// A link with `cfg` budgets per connection and at most `max_connections` live connections (clamped to
-    /// `1..=`[`MAX_HVSOCK_CONNECTIONS`]). The allow-list is empty.
+    /// `1..=`[`MAX_HVSOCK_CONNECTIONS`] and to the [`HVSOCK_TOTAL_MEMORY_CAP`] share, see
+    /// [`Self::effective_max_connections`]). The allow-list is empty.
     #[must_use]
     pub fn new(cfg: HvConfig, max_connections: usize) -> Self {
+        let requested = max_connections.clamp(1, MAX_HVSOCK_CONNECTIONS);
         Self {
             inner: Arc::new(Mutex::new(Inner {
                 cfg,
-                max_connections: max_connections.clamp(1, MAX_HVSOCK_CONNECTIONS),
+                requested_connections: requested,
+                max_connections: Self::effective_max_connections(
+                    &cfg,
+                    requested,
+                    HVSOCK_TOTAL_MEMORY_CAP,
+                ),
+                total_memory_cap: HVSOCK_TOTAL_MEMORY_CAP,
+                overflow: VecDeque::new(),
+                overflow_cap_override: None,
                 allow: BTreeMap::new(),
                 conns: BTreeMap::new(),
                 next_id: 1,
@@ -209,6 +250,61 @@ impl HvSockLink {
                 stats: HvSockStats::default(),
             })),
         }
+    }
+
+    /// The connection cap `requested` yields when every connection is budgeted `cfg.tx_ring + cfg.rx_ring` bytes and
+    /// all of them together may hold `total_memory_cap`: `requested` clamped to `1..=`[`MAX_HVSOCK_CONNECTIONS`],
+    /// then to `total_memory_cap / (tx_ring + rx_ring)` (integer division, at least one). The ring sizes are never
+    /// changed, so a single connection may exceed a cap smaller than its own rings. The arithmetic is checked: a
+    /// sum that overflows `usize` leaves one connection.
+    #[must_use]
+    pub fn effective_max_connections(
+        cfg: &HvConfig,
+        requested: usize,
+        total_memory_cap: usize,
+    ) -> usize {
+        let by_memory = match cfg.tx_ring.checked_add(cfg.rx_ring) {
+            Some(per) if per > 0 => (total_memory_cap / per).max(1),
+            Some(_) => MAX_HVSOCK_CONNECTIONS,
+            None => 1,
+        };
+        requested.clamp(1, MAX_HVSOCK_CONNECTIONS).min(by_memory)
+    }
+
+    /// Replace the total memory the connections may be budgeted together (default [`HVSOCK_TOTAL_MEMORY_CAP`]);
+    /// the connection cap is recomputed from the count asked for at construction, by the rule of
+    /// [`Self::effective_max_connections`]. Meant to be called before the link is used: connections already live
+    /// are not touched.
+    #[must_use]
+    pub fn with_total_memory_cap(self, total_memory_cap: usize) -> Self {
+        {
+            let mut g = lock(&self.inner);
+            g.total_memory_cap = total_memory_cap;
+            g.max_connections =
+                Self::effective_max_connections(&g.cfg, g.requested_connections, total_memory_cap);
+        }
+        self
+    }
+
+    /// Bound the overflow set of `Closed` events that did not fit the queue (default: the queue's own bound, four
+    /// per connection). When it is full the oldest entry is evicted and counted in
+    /// [`HvSockStats::closed_evicted`]; `0` keeps none, which is the old behaviour of dropping the event.
+    #[must_use]
+    pub fn with_overflow_cap(self, cap: usize) -> Self {
+        lock(&self.inner).overflow_cap_override = Some(cap);
+        self
+    }
+
+    /// The connection cap in force.
+    #[must_use]
+    pub fn max_connections(&self) -> usize {
+        lock(&self.inner).max_connections
+    }
+
+    /// The total memory cap in force.
+    #[must_use]
+    pub fn total_memory_cap(&self) -> usize {
+        lock(&self.inner).total_memory_cap
     }
 
     /// Allow `port`, mapped to `service`. The id is the caller's: nothing here knows what a Windows guest
@@ -323,6 +419,15 @@ impl HvSockPeer {
     #[must_use]
     pub fn next_event(&self) -> Option<PeerEvent> {
         lock(&self.inner).events.pop_front()
+    }
+
+    /// The oldest [`PeerEvent::Closed`] that did not fit the queue when its channel was dropped (the overflow
+    /// set, F6 of `docs/security-review-2026-12-20.md`). A peer that closes the guest end of every connection
+    /// calls this whenever [`Self::next_event`] has nothing ([`crate::hvsock_wire::HvSockWire`] does), so each
+    /// released connection is announced exactly once unless the set overflowed ([`HvSockStats::closed_evicted`]).
+    #[must_use]
+    pub fn next_redelivered(&self) -> Option<PeerEvent> {
+        lock(&self.inner).overflow.pop_front()
     }
 
     /// The connect result: the guest accepted.

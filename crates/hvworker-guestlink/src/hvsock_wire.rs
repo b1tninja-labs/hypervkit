@@ -293,8 +293,15 @@ impl HvSockWire {
     }
 
     /// The next thing the link has for the `VMBus` side, translated; `None` when it has nothing.
+    ///
+    /// A `Closed` the link's event queue had no room for waits in its overflow set and comes after the queue is
+    /// empty ([`HvSockPeer::next_redelivered`]), so the `VMBus` side is told of every release (F6).
     pub fn next_outbound(&mut self) -> Option<Outbound> {
-        match self.peer.next_event()? {
+        let ev = match self.peer.next_event() {
+            Some(ev) => ev,
+            None => self.peer.next_redelivered()?,
+        };
+        match ev {
             PeerEvent::ConnectRequest { id, service, .. } => {
                 if self.pending.len() >= self.cap {
                     self.prune();

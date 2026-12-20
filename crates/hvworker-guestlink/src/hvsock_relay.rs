@@ -59,6 +59,10 @@ fn next_nap(nap: Duration, progress: bool) -> Duration {
         (nap * 2).min(IDLE_MAX)
     }
 }
+/// A connection with bytes pending for a stalled reader is cut after this many idle timeouts instead of one (the
+/// host's choice): the idle clock still runs, but the stall of a slow reader is given more patience than the
+/// silence of a quiet connection.
+const BACKPRESSURE_IDLE_FACTOR: u32 = 4;
 /// How long [`HvSockRelay::stop`] waits for the connection threads before it detaches them.
 const JOIN_DEADLINE: Duration = Duration::from_secs(3);
 /// Default cap on local connections (the host's choice).
@@ -77,7 +81,9 @@ pub struct HvSockRelayConfig {
     pub connect_timeout: Duration,
     /// How long a connection may move no byte and change no state (a silent guest, an idle local client, a half
     /// close the other side never answers) before it is cut and [`HvSockRelayStats::idle_timed_out`] is counted;
-    /// `None` never cuts one. Default `Some(`[`DEFAULT_HV_IDLE_TIMEOUT`]`)`: a session that is quiet for longer is
+    /// `None` never cuts one. A connection with bytes pending for a reader that is not draining (the local client's
+    /// socket or the guest's receive budget full) is cut after four times this, not once (the stall is the
+    /// reader's). Default `Some(`[`DEFAULT_HV_IDLE_TIMEOUT`]`)`: a session that is quiet for longer is
     /// ended, so a caller with a long-lived quiet service sets a larger value.
     pub idle_timeout: Option<Duration>,
     /// What the link under this relay budgets for one connection (its two rings), counted against
@@ -502,7 +508,17 @@ fn pump(stop: &AtomicBool, limits: Limits, mut s: TcpStream, mut ch: Box<dyn Gue
             break End::ConnectTimeout;
         }
         if let Some(idle) = limits.idle {
-            if now.duration_since(last_progress) >= idle {
+            // Bytes waiting for a reader that applies backpressure (a local client that does not drain its
+            // socket, a guest whose receive budget is full) are not a quiet connection: the stall is the
+            // reader's, and a connection with nothing pending is held to `idle` alone. The grace is bounded
+            // (`BACKPRESSURE_IDLE_FACTOR` times), so a reader that never drains still gives its slot back.
+            let pending = up_off < up.len() || down_off < down.len();
+            let allowed = if pending {
+                idle.saturating_mul(BACKPRESSURE_IDLE_FACTOR)
+            } else {
+                idle
+            };
+            if now.duration_since(last_progress) >= allowed {
                 break End::IdleTimeout;
             }
         }
