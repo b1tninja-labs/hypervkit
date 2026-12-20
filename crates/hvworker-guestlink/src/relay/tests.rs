@@ -144,7 +144,11 @@ fn relay_drop_does_not_hang_on_a_stuck_accept_thread() {
     let (l, release) = stuck_listener();
     *lock(&rel.shared.listener) = Some(l);
     bounded(Duration::from_secs(8), move || drop(rel));
-    assert_eq!(threads(), base + 1, "the stuck thread is detached, not lost");
+    assert_eq!(
+        threads(),
+        base + 1,
+        "the stuck thread is detached, not lost"
+    );
     release.send(()).unwrap();
     wait_for("the detached thread to exit", || threads() == base);
 }
