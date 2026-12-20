@@ -39,6 +39,7 @@ dependencies = [
  "hvworker-netport",
  "hvworker-netswitch",
  "hvworker-pci",
+ "hvworker-testkit",
  "hvworker-virtio",
 ]
 
@@ -49,6 +50,7 @@ dependencies = [
  "hvworker-netswitch",
  "hvworker-pci",
  "hvworker-sys",
+ "hvworker-testkit",
  "hvworker-virtio",
  "hvworker-vm",
 ]
@@ -71,10 +73,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hvworker-testkit"
+version = "0.1.0"
+dependencies = [
+ "hvworker-pci",
+ "hvworker-virtio",
+]
+
+[[package]]
 name = "hvworker-virtio"
 version = "0.1.0"
 dependencies = [
  "hvworker-pci",
+ "hvworker-testkit",
 ]
 
 [[package]]

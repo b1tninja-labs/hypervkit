@@ -11,10 +11,7 @@ use hvworker_virtio::pci::common;
 use hvworker_virtio::queue::DESC_F_WRITE;
 use hvworker_virtio::{GuestMemory, VirtioDevice};
 
-// The shared driver. `#[path]` because a module named `common` would collide with `hvworker_virtio::pci::common`.
-#[path = "common/mod.rs"]
-mod virtio_driver;
-use virtio_driver::{QSIZE, World};
+use hvworker_testkit::{QSIZE, World};
 
 const Q: usize = blk::REQUESTQ as usize;
 const CAP: u64 = 64;

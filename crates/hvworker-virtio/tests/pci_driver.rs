@@ -13,10 +13,7 @@ use hvworker_virtio::pci::{NO_VECTOR, PciEvent, common, layout};
 use hvworker_virtio::queue::DESC_F_WRITE;
 use hvworker_virtio::{EntropyDevice, GuestMemory};
 
-// The shared driver. `#[path]` because a module named `common` would collide with `hvworker_virtio::pci::common`.
-#[path = "common/mod.rs"]
-mod virtio_driver;
-use virtio_driver::{BAR_BASE, Handler, QSIZE, SLOT, World, q_avail};
+use hvworker_testkit::{BAR_BASE, Handler, QSIZE, SLOT, World, q_avail};
 
 const TX: usize = console::TRANSMITQ as usize;
 const RX: usize = console::RECEIVEQ as usize;

@@ -12,10 +12,7 @@ use hvworker_virtio::pci::{NO_VECTOR, common};
 use hvworker_virtio::queue::DESC_F_WRITE;
 use hvworker_virtio::{GuestMemory, VirtioDevice};
 
-// The shared driver. `#[path]` because a module named `common` would collide with `hvworker_virtio::pci::common`.
-#[path = "common/mod.rs"]
-mod virtio_driver;
-use virtio_driver::{QSIZE, World, q_avail, q_used};
+use hvworker_testkit::{QSIZE, World, q_avail, q_used};
 
 const RX: usize = net::RECEIVEQ as usize;
 const TX: usize = net::TRANSMITQ as usize;

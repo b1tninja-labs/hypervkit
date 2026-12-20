@@ -12,10 +12,7 @@ use hvworker_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
 use hvworker_virtio::pci::common;
 use hvworker_virtio::queue::DESC_F_WRITE;
 
-// The shared driver. `#[path]` because a module named `common` would collide with `hvworker_virtio::pci::common`.
-#[path = "common/mod.rs"]
-mod virtio_driver;
-use virtio_driver::{QSIZE, World};
+use hvworker_testkit::{QSIZE, World};
 
 const INFLATE: usize = balloon::INFLATEQ as usize;
 const DEFLATE: usize = balloon::DEFLATEQ as usize;
@@ -40,16 +37,6 @@ fn stat_entries(list: &[(u16, u64)]) -> Vec<u8> {
             e
         })
         .collect()
-}
-
-impl World<BalloonDevice> {
-    /// The driver adds a device-readable buffer holding `data` at `at` as descriptor `desc` and kicks `q`.
-    fn submit(&mut self, q: usize, desc: u16, at: u64, data: &[u8]) {
-        assert!(self.mem.write(at, data));
-        self.put_desc(q, u64::from(desc), at, data.len() as u32, 0, 0);
-        self.publish(q, desc);
-        self.kick(q);
-    }
 }
 
 #[test]

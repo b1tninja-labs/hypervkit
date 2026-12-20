@@ -12,10 +12,7 @@ use hvworker_virtio::pci::common;
 use hvworker_virtio::queue::DESC_F_WRITE;
 use hvworker_virtio::vsock::{self, CloseReason, ConnId, ConnState, VsockDevice, VsockHdr};
 
-// The shared driver. `#[path]` because a module named `common` would collide with `hvworker_virtio::pci::common`.
-#[path = "common/mod.rs"]
-mod virtio_driver;
-use virtio_driver::World;
+use hvworker_testkit::World;
 
 // This device's queues have 16 entries and its guest is 0x40000 bytes: the driver's defaults are 8 and 0x20000.
 const QSIZE: u16 = 16;

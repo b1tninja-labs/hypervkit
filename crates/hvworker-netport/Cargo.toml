@@ -13,6 +13,7 @@ hvworker-virtio = { path = "../hvworker-virtio" }
 hvworker-vm = { path = "../hvworker-vm" }
 
 [dev-dependencies]
+hvworker-testkit = { path = "../hvworker-testkit" }
 hvworker-pci = { path = "../hvworker-pci" }
 hvworker-sys = { path = "../hvworker-sys" }
 

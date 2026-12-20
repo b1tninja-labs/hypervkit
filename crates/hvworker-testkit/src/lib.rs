@@ -1,36 +1,51 @@
-//! The test-only virtio-pci "driver" shared by the `*_driver.rs` integration tests of this crate: it finds a
-//! virtio-pci device the way Linux does and brings it up (`virtio:virtio-1.4§3.1.1`, `virtio:virtio-1.4§4.1`),
-//! against a `PciBus` reached through configuration mechanism #1 (ports 0xCF8/0xCFC) and a `VecMemory` guest. The
-//! PCI-level steps (BAR sizing, capability walk, MSI-X programming) follow what the Linux PCI core and
-//! `virtio_pci_modern` do, from the author's knowledge of the kernel: that part is unconfirmed, the kernel source
-//! is not in the catalogue.
+//! The test-only virtio-pci "driver" shared by the integration tests of `hvworker-virtio`, `hvworker-netport` and
+//! `hvworker-netpeer`: it finds a virtio-pci device the way Linux does and brings it up
+//! (`virtio:virtio-1.4§3.1.1`, `virtio:virtio-1.4§4.1`), against a `PciBus` reached through configuration
+//! mechanism #1 (ports 0xCF8/0xCFC) and a `VecMemory` guest. The PCI-level steps (BAR sizing, capability walk,
+//! MSI-X programming) follow what the Linux PCI core and `virtio_pci_modern` do, from the author's knowledge of
+//! the kernel: that part is unconfirmed, the kernel source is not in the catalogue.
 //!
-//! Each test binary compiles this module on its own and uses a different part of it, so the unused part is
-//! `dead_code` in that binary; the allow below covers this module only.
-#![allow(dead_code)]
+//! This crate is a dev-dependency only (`publish = false`). It is a driver for tests: it asserts on every
+//! step and panics on a device that misbehaves, so the panic and cast lints of a library do not apply to it.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::missing_panics_doc,
+    clippy::must_use_candidate,
+    clippy::return_self_not_must_use
+)]
 
 use hvworker_pci::{BarHandler, BarHit, MsixMessage, PciBus, Space};
 use hvworker_virtio::mmio::{F_VERSION_1, status};
 use hvworker_virtio::pci::{NO_VECTOR, VirtioPciDevice, cfg_type, common, layout};
 use hvworker_virtio::{GuestMemory, VecMemory, VirtioDevice};
 
+/// PCI device (slot) number the device under test is attached at.
 pub const SLOT: u8 = 3;
+/// Guest-physical address BAR 0 is programmed to by `World::enumerate`.
 pub const BAR_BASE: u64 = 0x1_8000_0000;
+/// Default queue size of every queue (`World::new`).
 pub const QSIZE: u16 = 8;
+/// MSI-X message address every table entry is programmed with.
 pub const MSI_ADDR: u64 = 0xFEE0_0000;
 
+/// Guest address of queue `q`'s descriptor table.
 pub fn q_desc(q: usize) -> u64 {
     0x1000 + 0x3000 * q as u64
 }
+/// Guest address of queue `q`'s available ring.
 pub fn q_avail(q: usize) -> u64 {
     q_desc(q) + 0x1000
 }
+/// Guest address of queue `q`'s used ring.
 pub fn q_used(q: usize) -> u64 {
     q_desc(q) + 0x2000
 }
 
+/// A `BarHandler` that forwards BAR 0 accesses to the device, with the guest memory it may touch.
 pub struct Handler<'a, D> {
+    /// The device the accesses go to.
     pub dev: &'a mut VirtioPciDevice<D>,
+    /// The guest memory the device reads and writes.
     pub mem: &'a mut VecMemory,
 }
 
@@ -52,32 +67,52 @@ impl<D: VirtioDevice> BarHandler for Handler<'_, D> {
 /// What the capability walk found.
 #[derive(Default, Debug)]
 pub struct Caps {
+    /// BAR offset of the common configuration structure.
     pub common: u64,
+    /// BAR offset of the notification structure.
     pub notify: u64,
+    /// `notify_off_multiplier` of the notification capability.
     pub notify_mult: u64,
+    /// BAR offset of the ISR status structure.
     pub isr: u64,
+    /// BAR offset of the device-specific configuration.
     pub device: u64,
+    /// Config-space offset of the MSI-X capability (0 if none).
     pub msix: u16,
+    /// MSI-X table location: BAR index and offset.
     pub msix_table: (u8, u64),
+    /// MSI-X pending-bit-array location: BAR index and offset.
     pub msix_pba: (u8, u64),
+    /// Number of MSI-X table entries.
     pub msix_size: usize,
 }
 
+/// A guest, a `PciBus` carrying one virtio-pci device, and the driver-side state (ring indices, captured interrupts).
 pub struct World<D> {
+    /// The bus the device sits on, reached through configuration mechanism #1 and the memory space.
     pub bus: PciBus,
+    /// The device the accesses go to.
     pub dev: VirtioPciDevice<D>,
+    /// The guest memory the device reads and writes.
     pub mem: VecMemory,
+    /// What `enumerate` found.
     pub caps: Caps,
+    /// Every MSI-X message delivered so far.
     pub irqs: Vec<MsixMessage>,
+    /// Whether a legacy interrupt was raised at any point.
     pub intx: bool,
+    /// Driver-side available-ring index per queue.
     pub avail_idx: [u16; 8],
+    /// Driver-side last-seen used-ring index per queue.
     pub last_used: [u16; 8],
+    /// `queue_notify_off` read back per queue by `setup_queue`.
     pub queue_notify_off: [u16; 8],
     /// Queue size every queue is set up with (`QSIZE` unless `with_geometry` says otherwise).
     pub qsize: u16,
 }
 
 impl<D: VirtioDevice> World<D> {
+    /// A world around `d` with `QSIZE` queue entries and a 128 KiB guest.
     pub fn new(d: D) -> Self {
         Self::with_geometry(d, QSIZE, 0x20000)
     }
@@ -103,12 +138,14 @@ impl<D: VirtioDevice> World<D> {
 
     // ---- configuration mechanism #1 -------------------------------------------------------------------------
 
+    /// Read `size` bytes of the device's configuration space at `off`.
     pub fn cfg_read(&mut self, off: u16, size: usize) -> u32 {
         let addr = 0x8000_0000 | u32::from(SLOT) << 11 | u32::from(off & 0xfc);
         assert!(self.bus.io_write(0xCF8, 4, addr));
         self.bus.io_read(0xCFC + (off & 3), size).unwrap()
     }
 
+    /// Write `size` bytes of the device's configuration space at `off`.
     pub fn cfg_write(&mut self, off: u16, size: usize, v: u32) {
         let addr = 0x8000_0000 | u32::from(SLOT) << 11 | u32::from(off & 0xfc);
         assert!(self.bus.io_write(0xCF8, 4, addr));
@@ -117,6 +154,7 @@ impl<D: VirtioDevice> World<D> {
 
     // ---- memory space ---------------------------------------------------------------------------------------
 
+    /// Write `size` bytes at BAR 0 offset `off`, then collect interrupts.
     pub fn bar_write(&mut self, off: u64, size: usize, v: u64) {
         let mut h = Handler {
             dev: &mut self.dev,
@@ -131,6 +169,7 @@ impl<D: VirtioDevice> World<D> {
         self.collect();
     }
 
+    /// Read `size` bytes at BAR 0 offset `off`.
     pub fn bar_read(&mut self, off: u64, size: usize) -> u64 {
         let mut h = Handler {
             dev: &mut self.dev,
@@ -291,22 +330,27 @@ impl<D: VirtioDevice> World<D> {
 
     // ---- the virtio steps -----------------------------------------------------------------------------------
 
+    /// Read `size` bytes of the common configuration structure at `off`.
     pub fn c_read(&mut self, off: u64, size: usize) -> u64 {
         self.bar_read(self.caps.common + off, size)
     }
 
+    /// Write `size` bytes of the common configuration structure at `off`.
     pub fn c_write(&mut self, off: u64, size: usize, v: u64) {
         self.bar_write(self.caps.common + off, size, v);
     }
 
+    /// Write `device_status`.
     pub fn set_status(&mut self, s: u32) {
         self.c_write(common::DEVICE_STATUS, 1, u64::from(s));
     }
 
+    /// Read `device_status`.
     pub fn get_status(&mut self) -> u32 {
         self.c_read(common::DEVICE_STATUS, 1) as u32
     }
 
+    /// Both words of the device features, read through `DEVICE_FEATURE_SELECT`.
     pub fn offered(&mut self) -> u64 {
         let mut f = 0;
         for sel in 0..2u64 {
@@ -317,7 +361,7 @@ impl<D: VirtioDevice> World<D> {
         f
     }
 
-    /// Reset, ACKNOWLEDGE, DRIVER, accept `want & offered`, FEATURES_OK. Returns the features written.
+    /// Reset, `ACKNOWLEDGE`, `DRIVER`, accept `want & offered`, `FEATURES_OK`. Returns the features written.
     pub fn negotiate(&mut self, want: u64) -> u64 {
         self.set_status(0);
         assert_eq!(self.get_status(), 0);
@@ -378,6 +422,7 @@ impl<D: VirtioDevice> World<D> {
         assert_eq!(self.c_read(common::QUEUE_ENABLE, 2), 1);
     }
 
+    /// Map configuration-change interrupts to MSI-X vector `vector` and check it reads back.
     pub fn map_config_vector(&mut self, vector: u16) {
         self.c_write(common::CONFIG_MSIX_VECTOR, 2, u64::from(vector));
         assert_eq!(
@@ -386,6 +431,7 @@ impl<D: VirtioDevice> World<D> {
         );
     }
 
+    /// Write the final status, `DRIVER_OK` included.
     pub fn driver_ok(&mut self) {
         self.set_status(
             status::ACKNOWLEDGE | status::DRIVER | status::FEATURES_OK | status::DRIVER_OK,
@@ -402,6 +448,7 @@ impl<D: VirtioDevice> World<D> {
         self.driver_ok();
     }
 
+    /// Write descriptor `i` of queue `q`.
     pub fn put_desc(&mut self, q: usize, i: u64, addr: u64, len: u32, flags: u16, next: u16) {
         let mut b = [0u8; 16];
         b[0..8].copy_from_slice(&addr.to_le_bytes());
@@ -409,6 +456,14 @@ impl<D: VirtioDevice> World<D> {
         b[12..14].copy_from_slice(&flags.to_le_bytes());
         b[14..16].copy_from_slice(&next.to_le_bytes());
         assert!(self.mem.write(q_desc(q) + i * 16, &b));
+    }
+
+    /// The driver adds a device-readable buffer holding `data` at `at` as descriptor `desc` and kicks `q`.
+    pub fn submit(&mut self, q: usize, desc: u16, at: u64, data: &[u8]) {
+        assert!(self.mem.write(at, data));
+        self.put_desc(q, u64::from(desc), at, data.len() as u32, 0, 0);
+        self.publish(q, desc);
+        self.kick(q);
     }
 
     /// Publish `head` on queue `q` without notifying.
@@ -431,6 +486,7 @@ impl<D: VirtioDevice> World<D> {
         self.bar_write(at, 2, q as u64);
     }
 
+    /// The next unseen used-ring entry of queue `q` as `(id, len)`, if the device has completed one.
     pub fn take_used(&mut self, q: usize) -> Option<(u32, u32)> {
         let mut b = [0u8; 2];
         assert!(self.mem.read(q_used(q) + 2, &mut b));
@@ -447,12 +503,14 @@ impl<D: VirtioDevice> World<D> {
         ))
     }
 
+    /// `n` bytes of guest memory at `at`.
     pub fn mem_bytes(&self, at: u64, n: usize) -> Vec<u8> {
         let mut b = vec![0u8; n];
         assert!(self.mem.read(at, &mut b));
         b
     }
 
+    /// The MSI-X message the table entry for `vector` produces (`enable_msix` programs data `0x40 + n`).
     pub fn msg(&self, vector: u32) -> MsixMessage {
         MsixMessage {
             address: MSI_ADDR,

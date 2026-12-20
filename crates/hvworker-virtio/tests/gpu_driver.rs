@@ -13,10 +13,7 @@ use hvworker_virtio::gpu::{self, GpuDevice};
 use hvworker_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
 use hvworker_virtio::queue::DESC_F_WRITE;
 
-// The shared driver. `#[path]` because a module named `common` would collide with `hvworker_virtio::pci::common`.
-#[path = "common/mod.rs"]
-mod virtio_driver;
-use virtio_driver::World;
+use hvworker_testkit::World;
 
 const CTRL: usize = gpu::CONTROLQ as usize;
 const CUR: usize = gpu::CURSORQ as usize;

@@ -5,8 +5,7 @@
 //! (a known byte stream, with the 64 KiB cap), the network device (frames in and out, intact and in order, with the
 //! eviction counter of the echo peer) and the balloon (a set of page frame numbers).
 //!
-//! The shared PCI driver `tests/common/mod.rs` is used as it is (included through `#[path]`, as the other driver tests
-//! do); nothing in it was changed.
+//! The shared PCI driver of `hvworker-testkit` is used as it is.
 //!
 //! No third-party dependencies: a xorshift generator with fixed seeds and bounded iteration counts.
 #![allow(
@@ -33,9 +32,7 @@ use hvworker_virtio::queue::DESC_F_WRITE;
 use hvworker_virtio::rng::MAX_BYTES_PER_REQUEST;
 use hvworker_virtio::{EntropyDevice, GuestMemory, VirtioDevice};
 
-#[path = "common/mod.rs"]
-mod virtio_driver;
-use virtio_driver::{QSIZE, World};
+use hvworker_testkit::{QSIZE, World};
 
 struct Rng(u64);
 

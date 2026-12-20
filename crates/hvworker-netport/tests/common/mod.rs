@@ -3,8 +3,9 @@
 
 pub mod driver;
 
-use driver::{QSIZE, RX, TX, WANT, World, give_rx};
+use driver::{RX, TX, WANT, give_rx};
 use hvworker_netport::{SwitchBackend, SwitchHandle, SwitchPort};
+use hvworker_testkit::{QSIZE, World};
 use hvworker_virtio::net::{self, NetDevice};
 
 pub const BCAST: [u8; 6] = [0xff; 6];

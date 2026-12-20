@@ -10,5 +10,8 @@ publish = false
 [dependencies]
 hvworker-pci = { path = "../hvworker-pci" }
 
+[dev-dependencies]
+hvworker-testkit = { path = "../hvworker-testkit" }
+
 [lints]
 workspace = true

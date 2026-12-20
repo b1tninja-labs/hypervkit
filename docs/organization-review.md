@@ -444,3 +444,14 @@ not recorded by the commits above as far as this file can tell (not verified).
   `hvworker` crate now depends on `hvworker-netport` and `hvworker-netpeer`, which the audit's table of dependencies did not have.
 - MSRV 1.85 was made true by 48c7c0e (`docs/quickstart.md`, "Build configuration"); `cargo +1.85 check --workspace --all-targets`
   finished on the 1687349 copy on 2026-12-19. That is a type-check, not a test run on 1.85.
+
+Status 2026-12-19 (finding 1, step 9): the `hvworker-testkit` crate now exists in the working tree on top of 3a80540, not yet committed when
+this line was written. It holds the shared virtio-pci driver (`crates/hvworker-testkit/src/lib.rs`, 520 lines with doc comments) and is a
+`[dev-dependencies]` path dependency of `hvworker-virtio`, `hvworker-netport` and `hvworker-netpeer`; `crates/hvworker-virtio/tests/common/mod.rs`
+(462 lines) and the copied part of `crates/hvworker-netport/tests/common/driver.rs` (485 lines, now 39 with only the virtio-net helpers) are gone,
+and the six `*_driver.rs` files and `fuzz_all.rs` say `use hvworker_testkit::...` in place of the `#[path]` include. The risk row of step 9 (a
+dev-dependency cycle, `hvworker-testkit` on `hvworker-virtio` and back) did not bite: cargo built one copy of `hvworker-virtio` for every
+`tests/*.rs` binary and no type mismatch arose; the unit tests inside `hvworker-virtio/src` do not use the testkit, which is the only place the
+two copies would show. The sorted `cargo test --workspace -- --list` output is byte-identical before and after (1491 lines), `cargo test
+--workspace` gave 1279 passed, 0 failed, 37 ignored on a `git archive` copy plus these files, and breaking `put_desc` in the testkit made the
+driver tests of `hvworker-virtio` and `hvworker-netport` (and `hvworker-netpeer`'s `peer_virtio`) fail. The crate count is 14.

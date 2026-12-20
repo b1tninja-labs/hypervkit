@@ -11,6 +11,7 @@ publish = false
 hvworker-netport = { path = "../hvworker-netport" }
 
 [dev-dependencies]
+hvworker-testkit = { path = "../hvworker-testkit" }
 hvworker-netswitch = { path = "../hvworker-netswitch" }
 hvworker-pci = { path = "../hvworker-pci" }
 hvworker-virtio = { path = "../hvworker-virtio" }

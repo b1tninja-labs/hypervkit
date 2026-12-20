@@ -1,0 +1,20 @@
+[package]
+name = "hvworker-testkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hvworker-testkit: the shared test-only virtio-pci guest driver (World, Handler, queue layout helpers) used by the integration tests of hvworker-virtio, hvworker-netport and hvworker-netpeer; a dev-dependency only, no I/O"
+publish = false
+
+[dependencies]
+hvworker-pci = { path = "../hvworker-pci" }
+hvworker-virtio = { path = "../hvworker-virtio" }
+
+[lib]
+# A driver library with no tests of its own: the tests that exercise it are in the crates that use it.
+test = false
+doctest = false
+
+[lints]
+workspace = true
