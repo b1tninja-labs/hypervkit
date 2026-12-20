@@ -933,3 +933,92 @@ mod legacy {
         assert_eq!(report.com1_tx_total, n as u64);
     }
 }
+
+// ==== survivors3: round 3 of the mutation audit (docs/mutation-audit-round3-2026-12-20.md); appended, nothing above touched ====
+
+mod survivors3 {
+    use super::*;
+    use crate::bus::PortBus;
+
+    fn legacy() -> (ChipsetHost, Arc<ManualClock>) {
+        let clock = Arc::new(ManualClock::new());
+        let h = ChipsetHost::new(clock.clone(), BASE).with_legacy(None, &[]);
+        (h, clock)
+    }
+
+    fn out3f8(h: &mut ChipsetHost, byte: u8) {
+        h.port_io(
+            0x3f8,
+            IoAccess {
+                write: true,
+                size: 1,
+            },
+            u64::from(byte),
+        );
+    }
+
+    #[test]
+    fn the_pending_buffer_keeps_exactly_the_cap_and_counts_the_bytes_it_had_no_room_for() {
+        // chipset_host.rs:330 `self.pending.len() < COM1_OUTPUT_CAP` -> `<=`; :333 `pending_lost.saturating_add(1)`
+        // -> `(0)`. One byte of room: the first transmitted byte is kept, the next two are lost.
+        let (mut h, _) = legacy();
+        h.legacy.as_mut().unwrap().pending = vec![b'.'; COM1_OUTPUT_CAP - 1];
+        out3f8(&mut h, b'a');
+        let l = h.legacy.as_ref().unwrap();
+        assert_eq!((l.pending.len(), l.pending_lost), (COM1_OUTPUT_CAP, 0));
+        assert_eq!(l.pending.last(), Some(&b'a'));
+        out3f8(&mut h, b'b');
+        out3f8(&mut h, b'c');
+        let l = h.legacy.as_ref().unwrap();
+        assert_eq!((l.pending.len(), l.pending_lost), (COM1_OUTPUT_CAP, 2));
+        assert_eq!(l.pending.last(), Some(&b'a'));
+    }
+
+    #[test]
+    fn a_merge_counts_the_lost_bytes_once_even_with_nothing_pending() {
+        // chipset_host.rs merge_com1: the `lost` term of com1_merge_dropped removed; `l.pending_lost == 0` -> `!= 0` in
+        // the early return; `std::mem::take(&mut l.pending_lost)` -> a plain copy (never reset).
+        let (mut h, clock) = legacy();
+        let mut bus = PortBus::new(clock);
+        {
+            let l = h.legacy.as_mut().unwrap();
+            l.pending.clear();
+            l.pending_lost = 5;
+        }
+        h.merge_com1(&mut bus);
+        let r = h.report().legacy.unwrap();
+        assert_eq!((r.com1_merged, r.com1_merge_dropped), (0, 5));
+        assert_eq!(h.legacy.as_ref().unwrap().pending_lost, 0);
+        // A second merge has nothing new: the five are not counted twice.
+        h.merge_com1(&mut bus);
+        let r = h.report().legacy.unwrap();
+        assert_eq!((r.com1_merged, r.com1_merge_dropped), (0, 5));
+        // Bytes and a lost count together: both are added.
+        {
+            let l = h.legacy.as_mut().unwrap();
+            l.pending = b"xy".to_vec();
+            l.pending_lost = 3;
+        }
+        h.merge_com1(&mut bus);
+        let r = h.report().legacy.unwrap();
+        assert_eq!((r.com1_merged, r.com1_merge_dropped), (2, 8));
+        assert_eq!(bus.uart().output(), b"xy");
+        assert!(h.legacy.as_ref().unwrap().pending.is_empty());
+    }
+
+    #[test]
+    fn an_edge_for_pin_24_is_dropped_and_noted_and_pin_23_is_delivered() {
+        // chipset_host.rs:670 `usize::from(pin) >= PINS` -> `>`: pin 24 is one past the 24-entry table.
+        let (mut h, _) = host();
+        h.pulse(24);
+        let r = h.report();
+        assert_eq!(r.dropped, 1);
+        assert_eq!(r.log, ["an edge for pin 24, which the I/O APIC lacks"]);
+        assert!(h.sync().is_empty());
+        route(&mut h, 23, 0x57, false);
+        h.pulse(23);
+        let sent = h.sync();
+        assert_eq!(sent.iter().map(|c| c.vector).collect::<Vec<_>>(), [0x57]);
+        assert_eq!(h.report().dropped, 1);
+    }
+}

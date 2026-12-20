@@ -854,3 +854,45 @@ fn send_ic_writes_behind_a_pipe_header_and_signals_even_when_the_ring_is_full() 
     assert_eq!(signals.0, [2, 2]);
     assert!(log.iter().any(|l| l.contains("engine send written: false")));
 }
+
+// ==== survivors3: round 3 of the mutation audit (docs/mutation-audit-round3-2026-12-20.md); appended, nothing above touched ====
+
+#[test]
+fn past_the_log_cap_a_negotiation_reply_is_logged_only_when_it_is_accepted_with_a_pair() {
+    // services.rs:705 `log_it || (header.status == 0 && chosen.is_some())` -> `... || (status == 0 || chosen.is_some())`.
+    // After MAX_LOGGED_PACKETS packets log_it is false: a refusal that still carries a parsable pair, and an accepted
+    // reply with no parsable pair, must stay silent; an accepted reply with a pair is logged.
+    let (mut channel, mut memory, send, _) = channel(IcKind::Shutdown);
+    let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+    let later = Duration::from_secs(2);
+    channel.request_shutdown();
+    step(&mut channel, &mut memory, later, &mut results, &mut signals);
+    assert_eq!(channel.stage, 1);
+    // Packets too short for an IC header use up the log budget, one line each.
+    for _ in 0..MAX_LOGGED_PACKETS {
+        assert!(send.write(&mut memory, &[0; 8]));
+    }
+    step(&mut channel, &mut memory, later, &mut results, &mut signals);
+    assert_eq!(channel.logged_packets, MAX_LOGGED_PACKETS);
+    let reply = ic::negotiate::build(&[IcVersion::new(3, 0)], &[IcVersion::new(3, 0)]).unwrap();
+    let negotiation_lines = |log: &[String]| {
+        log.iter()
+            .filter(|l| l.contains("negotiation reply status"))
+            .count()
+    };
+    // Refused (status nonzero) with a pair: nothing.
+    guest_reply(&send, &mut memory, ic::NEGOTIATE_TYPE, 0x8000_4005, &reply);
+    let log = step(&mut channel, &mut memory, later, &mut results, &mut signals);
+    assert_eq!(negotiation_lines(&log), 0, "{log:?}");
+    assert_eq!(channel.stage, 1);
+    // Accepted (status 0) but with a payload that holds no pair: nothing.
+    guest_reply(&send, &mut memory, ic::NEGOTIATE_TYPE, 0, &[0; 4]);
+    let log = step(&mut channel, &mut memory, later, &mut results, &mut signals);
+    assert_eq!(negotiation_lines(&log), 0, "{log:?}");
+    assert_eq!(channel.stage, 1);
+    // Accepted with a pair: logged, and the channel is negotiated.
+    guest_reply(&send, &mut memory, ic::NEGOTIATE_TYPE, 0, &reply);
+    let log = step(&mut channel, &mut memory, later, &mut results, &mut signals);
+    assert_eq!(negotiation_lines(&log), 1, "{log:?}");
+    assert!(results.shutdown_negotiated);
+}
