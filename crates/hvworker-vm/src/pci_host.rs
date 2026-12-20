@@ -75,6 +75,13 @@ impl PciDevices {
     }
 }
 
+/// The smallest display width or height the GPU model accepts (`hvworker_virtio::gpu::MIN_DISPLAY_DIMENSION`).
+pub const GPU_MIN_DIMENSION: u32 = hvworker_virtio::gpu::MIN_DISPLAY_DIMENSION;
+/// The largest display width the GPU model accepts.
+pub const GPU_MAX_WIDTH: u32 = hvworker_virtio::gpu::MAX_WIDTH;
+/// The largest display height the GPU model accepts.
+pub const GPU_MAX_HEIGHT: u32 = hvworker_virtio::gpu::MAX_HEIGHT;
+
 /// The preferred display mode of a virtio-gpu device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GpuConfig {
@@ -229,6 +236,11 @@ struct Device {
     notifies: Vec<u64>,
     /// MSI-X messages injected for this device.
     delivered: u32,
+    /// For a GPU: the device's reset count when `gpu_flush_base` was taken (see [`PciHost::gpu_flushed_frame`]).
+    gpu_resets_seen: u64,
+    /// For a GPU: its flush count at its last reset. A frame is "flushed" only by a flush after that, because a reset
+    /// clears the scanout and the counters do not restart.
+    gpu_flush_base: u64,
 }
 
 impl Device {
@@ -243,6 +255,8 @@ impl Device {
                 driver_ok_seen: false,
                 notifies: vec![0; queues],
                 delivered: 0,
+                gpu_resets_seen: 0,
+                gpu_flush_base: 0,
             },
             function,
         ))
@@ -586,6 +600,13 @@ impl PciHost {
         let mut lines = Vec::new();
         let mut balloon_ready = false;
         for slot in &mut self.slots {
+            if let Kind::Gpu(d) = &slot.kind {
+                let stats = d.device().stats();
+                if stats.resets != slot.gpu_resets_seen {
+                    slot.gpu_resets_seen = stats.resets;
+                    slot.gpu_flush_base = stats.flushes;
+                }
+            }
             let status = slot.status();
             if status & status::DRIVER_OK != 0 && !slot.driver_ok_seen {
                 slot.driver_ok_seen = true;
@@ -819,6 +840,19 @@ impl PciHost {
     pub fn gpu_scanout_frame(&self) -> Option<(u32, u32, Vec<u8>)> {
         self.slots.iter().find_map(|s| match &s.kind {
             Kind::Gpu(d) => d.device().scanout_frame(),
+            _ => None,
+        })
+    }
+
+    /// As [`PciHost::gpu_scanout_frame`], but only once the guest has flushed (`RESOURCE_FLUSH`) since the device's last
+    /// reset: before that the scanout frame is black and says nothing about the guest, and a reset clears the scanout
+    /// without clearing the counters, so the count is taken from the flushes at the reset. `None` otherwise.
+    #[must_use]
+    pub fn gpu_flushed_frame(&self) -> Option<(u32, u32, Vec<u8>)> {
+        self.slots.iter().find_map(|s| match &s.kind {
+            Kind::Gpu(d) if d.device().stats().flushes > s.gpu_flush_base => {
+                d.device().scanout_frame()
+            }
             _ => None,
         })
     }
@@ -1547,6 +1581,11 @@ mod tests {
             Some((64, 48, 64 * 48 * 4)),
             "black before the first flush, at the validated size"
         );
+        assert_eq!(
+            rig.host.gpu_flushed_frame(),
+            None,
+            "a scanout that was never flushed is not a flushed frame"
+        );
         let mut tr = words(gpu::CMD_TRANSFER_TO_HOST_2D, &[0, 0, w, h]);
         tr.extend_from_slice(&0u64.to_le_bytes());
         tr.extend_from_slice(&1u32.to_le_bytes());
@@ -1556,6 +1595,7 @@ mod tests {
         let (fw, fh, frame) = rig.host.gpu_scanout_frame().unwrap();
         assert_eq!((fw, fh), (64, 48));
         assert_eq!(&frame[4 * (5 * 64 + 7)..][..4], [7, 5, 12, 0xff]);
+        assert_eq!(rig.host.gpu_flushed_frame().unwrap().2, frame);
         assert_eq!(rig.counter("transfers"), 1);
         assert_eq!(rig.counter("flushes"), 1);
         assert_eq!(rig.counter("resources"), 1);
@@ -1564,6 +1604,45 @@ mod tests {
         // The frame is a copy: a later change of guest memory does not reach it.
         rig.put(BACK_AT, &[0xEE; 64]);
         assert_eq!(rig.host.gpu_scanout_frame().unwrap().2, frame);
+    }
+
+    #[test]
+    fn a_reset_after_a_flush_makes_the_black_new_scanout_not_a_flushed_frame() {
+        let mut rig = GpuRig::new();
+        rig.bring_up();
+        let (w, h) = (64u32, 48u32);
+        let session = |rig: &mut GpuRig, flush: bool| {
+            rig.ok(&words(
+                gpu::CMD_RESOURCE_CREATE_2D,
+                &[1, gpu::FORMAT_B8G8R8X8, w, h],
+            ));
+            let mut att = words(gpu::CMD_RESOURCE_ATTACH_BACKING, &[1, 1]);
+            att.extend_from_slice(&BACK_AT.to_le_bytes());
+            att.extend_from_slice(&(w * h * 4).to_le_bytes());
+            att.extend_from_slice(&0u32.to_le_bytes());
+            rig.ok(&att);
+            rig.ok(&words(gpu::CMD_SET_SCANOUT, &[0, 0, w, h, 0, 1]));
+            if flush {
+                let mut tr = words(gpu::CMD_TRANSFER_TO_HOST_2D, &[0, 0, w, h]);
+                tr.extend_from_slice(&0u64.to_le_bytes());
+                tr.extend_from_slice(&1u32.to_le_bytes());
+                tr.extend_from_slice(&0u32.to_le_bytes());
+                rig.ok(&tr);
+                rig.ok(&words(gpu::CMD_RESOURCE_FLUSH, &[0, 0, w, h, 1, 0]));
+            }
+        };
+        session(&mut rig, true);
+        assert!(rig.host.gpu_flushed_frame().is_some());
+        // Reset, then a new scanout that was never flushed: the counters still say one flush, the frame is black.
+        rig.w(0x14, 1, 0);
+        rig.bring_up();
+        session(&mut rig, false);
+        assert_eq!(rig.counter("flushes"), 1, "counters survive a reset");
+        assert!(rig.host.gpu_scanout_frame().is_some());
+        assert_eq!(rig.host.gpu_flushed_frame(), None);
+        // A flush in the new epoch counts again.
+        rig.ok(&words(gpu::CMD_RESOURCE_FLUSH, &[0, 0, w, h, 1, 0]));
+        assert!(rig.host.gpu_flushed_frame().is_some());
     }
 
     #[test]

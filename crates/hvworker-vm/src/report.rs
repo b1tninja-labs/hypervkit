@@ -161,6 +161,18 @@ impl RunReport {
             let _ = writeln!(out);
         }
         for device in &self.pci_devices {
+            // The GPU has some twenty counters, nearly all zero in a healthy run: the short report names only the
+            // non-zero ones (the long report has them all).
+            let counters: Vec<(&'static str, u64)> = if !verbose && device.name == "gpu" {
+                device
+                    .counters
+                    .iter()
+                    .copied()
+                    .filter(|&(_, value)| value != 0)
+                    .collect()
+            } else {
+                device.counters.clone()
+            };
             let _ = writeln!(
                 out,
                 "pci device {} slot {}: status {:#x} driver_ok_seen {} notifies {:?} msi {} {:?}",
@@ -170,8 +182,11 @@ impl RunReport {
                 device.driver_ok_seen,
                 device.queue_notifies,
                 device.msi_delivered,
-                device.counters
+                counters
             );
+        }
+        if self.net_pump_calls > 0 {
+            let _ = writeln!(out, "net pump: {} calls", self.net_pump_calls);
         }
         if let Some(c) = &self.chipset {
             let _ = writeln!(
@@ -304,6 +319,7 @@ mod tests {
             probe_dropped: 0,
             probe_stats: hvworker_vmbus::probe::ProbeStats::default(),
             msr: crate::msr::MsrReport::default(),
+            net_pump_calls: 0,
         };
         r.exits = 5;
         r.vp_exits = vec![5];
@@ -334,6 +350,59 @@ mod tests {
             "only when something was answered: {text}"
         );
         assert!(text.lines().count() < 10, "{text}");
+    }
+
+    fn with_gpu(mut r: RunReport) -> RunReport {
+        r.pci_devices.push(crate::PciDeviceReport {
+            name: "gpu",
+            slot: 4,
+            status: 0xf,
+            driver_ok_seen: true,
+            queue_notifies: vec![2, 0],
+            msi_delivered: 1,
+            counters: vec![
+                ("commands", 7),
+                ("errors", 0),
+                ("flushes", 3),
+                ("resets", 0),
+            ],
+        });
+        r.net_pump_calls = 12;
+        r
+    }
+
+    #[test]
+    fn the_default_report_names_only_the_non_zero_gpu_counters_and_the_long_one_all() {
+        let short = with_gpu(sample()).summary();
+        assert!(short.contains("pci device gpu slot 4"), "{short}");
+        assert!(
+            short.contains("[(\"commands\", 7), (\"flushes\", 3)]"),
+            "{short}"
+        );
+        assert!(!short.contains("\"errors\""), "{short}");
+        assert!(short.contains("net pump: 12 calls"), "{short}");
+        let long = with_gpu(sample()).verbose_summary();
+        assert!(long.contains("(\"errors\", 0)"), "{long}");
+        assert!(long.contains("(\"resets\", 0)"), "{long}");
+        // Without a GPU or a pump the report has neither line.
+        let plain = sample().summary();
+        assert!(!plain.contains("pci device"), "{plain}");
+        assert!(!plain.contains("net pump"), "{plain}");
+    }
+
+    #[test]
+    fn other_devices_keep_all_their_counters_in_the_short_report() {
+        let mut r = sample();
+        r.pci_devices.push(crate::PciDeviceReport {
+            name: "net",
+            slot: 3,
+            status: 0xf,
+            driver_ok_seen: true,
+            queue_notifies: vec![],
+            msi_delivered: 0,
+            counters: vec![("transmitted", 0)],
+        });
+        assert!(r.summary().contains("(\"transmitted\", 0)"));
     }
 
     #[test]

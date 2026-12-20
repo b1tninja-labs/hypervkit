@@ -378,3 +378,25 @@ A virtio-net device behind `hvworker_vm::PciHost` can use `hvworker_netport::Swi
 * **Record.** With a supplied backend `PciHost::net_frames()` is empty: the switch's counters and the port's `PortStats` are the record. A refusal by the switch (for example a frame over 9014 bytes) shows in the device report as `dropped_tx_backend`.
 * **Tests.** `crates/hvworker-netport/tests/pci_switch.rs` runs two `PciHost` values on one switch in one thread, no partition: a broadcast one way, a learned unicast back, a frame with no receive buffer across a device reset, a frame over the switch limit. `hvworker-netport` gained a dev-dependency on `hvworker-sys` for the test's guest memory. The host-side test of a supplied backend is in `hvworker-vm` (`pci_host::tests`).
 * **Not done.** `VmConfig` and the command line cannot ask for it; `vm.rs` would need to hold the `SwitchHandle`, call `pump` on its tick and pass the backend to `PciHost::with_extras`. No guest has used it.
+
+## 14. Monitor and command-line wiring (2026-12-19)
+
+- `VmConfig` gained `extras: PciExtras`, `net_backend: Option<NetBackendFactory>` and `net_pump: Option<NetPump>`; the monitor builds
+  the host with `PciHost::with_extras(&devices, &extras, backend)`. `hvworker-vm` cannot depend on the switch crates, so the
+  `hvworker` binary crate (`hvworker::netsim`) makes the `SwitchHandle`, the guest's port and the optional `Peer`, and passes the
+  backend factory (a clone of the guest port) and the pump hook.
+- The hook runs on the monitor's thread: once per servicing pass (`service`), once after each memory-access exit, and once after
+  the processors stop. With a hook installed `next_due` adds a 50 ms poll (`NET_POLL`), so the peer is polled at least that often
+  even when the guest is quiet; no thread is started. Per call: `SwitchHandle::pump(secs, 64)`, `Peer::poll(secs)` (at most 64
+  frames), `pump` again, so a guest frame, the peer's answer and the delivery to the guest's queue happen in one pass.
+- **Unit.** The hook gets milliseconds; the switch (age 300, hold-down 10) and the peer's leases want seconds, so the closure passes
+  `millis / 1000`. Test: `netsim::tests::millisecond_ticks_do_not_age_the_peers_mac_out_after_300_ms`.
+- Report: `RunReport::net_pump_calls`; the switch and peer counters are printed by the binary (`NetSim::summary`), non-zero only in
+  the short report.
+- Tests: the hook's tick and call counts, the 50 ms poll and an idle run's bounded call count (`vm::monitor_tests`); the peer answering
+  an ARP request from a second port, a flood served in bounded batches and the ms/s unit (`hvworker::netsim`). The monitor's run loop
+  and the peer are tested separately: there is no test with a partition, and none where the monitor loop drives the real peer.
+- Real guest (WSL kernel, builtin-sleeper, 25 s): `pci 0000:00:03.0: [1af4:1041] type 00 class 0x020000`, `virtio-pci 0000:00:03.0:
+  enabling device (0000 -> 0002)`, report `pci device net slot 3: status 0xf driver_ok_seen true ... transmitted 0, received 0`,
+  `net pump: 389 calls`, 270 poll wake-ups. The console shows no network interface name; the device reached DRIVER_OK and sent
+  nothing, so ARP/DHCP on a guest is unconfirmed.

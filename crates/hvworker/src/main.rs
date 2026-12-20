@@ -7,10 +7,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hvworker::cli::{self, Command, InitrdSource, RunOptions};
+use hvworker::netsim;
 use hvworker_vm::initrd::{
     KVP_DAEMON_SECONDS, hvc_writer_initrd, kvp_daemon_initrd_for, sleeper_initrd,
 };
-use hvworker_vm::{Ending, FollowHandle, ProbeSpec, SystemClock, TerminalFollow, Vm, VmConfig};
+use hvworker_vm::pci_host::PciExtras;
+use hvworker_vm::{
+    Ending, FollowHandle, FrameSource, ProbeSpec, SystemClock, TerminalFollow, Vm, VmConfig,
+};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -88,29 +92,15 @@ fn run(options: &RunOptions) -> ExitCode {
     {
         return usage_failure(&cli::UsageError(format!("--fb-snapshot {error}")));
     }
-    let config = VmConfig {
-        console: options.console,
-        net: options.net,
-        balloon: options.balloon,
-        balloon_target_pages: options.balloon_target_pages,
-        shutdown: options.shutdown,
-        shutdown_after: options.shutdown_after_secs.map(Duration::from_secs),
-        kvp: options.kvp,
-        probe: options
-            .probes
-            .iter()
-            .map(|p| ProbeSpec::new(p.class, p.instance, &p.name))
-            .collect(),
-        follow: options.follow.then(|| {
-            FollowHandle::new(TerminalFollow::new(
-                std::io::stdout(),
-                Arc::new(SystemClock::new()),
-                options.timestamps,
-            ))
-        }),
-        framebuffer: options.framebuffer,
-        ..VmConfig::default()
+    let sim = if options.net_switch {
+        match netsim::build(options.net_peer.as_ref()) {
+            Ok(sim) => Some(sim),
+            Err(error) => return usage_failure(&cli::UsageError(error)),
+        }
+    } else {
+        None
     };
+    let config = vm_config(options, sim.as_ref());
     let mut vm = match Vm::boot_linux_with_config(
         &kernel,
         &initrd,
@@ -145,10 +135,46 @@ fn run(options: &RunOptions) -> ExitCode {
             report.summary()
         }
     );
+    if let Some(sim) = &sim {
+        eprint!("{}", sim.summary(options.verbose));
+    }
     if report.ending == Ending::GuestPoweredOff {
         println!("guest powered off");
     }
     ExitCode::from(cli::exit_code(&report.ending))
+}
+
+/// The monitor's configuration for `options`, with the switch's backend and pump when `--net-switch` built one.
+fn vm_config(options: &RunOptions, sim: Option<&netsim::NetSim>) -> VmConfig {
+    VmConfig {
+        console: options.console,
+        net: options.net || options.net_switch,
+        extras: PciExtras {
+            gpu: options.gpu,
+            ..PciExtras::default()
+        },
+        net_backend: sim.map(|s| s.backend.clone()),
+        net_pump: sim.map(|s| s.pump.clone()),
+        balloon: options.balloon,
+        balloon_target_pages: options.balloon_target_pages,
+        shutdown: options.shutdown,
+        shutdown_after: options.shutdown_after_secs.map(Duration::from_secs),
+        kvp: options.kvp,
+        probe: options
+            .probes
+            .iter()
+            .map(|p| ProbeSpec::new(p.class, p.instance, &p.name))
+            .collect(),
+        follow: options.follow.then(|| {
+            FollowHandle::new(TerminalFollow::new(
+                std::io::stdout(),
+                Arc::new(SystemClock::new()),
+                options.timestamps,
+            ))
+        }),
+        framebuffer: options.framebuffer,
+        ..VmConfig::default()
+    }
 }
 
 /// Runs the guest for `--timeout-secs`, writing the framebuffer snapshots: one numbered file every `--fb-every-secs` (the run is
@@ -181,13 +207,19 @@ fn run_with_snapshots(vm: &mut Vm, options: &RunOptions) -> hvworker_vm::RunRepo
 
 /// Writes the framebuffer to `path` and says what was written: the pixel counts are the only evidence a guest drew.
 fn write_snapshot(vm: &Vm, path: &Path) {
-    let Some(frame) = vm.framebuffer() else {
-        eprintln!("hvworker: no framebuffer to snapshot");
+    let Some((frame, source)) = vm.snapshot_frame() else {
+        eprintln!(
+            "hvworker: no framebuffer to snapshot (no flushed GPU scanout, no boot framebuffer)"
+        );
         return;
+    };
+    let from = match source {
+        FrameSource::Gpu => "gpu scanout",
+        FrameSource::BootFramebuffer => "boot framebuffer",
     };
     match hvworker_vm::fb::write_ppm(path, &frame) {
         Ok(()) => eprintln!(
-            "hvworker: framebuffer {}x{} written to {} ({} non-black pixels)",
+            "hvworker: {from} {}x{} written to {} ({} non-black pixels)",
             frame.width(),
             frame.height(),
             path.display(),

@@ -4,6 +4,7 @@
 //! touches the platform.
 
 pub mod cli;
+pub mod netsim;
 
 /// The name of this crate, as Cargo knows it.
 #[must_use]

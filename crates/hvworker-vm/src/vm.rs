@@ -16,7 +16,7 @@ use crate::clock::{Clock, SystemClock};
 use crate::devices::SleepRegs;
 use crate::hypercall::{Effect, HypercallHandler};
 use crate::msr::{MsrHandler, MsrOutcome, MsrReport};
-use crate::pci_host::{PciDeviceReport, PciDevices, PciHost};
+use crate::pci_host::{BoxedNetBackend, PciDeviceReport, PciDevices, PciExtras, PciHost};
 use crate::services::{
     HEARTBEAT_CLASS, IcChannel, IcKind, IcResults, KVP_CLASS, SHUTDOWN_CLASS, TIMESYNC_CLASS,
 };
@@ -101,17 +101,21 @@ const POWER_OFF_GRACE: Duration = Duration::from_millis(300);
 /// signal when it believes the ring was not empty, or one that signals through the monitor page, which has not been
 /// observed); with a signal the reply arrives as an exit. Once every channel has answered nothing polls.
 const REPLY_POLL: Duration = Duration::from_millis(50);
+/// How long after the last servicing pass the monitor looks again while a network pump hook is installed
+/// ([`VmConfig::net_pump`]): a frame that another port of the switch (a peer, a second guest) queues for the guest raises no
+/// exit. The host's choice, the same as [`REPLY_POLL`].
+const NET_POLL: Duration = Duration::from_millis(50);
 
 /// The lowest address of the I/O APIC page (`0xFEC0_0000`; the HPET at `0xFED0_0000` and the local APIC page at
 /// `0xFEE0_0000` are above it): guest memory may not reach it.
 pub const LOWEST_CHIPSET_MMIO: u64 = 0xFEC0_0000;
 
 /// The most guest memory `config` allows: up to the 32-bit PCI window at [`crate::pci_host::MEM32_BASE`] (`0xC000_0000`)
-/// when the configuration has a PCI device, else up to [`LOWEST_CHIPSET_MMIO`]. The boot plan alone accepts up to
+/// when the configuration has a PCI device (one of [`PciDevices`] or one of [`PciExtras`], such as a GPU), else up to [`LOWEST_CHIPSET_MMIO`]. The boot plan alone accepts up to
 /// 4 GiB, which would put RAM under those windows (the e820 map would claim memory the monitor answers as MMIO).
 #[must_use]
 pub fn ram_limit(config: &VmConfig) -> u64 {
-    if config.pci_devices().any() {
+    if config.pci_devices().any() || config.extras.any() {
         crate::pci_host::MEM32_BASE
     } else {
         LOWEST_CHIPSET_MMIO
@@ -326,6 +330,8 @@ pub struct RunReport {
     pub probe_stats: ProbeStats,
     /// The MSR accesses the monitor answered (`crate::msr::RULES`), per entry, and the exits it could not answer.
     pub msr: MsrReport,
+    /// Times the monitor called the [`VmConfig::net_pump`] hook, over the life of the [`Vm`] (0 without one).
+    pub net_pump_calls: u64,
 }
 
 /// The text of a report's probe log: each record's [`Display`](fmt::Display) form (a header line and a hexdump), then
@@ -734,6 +740,10 @@ struct Monitor {
     probes_open: std::collections::BTreeSet<u32>,
     /// What the probes recorded, held for the report under the caps of [`RunReport::probe_log`].
     probe_log: ProbeLog,
+    /// The host-side network pump ([`VmConfig::net_pump`]).
+    net_pump: Option<NetPump>,
+    /// Calls of the pump so far.
+    net_pump_calls: u64,
 }
 
 /// The VMBus and IC log of a run: at most [`MAX_VMBUS_LOG_LINES`] lines, the last of them a note that the log is full,
@@ -927,6 +937,8 @@ impl Monitor {
             probes: Vec::new(),
             probes_open: std::collections::BTreeSet::new(),
             probe_log: ProbeLog::default(),
+            net_pump: None,
+            net_pump_calls: 0,
         }
     }
 
@@ -942,6 +954,7 @@ impl Monitor {
         self.shutdown_after = config.shutdown_after;
         self.kvp_probe = config.kvp_probe;
         self.follow = config.follow.clone().map(crate::follow::FollowPump::new);
+        self.net_pump.clone_from(&config.net_pump);
         self.probes.clear();
         for spec in &config.probe {
             let id = self.host.offer_probe(spec.class, spec.instance, &spec.name);
@@ -1078,6 +1091,7 @@ impl Monitor {
                 total
             },
             msr: self.msrs.report(),
+            net_pump_calls: self.net_pump_calls,
         }
     }
 
@@ -1094,10 +1108,24 @@ impl Monitor {
         if reason == WakeReason::Input {
             self.take_pushed_input();
         }
+        self.pump_net();
         self.pump_console();
         self.deliver_msi(hv);
         self.deliver_chipset(hv);
         self.housekeep(hv, true);
+    }
+
+    /// Calls the network pump hook once, if there is one, with the monitor's clock in milliseconds. Called at most once per
+    /// servicing pass and once per memory exit (a device register or queue kick): one call is a switch poll of at most 64
+    /// frames and a peer poll of at most 64, so the work per pass is bounded. It runs before [`Monitor::pump_console`],
+    /// whose device pass then takes what the hook delivered to the guest's port.
+    fn pump_net(&mut self) {
+        let Some(pump) = &self.net_pump else {
+            return;
+        };
+        let millis = u64::try_from(self.clock.now().as_millis()).unwrap_or(u64::MAX);
+        pump.call(millis);
+        self.net_pump_calls += 1;
     }
 
     /// Hands the follow sink, if any, the serial and console bytes written since the last call.
@@ -1129,6 +1157,10 @@ impl Monitor {
         }
         if self.outboxes.iter().any(|outbox| !outbox.is_empty()) {
             consider(self.last_service + OUTBOX_RETRY, WakeReason::Poll);
+        }
+        if self.net_pump.is_some() {
+            // A frame another port puts on the switch raises no exit; look again unless an exit comes first.
+            consider(self.last_service + NET_POLL, WakeReason::Poll);
         }
         for at in self.channels.iter().filter_map(IcChannel::request_due) {
             consider(at, WakeReason::Timer);
@@ -1292,7 +1324,9 @@ impl Monitor {
             )));
         }
         if exit.reason == EXIT_MEMORY_ACCESS {
-            // A device register was touched, perhaps a queue kick: serve the host input the console was holding for it.
+            // A device register was touched, perhaps a queue kick: move frames through the switch, then serve the host
+            // input the console was holding and the frames the switch delivered.
+            self.pump_net();
             self.pump_console();
         }
         if exit.reason == EXIT_IO_PORT && self.bus.pm1a_powered_off() {
@@ -1925,6 +1959,7 @@ fn run_vps(
     // Every processor has stopped, so guest memory is quiet: take what the guest wrote since the last pass (a packet
     // written just before a halt, a power-off or the deadline raises no exit, and the report would otherwise miss it).
     monitor.service_channels(hv);
+    monitor.pump_net();
     monitor.pump_follow();
     ending.unwrap_or(Ending::Deadline)
 }
@@ -1984,6 +2019,71 @@ pub struct VmConfig {
     /// (`docs/graphics-plan.md`, milestone 1); [`Vm::framebuffer`] copies what the guest drew. `None` by default: the
     /// guest has no display and the boot plan is as before.
     pub framebuffer: Option<crate::fb::FbConfig>,
+    /// PCI devices beyond [`PciDevices`]: a virtio-gpu and the network device's MAC address. They count for [`ram_limit`]
+    /// like any PCI device. Empty by default.
+    pub extras: PciExtras,
+    /// Makes the network device's backend (called once, at boot) instead of the echo peer; needs `net`. `None` by default.
+    pub net_backend: Option<NetBackendFactory>,
+    /// A hook the monitor calls to move frames through whatever the backend is attached to (see [`NetPump`]). `None` by
+    /// default.
+    pub net_pump: Option<NetPump>,
+}
+
+/// Makes the [`BoxedNetBackend`] of a [`VmConfig`] when the [`Vm`] is created: a factory rather than the backend so that
+/// [`VmConfig`] stays `Clone` (every clone builds its own port).
+#[derive(Clone)]
+pub struct NetBackendFactory(Arc<dyn Fn() -> BoxedNetBackend + Send + Sync>);
+
+impl NetBackendFactory {
+    /// A factory from a closure that makes a fresh backend each time.
+    pub fn new(make: impl Fn() -> BoxedNetBackend + Send + Sync + 'static) -> Self {
+        Self(Arc::new(make))
+    }
+}
+
+impl fmt::Debug for NetBackendFactory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NetBackendFactory")
+    }
+}
+
+/// The hook that drives what a network backend is attached to, from the monitor's own thread and on its existing wake
+/// cadence (no thread is started for it). `hvworker-vm` cannot depend on the switch crate, so the caller closes over its own
+/// `SwitchHandle` and peer and does the work in the closure: typically `handle.pump(secs, budget)`, `peer.poll(secs)`,
+/// `handle.pump(secs, budget)`.
+///
+/// **Unit.** The closure is given *milliseconds*. The switch's ageing (300 ticks) and move hold-down (10 ticks) are tuned for
+/// seconds, so a closure that passes the argument to `SwitchHandle::pump` unchanged ages a MAC out after 300 ms: convert
+/// with `millis / 1000` first (`hvworker::netsim` does).
+///
+/// The closure gets the monitor clock in milliseconds since the [`Vm`] was created (the clock of [`Vm::boot_linux_with_clock`], monotonic). It is
+/// called once per servicing pass (a wake-up with no exit, which with a hook installed happens at least every 50 ms) and once
+/// per memory-access exit, never in a loop, so the work per pass is the closure's own bound. Clones share the one closure.
+#[derive(Clone)]
+pub struct NetPump(Arc<Mutex<PumpFn>>);
+
+type PumpFn = Box<dyn FnMut(u64) + Send>;
+
+impl NetPump {
+    /// A pump hook from a closure.
+    pub fn new(hook: impl FnMut(u64) + Send + 'static) -> Self {
+        Self(Arc::new(Mutex::new(Box::new(hook))))
+    }
+
+    /// Calls the hook once with `millis`. The monitor does this; a test or another driver may too.
+    pub fn call(&self, millis: u64) {
+        let mut hook = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (*hook)(millis);
+    }
+}
+
+impl fmt::Debug for NetPump {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NetPump")
+    }
 }
 
 /// Builds the [`ProbeResponder`] of one probe when the [`Vm`] is created. A factory rather than the responder itself so
@@ -2048,6 +2148,31 @@ impl VmConfig {
             balloon: self.balloon,
             balloon_target_pages: self.balloon_target_pages,
         }
+    }
+}
+
+/// Where a snapshot frame came from ([`Vm::snapshot_frame`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameSource {
+    /// The virtio-gpu scanout, after a flush.
+    Gpu,
+    /// The boot linear framebuffer (`efifb`).
+    BootFramebuffer,
+}
+
+/// The precedence of [`Vm::snapshot_frame`], on its inputs: a GPU frame that converts to a frame beats the boot framebuffer.
+fn choose_frame(
+    gpu: Option<(u32, u32, Vec<u8>)>,
+    boot: Option<crate::fb::FbFrame>,
+) -> Option<(crate::fb::FbFrame, FrameSource)> {
+    let from_gpu = gpu.and_then(|(w, h, bytes)| {
+        let stride = w.checked_mul(4)?;
+        crate::fb::FbFrame::new(w, h, stride, bytes).ok()
+    });
+    match (from_gpu, boot) {
+        (Some(frame), _) => Some((frame, FrameSource::Gpu)),
+        (None, Some(frame)) => Some((frame, FrameSource::BootFramebuffer)),
+        (None, None) => None,
     }
 }
 
@@ -2158,8 +2283,17 @@ impl Vm {
             return Err(VmError::NoHypervisor);
         }
         let devices = config.pci_devices();
-        let pci = if devices.any() {
-            Some(PciHost::with_devices(&devices).map_err(|e| VmError::Pci(e.to_string()))?)
+        if config.net_backend.is_some() && !devices.net {
+            return Err(VmError::Pci(
+                "a network backend was given without a network device".to_owned(),
+            ));
+        }
+        let pci = if devices.any() || config.extras.any() {
+            let backend = config.net_backend.as_ref().map(|f| (f.0)());
+            Some(
+                PciHost::with_extras(&devices, &config.extras, backend)
+                    .map_err(|e| VmError::Pci(e.to_string()))?,
+            )
         } else {
             None
         };
@@ -2280,6 +2414,20 @@ impl Vm {
             usize::try_from(fb.size()).ok()?,
         )?;
         crate::fb::FbFrame::new(fb.width(), fb.height(), fb.stride(), bytes).ok()
+    }
+
+    /// The frame a snapshot should show, and where it came from. The rule: the GPU's scanout frame once the guest has flushed
+    /// it ([`PciHost::gpu_flushed_frame`]), else the boot framebuffer (`efifb`, [`Vm::framebuffer`]), else `None`. A GPU
+    /// that was set up but never flushed has only a black frame, so the boot framebuffer wins there.
+    #[must_use]
+    pub fn snapshot_frame(&self) -> Option<(crate::fb::FbFrame, FrameSource)> {
+        choose_frame(
+            self.monitor
+                .pci
+                .as_ref()
+                .and_then(PciHost::gpu_flushed_frame),
+            self.framebuffer(),
+        )
     }
 
     /// What the VM has seen so far, ending as `ending`.
@@ -2440,6 +2588,36 @@ mod tests {
         );
     }
 
+    fn boot_frame(width: u32, height: u32, fill: u8) -> crate::fb::FbFrame {
+        let bytes = vec![fill; (width * height * 4) as usize];
+        crate::fb::FbFrame::new(width, height, width * 4, bytes).unwrap()
+    }
+
+    #[test]
+    fn a_snapshot_is_the_flushed_gpu_frame_else_the_boot_framebuffer_else_nothing() {
+        let gpu = || Some((2u32, 2u32, vec![0x10u8; 16]));
+        let (frame, source) = choose_frame(gpu(), Some(boot_frame(4, 4, 0x20))).unwrap();
+        assert_eq!(
+            source,
+            FrameSource::Gpu,
+            "the GPU frame wins when both exist"
+        );
+        assert_eq!((frame.width(), frame.height()), (2, 2));
+        let (frame, source) = choose_frame(None, Some(boot_frame(4, 4, 0x20))).unwrap();
+        assert_eq!(source, FrameSource::BootFramebuffer);
+        assert_eq!((frame.width(), frame.height()), (4, 4));
+        assert_eq!(choose_frame(gpu(), None).unwrap().1, FrameSource::Gpu);
+        assert!(choose_frame(None, None).is_none());
+        // A GPU frame that does not make a frame (here: too short for its own size) falls back instead of hiding the boot one.
+        let broken = Some((64u32, 64u32, vec![0u8; 8]));
+        assert_eq!(
+            choose_frame(broken, Some(boot_frame(4, 4, 0x20)))
+                .unwrap()
+                .1,
+            FrameSource::BootFramebuffer
+        );
+    }
+
     #[test]
     fn a_report_helper_reads_counts() {
         let mut counts = BTreeMap::new();
@@ -2478,6 +2656,7 @@ mod tests {
             probe_dropped: 0,
             probe_stats: ProbeStats::default(),
             msr: MsrReport::default(),
+            net_pump_calls: 0,
         };
         assert_eq!(report.hypercalls(0x5d), 4);
         assert_eq!(report.hypercalls(0x5c), 0);

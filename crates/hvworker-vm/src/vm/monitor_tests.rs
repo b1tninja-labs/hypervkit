@@ -1704,3 +1704,118 @@ fn the_empty_pci_bus_is_installed_only_when_there_is_no_pci_host() {
     };
     assert_eq!(ram_limit(&console), crate::pci_host::MEM32_BASE);
 }
+
+#[test]
+fn ram_limit_counts_the_extras_as_pci_devices() {
+    use crate::pci_host::{GpuConfig, PciExtras};
+    // A GPU-only configuration has no console, net or balloon, yet its BARs live in the 32-bit window: RAM may not reach it.
+    let gpu_only = VmConfig {
+        extras: PciExtras {
+            gpu: Some(GpuConfig {
+                width: 640,
+                height: 480,
+            }),
+            ..PciExtras::default()
+        },
+        ..VmConfig::default()
+    };
+    assert!(!gpu_only.pci_devices().any());
+    assert_eq!(ram_limit(&gpu_only), crate::pci_host::MEM32_BASE);
+    assert_eq!(
+        check_ram(0xC000_0000 + 1, &gpu_only),
+        Err(VmError::RamOverlapsMmio {
+            ram: 0xC000_0001,
+            limit: crate::pci_host::MEM32_BASE
+        })
+    );
+    assert_eq!(check_ram(0xC000_0000, &gpu_only), Ok(()));
+    // Extras that ask for no device (only a MAC) do not lower the limit below the plain one, nor raise it.
+    let mac_only = VmConfig {
+        extras: PciExtras {
+            net_mac: Some([2, 0, 0, 0, 0, 9]),
+            ..PciExtras::default()
+        },
+        ..VmConfig::default()
+    };
+    assert_eq!(ram_limit(&mac_only), LOWEST_CHIPSET_MMIO);
+}
+
+fn counting_pump() -> (NetPump, Arc<Mutex<Vec<u64>>>) {
+    let ticks = Arc::new(Mutex::new(Vec::new()));
+    let seen = ticks.clone();
+    (NetPump::new(move |ms| seen.lock().unwrap().push(ms)), ticks)
+}
+
+#[test]
+fn the_net_pump_runs_once_per_servicing_pass_with_the_clock_in_milliseconds() {
+    let hv = Fake::new(1);
+    let (mut m, clock) = monitor(1);
+    let (pump, ticks) = counting_pump();
+    m.configure_services(&VmConfig {
+        net_pump: Some(pump),
+        ..VmConfig::default()
+    });
+    clock.advance(Duration::from_millis(1234));
+    m.service(&hv, WakeReason::Poll);
+    clock.advance(Duration::from_micros(2500));
+    m.service(&hv, WakeReason::Input);
+    assert_eq!(*ticks.lock().unwrap(), [1234, 1236]);
+    assert_eq!(m.net_pump_calls, 2);
+    assert_eq!(m.report(Ending::Deadline, Duration::ZERO).net_pump_calls, 2);
+}
+
+#[test]
+fn a_net_pump_makes_the_monitor_look_again_every_net_poll_and_no_pump_does_not() {
+    let (mut m, clock) = monitor(1);
+    assert_eq!(m.next_due(), None, "nothing installed, nothing due");
+    let (pump, _) = counting_pump();
+    m.configure_services(&VmConfig {
+        net_pump: Some(pump),
+        ..VmConfig::default()
+    });
+    assert_eq!(m.next_due(), Some((NET_POLL, WakeReason::Poll)));
+    clock.advance(Duration::from_millis(30));
+    assert_eq!(
+        m.wait_for_due(),
+        Some(Duration::from_millis(20)),
+        "the wait is what is left of the interval, never a spin"
+    );
+}
+
+#[test]
+fn an_idle_run_with_a_net_pump_calls_it_at_the_poll_rate_and_not_in_a_loop() {
+    let hv = Fake::new(1);
+    let memory = GuestMemory::new(RAM).expect("guest memory");
+    let mut m = Monitor::new(memory, Arc::new(SystemClock::new()), 1);
+    let (pump, ticks) = counting_pump();
+    m.configure_services(&VmConfig {
+        net_pump: Some(pump),
+        ..VmConfig::default()
+    });
+    let ending = run_vps(&hv, &mut m, Instant::now(), Duration::from_millis(500));
+    assert_eq!(ending, Ending::Deadline);
+    let calls = ticks.lock().unwrap().len();
+    // 500 ms at one call per 50 ms is ten, plus the call after the processors stop; far from a busy loop.
+    assert!((2..=14).contains(&calls), "{calls} calls in 500 ms");
+    let ticks = ticks.lock().unwrap();
+    assert!(
+        ticks.windows(2).all(|w| w[0] <= w[1]),
+        "ticks never go backwards: {ticks:?}"
+    );
+}
+
+#[test]
+fn a_net_backend_without_a_net_device_is_refused_before_a_partition_is_made_or_not_at_all() {
+    // `boot_linux_configured` needs a hypervisor, so the check is exercised through the host it builds.
+    use crate::pci_host::{BoxedNetBackend, PciExtras};
+    let backend: BoxedNetBackend = Box::<hvworker_virtio::net::EchoBackend>::default();
+    let refused = PciHost::with_extras(
+        &PciDevices {
+            console: true,
+            ..PciDevices::default()
+        },
+        &PciExtras::default(),
+        Some(backend),
+    );
+    assert!(refused.is_err());
+}

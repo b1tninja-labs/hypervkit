@@ -1,0 +1,270 @@
+//! The in-process switch of `--net-switch`: one switch, the guest's port, and optionally a protocol peer (ARP, ICMP echo,
+//! DHCP) on a second port. `hvworker-vm` cannot depend on the switch crates, so this module builds the pieces and hands the
+//! monitor a [`NetBackendFactory`] and a [`NetPump`] hook; the monitor calls the hook from its own thread (no thread is
+//! started here).
+//!
+//! **Units.** The monitor gives the hook milliseconds. The switch ages MACs after 300 ticks and holds a moved address for
+//! 10, both meant as seconds, so the hook converts: the switch and the peer see `millis / 1000`.
+
+use std::fmt::Write as _;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use hvworker_netpeer::{DhcpConfig, Peer, PeerConfig};
+use hvworker_netport::{SwitchBackend, SwitchHandle, SwitchPort};
+use hvworker_vm::{NetBackendFactory, NetPump};
+
+/// The MAC of the peer (locally administered, unicast; the guest's is `hvworker_vm::pci_host::NET_MAC`, ending in 1).
+pub const PEER_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x02];
+/// Ingress frames the switch forwards per pump call, and so per call of the hook (the peer reads at most 64 more).
+pub const PUMP_BUDGET: usize = 64;
+/// Default DHCP pool: first address (last octet) and size.
+pub const DEFAULT_POOL: (u8, u8) = (15, 4);
+/// Lease time the peer hands out, in seconds.
+pub const LEASE_SECS: u32 = 3600;
+
+/// What `--net-peer` asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeerOption {
+    /// The peer's IPv4 address.
+    pub ip: [u8; 4],
+    /// The DHCP pool as (first last-octet, size), or none.
+    pub dhcp: Option<(u8, u8)>,
+}
+
+/// The pieces of one `--net-switch` run.
+pub struct NetSim {
+    /// The switch.
+    pub handle: SwitchHandle,
+    /// The guest's port.
+    pub guest_port: SwitchPort,
+    /// The peer, when there is one (shared with the pump hook).
+    pub peer: Option<Arc<Mutex<Peer>>>,
+    /// Makes the guest's virtio-net backend (a clone of the guest port).
+    pub backend: NetBackendFactory,
+    /// The hook for [`hvworker_vm::VmConfig::net_pump`].
+    pub pump: NetPump,
+}
+
+/// Builds the switch, the guest's port and the peer.
+///
+/// # Errors
+///
+/// A message when the switch has no port or the peer's settings are refused.
+pub fn build(peer: Option<&PeerOption>) -> Result<NetSim, String> {
+    let handle = SwitchHandle::new();
+    let guest_port = handle
+        .attach()
+        .map_err(|e| format!("switch port for the guest: {e:?}"))?;
+    let peer = match peer {
+        None => None,
+        Some(option) => {
+            let port = handle
+                .attach()
+                .map_err(|e| format!("switch port for the peer: {e:?}"))?;
+            let cfg = PeerConfig {
+                mac: PEER_MAC,
+                ip: option.ip,
+                dhcp: option.dhcp.map(|(first, size)| DhcpConfig {
+                    pool_first: first,
+                    pool_size: size,
+                    router: option.ip,
+                    lease_secs: LEASE_SECS,
+                }),
+            };
+            Some(Arc::new(Mutex::new(
+                Peer::new(cfg, port).map_err(|e| format!("net peer: {e:?}"))?,
+            )))
+        }
+    };
+    let backend_port = guest_port.clone();
+    let backend =
+        NetBackendFactory::new(move || Box::new(SwitchBackend::new(backend_port.clone())));
+    let pump = NetPump::new({
+        let handle = handle.clone();
+        let peer = peer.clone();
+        move |millis| {
+            let secs = millis / 1000;
+            // Guest frames to the peer, the peer's answers, and those to the guest's egress queue.
+            let _ = handle.pump(secs, PUMP_BUDGET);
+            if let Some(peer) = &peer {
+                peer.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .poll(secs);
+                let _ = handle.pump(secs, PUMP_BUDGET);
+            }
+        }
+    });
+    Ok(NetSim {
+        handle,
+        guest_port,
+        peer,
+        backend,
+        pump,
+    })
+}
+
+impl NetSim {
+    /// The switch and peer counters as report lines. The short form has a line only for what is non-zero; the long form has
+    /// every counter.
+    #[must_use]
+    pub fn summary(&self, verbose: bool) -> String {
+        let mut out = String::new();
+        let totals = self.handle.counters().totals;
+        let port = self.guest_port.stats();
+        let active = totals.rx + totals.tx > 0 || port.tx_frames + port.rx_frames > 0;
+        if active || verbose {
+            let _ = writeln!(
+                out,
+                "net switch: frames in {} out {} (flooded {}), guest port sent {} received {} refused {}, tick regressions {}",
+                totals.rx,
+                totals.tx,
+                totals.flooded,
+                port.tx_frames,
+                port.rx_frames,
+                port.tx_refused,
+                self.handle.tick_regressions()
+            );
+        }
+        if verbose {
+            let _ = writeln!(
+                out,
+                "net switch: counters {:?} port {:?} table entries {} queued bytes {}",
+                self.handle.counters(),
+                port,
+                self.handle.table_len(),
+                self.handle.queued_bytes()
+            );
+        }
+        if let Some(peer) = &self.peer {
+            let peer = peer.lock().unwrap_or_else(PoisonError::into_inner);
+            let c = peer.counters();
+            if c.rx_frames > 0 || verbose {
+                let _ = writeln!(
+                    out,
+                    "net peer: frames {} replies {} (arp {}, echo {}, dhcp offer {} ack {} nak {}) drops {}",
+                    c.rx_frames,
+                    c.total_replies(),
+                    c.arp_replies,
+                    c.echo_replies,
+                    c.dhcp_offers,
+                    c.dhcp_acks,
+                    c.dhcp_naks,
+                    c.total_drops()
+                );
+            }
+            if verbose {
+                let _ = writeln!(out, "net peer: counters {c:?} leases {:?}", peer.leases());
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hvworker_vm::pci_host::NET_MAC;
+
+    const PEER_IP: [u8; 4] = [10, 0, 2, 2];
+
+    fn option() -> PeerOption {
+        PeerOption {
+            ip: PEER_IP,
+            dhcp: Some(DEFAULT_POOL),
+        }
+    }
+
+    fn arp_request(src: [u8; 6], spa: [u8; 4], tpa: [u8; 4]) -> Vec<u8> {
+        let mut f = vec![0xff; 6];
+        f.extend_from_slice(&src);
+        f.extend_from_slice(&[0x08, 0x06, 0, 1, 8, 0, 6, 4, 0, 1]);
+        f.extend_from_slice(&src);
+        f.extend_from_slice(&spa);
+        f.extend_from_slice(&[0; 6]);
+        f.extend_from_slice(&tpa);
+        f
+    }
+
+    #[test]
+    fn the_hook_lets_the_peer_answer_an_arp_request_from_a_second_port() {
+        let sim = build(Some(&option())).unwrap();
+        // The guest's own port, used here as the sender, as the guest's virtio-net backend would use it.
+        let request = arp_request(NET_MAC, [10, 0, 2, 15], PEER_IP);
+        sim.guest_port.send(&request).unwrap();
+        sim.pump.call(1000);
+        let reply = sim.guest_port.take().expect("an ARP reply");
+        assert_eq!(&reply[..6], NET_MAC, "addressed to the asker");
+        assert_eq!(&reply[6..12], PEER_MAC);
+        assert_eq!(&reply[12..14], [0x08, 0x06]);
+        assert_eq!(&reply[20..22], [0, 2], "operation: reply");
+        assert!(sim.summary(false).contains("arp 1"));
+    }
+
+    #[test]
+    fn a_second_switch_port_gets_its_answer_too_and_the_guest_port_stays_quiet() {
+        let sim = build(Some(&option())).unwrap();
+        let other = sim.handle.attach().unwrap();
+        let mac = [2, 0, 0, 0, 0, 0x09];
+        other
+            .send(&arp_request(mac, [10, 0, 2, 9], PEER_IP))
+            .unwrap();
+        sim.pump.call(0);
+        let reply = other.take().expect("answer on the asking port");
+        assert_eq!(&reply[..6], mac);
+        // The ARP request was broadcast, so the guest's port saw it; the reply was unicast and did not reach it.
+        let guest_saw: Vec<_> = std::iter::from_fn(|| sim.guest_port.take()).collect();
+        assert_eq!(guest_saw.len(), 1, "only the broadcast request");
+    }
+
+    #[test]
+    fn millisecond_ticks_do_not_age_the_peers_mac_out_after_300_ms() {
+        let sim = build(Some(&option())).unwrap();
+        sim.guest_port
+            .send(&arp_request(NET_MAC, [10, 0, 2, 15], PEER_IP))
+            .unwrap();
+        sim.pump.call(0);
+        assert!(sim.guest_port.take().is_some());
+        assert!(sim.handle.lookup(PEER_MAC, 0).is_some(), "peer learned");
+        // 2 seconds later, in milliseconds: with ticks of ms the entry (300 ticks) would be gone; seconds keep it.
+        sim.pump.call(2000);
+        assert!(
+            sim.handle.lookup(PEER_MAC, 2).is_some(),
+            "still known after 2000 ms"
+        );
+        assert_eq!(sim.handle.tick_regressions(), 0);
+        assert_eq!(sim.handle.tick_jumps(), 0);
+    }
+
+    #[test]
+    fn without_a_peer_the_hook_still_runs_the_switch_and_the_summary_says_nothing_idle() {
+        let sim = build(None).unwrap();
+        assert!(sim.peer.is_none());
+        sim.pump.call(5);
+        assert_eq!(sim.summary(false), "");
+        assert!(sim.summary(true).contains("net switch: counters"));
+    }
+
+    #[test]
+    fn a_hostile_flood_is_served_in_bounded_calls() {
+        let sim = build(Some(&option())).unwrap();
+        for _ in 0..200 {
+            let _ = sim
+                .guest_port
+                .send(&arp_request(NET_MAC, [10, 0, 2, 15], PEER_IP));
+        }
+        sim.pump.call(0);
+        let peer_rx = sim
+            .peer
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .counters()
+            .rx_frames;
+        assert!(peer_rx <= 64, "one call serves a bounded batch: {peer_rx}");
+        for t in 1..=10 {
+            sim.pump.call(t);
+        }
+        assert!(sim.guest_port.stats().tx_frames > 0);
+    }
+}

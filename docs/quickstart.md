@@ -321,3 +321,34 @@ starts a hypervisor partition: do not run it on the development host without the
   `tsc: Marking TSC unstable` pair are expected in this VM; `docs/boot-log-notes.md` item G says what each means. The guest-visible
   faults of the first watched boot (two unchecked MSR accesses, the P0 frequency warning and the PCI configuration-space errors)
   are fixed there, items A to C, and the 3 s stall between the iSCSI and rdac lines (item D) was not reproduced.
+
+## A virtio-gpu and an in-process network (2026-12-19)
+
+Three flags put the newer device models on a guest. Each is a PCI device, so guest memory stays below 3072 MiB with it (`--mem-mib`
+above that is refused at parse time with the limit named, the same `ram_limit` the monitor uses).
+
+- `--gpu WxH` adds a virtio-gpu (2D, one scanout) with that preferred display size, 64x64 up to 1920x1200 (anything else, or anything
+  that is not two decimal numbers around `x`, is a usage error, exit 2). The guest needs a virtio-gpu driver to use it; the WSL kernel
+  has none (see below), so with it you get the PCI function and nothing drawn.
+- `--net-switch` puts the virtio network device on an in-process Ethernet switch instead of the echo peer. It adds the device itself
+  and is refused together with `--net` (they are two backends of one device). `--net-peer <ipv4>` attaches an ARP, ICMP echo and DHCP
+  peer to the switch (address 1 to 223 in the first octet, 1 to 254 in the last; MAC `02:00:00:00:00:02`); it needs `--net-switch`.
+  Without `--net-dhcp` the peer serves four addresses from `.15` of its /24 (`10.0.2.2` serves `10.0.2.15` to `.18`);
+  `--net-dhcp <first>:<size>` picks another pool (size 1 to 16) and `--net-dhcp off` serves none. A peer inside its own pool is refused.
+- The switch needs no thread: the monitor calls a hook (`hvworker_vm::NetPump`) once per servicing pass and once per memory exit, and
+  while a hook is installed it wakes at least every 50 ms. The hook gets milliseconds and passes seconds to the switch (its ageing is
+  300 ticks, so milliseconds would age a MAC out after 300 ms).
+
+What the run report adds: `pci device gpu ...` lists only the non-zero counters (`--verbose`: all of them); `net pump: N calls` when
+a hook ran; and, only when something crossed the switch, `net switch: frames in .. out ..` and `net peer: frames .. replies ..` lines
+(`--verbose` always prints them, with every counter and the lease table).
+
+`--fb-snapshot` now also works with `--gpu` (it needs `--framebuffer` or `--gpu`). One rule picks the frame: the GPU scanout if the guest
+has flushed it since the device's last reset, else the boot framebuffer (`--framebuffer`), else nothing ("no framebuffer to snapshot").
+The message after the write says which one it was (`gpu scanout` or `boot framebuffer`).
+
+What a real guest showed (2026-12-19, WSL kernel, `--initrd builtin-sleeper`, 1 vCPU, 256 MiB, 25 s each; see the end of
+`docs/graphics-plan.md` and `docs/ethernet-nic-plan.md` section 14 for the lines): `--gpu` shows the function in the guest's PCI
+enumeration (`pci 0000:00:03.0: [1af4:1050]`) and the generic `virtio-pci` driver enabling it, no more; `--net-switch --net-peer`
+shows `[1af4:1041]` and the net function at DRIVER_OK, but the sleeper initrd sends nothing, so no frame crossed the switch and the
+peer was not exercised on a guest.

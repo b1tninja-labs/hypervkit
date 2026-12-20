@@ -12,8 +12,13 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::netsim::{DEFAULT_POOL, PeerOption};
 use hvworker_vm::fb::{FbConfig, MAX_SNAPSHOT_FILES};
+use hvworker_vm::pci_host::{
+    GPU_MAX_HEIGHT, GPU_MAX_WIDTH, GPU_MIN_DIMENSION, GpuConfig, PciExtras,
+};
 use hvworker_vm::vm::{HEARTBEAT_INSTANCE, KVP_INSTANCE, SHUTDOWN_INSTANCE, TIMESYNC_INSTANCE};
+use hvworker_vm::vm::{VmConfig, ram_limit};
 
 /// Success.
 pub const EXIT_OK: u8 = 0;
@@ -156,6 +161,12 @@ pub struct RunOptions {
     pub fb_snapshot: Option<PathBuf>,
     /// Also write one numbered snapshot every this many seconds (`--fb-every-secs`); needs `fb_snapshot`.
     pub fb_every_secs: Option<u64>,
+    /// A virtio-gpu (2D) of this display size (`--gpu WxH`).
+    pub gpu: Option<GpuConfig>,
+    /// Put the virtio network device on an in-process switch instead of the echo peer (`--net-switch`).
+    pub net_switch: bool,
+    /// An ARP, ICMP and DHCP peer on the switch (`--net-peer`, `--net-dhcp`); needs `net_switch`.
+    pub net_peer: Option<PeerOption>,
 }
 
 /// A parsed command line.
@@ -279,6 +290,104 @@ pub fn parse_framebuffer(value: &str) -> Result<FbConfig, UsageError> {
     FbConfig::new(w, h).map_err(|e| UsageError(format!("--framebuffer: {e}")))
 }
 
+/// Parses a `--gpu` value, `<width>x<height>` in decimal digits, each from [`GPU_MIN_DIMENSION`] to the model's maximum.
+///
+/// # Errors
+///
+/// [`UsageError`] for any other form, or a size outside the GPU model's range.
+pub fn parse_gpu(value: &str) -> Result<GpuConfig, UsageError> {
+    let digits = |t: &str| !t.is_empty() && t.len() <= 5 && t.bytes().all(|b| b.is_ascii_digit());
+    let Some((w, h)) = value.split_once(['x', 'X']) else {
+        return usage(format!("--gpu: {value:?} is not <width>x<height>"));
+    };
+    if !digits(w) || !digits(h) {
+        return usage(format!(
+            "--gpu: {value:?} is not <width>x<height> in decimal digits"
+        ));
+    }
+    let (width, height): (u32, u32) =
+        (w.parse().unwrap_or(u32::MAX), h.parse().unwrap_or(u32::MAX));
+    if !(GPU_MIN_DIMENSION..=GPU_MAX_WIDTH).contains(&width)
+        || !(GPU_MIN_DIMENSION..=GPU_MAX_HEIGHT).contains(&height)
+    {
+        return usage(format!(
+            "--gpu: {width}x{height} is outside {GPU_MIN_DIMENSION}x{GPU_MIN_DIMENSION} to {GPU_MAX_WIDTH}x{GPU_MAX_HEIGHT}"
+        ));
+    }
+    Ok(GpuConfig { width, height })
+}
+
+/// Parses a dotted-quad IPv4 address (four decimal octets, no signs or spaces).
+fn parse_ipv4(flag: &str, value: &str) -> Result<[u8; 4], UsageError> {
+    let mut out = [0u8; 4];
+    let mut parts = value.split('.');
+    for slot in &mut out {
+        let part = parts.next().unwrap_or("");
+        if part.is_empty() || part.len() > 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return usage(format!("{flag}: {value:?} is not a dotted IPv4 address"));
+        }
+        *slot = part
+            .parse()
+            .or_else(|_| usage(format!("{flag}: {value:?} has an octet above 255")))?;
+    }
+    if parts.next().is_some() {
+        return usage(format!("{flag}: {value:?} is not a dotted IPv4 address"));
+    }
+    if out[0] == 0 || out[0] >= 224 || out[3] == 0 || out[3] == 255 {
+        return usage(format!(
+            "{flag}: {value:?} is not a usable unicast host address (first octet 1 to 223, last octet 1 to 254)"
+        ));
+    }
+    Ok(out)
+}
+
+/// The most addresses `--net-dhcp` accepts (the peer's `MAX_LEASES`).
+pub const MAX_DHCP_POOL: u64 = hvworker_netpeer::MAX_LEASES as u64;
+
+/// Parses `--net-dhcp` as `<first>:<size>` (the last octet of the first pool address, and the count) or `off` (`None`).
+fn parse_dhcp(value: &str) -> Result<Option<(u8, u8)>, UsageError> {
+    if value == "off" {
+        return Ok(None);
+    }
+    let bad = || {
+        usage(format!(
+            "--net-dhcp: {value:?} is not <first>:<size> or off"
+        ))
+    };
+    let Some((first, size)) = value.split_once(':') else {
+        return bad();
+    };
+    let digits = |t: &str| !t.is_empty() && t.len() <= 3 && t.bytes().all(|b| b.is_ascii_digit());
+    if !digits(first) || !digits(size) {
+        return bad();
+    }
+    let first = number("--net-dhcp first", first, 1, 254)?;
+    let size = number("--net-dhcp size", size, 1, MAX_DHCP_POOL)?;
+    if first + size - 1 > 254 {
+        return usage(format!("--net-dhcp: the pool {value} runs past .254"));
+    }
+    Ok(Some((
+        u8::try_from(first).unwrap_or(1),
+        u8::try_from(size).unwrap_or(1),
+    )))
+}
+
+/// The most guest memory, in MiB, that the devices these options ask for leave below the PCI window (the monitor's own
+/// [`ram_limit`], so that the command line and the boot agree).
+#[must_use]
+pub fn ram_limit_mib(options: &RunOptions) -> u64 {
+    ram_limit(&VmConfig {
+        console: options.console,
+        net: options.net || options.net_switch,
+        balloon: options.balloon,
+        extras: PciExtras {
+            gpu: options.gpu,
+            ..PciExtras::default()
+        },
+        ..VmConfig::default()
+    }) >> 20
+}
+
 /// The command line with the framebuffer console added: `console=tty0` in front of the first `console=` (so the last one,
 /// the serial port of the default preset, stays the console of record), or at the end when there is none. A line that
 /// already names `console=tty0` is returned unchanged.
@@ -361,8 +470,20 @@ RUN OPTIONS:
                             {fb_min} up to {fb_max_w} and {fb_max_h}; the kernel binds it (efifb) and, with the
                             default or --console-of-record command line, gets console=tty0 in front of its first
                             console= (the serial port stays the console of record). Not added to a --cmdline
+    --gpu <W>x<H>           put a virtio-gpu (2D, one scanout) on the PCI host with this preferred display size,
+                            W and H from {gpu_min} up to {gpu_max_w} and {gpu_max_h}. Like every PCI device it keeps
+                            guest memory below 3072 MiB
+    --net-switch            put the virtio network device on an in-process Ethernet switch instead of the echo peer
+                            (--net); it adds the device itself and cannot be combined with --net
+    --net-peer <ipv4>       attach a peer to the switch with this address: ARP, ICMP echo and a DHCP server; needs
+                            --net-switch. Without --net-dhcp it serves {pool_first_ip} .{pool_first} to .{pool_last} of the same /24
+    --net-dhcp <first>:<size>|off
+                            the DHCP pool as the last octet of the first address and the count (1 to 16), or no DHCP;
+                            needs --net-peer
     --fb-snapshot <path.ppm>
-                            write the framebuffer as a PPM (P6) to this file when the run ends; needs --framebuffer;
+                            write the framebuffer as a PPM (P6) to this file when the run ends; needs --framebuffer
+                            or --gpu; with --gpu the frame is the GPU's scanout once the guest has flushed it, else the
+                            boot framebuffer (--framebuffer), else nothing;
                             the path must end in .ppm, must not be a directory and its directory must exist
     --fb-every-secs <N>     also write <path>-1.ppm, <path>-2.ppm ... every N seconds (at most {fb_periodic} of
                             them, so --timeout-secs / N must not exceed {fb_periodic}); needs --fb-snapshot
@@ -390,6 +511,12 @@ EXIT CODES:
         fb_max_w = hvworker_vm::fb::FB_MAX_WIDTH,
         fb_max_h = hvworker_vm::fb::FB_MAX_HEIGHT,
         fb_periodic = MAX_SNAPSHOT_FILES - 1,
+        gpu_min = GPU_MIN_DIMENSION,
+        gpu_max_w = GPU_MAX_WIDTH,
+        gpu_max_h = GPU_MAX_HEIGHT,
+        pool_first_ip = "the peer's /24:",
+        pool_first = DEFAULT_POOL.0,
+        pool_last = DEFAULT_POOL.0 + DEFAULT_POOL.1 - 1,
     )
 }
 
@@ -452,12 +579,16 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let mut framebuffer = None;
     let mut fb_snapshot = None;
     let mut fb_every = None;
+    let mut gpu = None;
+    let mut net_peer = None;
+    let mut net_dhcp = None;
+    let mut net_switch = false;
     let mut probe_values: Vec<&str> = Vec::new();
     while let Some(flag) = it.next() {
         match flag {
             "--help" | "-h" => return usage("--help must be the only argument"),
             "--console" | "--stdin-console" | "--net" | "--balloon" | "--shutdown" | "--kvp"
-            | "--follow" | "--timestamps" | "--verbose" => {
+            | "--follow" | "--timestamps" | "--verbose" | "--net-switch" => {
                 let slot = match flag {
                     "--console" => &mut console,
                     "--stdin-console" => &mut stdin_console,
@@ -467,6 +598,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--follow" => &mut follow,
                     "--timestamps" => &mut timestamps,
                     "--verbose" => &mut verbose,
+                    "--net-switch" => &mut net_switch,
                     _ => &mut kvp,
                 };
                 if *slot {
@@ -487,7 +619,10 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             | "--kvp-daemon-seconds"
             | "--framebuffer"
             | "--fb-snapshot"
-            | "--fb-every-secs" => {
+            | "--fb-every-secs"
+            | "--gpu"
+            | "--net-peer"
+            | "--net-dhcp" => {
                 let Some(value) = it.next() else {
                     return usage(format!("{flag} needs a value"));
                 };
@@ -505,6 +640,9 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--framebuffer" => framebuffer.replace(value).is_some(),
                     "--fb-snapshot" => fb_snapshot.replace(value).is_some(),
                     "--fb-every-secs" => fb_every.replace(value).is_some(),
+                    "--gpu" => gpu.replace(value).is_some(),
+                    "--net-peer" => net_peer.replace(value).is_some(),
+                    "--net-dhcp" => net_dhcp.replace(value).is_some(),
                     _ => timeout_secs.replace(value).is_some(),
                 };
                 if taken {
@@ -662,9 +800,46 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             "--kvp-daemon-seconds {seconds} plus {KVP_DAEMON_MARGIN_SECS} s for the guest to boot is more than --timeout-secs {timeout_secs}: the run would end before the daemon does"
         ));
     }
+    let gpu = gpu.map(parse_gpu).transpose()?;
+    if net_switch && net {
+        return usage(
+            "--net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)",
+        );
+    }
+    let peer_ip = net_peer.map(|v| parse_ipv4("--net-peer", v)).transpose()?;
+    if peer_ip.is_some() && !net_switch {
+        return usage("--net-peer needs --net-switch");
+    }
+    if net_dhcp.is_some() && peer_ip.is_none() {
+        return usage("--net-dhcp needs --net-peer");
+    }
+    let net_peer = match peer_ip {
+        None => None,
+        Some(ip) => {
+            let dhcp = match net_dhcp {
+                Some(v) => parse_dhcp(v)?,
+                None => Some(DEFAULT_POOL),
+            };
+            if let Some((first, size)) = dhcp
+                && (first..first + size).contains(&ip[3])
+            {
+                return usage(format!(
+                    "--net-peer {}.{}.{}.{} is inside the DHCP pool .{first} to .{}: give --net-dhcp another pool, or off",
+                    ip[0],
+                    ip[1],
+                    ip[2],
+                    ip[3],
+                    first + size - 1
+                ));
+            }
+            Some(PeerOption { ip, dhcp })
+        }
+    };
     let fb_snapshot = match fb_snapshot {
         None => None,
-        Some(_) if framebuffer.is_none() => return usage("--fb-snapshot needs --framebuffer"),
+        Some(_) if framebuffer.is_none() && gpu.is_none() => {
+            return usage("--fb-snapshot needs --framebuffer or --gpu");
+        }
         Some("") => return usage("--fb-snapshot is empty"),
         Some(path) => Some(PathBuf::from(path)),
     };
@@ -703,7 +878,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             ));
         }
     }
-    Ok(RunOptions {
+    let options = RunOptions {
         kernel,
         initrd,
         cmdline,
@@ -727,7 +902,18 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         framebuffer,
         fb_snapshot,
         fb_every_secs,
-    })
+        gpu,
+        net_switch,
+        net_peer,
+    };
+    let limit = ram_limit_mib(&options);
+    if options.mem_mib > limit {
+        return usage(format!(
+            "--mem-mib {}: guest memory may not reach the device windows at {limit} MiB (a PCI device, such as --console, --net, --net-switch, --balloon or --gpu, puts its registers there); use {limit} or less",
+            options.mem_mib
+        ));
+    }
+    Ok(options)
 }
 
 /// Resolves the kernel to a path that `exists` says is there.
@@ -1661,5 +1847,182 @@ mod tests {
             with_framebuffer_console("x console=ttyS0 y"),
             "x console=tty0 console=ttyS0 y"
         );
+    }
+
+    #[test]
+    fn gpu_and_net_switch_flags_parse_and_default_to_off() {
+        let o = run(&["--kernel", "k"]).unwrap();
+        assert_eq!((o.gpu, o.net_switch, o.net_peer), (None, false, None));
+        let o = run(&["--kernel", "k", "--gpu", "1024x768", "--net-switch"]).unwrap();
+        assert_eq!(
+            o.gpu,
+            Some(GpuConfig {
+                width: 1024,
+                height: 768
+            })
+        );
+        assert!(o.net_switch && !o.net, "--net-switch is its own device");
+        assert!(run(&["--kernel", "k", "--gpu", "64X64"]).is_ok());
+        assert!(run(&["--kernel", "k", "--gpu", "1920x1200"]).is_ok());
+    }
+
+    #[test]
+    fn gpu_sizes_are_bounded_and_strict() {
+        for bad in [
+            "",
+            "x",
+            "1024",
+            "1024x",
+            "x768",
+            "0x0",
+            "63x64",
+            "64x63",
+            "1921x1200",
+            "1920x1201",
+            "-1x64",
+            "+64x64",
+            " 64x64",
+            "64x64 ",
+            "64x64x64",
+            "0x40x0",
+            "99999x99999",
+            "100000x64",
+            "4294967296x64",
+            "1e3x64",
+            "64,64",
+            "０64x64",
+        ] {
+            assert!(parse_gpu(bad).is_err(), "{bad:?} should be refused");
+        }
+        let e = err(&["--kernel", "k", "--gpu", "1921x1200"]);
+        assert!(e.contains("outside 64x64 to 1920x1200"), "{e}");
+        assert!(err(&["--kernel", "k", "--gpu"]).contains("needs a value"));
+        assert!(err(&["--kernel", "k", "--gpu", "64x64", "--gpu", "64x64"]).contains("twice"));
+    }
+
+    #[test]
+    fn net_switch_peer_and_dhcp_need_each_other_and_are_strict() {
+        let o = run(&["--kernel", "k", "--net-switch", "--net-peer", "10.0.2.2"]).unwrap();
+        assert_eq!(
+            o.net_peer,
+            Some(PeerOption {
+                ip: [10, 0, 2, 2],
+                dhcp: Some((15, 4))
+            })
+        );
+        let o = run(&[
+            "--kernel",
+            "k",
+            "--net-switch",
+            "--net-peer",
+            "10.0.2.2",
+            "--net-dhcp",
+            "30:2",
+        ])
+        .unwrap();
+        assert_eq!(o.net_peer.unwrap().dhcp, Some((30, 2)));
+        let o = run(&[
+            "--kernel",
+            "k",
+            "--net-switch",
+            "--net-peer",
+            "10.0.2.2",
+            "--net-dhcp",
+            "off",
+        ])
+        .unwrap();
+        assert_eq!(o.net_peer.unwrap().dhcp, None);
+        assert!(err(&["--kernel", "k", "--net-peer", "10.0.2.2"]).contains("needs --net-switch"));
+        assert!(
+            err(&["--kernel", "k", "--net-switch", "--net-dhcp", "15:4"])
+                .contains("needs --net-peer")
+        );
+        assert!(
+            err(&["--kernel", "k", "--net", "--net-switch"]).contains("alternatives"),
+            "the echo peer and the switch are two backends of one device"
+        );
+        for bad in [
+            "",
+            "10.0.2",
+            "10.0.2.2.2",
+            "10.0.2.256",
+            "10.0.2.-1",
+            "10.0.2.+1",
+            "10..2.2",
+            "10.0.2.0",
+            "10.0.2.255",
+            "0.0.2.2",
+            "224.0.0.1",
+            "255.255.255.255",
+            "a.b.c.d",
+            "010.0.2.0002",
+            "10.0.2.2 ",
+            "1000.0.2.2",
+        ] {
+            let e = err(&["--kernel", "k", "--net-switch", "--net-peer", bad]);
+            assert!(e.contains("--net-peer"), "{bad:?}: {e}");
+        }
+        for bad in [
+            "", "15", "15:", ":4", "0:4", "15:0", "15:17", "250:10", "255:1", "a:b", "15:4:1",
+            "-1:4",
+        ] {
+            let e = err(&[
+                "--kernel",
+                "k",
+                "--net-switch",
+                "--net-peer",
+                "10.0.2.2",
+                "--net-dhcp",
+                bad,
+            ]);
+            assert!(e.contains("--net-dhcp"), "{bad:?}: {e}");
+        }
+        // The peer may not sit inside the pool it serves.
+        let e = err(&["--kernel", "k", "--net-switch", "--net-peer", "10.0.2.16"]);
+        assert!(e.contains("inside the DHCP pool"), "{e}");
+        assert!(
+            run(&[
+                "--kernel",
+                "k",
+                "--net-switch",
+                "--net-peer",
+                "10.0.2.16",
+                "--net-dhcp",
+                "off",
+            ])
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn memory_is_kept_below_the_pci_window_for_every_pci_device_including_a_gpu() {
+        // 3072 MiB is the limit with a PCI device, the plain limit is higher.
+        assert!(run(&["--kernel", "k", "--mem-mib", "4000"]).is_ok());
+        for device in [
+            &["--gpu", "64x64"][..],
+            &["--net-switch"],
+            &["--net"],
+            &["--console"],
+            &["--balloon"],
+        ] {
+            let mut args = vec!["--kernel", "k", "--mem-mib", "3073"];
+            args.extend_from_slice(device);
+            let e = err(&args);
+            assert!(e.contains("3072 MiB"), "{device:?}: {e}");
+            args[3] = "3072";
+            assert!(run(&args).is_ok(), "{device:?}");
+        }
+        let o = run(&["--kernel", "k", "--gpu", "64x64"]).unwrap();
+        assert_eq!(ram_limit_mib(&o), 3072);
+    }
+
+    #[test]
+    fn a_snapshot_needs_a_framebuffer_or_a_gpu() {
+        assert!(
+            err(&["--kernel", "k", "--fb-snapshot", "a.ppm"]).contains("--framebuffer or --gpu")
+        );
+        let o = run(&["--kernel", "k", "--gpu", "64x64", "--fb-snapshot", "a.ppm"]).unwrap();
+        assert_eq!(o.fb_snapshot, Some(PathBuf::from("a.ppm")));
+        assert!(o.framebuffer.is_none());
     }
 }

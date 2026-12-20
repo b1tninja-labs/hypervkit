@@ -525,3 +525,18 @@ check removed): `transfer_flush_and_detach_refuse_every_bad_value` failed.
 * **Frame.** `PciHost::gpu_scanout_frame() -> Option<(u32, u32, Vec<u8>)>` returns a copy of the model's scanout frame (`GpuDevice::scanout_frame`): width and height are the host-validated scanout rectangle, the BGRA bytes are guest output. `None` without a GPU or a scanout.
 * **Memory.** The BAR is placed by the guest in the 64-bit window (`MEM64_BASE`, 256 GiB); the host allocates no address. RAM stays below `MEM32_BASE` whenever a PCI device exists. **The caller must count a GPU as a PCI device when it sizes RAM:** `ram_limit` uses `PciDevices::any()`, which is false for a GPU-only host; `vm.rs` has to use `PciDevices::any() || PciExtras::any()` or a GPU-only guest could be given RAM up to `0xFEC0_0000`, over the `0xC000_0000` window.
 * **Tests** (`pci_host::tests`): enumeration and class, slot order with all four devices, refusal of sizes the model refuses, configuration space, a `GET_DISPLAY_INFO` round trip through `PciHost::pump`, a create/attach/set-scanout/transfer/flush sequence read back through `gpu_scanout_frame`, malformed requests counted, an unreadable chain, a device reset, a notify before DRIVER_OK, BAR slices. Not tested: MSI-X delivery for the GPU, and any real driver.
+
+## CLI wiring of the virtio-gpu (2026-12-19)
+
+- `--gpu WxH` (64x64 to 1920x1200) fills `VmConfig::extras.gpu`; `ram_limit` counts `PciExtras::any()`, so a GPU-only guest is kept
+  below 3072 MiB at parse time and at boot (test: `ram_limit_counts_the_extras_as_pci_devices`).
+- Snapshot precedence (`Vm::snapshot_frame`): the GPU scanout frame when the guest has flushed it since the device's last reset
+  (`PciHost::gpu_flushed_frame`: flushes counted after the flush count recorded at the last reset, because a reset clears the scanout
+  and not the counters), else the boot framebuffer, else none. Tests: `a_snapshot_is_the_flushed_gpu_frame_else_the_boot_framebuffer_else_nothing`,
+  `a_reset_after_a_flush_makes_the_black_new_scanout_not_a_flushed_frame`.
+- The short report lists only the non-zero GPU counters.
+- Real guest (WSL kernel, 25 s): `pci 0000:00:00.0: [1b36:0008] type 00 class 0x060000`, `pci 0000:00:03.0: [1af4:1050] type 00 class
+  0x038000`, `reg 0x10: [mem 0x00000000-0x00007fff 64bit]`, `BAR 0: assigned [mem 0x4000000000-0x4000007fff 64bit]`, `virtio-pci
+  0000:00:03.0: enabling device (0000 -> 0002)`; report `pci device gpu slot 3: status 0x1 driver_ok_seen false ... [("resets", 1)]`.
+  The kernel has no virtio-gpu driver (no gpu or drm line other than `ACPI: bus type drm_connector registered`), so nothing was
+  drawn and no snapshot was taken; no claim about scanout on a guest.
