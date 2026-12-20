@@ -13,6 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::netsim::{DEFAULT_POOL, PeerOption};
+use hvworker_vm::UnknownMsrPolicy;
 use hvworker_vm::fb::{FbConfig, MAX_SNAPSHOT_FILES};
 use hvworker_vm::pci_host::{
     GPU_MAX_HEIGHT, GPU_MAX_WIDTH, GPU_MIN_DIMENSION, GpuConfig, PciExtras,
@@ -169,6 +170,9 @@ pub struct RunOptions {
     pub net_switch: bool,
     /// An ARP, ICMP and DHCP peer on the switch (`--net-peer`, `--net-dhcp`); needs `net_switch`.
     pub net_peer: Option<PeerOption>,
+    /// What the monitor does with an MSR access its table does not cover (`--unknown-msr`); default
+    /// [`UnknownMsrPolicy::Fault`].
+    pub unknown_msr: UnknownMsrPolicy,
 }
 
 /// A parsed command line.
@@ -425,10 +429,19 @@ pub fn with_framebuffer_console(cmdline: &str) -> String {
     }
 }
 
+/// The exit-code table at the end of `hvworker --help`.
+const HELP_EXIT_CODES: &str = "
+EXIT CODES:
+    0  ok (deadline reached, guest halted or guest powered off; info and --help)
+    2  usage error
+    3  boot error (partition could not be built or started)
+    4  run ended with a failed call or an exit the monitor does not handle
+";
+
 /// The text of `hvworker --help`.
 #[must_use]
 pub fn help_text() -> String {
-    format!(
+    let options = format!(
         "hvworker {version}: a user-mode virtual machine monitor on the Windows Hypervisor Platform
 
 USAGE:
@@ -493,6 +506,10 @@ RUN OPTIONS:
     --net-dhcp <first>:<size>|off
                             the DHCP pool as the last octet of the first address and the count (1 to 16), or no DHCP;
                             needs --net-peer
+    --unknown-msr <fault|read-zero-write-ignore>
+                            what to do with an MSR access the monitor's table does not cover: fault injects #GP
+                            (default); read-zero-write-ignore reads 0 and ignores writes, which can change the
+                            guest's feature detection (an experiment option; case-insensitive, '_' allowed)
     --fb-snapshot <path.ppm>
                             write the framebuffer as a PPM (P6) to this file when the run ends; needs --framebuffer
                             or --gpu; with --gpu the frame is the GPU's scanout once the guest has flushed it, else the
@@ -500,12 +517,6 @@ RUN OPTIONS:
                             the path must end in .ppm, must not be a directory and its directory must exist
     --fb-every-secs <N>     also write <path>-1.ppm, <path>-2.ppm ... every N seconds (at most {fb_periodic} of
                             them, so --timeout-secs / N must not exceed {fb_periodic}); needs --fb-snapshot
-
-EXIT CODES:
-    0  ok (deadline reached, guest halted or guest powered off; info and --help)
-    2  usage error
-    3  boot error (partition could not be built or started)
-    4  run ended with a failed call or an exit the monitor does not handle
 ",
         version = env!("CARGO_PKG_VERSION"),
         wsl = WSL_KERNEL_CANDIDATES.join(", "),
@@ -530,7 +541,8 @@ EXIT CODES:
         pool_first_ip = "the peer's /24:",
         pool_first = DEFAULT_POOL.0,
         pool_last = DEFAULT_POOL.0 + DEFAULT_POOL.1 - 1,
-    )
+    );
+    options + HELP_EXIT_CODES
 }
 
 /// Parses the arguments after the program name.
@@ -595,6 +607,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let mut gpu = None;
     let mut net_peer = None;
     let mut net_dhcp = None;
+    let mut unknown_msr = None;
     let mut net_switch = false;
     let mut probe_values: Vec<&str> = Vec::new();
     while let Some(flag) = it.next() {
@@ -635,7 +648,8 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             | "--fb-every-secs"
             | "--gpu"
             | "--net-peer"
-            | "--net-dhcp" => {
+            | "--net-dhcp"
+            | "--unknown-msr" => {
                 let Some(value) = it.next() else {
                     return usage(format!("{flag} needs a value"));
                 };
@@ -656,6 +670,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--gpu" => gpu.replace(value).is_some(),
                     "--net-peer" => net_peer.replace(value).is_some(),
                     "--net-dhcp" => net_dhcp.replace(value).is_some(),
+                    "--unknown-msr" => unknown_msr.replace(value).is_some(),
                     _ => timeout_secs.replace(value).is_some(),
                 };
                 if taken {
@@ -718,6 +733,14 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                 .unwrap_or(MAX_KVP_DAEMON_SECONDS),
             )
         }
+    };
+    let unknown_msr = match unknown_msr {
+        None => UnknownMsrPolicy::default(),
+        Some(v) => v.parse::<UnknownMsrPolicy>().map_err(|e| {
+            UsageError(format!(
+                "--unknown-msr: {e} (accepted values: fault, read-zero-write-ignore)"
+            ))
+        })?,
     };
     let mut probes: Vec<ProbeOption> = Vec::new();
     for (index, value) in probe_values.into_iter().enumerate() {
@@ -919,6 +942,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         gpu,
         net_switch,
         net_peer,
+        unknown_msr,
     };
     let limit = ram_limit_mib(&options);
     if options.mem_mib > limit {

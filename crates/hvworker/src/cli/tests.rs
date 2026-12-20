@@ -1015,3 +1015,82 @@ fn a_snapshot_needs_a_framebuffer_or_a_gpu() {
     assert_eq!(o.fb_snapshot, Some(PathBuf::from("a.ppm")));
     assert!(o.framebuffer.is_none());
 }
+
+#[test]
+fn the_unknown_msr_policy_defaults_to_fault() {
+    let o = run(&["--kernel", "k"]).unwrap();
+    assert_eq!(o.unknown_msr, UnknownMsrPolicy::Fault);
+}
+
+#[test]
+fn unknown_msr_accepts_both_policies_in_any_case_and_with_underscores() {
+    for (value, want) in [
+        ("fault", UnknownMsrPolicy::Fault),
+        ("FAULT", UnknownMsrPolicy::Fault),
+        (
+            "read-zero-write-ignore",
+            UnknownMsrPolicy::ReadZeroWriteIgnore,
+        ),
+        (
+            "Read_Zero_Write_Ignore",
+            UnknownMsrPolicy::ReadZeroWriteIgnore,
+        ),
+    ] {
+        let o = run(&["--kernel", "k", "--unknown-msr", value]).unwrap();
+        assert_eq!(o.unknown_msr, want, "{value}");
+    }
+}
+
+#[test]
+fn unknown_msr_refuses_other_values_and_names_the_accepted_ones() {
+    for bad in [
+        "",
+        "ignore",
+        "zero",
+        "read-zero",
+        "fault,read-zero-write-ignore",
+    ] {
+        let e = err(&["--kernel", "k", "--unknown-msr", bad]);
+        assert!(e.starts_with("--unknown-msr:"), "{bad:?}: {e}");
+        assert!(
+            e.contains("fault") && e.contains("read-zero-write-ignore"),
+            "{bad:?}: {e}"
+        );
+    }
+}
+
+#[test]
+fn unknown_msr_given_twice_or_without_a_value_is_refused() {
+    assert!(
+        err(&[
+            "--kernel",
+            "k",
+            "--unknown-msr",
+            "fault",
+            "--unknown-msr",
+            "fault"
+        ])
+        .contains("--unknown-msr given twice")
+    );
+    assert!(err(&["--kernel", "k", "--unknown-msr"]).contains("--unknown-msr needs a value"));
+}
+
+#[test]
+fn unknown_msr_changes_nothing_but_its_own_field() {
+    let plain = run(&["--kernel", "k", "--console", "--net", "--gpu", "64x64"]).unwrap();
+    let mut with = run(&[
+        "--kernel",
+        "k",
+        "--console",
+        "--net",
+        "--gpu",
+        "64x64",
+        "--unknown-msr",
+        "read-zero-write-ignore",
+    ])
+    .unwrap();
+    assert_eq!(with.unknown_msr, UnknownMsrPolicy::ReadZeroWriteIgnore);
+    with.unknown_msr = UnknownMsrPolicy::Fault;
+    assert_eq!(with, plain);
+    assert!(help_text().contains("--unknown-msr <fault|read-zero-write-ignore>"));
+}

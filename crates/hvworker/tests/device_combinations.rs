@@ -869,6 +869,7 @@ const FLAGS: &[&str] = &[
     "--net-switch",
     "--net-peer",
     "--net-dhcp",
+    "--unknown-msr",
     "--fb-snapshot",
     "--fb-every-secs",
 ];

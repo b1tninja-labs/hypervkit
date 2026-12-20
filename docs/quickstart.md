@@ -95,6 +95,12 @@ allowed with `--console-of-record`; `parse_run` and the test `console_of_record_
 Repeating any `run` flag other than `--probe`, an unknown flag,
 a missing or non-numeric value, or a value out of range is a usage error (`--probe` may repeat, up to 4 times). `--help` inside `run` must be the only argument.
 
+**Unknown MSR policy.** `--unknown-msr <fault|read-zero-write-ignore>` (default `fault`) chooses what the monitor does with an MSR
+access its table does not cover. `fault` injects `#GP(0)` and counts it, as every earlier version did. `read-zero-write-ignore`
+makes `rdmsr` return 0 and ignores `wrmsr`, so a guest that probes an MSR by reading it sees "present, value zero" instead of
+`#GP` and may take different code paths; it is an experiment option. The value is case-insensitive and `_` may stand for `-`; the
+flag may be given once. It sets `VmConfig::unknown_msr` and has no interaction with the other flags.
+
 **Exit codes:**
 
 | Code | Meaning |

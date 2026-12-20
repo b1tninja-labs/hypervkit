@@ -164,6 +164,7 @@ fn vm_config(options: &RunOptions, sim: Option<&netsim::NetSim>) -> VmConfig {
                 options.timestamps,
             ))
         }),
+        unknown_msr: options.unknown_msr,
         ..cli::device_config(options)
     }
 }
@@ -241,5 +242,30 @@ fn print_streams(options: &RunOptions, report: &hvworker_vm::RunReport) {
         let mut out = std::io::stdout().lock();
         let _ = out.write_all(&cli::stream_output(console, &report.serial));
         let _ = out.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hvworker_vm::UnknownMsrPolicy;
+
+    fn options(extra: &[&str]) -> RunOptions {
+        let mut args = vec!["run", "--kernel", "k"];
+        args.extend_from_slice(extra);
+        match cli::parse(&args).unwrap() {
+            Command::Run(o) => o,
+            other => panic!("not a run: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_monitor_config_carries_the_unknown_msr_policy() {
+        assert_eq!(
+            vm_config(&options(&[]), None).unknown_msr,
+            UnknownMsrPolicy::Fault
+        );
+        let config = vm_config(&options(&["--unknown-msr", "read-zero-write-ignore"]), None);
+        assert_eq!(config.unknown_msr, UnknownMsrPolicy::ReadZeroWriteIgnore);
     }
 }
