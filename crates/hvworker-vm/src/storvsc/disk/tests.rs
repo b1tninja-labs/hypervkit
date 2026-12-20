@@ -1316,3 +1316,81 @@ fn every_opcode_with_every_cdb_length_and_a_buffer_answers_or_refuses_without_pa
     }
     assert_eq!(counts.lock().unwrap().writes, 0);
 }
+
+// ---- Completion invariants of the Windows guest (docs/netvsc-validator-ghidra-2026-12-20.md section 7, from decompile;
+// no Windows guest run) ----
+
+/// What `VscSrbCompletion` and `VscPostProcessInquiryCommand` need of every completion: packet byte 23 bit 0 clear (so
+/// the INQUIRY post-processing never reads `path_id`/`target_id`/`lun`, bytes 17 to 19, which stay zero), `srb_status`
+/// one of `{0x01, 0x20, 0x84}` and never `0x08` (a bus rescan), and `sense_info_length` 0 unless `scsi_status` is 2
+/// (CHECK CONDITION), where it is 18.
+fn assert_completion_invariants(payload: &[u8], what: &str) {
+    assert_eq!(payload.len(), 64, "{what}");
+    assert_eq!(payload[0..4], 1u32.to_le_bytes(), "{what}: COMPLETE_IO");
+    assert_eq!(payload[23] & 1, 0, "{what}: byte 23 bit 0");
+    assert_eq!(payload[17..20], [0, 0, 0], "{what}: path/target/lun");
+    let (srb_status, scsi_status, sense) = (payload[14], payload[15], payload[21]);
+    assert!(
+        [0x01, 0x20, 0x84].contains(&srb_status),
+        "{what}: srb_status {srb_status:#x}"
+    );
+    assert_ne!(
+        srb_status, 0x08,
+        "{what}: SrbStatus 8 triggers a bus rescan"
+    );
+    if scsi_status == 2 {
+        assert_eq!((srb_status, sense), (0x84, 18), "{what}: CHECK CONDITION");
+    } else {
+        assert_eq!(
+            sense, 0,
+            "{what}: sense_info_length without CHECK CONDITION"
+        );
+        assert_eq!(scsi_status, 0, "{what}: scsi_status");
+    }
+}
+
+#[test]
+fn every_completion_keeps_the_windows_guest_invariants() {
+    let (mut d, _counts) = disk();
+    let mut seen = BTreeSet::new();
+    let mut checked = 0u32;
+    for addr in [[0u8, 0, 0], [0, 1, 0], [3, 0, 0], [8, 2, 0xff]] {
+        for op in 0..=255u8 {
+            for len in [0u8, 6, 10, 16] {
+                for dtl in [0u32, 36, 512] {
+                    let mut cdb = [0u8; 16];
+                    cdb[0] = op;
+                    cdb[1] = if op == 0x9e { 0x10 } else { 0 };
+                    let v = vstor_srb(addr, &cdb, len, dtl, 1);
+                    let bytes = if dtl == 0 {
+                        inband(1, &v)
+                    } else {
+                        type9(1, dtl, 0, &[PFN], &v)
+                    };
+                    let what = format!("addr {addr:?} op {op:#x} len {len} dtl {dtl}");
+                    let mut ram = Ram::default();
+                    if let Some(r) = answer(&mut d, &bytes, &mut ram, CAP) {
+                        assert_completion_invariants(&r.payload, &what);
+                        seen.insert(r.payload[14]);
+                        checked += 1;
+                    }
+                    for profile in [StorProfile::LinuxObserved, StorProfile::WindowsShaped] {
+                        let mut ram = Ram::default();
+                        if let Some(r) = answer_srb_for(&bytes, &mut ram, profile) {
+                            // The Linux profile's absent-target INQUIRY completes with the same bytes.
+                            assert_completion_invariants(&r.payload, &what);
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 1000, "{checked}");
+    // The corpus reached every status the responder can emit.
+    assert_eq!(seen, BTreeSet::from([0x01, 0x20, 0x84]));
+    // The CHECK CONDITION builder is covered directly too.
+    for key in 0..=0x0fu8 {
+        assert_completion_invariants(&check_condition_completion(key, 0x20, 0), "builder");
+    }
+}

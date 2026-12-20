@@ -52,9 +52,9 @@ pub fn parse_rndis_data(msg: &[u8]) -> Result<&[u8], DataError> {
 }
 
 /// A RNDIS `PACKET_MSG` carrying `frame`, no out-of-band data and no per-packet information, followed by
-/// `trailing_pad` zero bytes that `MessageLength` counts and `DataLength` does not. `0` is the default layout (a tight
-/// message: `MessageLength` = header + frame). The pad exists only for the unresolved P5 question of
-/// `docs/ghidra-netvsc-datapath-findings.md`.
+/// `trailing_pad` zero bytes that `MessageLength` counts and `DataLength` does not. `0` is the tight layout
+/// (`MessageLength` = header + frame) the Linux profile keeps; the Windows profile passes at least `0x24` (check V2 of
+/// `docs/netvsc-validator-ghidra-2026-12-20.md`; from decompile, no Windows guest run).
 pub(super) fn rndis_packet_msg(frame: &[u8], trailing_pad: usize) -> Vec<u8> {
     let mut m = vec![0u8; RNDIS_PACKET_HEADER];
     le32(&mut m, 0, RNDIS_PACKET_MSG);

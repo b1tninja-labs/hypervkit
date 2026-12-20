@@ -252,6 +252,22 @@ fn le64(b: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(at..at + 8)?.try_into().ok()?))
 }
 
+/// `true` when the `EXECUTE_SRB` in `packet` (the whole packet from the descriptor on) carries an address the Windows
+/// driver never sends (`VscStartIO` rejects it locally): `path_id` 8 or more, `target_id` 2 or more, or `lun` `0xFF`.
+/// `false` for a packet too short to say.
+fn unexpected_srb_address(packet: &[u8]) -> bool {
+    let Some(start) = le16(packet, 2).map(|w| usize::from(w) * 8) else {
+        return false;
+    };
+    let Some(vstor) = start
+        .checked_add(VSTOR_PACKET_LEN)
+        .and_then(|end| packet.get(start..end))
+    else {
+        return false;
+    };
+    vstor[17] >= 8 || vstor[18] >= 2 || vstor[19] == 0xff
+}
+
 /// The completion payload of section 10.7: operation 1, `vm_srb.length` 0x34 (not read by the guest), `srb_status`,
 /// `data_transfer_length`; every other byte zero (`scsi_status` 0).
 fn completion(srb_status: u8, data_transfer_length: u32) -> Vec<u8> {
@@ -460,6 +476,12 @@ pub struct StorvscStats {
     /// counter is **not** part of [`StorvscStats::dropped`] and the sum `replies() + dropped()` exceeds the packet count
     /// by it.
     pub refused_oversize: u64,
+    /// `EXECUTE_SRB` requests whose address (`path_id` byte 17, `target_id` 18, `lun` 19) the Windows driver never sends:
+    /// `path_id` 8 or more, `target_id` 2 or more, or `lun` `0xFF` (`docs/netvsc-validator-ghidra-2026-12-20.md`
+    /// section 7, item 4; from decompile, no Windows guest run). Informational: the request is still answered or
+    /// dropped and counted as before, so this counter is **not** part of [`StorvscStats::replies`] or
+    /// [`StorvscStats::dropped`]. Counted under either profile. See [`StorvscStats::unexpected_address_block`].
+    pub unexpected_address: u64,
 }
 
 impl StorvscStats {
@@ -471,6 +493,18 @@ impl StorvscStats {
             .saturating_add(self.query_properties)
             .saturating_add(self.end_init)
             .saturating_add(self.answered_srb)
+    }
+
+    /// A report block for [`StorvscStats::unexpected_address`], `None` while it is zero (so a report that prints it only
+    /// when present is unchanged for every run that saw none). The block is delimited by its own first and last line.
+    #[must_use]
+    pub fn unexpected_address_block(&self) -> Option<String> {
+        (self.unexpected_address != 0).then(|| {
+            format!(
+                "--- storvsc unexpected addresses ---\nexecute_srb requests with path_id >= 8, target_id >= 2 or lun 0xFF: {}\n--- end storvsc unexpected addresses ---\n",
+                self.unexpected_address
+            )
+        })
     }
 
     /// Packets dropped for any reason.
@@ -672,6 +706,9 @@ impl StorvscResponder {
         let profile = self.profile;
         if self.refuses_without_completion(packet) {
             return None;
+        }
+        if unexpected_srb_address(&packet.bytes) {
+            bump(&mut self.stats.unexpected_address);
         }
         let max_transfer = self.max_transfer_bytes;
         let disk = self

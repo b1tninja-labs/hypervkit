@@ -100,7 +100,10 @@
 //! index and size, a section outside the send buffer or a total over [`MAX_DATA_MESSAGE`] is refused and counted
 //! (`data_hybrid_bad_shape`, `data_bad_section`, `data_unreadable`, `data_bad_layout`), the packet still completed.
 //! `NetvscResponder::with_trailing_pad` appends zero bytes after the frame, counted by `MessageLength` and not by
-//! `DataLength`; the default is none ([`P5_MIN_TRAILING_PAD`] says what the literal P5 reading would need).
+//! `DataLength`; the effective pad is at least [`P5_MIN_TRAILING_PAD`] (0x24): from decompile; no Windows guest run,
+//! `netvsc.sys` drops a message with fewer than 0x24 spare bytes after the data
+//! (`docs/netvsc-validator-ghidra-2026-12-20.md` section 2, check V2). Under that profile a frame over
+//! [`MAX_INJECT_FRAME_WINDOWS`] is refused by `inject_frame`.
 //!
 //! # Receive-buffer sections
 //!
@@ -213,9 +216,14 @@ pub const MAX_INJECT_QUEUE: usize = 64;
 /// The longest frame [`NetvscLink::inject_frame`] takes: what fits a receive section after the RNDIS header
 /// (`1728 - 44` = 1684). **Chosen**: it is the section size the host advertised, not a limit of the guest.
 pub const MAX_INJECT_FRAME: usize = RECV_SECTION_SIZE as usize - RNDIS_PACKET_HEADER;
-/// The trailing pad (`NetvscResponder::with_trailing_pad`) at which `DataOffset + DataLength <= MessageLength - 0x2c`
-/// holds for a [`NetProfile::WindowsShaped`] frame message (`DataOffset` 0x24): the literal reading of open question P5
-/// in `docs/ghidra-netvsc-datapath-findings.md`. **Unconfirmed** that the Windows guest needs it; the default is no pad.
+/// The longest frame [`NetvscLink::inject_frame`] takes under [`NetProfile::WindowsShaped`]: a receive section minus the
+/// RNDIS header minus [`P5_MIN_TRAILING_PAD`] (`1728 - 0x2c - 0x24` = 1648), so the message still fits the section.
+/// From decompile; no Windows guest run.
+pub const MAX_INJECT_FRAME_WINDOWS: usize = MAX_INJECT_FRAME - P5_MIN_TRAILING_PAD;
+/// The smallest trailing pad of a [`NetProfile::WindowsShaped`] frame message: `DataOffset + DataLength <= MessageLength
+/// - 0x2c` (check V2 of `docs/netvsc-validator-ghidra-2026-12-20.md`) with `DataOffset` 0x24 needs `0x24` spare bytes
+/// after the data while `MessageLength` equals the range length. The effective pad is
+/// `max(NetvscResponder::with_trailing_pad, P5_MIN_TRAILING_PAD)`. From decompile; no Windows guest run.
 pub const P5_MIN_TRAILING_PAD: usize = RNDIS_PACKET_HEADER - 8;
 
 /// NDIS `STATUS_BUFFER_TOO_SHORT` (`0xC0010016`): the status the Windows guest itself reports for a reply longer than

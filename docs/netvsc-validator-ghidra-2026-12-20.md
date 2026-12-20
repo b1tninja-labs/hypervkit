@@ -198,3 +198,26 @@ Checks with no counterpart in `StorProfile::WindowsShaped` that the current sour
 
 No deviation was found that makes `StorProfile::WindowsShaped` wrong; the additions are assertions (items 1 to 3) and an optional
 counter (item 4). Nothing in `storvsc.sys` was found that contradicts `docs/ghidra-storvsc-findings.md`.
+
+## 8. Implemented (2026-12-20, from decompile; no Windows guest run)
+
+Sections 5 and 7 were applied. Every conclusion below is **from decompile; no Windows guest run**: nothing here was observed
+against a real guest.
+
+- `NetProfile::WindowsShaped` now pads every injected frame message to at least `P5_MIN_TRAILING_PAD` (0x24) spare bytes
+  after the data, with `MessageLength` equal to the range length (`max(with_trailing_pad, 0x24)`; the knob can only raise it).
+  `LinuxObserved` is unchanged (tight, `linux_golden*` untouched).
+- Under the Windows profile `inject_frame` refuses a frame over `MAX_INJECT_FRAME_WINDOWS` (1648 = 1728 - 0x2c - 0x24) with
+  `InjectRefused::TooLong`, counted in `inject_refused_size`. `MAX_INJECT_FRAME` (1684) still applies to the Linux profile.
+  `inject_pad_dropped` remains for a pad above the minimum.
+- Test model (`windows_datapath.rs`): P5 is the only mode and the model carries V0 to V6. The PPI clause is corrected
+  (`PPIOffset >= 0x24`, `PPILength <= 0x21c`, both inside `L`, `PPIOffset + PPILength <= DataOffset`), one failing case per
+  clause; the old datapath note's "PPIOffset below 0x21d" is the error D3 named. `RECV_BUF_COMPLETE` (R6) and
+  `SEND_BUF_COMPLETE` (R7) are asserted against the doc's checks.
+- storvsc: every completion the responder and `disk.rs` build keeps byte 23 bit 0 clear (bytes 17 to 19 zero), has `srb_status`
+  in `{0x01, 0x20, 0x84}` (never `0x08`) and `sense_info_length` 0 unless `scsi_status` is 2 (then 18). New counter
+  `StorvscStats::unexpected_address` (path_id >= 8, target_id >= 2 or lun 0xFF), informational and outside `replies()` and
+  `dropped()`; `StorvscStats::unexpected_address_block()` returns its own delimited report block only when non-zero. It is not
+  wired into the run report yet.
+- Mutation checks (applied, seen failing, reverted): dropping the `max(.., P5_MIN_TRAILING_PAD)` clamp fails six
+  `windows_datapath` tests; setting completion byte 23 to 1 fails the new invariant test and fifteen existing storvsc tests.

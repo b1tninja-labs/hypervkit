@@ -32,6 +32,8 @@ struct Inbound {
     media: Option<bool>,
     media_requested: u64,
     media_superseded: u64,
+    /// The longest frame `inject_frame` takes; set by the responder's profile (0 until then means `MAX_INJECT_FRAME`).
+    max_frame: usize,
 }
 
 /// The two ends a test or a host needs besides the responder itself: the sink the guest's frames reach and the queue
@@ -49,6 +51,14 @@ impl NetvscLink {
         Self::default()
     }
 
+    /// Sets the longest frame `inject_frame` takes (the profile's limit).
+    pub(super) fn set_max_frame(&self, n: usize) {
+        self.inbound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .max_frame = n;
+    }
+
     /// The default sink, for [`SharedSink::snapshot`].
     #[must_use]
     pub fn sink(&self) -> &SharedSink {
@@ -60,13 +70,18 @@ impl NetvscLink {
     ///
     /// # Errors
     /// [`InjectRefused`], counted in [`NetvscStats`], if the frame is under [`MIN_FRAME`] or over [`MAX_INJECT_FRAME`]
-    /// bytes or [`MAX_INJECT_QUEUE`] frames already wait.
+    /// bytes (or [`crate::MAX_INJECT_FRAME_WINDOWS`] under the Windows profile) or [`MAX_INJECT_QUEUE`] frames already wait.
     pub fn inject_frame(&self, frame: &[u8]) -> Result<(), InjectRefused> {
         let mut q = self
             .inbound
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if frame.len() < MIN_FRAME || frame.len() > MAX_INJECT_FRAME {
+        let max = if q.max_frame == 0 {
+            MAX_INJECT_FRAME
+        } else {
+            q.max_frame
+        };
+        if frame.len() < MIN_FRAME || frame.len() > max {
             q.refused_size = q.refused_size.saturating_add(1);
             return Err(if frame.len() < MIN_FRAME {
                 InjectRefused::TooShort

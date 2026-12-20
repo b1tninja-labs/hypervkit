@@ -2,9 +2,10 @@
 //! send routine, built from `docs/ghidra-netvsc-datapath-findings.md` (a decompile; **no Windows guest has run**). A
 //! pass says the responder meets that reading. Only the public API is used; the packet builders are the test's own.
 //!
-//! The validator model (`guest_validate`) is the guest's rules F1 to F2, P1 to P3 and I1 of the note. Open question P5
-//! (whether the guest also requires `DataOffset + DataLength <= MessageLength - 0x2c`) is **not** part of it by
-//! default: it is a switch of the model, exercised only by `p5_tight_packet_msg_limit_is_unconfirmed`.
+//! The validator model (`guest_validate`) is the guest's rules F1 to F2, P1 to P3 and I1 of the note plus checks V0 to V6
+//! of `docs/netvsc-validator-ghidra-2026-12-20.md` section 2. P5 (`DataOffset + DataLength <= MessageLength - 0x2c`, check
+//! V2) is the only mode: there is no switch, a tight message fails. Every conclusion here is from decompile; no Windows
+//! guest run.
 #![allow(
     clippy::cast_possible_truncation,
     clippy::too_many_lines,
@@ -19,8 +20,9 @@
 use std::collections::BTreeMap;
 
 use hvworker_netvsc::{
-    MAX_INJECT_FRAME, NetProfile, NetvscLink, NetvscResponder, NetvscStats, P5_MIN_TRAILING_PAD,
-    RECV_SECTION_RING, RECV_SECTION_SIZE, SEND_SECTION_SIZE, parse_rndis_data,
+    InjectRefused, MAX_INJECT_FRAME, MAX_INJECT_FRAME_WINDOWS, NetProfile, NetvscLink,
+    NetvscResponder, NetvscStats, P5_MIN_TRAILING_PAD, RECV_SECTION_RING, RECV_SECTION_SIZE,
+    SEND_SECTION_SIZE, parse_rndis_data,
 };
 use hvworker_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
 use hvworker_vmbus::{PageMemory, SparseMemory};
@@ -133,6 +135,27 @@ fn guest_msg(frame: &[u8], ppi: &[u8]) -> Vec<u8> {
     m
 }
 
+/// `msg` with `spare` zero bytes appended after its data and `MessageLength` raised to match (what a host message carries
+/// beyond a tight guest-style one).
+fn with_spare(mut msg: Vec<u8>, spare: usize) -> Vec<u8> {
+    msg.resize(msg.len() + spare, 0);
+    let n = msg.len() as u32;
+    put(&mut msg, 4, n);
+    msg
+}
+
+/// A `PACKET_MSG` header with the given fields in a message of `total` zero-filled bytes.
+fn raw_msg(total: usize, dof: u32, dl: u32, ppi_off: u32, ppi_len: u32) -> Vec<u8> {
+    let mut m = vec![0u8; total];
+    put(&mut m, 0, 1);
+    put(&mut m, 4, total as u32);
+    put(&mut m, 8, dof);
+    put(&mut m, 0xc, dl);
+    put(&mut m, 0x1c, ppi_off);
+    put(&mut m, 0x20, ppi_len);
+    m
+}
+
 /// A PPI record `{size, type, offset 0xc, datum}` of `size` bytes.
 fn ppi_record(size: u32, kind: u32) -> Vec<u8> {
     let mut r = vec![0u8; size as usize];
@@ -161,9 +184,9 @@ fn ppi_datum(kind: u32) -> Option<u32> {
     }
 }
 
-/// F1 and F2 for the received bytes `msg` of one range of `range_len` bytes. `p5_literal` adds the unresolved P5 reading
-/// (`DataLength <= limit` and `DataOffset <= limit - DataLength` with `limit = MessageLength - 0x2c`).
-fn guest_validate(range_len: usize, msg: &[u8], p5_literal: bool) -> Result<Accepted, String> {
+/// F1 and F2 for the received bytes `msg` of one range of `range_len` bytes, and V0 to V6 for a `PACKET_MSG` (from
+/// decompile; no Windows guest run).
+fn guest_validate(range_len: usize, msg: &[u8]) -> Result<Accepted, String> {
     if range_len < 8 || msg.len() != range_len {
         return Err(format!("range of {range_len} bytes, {} read", msg.len()));
     }
@@ -177,7 +200,7 @@ fn guest_validate(range_len: usize, msg: &[u8], p5_literal: bool) -> Result<Acce
         return Err("length beyond the bytes".into());
     }
     match kind {
-        1 => validate_packet(msg, len, p5_literal),
+        1 => validate_packet(msg, len),
         7 => validate_indicate(msg, len),
         0x8000_0008 if len != 0x10 => Err("KEEPALIVE_C body is not 8 bytes".into()),
         3 | 8 if len != 0xc => Err("HALT/KEEPALIVE body is not 4 bytes".into()),
@@ -187,31 +210,50 @@ fn guest_validate(range_len: usize, msg: &[u8], p5_literal: bool) -> Result<Acce
     }
 }
 
-fn validate_packet(msg: &[u8], len: usize, p5_literal: bool) -> Result<Accepted, String> {
+fn validate_packet(msg: &[u8], len: usize) -> Result<Accepted, String> {
     if len < 0x2c {
         return Err("PACKET_MSG under 0x2c bytes".into());
     }
+    // `L`, the argument `ConvertMdlToNbl` passes: the bytes after the fixed header.
+    let l = (len - 0x2c) as u64;
     let (data_offset, data_len) = (w32(msg, 8), w32(msg, 0xc));
-    // P2: the three OOB fields and the VC handle are zero; the reserved word at 0x28 is not examined.
-    for at in [0x10, 0x14, 0x18, 0x24] {
-        if w32(msg, at) != 0 {
-            return Err(format!("field {at:#x} must be 0"));
-        }
+    if l < 0x24 {
+        return Err("V0: MessageLength - 0x2c under 0x24".into());
     }
     if data_offset < 0x24 {
-        return Err("DataOffset under 0x24".into());
+        return Err("V1: DataOffset under 0x24".into());
     }
-    if 8 + u64::from(data_offset) + u64::from(data_len) > len as u64 {
-        return Err("data beyond the message".into());
+    // V2 (P5): DataLength <= L and DataOffset <= L - DataLength.
+    let (dl, dof) = (u64::from(data_len), u64::from(data_offset));
+    if dl > l || dof > l - dl {
+        return Err(format!(
+            "V2: DataOffset {dof:#x} + DataLength {dl:#x} over MessageLength - 0x2c ({l:#x})"
+        ));
     }
-    // P3: PPI.
+    if data_len < 6 {
+        return Err("V3: DataLength under 6".into());
+    }
+    // V4 and V6 (P2): the three OOB fields and the VC handle are zero; the reserved word at 0x28 is not examined.
+    for at in [0x10, 0x14, 0x18, 0x24] {
+        if w32(msg, at) != 0 {
+            return Err(format!("V4/V6: field {at:#x} must be 0"));
+        }
+    }
+    // V5 (P3, corrected): PPIOffset >= 0x24, PPILength <= 0x21c, both inside L, the PPI ends at or before DataOffset.
     let (ppi_off, ppi_len) = (w32(msg, 0x1c), w32(msg, 0x20));
     if (ppi_off, ppi_len) != (0, 0) {
-        if !(0x24..0x21d).contains(&ppi_off) {
-            return Err("PPIOffset outside 0x24..0x21d".into());
+        let (po, pl) = (u64::from(ppi_off), u64::from(ppi_len));
+        if po < 0x24 {
+            return Err("V5: PPIOffset under 0x24".into());
         }
-        if u64::from(ppi_off) + u64::from(ppi_len) > u64::from(data_offset) {
-            return Err("PPI runs into the data".into());
+        if pl > 0x21c {
+            return Err("V5: PPILength over 0x21c".into());
+        }
+        if pl > l || po > l - pl {
+            return Err("V5: PPI beyond MessageLength - 0x2c".into());
+        }
+        if po + pl > dof {
+            return Err("V5: PPI runs into the data".into());
         }
         let mut at = 8 + ppi_off as usize;
         let mut left = ppi_len as usize;
@@ -231,15 +273,6 @@ fn validate_packet(msg: &[u8], len: usize, p5_literal: bool) -> Result<Accepted,
             // An unknown type is skipped by its size.
             at += size;
             left -= size;
-        }
-    }
-    if p5_literal {
-        let limit = len - 0x2c;
-        let (dl, dof) = (data_len as usize, data_offset as usize);
-        if dl > limit || dof > limit - dl {
-            return Err(format!(
-                "P5 literal: DataOffset {dof:#x} + DataLength {dl:#x} over MessageLength - 0x2c ({limit:#x})"
-            ));
         }
     }
     Ok(Accepted::Packet {
@@ -470,62 +503,111 @@ fn hybrid(w: &mut World, msg: &[u8], n: usize, index: u32) -> Vec<Reply> {
 #[test]
 fn the_validator_model_rejects_what_the_guest_rejects() {
     let f = frame(60);
-    let good = guest_msg(&f, &[]);
+    // A host-style message: the guest-style bytes plus the 0x24 spare bytes check V2 needs.
+    let good = with_spare(guest_msg(&f, &[]), P5_MIN_TRAILING_PAD);
     assert_eq!(
-        guest_validate(good.len(), &good, false),
+        guest_validate(good.len(), &good),
         Ok(Accepted::Packet {
             data_offset: 0x24,
             data_len: 60
         })
     );
     // F1: a length field that is not the range byte count.
-    assert!(guest_validate(good.len() + 4, &[good.clone(), vec![0; 4]].concat(), false).is_err());
-    assert!(guest_validate(good.len() - 1, &good[..good.len() - 1], false).is_err());
+    assert!(guest_validate(good.len() + 4, &[good.clone(), vec![0; 4]].concat()).is_err());
+    assert!(guest_validate(good.len() - 1, &good[..good.len() - 1]).is_err());
     // P2: OOB and the VC handle must be zero; the reserved word is not examined.
     for at in [0x10, 0x14, 0x18, 0x24] {
         let mut m = good.clone();
         put(&mut m, at, 1);
-        assert!(guest_validate(m.len(), &m, false).is_err(), "{at:#x}");
+        assert!(guest_validate(m.len(), &m).is_err(), "{at:#x}");
     }
     let mut m = good.clone();
     put(&mut m, 0x28, 0xdead_beef);
-    assert!(guest_validate(m.len(), &m, false).is_ok(), "reserved word");
+    assert!(guest_validate(m.len(), &m).is_ok(), "reserved word");
     // DataOffset under 0x24, data past the message.
     let mut m = good.clone();
     put(&mut m, 8, 0x20);
-    assert!(guest_validate(m.len(), &m, false).is_err());
+    assert!(guest_validate(m.len(), &m).is_err());
     let mut m = good.clone();
     put(&mut m, 0xc, 61);
-    assert!(guest_validate(m.len(), &m, false).is_err());
+    assert!(guest_validate(m.len(), &m).is_err());
     // INDICATE: 0x14 is accepted whatever the range; another length must equal it.
     let ind = [7u32, 0x14, 0x4001_000b, 0, 0]
         .iter()
         .flat_map(|v| v.to_le_bytes())
         .collect::<Vec<u8>>();
-    assert!(guest_validate(20, &ind, false).is_ok());
+    assert!(guest_validate(20, &ind).is_ok());
     let longer = [ind.clone(), vec![0; 8]].concat();
     assert!(
-        guest_validate(28, &longer, false).is_ok(),
+        guest_validate(28, &longer).is_ok(),
         "0x14 in a larger range"
     );
     let mut odd = longer.clone();
     put(&mut odd, 4, 0x18);
-    assert!(
-        guest_validate(28, &odd, false).is_err(),
-        "0x18 in a 28 range"
-    );
+    assert!(guest_validate(28, &odd).is_err(), "0x18 in a 28 range");
     let mut m = ind.clone();
     put(&mut m, 0xc, 4);
     assert!(
-        guest_validate(20, &m, false).is_err(),
+        guest_validate(20, &m).is_err(),
         "a buffer length with no room"
     );
+    // V0: MessageLength under 0x50. V1: DataOffset under 0x24 (a spare-padded message so only V1 can object).
+    let m = raw_msg(0x4f, 0x24, 6, 0, 0);
+    assert!(guest_validate(m.len(), &m).unwrap_err().starts_with("V0"));
+    let m = raw_msg(0x100, 0x20, 6, 0, 0);
+    assert!(guest_validate(m.len(), &m).unwrap_err().starts_with("V1"));
+    // V2: a tight message (no spare bytes) fails, and one spare byte short still fails.
+    let tight = guest_msg(&f, &[]);
+    assert!(
+        guest_validate(tight.len(), &tight)
+            .unwrap_err()
+            .starts_with("V2")
+    );
+    let short = with_spare(guest_msg(&f, &[]), P5_MIN_TRAILING_PAD - 1);
+    assert!(
+        guest_validate(short.len(), &short)
+            .unwrap_err()
+            .starts_with("V2")
+    );
+    // V3: DataLength 5 (the message is otherwise valid).
+    let m = raw_msg(0x2c + 0x24 + 5 + 0x24, 0x24, 5, 0, 0);
+    assert!(guest_validate(m.len(), &m).unwrap_err().starts_with("V3"));
+    let m = raw_msg(0x2c + 0x24 + 6 + 0x24, 0x24, 6, 0, 0);
+    assert!(guest_validate(m.len(), &m).is_ok(), "DataLength 6");
+    // V5, one failing case per clause (the old note had the 0x21c limit on the offset; it is on the length).
+    let big = 0x2c + 0x24 + 0x21d + 0x24 + 0x40;
+    let dof_big = 0x24 + 0x21d;
+    let m = raw_msg(big, dof_big, 6, 0x24, 0x21d);
+    assert_eq!(
+        guest_validate(m.len(), &m).unwrap_err(),
+        "V5: PPILength over 0x21c"
+    );
+    let m = raw_msg(0x100, 0x44, 6, 0x20, 0x10);
+    assert_eq!(
+        guest_validate(m.len(), &m).unwrap_err(),
+        "V5: PPIOffset under 0x24"
+    );
+    let m = raw_msg(0x100, 0x30, 6, 0x24, 0x10);
+    assert_eq!(
+        guest_validate(m.len(), &m).unwrap_err(),
+        "V5: PPI runs into the data"
+    );
+    let m = raw_msg(0x80, 0x24, 6, 0x24, 0x40);
+    assert_eq!(
+        guest_validate(m.len(), &m).unwrap_err(),
+        "V5: PPI beyond MessageLength - 0x2c"
+    );
+    // A PPIOffset above 0x21c is fine when the PPI is small and the data follows it (the offset is not what 0x21c bounds).
+    let rec = ppi_record(0x10, 0x55);
+    let mut m = raw_msg(0x2c + 0x230 + 0x10 + 8 + 0x24, 0x240 + 0x10, 8, 0x230, 0x10);
+    m[8 + 0x230..8 + 0x240].copy_from_slice(&rec);
+    assert!(guest_validate(m.len(), &m).is_ok(), "PPIOffset 0x230");
     // KEEPALIVE_C is 0x10 bytes.
     let mut k = rndis_req(0x8000_0008, 1, &[0]);
-    assert!(guest_validate(k.len(), &k, false).is_ok());
+    assert!(guest_validate(k.len(), &k).is_ok());
     k.truncate(12);
     put(&mut k, 4, 12);
-    assert!(guest_validate(12, &k, false).is_err());
+    assert!(guest_validate(12, &k).is_err());
 }
 
 // ---- Test 1 and the P5 question ----
@@ -533,14 +615,15 @@ fn the_validator_model_rejects_what_the_guest_rejects() {
 #[test]
 fn rndis_packet_msg_passes_the_windows_body_checks() {
     let mut w = World::ready(NetProfile::WindowsShaped);
-    for len in [14usize, 15, 60, 64, 1514, MAX_INJECT_FRAME] {
+    for len in [14usize, 15, 60, 64, 1514, MAX_INJECT_FRAME_WINDOWS] {
         let f = frame(len);
         w.r.inject_frame(&f).unwrap();
         let d = w.poll_deliveries();
         assert_eq!(d.len(), 1, "frame of {len}");
         let d = &d[0];
         assert_eq!(d.channel_type, 0, "data");
-        let accepted = guest_validate(d.range_len, &d.msg, false).unwrap();
+        // V0 to V6 and F1 through the model (a frame under 6 bytes is outside MIN_FRAME).
+        let accepted = guest_validate(d.range_len, &d.msg).unwrap();
         assert_eq!(
             accepted,
             Accepted::Packet {
@@ -548,11 +631,26 @@ fn rndis_packet_msg_passes_the_windows_body_checks() {
                 data_len: len as u32
             }
         );
-        // The exact shape of section 2.1 with no PPI: header 0x2c, frame right after, nothing else.
-        assert_eq!(d.range_len, 0x2c + len);
+        // The shape: header 0x2c, frame right after, then exactly the 0x24 spare bytes V2 needs; MessageLength is the
+        // range length.
+        assert_eq!(d.range_len, 0x2c + len + P5_MIN_TRAILING_PAD);
+        assert_eq!(w32(&d.msg, 4) as usize, d.range_len, "MessageLength");
+        let limit = w32(&d.msg, 4) as usize - 0x2c;
+        assert!(limit >= 0x24, "V0");
+        assert!(w32(&d.msg, 8) >= 0x24, "V1");
+        assert!(
+            (w32(&d.msg, 0xc) as usize) <= limit
+                && (w32(&d.msg, 8) as usize) <= limit - w32(&d.msg, 0xc) as usize,
+            "V2"
+        );
+        assert!(w32(&d.msg, 0xc) >= 6, "V3");
+        for at in [0x10usize, 0x14, 0x18, 0x24] {
+            assert_eq!(w32(&d.msg, at), 0, "V4/V6 at {at:#x}");
+        }
         assert_eq!(w32(&d.msg, 0x1c), 0, "PPIOffset");
         assert_eq!(w32(&d.msg, 0x20), 0, "PPILength");
-        assert_eq!(&d.msg[0x2c..], &f[..]);
+        assert_eq!(&d.msg[0x2c..0x2c + len], &f[..]);
+        assert!(d.msg[0x2c + len..].iter().all(|b| *b == 0), "spare bytes");
         assert_eq!(parse_rndis_data(&d.msg).unwrap(), &f[..]);
         w.complete(d);
     }
@@ -560,68 +658,100 @@ fn rndis_packet_msg_passes_the_windows_body_checks() {
 }
 
 #[test]
-fn p5_tight_packet_msg_limit_is_unconfirmed() {
-    // OPEN QUESTION P5 (docs/ghidra-netvsc-datapath-findings.md section 1.3, mismatch X1): the guest's body check is
-    // called with `MessageLength - 0x2c` as its limit. Read literally that needs
-    //     DataOffset + DataLength <= MessageLength - 0x2c,
-    // which a tight message (`MessageLength = 0x2c + frame`, `DataOffset = 0x24`) cannot meet. Whether the guest really
-    // rejects a tight message, or the decompiled operand is not the byte it was taken for, is NOT KNOWN: nothing below
-    // asserts what the guest does. It asserts what the *hypothesis* implies for the bytes this crate builds, so the first
-    // real run has one switch (`with_trailing_pad`) to try.
+fn windows_profile_injects_at_most_the_padded_section_and_linux_is_unchanged() {
+    assert_eq!(MAX_INJECT_FRAME_WINDOWS, 1648);
+    assert_eq!(MAX_INJECT_FRAME, 1684);
+    let mut w = World::ready(NetProfile::WindowsShaped);
+    // The longest frame fits with its pad; one byte more is refused and counted, not queued.
+    w.r.inject_frame(&frame(MAX_INJECT_FRAME_WINDOWS)).unwrap();
+    for len in [MAX_INJECT_FRAME_WINDOWS + 1, MAX_INJECT_FRAME] {
+        assert_eq!(
+            w.r.inject_frame(&frame(len)),
+            Err(InjectRefused::TooLong),
+            "{len}"
+        );
+    }
+    assert_eq!(w.link.queue_len(), 1);
+    assert_eq!(w.poll_deliveries().len(), 1);
+    let s = w.stats();
+    assert_eq!(
+        (
+            s.inject_refused_size,
+            s.inject_pad_dropped,
+            s.inject_published
+        ),
+        (2, 0, 1)
+    );
+    // The Linux profile still takes the full section and sends a tight message.
+    let mut l = World::ready(NetProfile::LinuxObserved);
+    l.r.inject_frame(&frame(MAX_INJECT_FRAME)).unwrap();
+    let d = l.poll_deliveries().remove(0);
+    assert_eq!(d.range_len, 0x2c + MAX_INJECT_FRAME);
+    assert_eq!(d.range_len, RECV_SECTION_SIZE as usize);
+}
+
+#[test]
+fn a_tight_packet_msg_is_rejected_by_v2_and_the_pad_table_holds() {
+    // Check V2 of docs/netvsc-validator-ghidra-2026-12-20.md (from decompile; no Windows guest run): a message needs at
+    // least 0x24 spare bytes after the data while MessageLength equals the range length.
     let f = frame(60);
-    let tight = {
-        let mut w = World::ready(NetProfile::WindowsShaped);
-        w.r.inject_frame(&f).unwrap();
-        w.poll_deliveries().remove(0)
-    };
-    // Under the default reading (the validator without P5) the tight message is accepted.
-    assert!(guest_validate(tight.range_len, &tight.msg, false).is_ok());
-    // Under the literal P5 hypothesis it would be rejected by exactly the P5 clause, and by nothing else.
-    let hypothetical = guest_validate(tight.range_len, &tight.msg, true);
-    assert!(hypothetical.is_err(), "the hypothesis implies a rejection");
-    assert!(hypothetical.unwrap_err().contains("P5 literal"));
-    // The smallest trailing pad that satisfies the hypothesis is P5_MIN_TRAILING_PAD (0x24) bytes; one byte fewer does not.
-    for (pad, satisfies) in [
+    let tight = guest_msg(&f, &[]);
+    let err = guest_validate(tight.len(), &tight).unwrap_err();
+    assert!(err.starts_with("V2"), "{err}");
+    for (pad, accepted) in [
         (0usize, false),
         (P5_MIN_TRAILING_PAD - 1, false),
         (P5_MIN_TRAILING_PAD, true),
         (P5_MIN_TRAILING_PAD + 100, true),
     ] {
-        let mut w = World::with_pad(NetProfile::WindowsShaped, pad);
-        w.r.inject_frame(&f).unwrap();
-        let d = w.poll_deliveries().remove(0);
-        assert!(
-            guest_validate(d.range_len, &d.msg, false).is_ok(),
-            "pad {pad}"
-        );
-        assert_eq!(
-            guest_validate(d.range_len, &d.msg, true).is_ok(),
-            satisfies,
-            "pad {pad}"
-        );
-        assert_eq!(parse_rndis_data(&d.msg).unwrap(), &f[..]);
+        let m = with_spare(guest_msg(&f, &[]), pad);
+        assert_eq!(guest_validate(m.len(), &m).is_ok(), accepted, "pad {pad}");
+        assert_eq!(parse_rndis_data(&m).unwrap(), &f[..]);
     }
     assert_eq!(P5_MIN_TRAILING_PAD, 0x24);
+    // The Windows profile never publishes a tight message, whatever pad is asked for (the knob only raises it).
+    for asked in [0usize, 1, P5_MIN_TRAILING_PAD - 1, P5_MIN_TRAILING_PAD] {
+        let mut w = World::with_pad(NetProfile::WindowsShaped, asked);
+        w.r.inject_frame(&f).unwrap();
+        let d = w.poll_deliveries().remove(0);
+        assert_eq!(
+            d.range_len,
+            0x2c + 60 + P5_MIN_TRAILING_PAD,
+            "asked {asked}"
+        );
+        assert!(guest_validate(d.range_len, &d.msg).is_ok(), "asked {asked}");
+    }
+    // The Linux profile stays tight; the model rejects it, which is why it must not be sent to a Windows guest.
+    let mut l = World::ready(NetProfile::LinuxObserved);
+    l.r.inject_frame(&f).unwrap();
+    let d = l.poll_deliveries().remove(0);
+    assert_eq!(d.range_len, 0x2c + 60);
+    assert!(
+        guest_validate(d.range_len, &d.msg)
+            .unwrap_err()
+            .starts_with("V2")
+    );
 }
 
 #[test]
-fn trailing_pad_is_off_by_default_and_applies_to_the_windows_profile_only() {
+fn trailing_pad_defaults_to_the_p5_minimum_for_the_windows_profile_only() {
     let f = frame(100);
-    // Default: tight.
+    // Default: the minimum pad.
     let mut w = World::ready(NetProfile::WindowsShaped);
     w.r.inject_frame(&f).unwrap();
     let d = w.poll_deliveries().remove(0);
     assert_eq!(
         (d.range_len, w32(&d.msg, 4) as usize),
-        (0x2c + 100, 0x2c + 100)
+        (0x2c + 100 + 0x24, 0x2c + 100 + 0x24)
     );
-    // A pad of 50: MessageLength and the range count it, DataLength and the frame bytes do not; the pad is zero.
-    let mut w = World::with_pad(NetProfile::WindowsShaped, 50);
+    // A pad of 80 (above the minimum): MessageLength and the range count it, DataLength and the frame bytes do not;
+    // the pad is zero.
+    let mut w = World::with_pad(NetProfile::WindowsShaped, 80);
     w.r.inject_frame(&f).unwrap();
     let d = w.poll_deliveries().remove(0);
     assert_eq!(
         (d.range_len, w32(&d.msg, 4) as usize),
-        (0x2c + 100 + 50, 0x2c + 150)
+        (0x2c + 100 + 80, 0x2c + 100 + 80)
     );
     assert_eq!(w32(&d.msg, 0xc), 100);
     assert_eq!(&d.msg[0x2c..0x2c + 100], &f[..]);
@@ -631,9 +761,10 @@ fn trailing_pad_is_off_by_default_and_applies_to_the_windows_profile_only() {
     l.r.inject_frame(&f).unwrap();
     let d = l.poll_deliveries().remove(0);
     assert_eq!(d.range_len, 0x2c + 100);
-    // A frame that fits only without the pad is dropped and counted apart from a failing write.
-    let mut w = World::with_pad(NetProfile::WindowsShaped, 36);
-    w.r.inject_frame(&frame(MAX_INJECT_FRAME)).unwrap();
+    // A frame that fits only with the minimum pad but not with a larger one is dropped and counted apart from a
+    // failing write.
+    let mut w = World::with_pad(NetProfile::WindowsShaped, 100);
+    w.r.inject_frame(&frame(MAX_INJECT_FRAME_WINDOWS)).unwrap();
     assert!(w.poll_deliveries().is_empty());
     let s = w.stats();
     assert_eq!(
@@ -659,6 +790,46 @@ fn trailing_pad_is_off_by_default_and_applies_to_the_windows_profile_only() {
     assert_eq!(w.stats().inject_pad_dropped, 1);
 }
 
+#[test]
+fn buffer_completions_satisfy_the_receive_and_send_validators() {
+    // R6 and R7 of docs/netvsc-validator-ghidra-2026-12-20.md (from decompile; no Windows guest run).
+    let mut w = World::bare(NetProfile::WindowsShaped);
+    let reply = w.inband(&nvsp(
+        40,
+        &[(0, 0x65), (4, RECV_HANDLE), (8, u32::from(BUF_ID))],
+    ));
+    let p = &reply[0].payload;
+    assert_eq!(w32(p, 0), 0x66, "RECV_BUF_COMPLETE");
+    // R6: status exactly 1; the section list is a whole number of 0x10-byte entries.
+    assert_eq!(w32(p, 4), 1, "status");
+    let count = w32(p, 8) as usize;
+    assert!(count >= 1, "a non-empty list");
+    assert!(p.len() >= 0xc + 0x10 * count);
+    assert_eq!(0x10 * count % 0x10, 0, "whole 0x10-byte entries");
+    for i in 0..count {
+        let at = 0xc + 0x10 * i;
+        let (offset, sub, n, end) = (w32(p, at), w32(p, at + 4), w32(p, at + 8), w32(p, at + 12));
+        assert_eq!(offset, 0, "Offset");
+        assert!(sub >= 1, "SubAllocSize");
+        assert_eq!(sub, RECV_SECTION_SIZE);
+        let product = u64::from(sub) * u64::from(n);
+        assert!(product < 0xffff_ffff, "product below 0xffffffff");
+        assert_eq!(u64::from(end), product, "EndOffset == SubAllocSize * Count");
+        // D8 (inferred): the guest refuses a list that ends past its receive buffer (its default is 16 MiB).
+        assert!(
+            end <= 16 * 1024 * 1024,
+            "EndOffset within the guest's default buffer"
+        );
+    }
+    // R7: SectionSize non-zero and a multiple of 8; the status dword is not examined.
+    let reply = w.inband(&nvsp(40, &[(0, 0x68), (4, SEND_HANDLE)]));
+    let p = &reply[0].payload;
+    assert_eq!(w32(p, 0), 0x69, "SEND_BUF_COMPLETE");
+    let section = w32(p, 8);
+    assert!(section != 0 && section % 8 == 0, "SectionSize {section}");
+    assert_eq!(section, SEND_SECTION_SIZE);
+}
+
 // ---- Test 2 and 3: range length, slot alignment ----
 
 /// Everything the responder publishes in one run: control answers of every kind, frames, media indications.
@@ -682,7 +853,7 @@ fn publish_everything(w: &mut World) -> Vec<Delivery> {
     for c in &controls {
         out.extend(w.exchange(c));
     }
-    for (i, len) in [14usize, 60, 1514, MAX_INJECT_FRAME]
+    for (i, len) in [14usize, 60, 1514, MAX_INJECT_FRAME_WINDOWS]
         .into_iter()
         .enumerate()
     {
@@ -707,8 +878,7 @@ fn received_message_length_equals_range_length() {
         // F1: the range byte count is the message length exactly (the 0x14 INDICATE satisfies it too: 20 bytes).
         assert_eq!(len, d.range_len, "type {kind:#x}");
         assert_eq!(d.msg.len(), d.range_len);
-        guest_validate(d.range_len, &d.msg, false)
-            .unwrap_or_else(|e| panic!("type {kind:#x}: {e}"));
+        guest_validate(d.range_len, &d.msg).unwrap_or_else(|e| panic!("type {kind:#x}: {e}"));
     }
     // Control, data and indicate messages all took part.
     let kinds: Vec<u32> = all.iter().map(|d| w32(&d.msg, 0)).collect();
@@ -731,7 +901,7 @@ fn every_message_hvworker_publishes_passes_the_guest_validator() {
     let mut w = World::ready(NetProfile::WindowsShaped);
     for d in publish_everything(&mut w) {
         assert!(
-            guest_validate(d.range_len, &d.msg, false).is_ok(),
+            guest_validate(d.range_len, &d.msg).is_ok(),
             "{:#x}",
             w32(&d.msg, 0)
         );
@@ -787,7 +957,7 @@ fn keepalive_request_is_type_8_and_reply_is_16_bytes() {
         }
         assert_eq!(d.msg, want, "id {id:#x}");
         assert_eq!(
-            guest_validate(d.range_len, &d.msg, false),
+            guest_validate(d.range_len, &d.msg),
             Ok(Accepted::Control(0x8000_0008))
         );
     }
@@ -816,7 +986,7 @@ fn indicate_media_connect_layout() {
         assert_eq!(d.range_off, 0, "first slot");
         assert_eq!((d.channel_type, d.nvsp_index, d.flags), (1, NO_INDEX, 1));
         assert_eq!(
-            guest_validate(d.range_len, &d.msg, false),
+            guest_validate(d.range_len, &d.msg),
             Ok(Accepted::Indicate { status })
         );
         let s = w.stats();
@@ -1255,9 +1425,9 @@ fn unknown_ppi_type_is_skipped_by_size() {
         [known.clone(), unknown.clone(), odd_size.clone()].concat(),
         [odd_size.clone(), unknown.clone()].concat(),
     ] {
-        let m = guest_msg(&f, &ppi);
+        let m = with_spare(guest_msg(&f, &ppi), 0x24);
         assert_eq!(
-            guest_validate(m.len(), &m, false),
+            guest_validate(m.len(), &m),
             Ok(Accepted::Packet {
                 data_offset: 0x24 + ppi.len() as u32,
                 data_len: 60
@@ -1269,35 +1439,35 @@ fn unknown_ppi_type_is_skipped_by_size() {
     // PPILength off by 4 either way: the records no longer add up.
     let ppi = [known.clone(), unknown.clone()].concat();
     for delta in [-4i32, 4] {
-        let mut m = guest_msg(&f, &ppi);
+        let mut m = with_spare(guest_msg(&f, &ppi), 0x24);
         put(&mut m, 0x20, (ppi.len() as i32 + delta) as u32);
-        assert!(guest_validate(m.len(), &m, false).is_err(), "delta {delta}");
+        assert!(guest_validate(m.len(), &m).is_err(), "delta {delta}");
     }
     // A record that claims more than the PPI holds, one under 0xc, and a wrong inner offset.
     let mut bad = unknown.clone();
     put(&mut bad, 0, 0x20);
-    let m = guest_msg(&f, &bad);
-    assert!(guest_validate(m.len(), &m, false).is_err());
+    let m = with_spare(guest_msg(&f, &bad), 0x24);
+    assert!(guest_validate(m.len(), &m).is_err());
     let mut bad = unknown.clone();
     put(&mut bad, 0, 8);
-    let m = guest_msg(&f, &bad);
-    assert!(guest_validate(m.len(), &m, false).is_err());
+    let m = with_spare(guest_msg(&f, &bad), 0x24);
+    assert!(guest_validate(m.len(), &m).is_err());
     let mut bad = unknown.clone();
     put(&mut bad, 8, 0x10);
-    let m = guest_msg(&f, &bad);
-    assert!(guest_validate(m.len(), &m, false).is_err());
+    let m = with_spare(guest_msg(&f, &bad), 0x24);
+    assert!(guest_validate(m.len(), &m).is_err());
     // A known 4-byte type in a record with no room for its datum.
     let short = ppi_record(0xc, 0);
-    let m = guest_msg(&f, &short);
-    assert!(guest_validate(m.len(), &m, false).is_err());
-    // PPIOffset outside 0x24..0x21d.
-    let mut m = guest_msg(&f, &unknown);
+    let m = with_spare(guest_msg(&f, &short), 0x24);
+    assert!(guest_validate(m.len(), &m).is_err());
+    // PPIOffset beyond the PPI's room before the data.
+    let mut m = with_spare(guest_msg(&f, &unknown), 0x24);
     put(&mut m, 0x1c, 0x21d);
-    assert!(guest_validate(m.len(), &m, false).is_err());
+    assert!(guest_validate(m.len(), &m).is_err());
     // What hvworker publishes carries no PPI at all, which the guest accepts (G1).
     let mut w = World::ready(NetProfile::WindowsShaped);
     w.r.inject_frame(&f).unwrap();
     let d = w.poll_deliveries().remove(0);
     assert_eq!((w32(&d.msg, 0x1c), w32(&d.msg, 0x20)), (0, 0));
-    assert!(guest_validate(d.range_len, &d.msg, false).is_ok());
+    assert!(guest_validate(d.range_len, &d.msg).is_ok());
 }

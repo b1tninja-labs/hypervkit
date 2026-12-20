@@ -1343,3 +1343,49 @@ fn a_windows_responder_with_a_disk_answers_through_the_probe_memory() {
         "no absent_target flag: dropped as before"
     );
 }
+
+// ---- An address the Windows driver never sends (section 7 of docs/netvsc-validator-ghidra-2026-12-20.md) ----
+
+#[test]
+fn an_address_the_windows_driver_never_sends_is_counted_and_still_answered() {
+    let mut memory = Mem::default();
+    let mut counted = 0u64;
+    let mut r = StorvscResponder::new().with_guest_write(Box::new(|_: u64, _: &[u8]| true));
+    // (path_id, target_id, lun, unexpected)
+    for (addr, unexpected) in [
+        ([0u8, 0, 0], false),
+        ([7, 1, 0], false),
+        ([0, 1, 0xfe], false),
+        ([8, 0, 0], true),
+        ([0, 2, 0], true),
+        ([0, 0, 0xff], true),
+        ([0xff, 0xff, 0xff], true),
+    ] {
+        let mut v = srb(&[0x12, 0, 0, 0, 0x24, 0], 1);
+        v[17..20].copy_from_slice(&addr);
+        let bytes = gpa_direct(0xc1, 0x24, 0xe00, &[0x48ee], &v);
+        // The answer itself is unchanged by the address.
+        let direct = answer_srb(&bytes, &mut memory).expect("answered");
+        assert_eq!(direct.payload, completion_bytes(1, 36), "{addr:?}");
+        let reply = r.on_packet(&Packet::from_bytes(0, bytes).unwrap());
+        assert_eq!(reply.len(), 1, "{addr:?}");
+        counted += u64::from(unexpected);
+        assert_eq!(r.stats().unexpected_address, counted, "{addr:?}");
+    }
+    let s = r.stats();
+    assert_eq!((s.answered_srb, s.dropped_srb), (7, 0));
+    // Not part of the reply or drop totals.
+    assert_eq!((s.replies(), s.dropped()), (7, 0));
+    // The block exists only when non-zero and is delimited by its own lines.
+    let block = s.unexpected_address_block().unwrap();
+    assert!(
+        block.starts_with("--- storvsc unexpected addresses ---\n"),
+        "{block}"
+    );
+    assert!(
+        block.ends_with("--- end storvsc unexpected addresses ---\n"),
+        "{block}"
+    );
+    assert!(block.contains(": 4\n"), "{block}");
+    assert_eq!(StorvscStats::default().unexpected_address_block(), None);
+}

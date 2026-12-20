@@ -72,7 +72,7 @@ pub struct NetvscResponder {
     profile: NetProfile,
     /// Test override of [`NETVSC_MAX_PACKET_UNCONFIRMED`].
     max_packet_override: Option<usize>,
-    /// Zero bytes appended after every injected frame's data under [`NetProfile::WindowsShaped`] (default 0).
+    /// Zero bytes appended after every injected frame's data under [`NetProfile::WindowsShaped`] (the effective pad is at least `P5_MIN_TRAILING_PAD`).
     trailing_pad: usize,
 }
 
@@ -136,6 +136,10 @@ impl NetvscResponder {
     #[must_use]
     pub fn with_profile(mut self, profile: NetProfile) -> Self {
         self.profile = profile;
+        self.link.set_max_frame(match profile {
+            NetProfile::LinuxObserved => crate::MAX_INJECT_FRAME,
+            NetProfile::WindowsShaped => crate::MAX_INJECT_FRAME_WINDOWS,
+        });
         self
     }
 
@@ -147,12 +151,12 @@ impl NetvscResponder {
         self
     }
 
-    /// Appends `pad` zero bytes after the frame of every `PACKET_MSG` this responder injects, counted by `MessageLength`
-    /// and not by `DataLength`. Only under [`NetProfile::WindowsShaped`] (the other profile's bytes never change); the
-    /// default is 0, the tight layout. A pad of [`crate::P5_MIN_TRAILING_PAD`] makes the literal reading of open question
-    /// P5 (`docs/ghidra-netvsc-datapath-findings.md`) hold; whether the Windows guest needs it is **unconfirmed**. A
-    /// message that no longer fits a receive section is dropped and counted in [`NetvscStats::inject_pad_dropped`].
-    /// Clamped to [`RECV_SECTION_SIZE`].
+    /// Raises the zero bytes after the frame of every `PACKET_MSG` this responder injects, counted by `MessageLength`
+    /// and not by `DataLength`. Only under [`NetProfile::WindowsShaped`] (the other profile's bytes never change). The
+    /// effective pad is `max(pad, `[`crate::P5_MIN_TRAILING_PAD`]`)`: a smaller value cannot lower it, because from
+    /// decompile (no Windows guest run) the guest drops a message with under 0x24 spare bytes
+    /// (`docs/netvsc-validator-ghidra-2026-12-20.md`). A message that no longer fits a receive section is dropped and
+    /// counted in [`NetvscStats::inject_pad_dropped`]. Clamped to [`RECV_SECTION_SIZE`].
     #[must_use]
     pub fn with_trailing_pad(mut self, pad: usize) -> Self {
         self.trailing_pad = pad.min(RECV_SECTION_SIZE as usize);
@@ -1019,7 +1023,7 @@ impl NetvscResponder {
         let mut replies = Vec::new();
         self.originate_media(memory, &mut replies);
         let pad = if self.profile == NetProfile::WindowsShaped {
-            self.trailing_pad
+            self.trailing_pad.max(crate::P5_MIN_TRAILING_PAD)
         } else {
             0
         };
