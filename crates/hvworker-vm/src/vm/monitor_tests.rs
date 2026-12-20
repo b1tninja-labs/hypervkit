@@ -2325,7 +2325,8 @@ mod dialect {
         );
         let (frames, messages) = ic::negotiate::parse(&payload).unwrap();
         assert_eq!(frames, [IcVersion::new(1, 0), IcVersion::new(3, 0)]);
-        assert_eq!(messages, [IcVersion::new(3, 0), IcVersion::new(4, 0)]);
+        // The host's own heartbeat list: 3.0 and 3.1 (`ic-host-side-ghidra-2026-12-20.md` section 3).
+        assert_eq!(messages, [IcVersion::new(3, 0), IcVersion::new(3, 1)]);
 
         // The guest picks the highest of each and replies.
         let frame =
@@ -2350,12 +2351,12 @@ mod dialect {
         ));
         assert_eq!(
             ic::heartbeat::seq_for(IcProfile::WindowsShaped, &payload),
-            Ok(1)
+            Ok(2)
         );
-        // The Windows sequence steps by 2 (1, 3, 5), the Linux one by 1.
+        // The Windows sequence steps by 2 (2, 4, 6), the Linux one by 1.
         assert_eq!(
-            ic::heartbeat::next_seq(IcProfile::WindowsShaped, Some(1)),
-            3
+            ic::heartbeat::next_seq(IcProfile::WindowsShaped, Some(2)),
+            4
         );
         assert_eq!(
             ic::heartbeat::next_seq(IcProfile::LinuxObserved, Some(1)),
@@ -2364,12 +2365,12 @@ mod dialect {
 
         // The guest answers with request + 1 in 16 bytes.
         let mut answer = vec![0u8; 16];
-        answer[..8].copy_from_slice(&2u64.to_le_bytes());
+        answer[..8].copy_from_slice(&3u64.to_le_bytes());
         answer[8..12].copy_from_slice(&1u32.to_le_bytes());
         guest_writes(&mut m, &send, ic::heartbeat::MESSAGE_TYPE, &answer);
         m.service(&hv, WakeReason::Timer);
         assert_eq!(m.channels[0].stage, 3);
-        assert_eq!(m.results.heartbeat_reply, Some(2));
+        assert_eq!(m.results.heartbeat_reply, Some(3));
         assert_eq!(*hv.signals.lock().unwrap(), [(0, 2, 1), (0, 2, 1)]);
     }
 
@@ -2660,7 +2661,7 @@ mod engine_wiring {
             assert!(r.host_wrote(HB).is_empty());
             r.advance(1_000);
         }
-        assert_eq!(seqs, [1, 3, 5, 7]);
+        assert_eq!(seqs, [2, 4, 6, 8]);
         let engine = r.engine();
         assert_eq!(engine.guest_state, Some(GuestState::Responsive));
         assert_eq!(engine.stats.heartbeat_misses, 0);

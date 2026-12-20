@@ -382,6 +382,103 @@ pub fn build_windows_sample(
     Ok(s)
 }
 
+/// Message versions the host offers for time sync: 1.0, 3.0 and 4.0 (`0x18004c190`; from decompile, no Windows guest run:
+/// `docs/ic-host-side-ghidra-2026-12-20.md` section 3). The guest-shaped [`WINDOWS_OFFERED_MESSAGE_VERSIONS`] stays for the
+/// guest-shaped tests; a host-driven negotiation offers this list.
+pub const HOST_OFFERED_MESSAGE_VERSIONS: [IcVersion; 3] = [
+    IcVersion::new(1, 0),
+    IcVersion::new(3, 0),
+    IcVersion::new(4, 0),
+];
+/// The host's sample cadence in milliseconds (`WaitForEvent ... 5000`, from decompile, no Windows guest run). A policy
+/// value; no codec reads a clock.
+pub const HOST_INTERVAL_MS: u64 = 5_000;
+/// Payload size of the sample the host sends for negotiated message versions below 4.0 (`0x1c`, from decompile).
+pub const BELOW4_PAYLOAD_SIZE: usize = 28;
+
+impl TimeSample {
+    /// The 28-byte payload the host sends when the negotiated message version is below 4.0 (`SendSync`, `SendSample` and
+    /// `SendProbe`; from decompile, no Windows guest run; the request length was not visible, the 28 is the reply buffer):
+    /// parent time at +0, the second clock (the child clock for a sample, `reference_time` here) at +8, a u64 `round_trip`
+    /// at +0x10, the flags byte at +0x18 and three zero bytes. Flags are 0 (probe), 1 (sync) or 2 (sample).
+    ///
+    /// # Errors
+    /// [`IcError::Invalid`] for any other flags value.
+    pub fn to_payload_below4(&self, round_trip: u64) -> Result<[u8; BELOW4_PAYLOAD_SIZE], IcError> {
+        if self.flags > FLAG_SAMPLE {
+            return Err(IcError::Invalid);
+        }
+        let mut p = [0u8; BELOW4_PAYLOAD_SIZE];
+        p[0..8].copy_from_slice(&self.parent_time.to_le_bytes());
+        p[8..16].copy_from_slice(&self.reference_time.to_le_bytes());
+        p[16..24].copy_from_slice(&round_trip.to_le_bytes());
+        p[24] = self.flags;
+        Ok(p)
+    }
+
+    /// Reads a 28-byte payload: the sample and the round-trip field. Leap and stratum are not in this form and read zero.
+    ///
+    /// # Errors
+    /// [`IcError::Truncated`], [`IcError::TooLong`] or [`IcError::SizeMismatch`] for the wrong length;
+    /// [`IcError::Invalid`] for flags above 2.
+    pub fn from_payload_below4(payload: &[u8]) -> Result<(Self, u64), IcError> {
+        if payload.len() > MAX_PAYLOAD {
+            return Err(IcError::TooLong);
+        }
+        if payload.len() < BELOW4_PAYLOAD_SIZE {
+            return Err(IcError::Truncated);
+        }
+        if payload.len() != BELOW4_PAYLOAD_SIZE {
+            return Err(IcError::SizeMismatch);
+        }
+        let u64at = |i: usize| {
+            let mut b = [0u8; 8];
+            b.copy_from_slice(&payload[i..i + 8]);
+            u64::from_le_bytes(b)
+        };
+        if payload[24] > FLAG_SAMPLE {
+            return Err(IcError::Invalid);
+        }
+        Ok((
+            Self {
+                parent_time: u64at(0),
+                reference_time: u64at(8),
+                flags: payload[24],
+                leap: 0,
+                stratum: 0,
+            },
+            u64at(16),
+        ))
+    }
+
+    /// Whole request packet as the **host** builds it for the negotiated `versions` under [`IcProfile::WindowsShaped`]:
+    /// the 24-byte form from message 4.0 on, the 28-byte form ([`Self::to_payload_below4`], round trip 0) below. Linux is
+    /// [`Self::to_packet_for`] unchanged.
+    ///
+    /// # Errors
+    /// As [`Self::to_packet_for`] and [`Self::to_payload_below4`]; [`IcError::VersionMismatch`] when either negotiated
+    /// version is zero.
+    pub fn to_packet_host(
+        &self,
+        profile: IcProfile,
+        versions: &IcVersions,
+        transaction_id: u8,
+    ) -> Result<Vec<u8>, IcError> {
+        if profile == IcProfile::LinuxObserved || versions.message.major >= 4 {
+            return self.to_packet_for(profile, versions, transaction_id);
+        }
+        if versions.frame == IcVersion::new(0, 0) || versions.message == IcVersion::new(0, 0) {
+            return Err(IcError::VersionMismatch);
+        }
+        let payload = self.to_payload_below4(0)?;
+        let mut header =
+            IcHeader::request(MESSAGE_TYPE, BELOW4_PAYLOAD_SIZE as u16, transaction_id);
+        header.frame = versions.frame;
+        header.message = versions.message;
+        write_packet(&header, &payload)
+    }
+}
+
 /// The message versions a negotiation request of `profile` offers.
 #[must_use]
 pub const fn offered_message_versions(profile: IcProfile) -> &'static [IcVersion] {

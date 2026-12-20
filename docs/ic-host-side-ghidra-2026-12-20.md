@@ -287,3 +287,42 @@ major-only version comparison in `DispatchBuffer`).
   request builders, the names of operations 0 and 1 are not seen.
 - KVP: behaviour when the negotiated version is 5.0 or higher (`EnumerateUsingHypervisor`, pool 2) not decoded.
 - Nothing was refused; one shell call failed once on a transient classifier error and was not retried.
+
+## 8. Implemented (2026-12-20)
+
+Section 6 items 1 to 6 are implemented offline, all under `IcProfile::WindowsShaped`; items 7 (VSS, guest interface) and 8
+(plan documents) are not. **Every behaviour is from decompile of the host binaries; no Windows guest has run**, and the rows
+this note marks "inferred" stay so. `LinuxObserved` bytes did not change (`linux_golden*.rs` untouched and passing).
+
+What is on by default and what is opt-in. The codec changes of items 1 are on for the Windows profile and the existing tests
+that pinned the old values were changed with them: `heartbeat::next_seq(WindowsShaped, None)` is 2 and steps by 2 (zero
+restarts at 2), and `is_valid_reply_for(WindowsShaped, ..)` refuses a reply longer than 16 bytes. The Windows offers are now
+the host's lists: heartbeat 3.0 and 3.1, time sync 1.0, 3.0 and 4.0 (`HOST_OFFERED_MESSAGE_VERSIONS`; the guest-shaped
+`WINDOWS_OFFERED_MESSAGE_VERSIONS` stays). Everything in the engine is behind `engine::HostPolicy`, a field of
+`EngineConfig` that is `HostPolicy::OFF` by default and ignored unless the profile is Windows-shaped (`HostPolicy::HOST`
+turns all on; `EngineConfig::windows_host()` is that plus the host cadences 2 s, 5 and 5 s). This is a deviation from the
+note, which asked for some of these as new defaults: the existing engine, monitor and `windows_guest_model` tests pin the
+miss-at-next-tick heartbeat, the timer harvest and the 30 s sample cadence, and a default change would have moved a
+`VmConfig::ic_engine_config` run without anyone asking for it. Nothing sets the policy from the command line.
+
+| Item | Where | Switch | Tests |
+|---|---|---|---|
+| Heartbeat sequence 2, 4, 6; reply over 16 bytes refused; `reply_state`; `timeout_ms(level)` 1 to 16 s as a policy value; host constants | `ic/heartbeat.rs` | none (Windows profile) | `host_shaped.rs`, `hardening_windows.rs` (two rows changed), `engine/tests.rs` (first sequence 2) |
+| Heartbeat per-request timeout with back-off, sequential requests, `Event::HeartbeatTimeout`, `Event::Disconnect` (bad status, reply over 16 bytes, reply too short, unparseable packet while a request waits; a timeout or a wrong sequence does not disconnect), first request at once after a renegotiation | `ic/engine.rs`; `services.rs` (`EngineHost` handles the event, `IcChannel::renegotiate`) | `heartbeat_backoff` | five timeouts at 1, 2, 4, 8, 16 s give `Unresponsive` at 32 s and one reply recovers; the disconnect rows; a host test that drives the channel back to the negotiation request |
+| Time sync: `HOST_INTERVAL_MS` 5 000 (preset), first sample `FLAG_SYNC` (a sample skipped for the clock does not spend it; a renegotiation re-arms it), 28-byte sample below message 4.0 (`to_payload_below4`, `from_payload_below4`, `to_packet_host`), offered list 1.0, 3.0, 4.0 | `ic/timesync.rs`, `ic/engine.rs` | `timesync_first_sample_syncs`, `timesync_below4_samples` | golden bytes of the 28-byte form, 24 versus 28 by negotiated version, echo size check |
+| Shutdown: `host_default` (reason `0x80000000`, timeout 0), `version_gate_status` (restart below 3.1, hibernate below 3.2 give `0x80070032`; `IcError::Unsupported`, nothing is sent), `host_reply_status` (a non-zero non-negative status reads as `0x80004005`) | `ic/shutdown.rs`, `ic/engine.rs` | `shutdown_host_shape` | gate table, engine overwrite of reason and timeout, status table |
+| Strict receive: `parse_packet_strict` (flags 1 to 5, type at most 8, zero versions on a non-negotiation message once a pair is negotiated), `negotiate::parse_reply_strict` (one version per list), `split_packets` (several messages per read, zero ring padding under a header dropped, any other tail yielded once for the caller to count), `IcChannel::with_strict_receive` and `take_inbox_messages` | `ic/mod.rs`, `ic/negotiate.rs`, `services.rs`, `vm/channels.rs` (three lines) | `strict_receive` | an independent oracle over 20 000 seeded buffers, 20 000 seeded `split_packets` buffers (nothing lost, nothing invented), 20 000 seeded reads into a strict engine |
+| KVP: `stage_host_item` and the push of pool 0 then pool 3 after the negotiation (bounded by `max_pending_kvp`), no timer harvest under the push, `request_harvest` as the on-demand read, `kvp_timeout_ms` 750 (enumerate) and 2 000 (set, delete) | `ic/engine.rs`, `ic/kvp.rs` | `kvp_push`, `kvp_op_timeouts` | order 0, 0, 3; cap; renegotiation pushes again; timeouts expire at 750 and 2 000 ms |
+| Transaction ids start at 1 | `ic/engine.rs` | `txn_from_one` | first id 1 versus 0 |
+| Instance GUIDs, table A | already what `OfferProfile::WindowsShaped` offered; now pinned against the host's table text | none | `vm/offers/tests.rs` |
+
+Not done, deliberately: the immediate negotiation with a 60 s retry (section 6 item 6, second bullet: the monitor still sends
+it 300 ms after the open, and a renegotiation after `Event::Disconnect` uses the same delay), the heartbeat host states 4 and 5,
+the resume reconnect of time sync, `vmwp.exe`, VSS, the guest interface and RDV. The check that a type-0 message carries
+all-zero versions (section 2, row "Reply header versions on negotiate") is not in `parse_packet_strict`: it was not in the list
+of what to implement, and a real guest's reply header was not seen. The 28-byte sample's second u64 is the reference clock and
+its third field is written as zero; the note says the request length was not visible in the decompile, so the 28 is the reply
+buffer size and the field meanings are **inferred**. The fuzz in `engine/tests.rs` (`fuzz_once`) now draws a random
+`HostPolicy` as well. Two mutations were applied to a copy, seen to fail and reverted: dropping the 16-byte reply bound
+(`a_reply_over_16_bytes_is_refused_under_windows_and_accepted_under_linux` and the `hardening_windows` row fail) and letting
+the back-off level reach `miss_limit` instead of `miss_limit - 1` (`five_timeouts_at_1_2_4_8_16_seconds_...` fails).

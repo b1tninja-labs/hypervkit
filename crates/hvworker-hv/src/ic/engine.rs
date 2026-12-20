@@ -21,6 +21,15 @@
 //! - **Shutdown**: one request ([`IcEngine::request_shutdown`]); the outcome is [`ShutdownOutcome::Accepted`] (status 0),
 //!   [`ShutdownOutcome::Refused`] (any other status) or [`ShutdownOutcome::Timeout`].
 //!
+//! **Host-shaped behaviours (opt-in).** [`HostPolicy`] (a field of [`EngineConfig`], all off by default, and ignored
+//! unless the profile is [`IcProfile::WindowsShaped`]) switches on what `docs/ic-host-side-ghidra-2026-12-20.md` read from
+//! the named host binaries; every item is **from decompile, no Windows guest run**: a heartbeat timeout of 1, 2, 4, 8 and
+//! 16 s with a disconnect on a non-timeout failure ([`Event::Disconnect`]), a first time sample with
+//! [`timesync::FLAG_SYNC`], the 28-byte sample below message version 4.0, KVP pools 0 and 3 pushed after the negotiation
+//! with the host's per-operation timeouts, the shutdown version gate and constants, the host's strict receive path and
+//! first transaction id 1. The engine reads no clock for any of them: the timeouts are values it reports
+//! ([`IcEngine::heartbeat_timeout_ms`], [`IcEngine::kvp_timeout_ms`]).
+//!
 //! An interval of 0 never loops: for the heartbeat it disables the cadence, for time sync and KVP it keeps only the first
 //! run. Time that goes backwards is clamped to the last value seen and counted. The event queue holds at most
 //! [`EngineConfig::max_events`] events; an event that does not fit is dropped and counted in
@@ -31,8 +40,8 @@ use std::collections::{BTreeMap, VecDeque};
 
 use super::kvp::{self, EnumerateReply, KvpStore};
 use super::{
-    IcError, IcHeader, IcProfile, IcVersions, heartbeat, parse_packet, shutdown, timesync,
-    write_packet,
+    IcError, IcHeader, IcProfile, IcVersions, heartbeat, parse_packet, parse_packet_strict,
+    shutdown, split_packets, timesync, write_packet,
 };
 use timesync::ClockSource;
 
@@ -74,6 +83,80 @@ impl Service {
     }
 }
 
+/// The host-shaped behaviours of `docs/ic-host-side-ghidra-2026-12-20.md` section 6, one switch each. **All off by default**
+/// ([`Self::OFF`]), and every switch is ignored unless [`EngineConfig::profile`] is [`IcProfile::WindowsShaped`], so a
+/// Linux-profile engine never changes. Every behaviour is from decompile of the host binaries; no Windows guest has run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // independent switches, one per documented behaviour
+pub struct HostPolicy {
+    /// Per-request heartbeat timeout with back-off (1, 2, 4, ... s, at most `miss_limit - 1` doublings), a request only
+    /// after the previous one finished, no disconnect on a timeout or a wrong sequence, and
+    /// [`Event::Disconnect`] on a bad status, an oversized or short reply or an unparseable packet.
+    pub heartbeat_backoff: bool,
+    /// The first time sample after a negotiation carries [`timesync::FLAG_SYNC`] (the guest steps its clock: owner
+    /// question W15); later samples carry [`timesync::FLAG_SAMPLE`] (or SYNC when `allow_clock_step`).
+    pub timesync_first_sample_syncs: bool,
+    /// For a negotiated time-sync message version below 4.0 send the 28-byte sample instead of failing the build.
+    pub timesync_below4_samples: bool,
+    /// After the KVP negotiation push the staged items of pool 0, then pool 3 ([`IcEngine::stage_host_item`]); the timer
+    /// harvest is off and [`IcEngine::request_harvest`] is the way to read the guest's pools.
+    pub kvp_push: bool,
+    /// KVP waits 750 ms for an enumerate and 2 000 ms for a set or delete instead of `kvp_reply_timeout_ms`.
+    pub kvp_op_timeouts: bool,
+    /// A shutdown request carries the host's constant reason and timeout, restart needs message version 3.1 and hibernate
+    /// 3.2 ([`IcError::Unsupported`] below), and a reply status that is neither zero nor negative reads as `0x80004005`.
+    pub shutdown_host_shape: bool,
+    /// Receive path of the host: [`parse_packet_strict`] and [`split_packets`] (several IC messages in one read).
+    pub strict_receive: bool,
+    /// The first transaction id is 1, as the host's counter gives.
+    pub txn_from_one: bool,
+}
+
+impl HostPolicy {
+    /// Everything off: the engine as it was before the policy existed.
+    pub const OFF: Self = Self {
+        heartbeat_backoff: false,
+        timesync_first_sample_syncs: false,
+        timesync_below4_samples: false,
+        kvp_push: false,
+        kvp_op_timeouts: false,
+        shutdown_host_shape: false,
+        strict_receive: false,
+        txn_from_one: false,
+    };
+    /// Everything on.
+    pub const HOST: Self = Self {
+        heartbeat_backoff: true,
+        timesync_first_sample_syncs: true,
+        timesync_below4_samples: true,
+        kvp_push: true,
+        kvp_op_timeouts: true,
+        shutdown_host_shape: true,
+        strict_receive: true,
+        txn_from_one: true,
+    };
+
+    /// The switches that apply to `profile`: [`Self::OFF`] for [`IcProfile::LinuxObserved`].
+    #[must_use]
+    pub const fn for_profile(self, profile: IcProfile) -> Self {
+        match profile {
+            IcProfile::LinuxObserved => Self::OFF,
+            IcProfile::WindowsShaped => self,
+        }
+    }
+}
+
+/// Which KVP operation a timeout belongs to ([`IcEngine::kvp_timeout_ms`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KvpOp {
+    /// An enumerate request.
+    Enumerate,
+    /// A set request.
+    Set,
+    /// A delete request.
+    Delete,
+}
+
 /// Knobs of the engine. Every time is in milliseconds of the caller's clock. Defaults are the host's choice, not observed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EngineConfig {
@@ -97,6 +180,25 @@ pub struct EngineConfig {
     pub max_events: usize,
     /// Most host-side KVP set or delete requests in flight (0 means none are accepted).
     pub max_pending_kvp: usize,
+    /// The opt-in host-shaped behaviours; [`HostPolicy::OFF`] by default.
+    pub host_policy: HostPolicy,
+}
+
+impl EngineConfig {
+    /// The Windows-shaped engine with every [`HostPolicy`] switch on and the host's cadences: heartbeat every 2 s with
+    /// a miss limit of 5, time sync every 5 s ([`timesync::HOST_INTERVAL_MS`]). The KVP timer harvest is off under the
+    /// policy. Values from decompile of the host binaries; no Windows guest has run.
+    #[must_use]
+    pub fn windows_host() -> Self {
+        Self {
+            profile: IcProfile::WindowsShaped,
+            heartbeat_interval_ms: heartbeat::HOST_INTERVAL_MS,
+            heartbeat_miss_limit: heartbeat::HOST_MISS_LIMIT,
+            timesync_interval_ms: timesync::HOST_INTERVAL_MS,
+            host_policy: HostPolicy::HOST,
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for EngineConfig {
@@ -112,6 +214,7 @@ impl Default for EngineConfig {
             shutdown_timeout_ms: 60_000,
             max_events: 256,
             max_pending_kvp: 16,
+            host_policy: HostPolicy::OFF,
         }
     }
 }
@@ -202,6 +305,17 @@ pub enum ShutdownOutcome {
     Timeout,
 }
 
+/// Why the engine asks for a channel to be disconnected and negotiated again ([`Event::Disconnect`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisconnectReason {
+    /// A reply carrying a non-zero header status.
+    BadStatus(u32),
+    /// A reply longer than the host's 16-byte reply buffer.
+    OversizedReply,
+    /// A reply too short to read, or a packet on the channel that did not parse while a request was waiting.
+    BadReply,
+}
+
 /// One output of the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -229,6 +343,22 @@ pub enum Event {
     Kvp(KvpEvent),
     /// The shutdown request ended.
     Outcome(ShutdownOutcome),
+    /// A heartbeat request got no reply within its timeout ([`HostPolicy::heartbeat_backoff`]). A timeout does not disconnect.
+    HeartbeatTimeout {
+        /// The timeout that expired, in milliseconds ([`heartbeat::timeout_ms`] of the back-off level it was sent at).
+        timeout_ms: u64,
+        /// Consecutive failures now.
+        misses: u32,
+    },
+    /// The host would disconnect `service` here and negotiate again: the engine has forgotten the service's versions and
+    /// its outstanding request, and the caller must send a new negotiation request and call
+    /// [`IcEngine::set_negotiated`] with the result.
+    Disconnect {
+        /// The channel.
+        service: Service,
+        /// Why.
+        reason: DisconnectReason,
+    },
     /// A request the engine wanted to send could not be built.
     Fault {
         /// The channel.
@@ -278,6 +408,8 @@ pub struct EngineStats {
     pub harvest_truncated: u64,
     /// Items the host-side or harvest store refused.
     pub store_refused: u64,
+    /// Times a channel was disconnected for a renegotiation ([`Event::Disconnect`]).
+    pub disconnects: u64,
 }
 
 /// A host-side request waiting for its reply.
@@ -316,6 +448,16 @@ enum HbStatus {
 struct HbOutstanding {
     txn: u8,
     seq: u64,
+    sent: u64,
+}
+
+/// A host item waiting to be pushed to the guest ([`HostPolicy::kvp_push`]).
+#[derive(Clone, Debug)]
+struct StagedItem {
+    pool: u8,
+    value_type: u32,
+    key: Vec<u8>,
+    value: Vec<u8>,
 }
 
 /// The engine. See the module note.
@@ -334,12 +476,16 @@ pub struct IcEngine {
     hb_out: Option<HbOutstanding>,
     hb_missed: u32,
     hb_status: HbStatus,
+    hb_backoff: u32,
     // time sync
     ts_due: u64,
     ts_last_reference: Option<u64>,
     ts_out: Option<u8>,
+    ts_sync_pending: bool,
     // kvp
     kvp_due: u64,
+    kvp_staged: Vec<StagedItem>,
+    kvp_push_queue: VecDeque<StagedItem>,
     kvp_pending: BTreeMap<u8, (KvpPending, u64)>,
     harvest: Option<Harvest>,
     harvest_store: KvpStore,
@@ -359,17 +505,21 @@ impl IcEngine {
             events: VecDeque::new(),
             stats: EngineStats::default(),
             last_now: 0,
-            next_txn: 0,
+            next_txn: u8::from(cfg.host_policy.for_profile(cfg.profile).txn_from_one),
             guest_reference: None,
             hb_due: 0,
             hb_last_seq: None,
             hb_out: None,
             hb_missed: 0,
             hb_status: HbStatus::Unknown,
+            hb_backoff: 0,
             ts_due: 0,
             ts_last_reference: None,
             ts_out: None,
+            ts_sync_pending: false,
             kvp_due: 0,
+            kvp_staged: Vec::new(),
+            kvp_push_queue: VecDeque::new(),
             kvp_pending: BTreeMap::new(),
             harvest: None,
             harvest_store: KvpStore::new(),
@@ -383,15 +533,125 @@ impl IcEngine {
     /// replaces the versions and forgets that service's outstanding request.
     pub fn set_negotiated(&mut self, service: Service, versions: IcVersions) {
         self.negotiated[service.index()] = Some(versions);
+        let policy = self.policy();
         match service {
-            Service::Heartbeat => self.hb_out = None,
-            Service::TimeSync => self.ts_out = None,
+            Service::Heartbeat => {
+                self.hb_out = None;
+                if policy.heartbeat_backoff {
+                    // The host sends its first request at once after a negotiation.
+                    self.hb_due = 0;
+                }
+            }
+            Service::TimeSync => {
+                self.ts_out = None;
+                self.ts_sync_pending = policy.timesync_first_sample_syncs;
+            }
             Service::Kvp => {
                 self.kvp_pending.clear();
                 self.harvest = None;
+                if policy.kvp_push {
+                    let mut queue: Vec<StagedItem> = Vec::new();
+                    for pool in [0u8, 3] {
+                        queue.extend(self.kvp_staged.iter().filter(|i| i.pool == pool).cloned());
+                    }
+                    self.kvp_push_queue = queue.into();
+                    // No timer harvest: the next harvest is the caller's `request_harvest`.
+                    self.kvp_due = u64::MAX;
+                }
             }
             Service::Shutdown => {}
         }
+    }
+
+    /// The [`HostPolicy`] in force: the configured one for a Windows-shaped engine, [`HostPolicy::OFF`] otherwise.
+    #[must_use]
+    pub const fn policy(&self) -> HostPolicy {
+        self.cfg.host_policy.for_profile(self.cfg.profile)
+    }
+
+    /// The back-off level of the heartbeat timeout ([`HostPolicy::heartbeat_backoff`]; 0 otherwise).
+    #[must_use]
+    pub const fn heartbeat_backoff(&self) -> u32 {
+        self.hb_backoff
+    }
+
+    /// The timeout the next (or the outstanding) heartbeat request has, in milliseconds: [`heartbeat::timeout_ms`] of the
+    /// back-off level. A value the engine reports; it reads no clock.
+    #[must_use]
+    pub const fn heartbeat_timeout_ms(&self) -> u64 {
+        heartbeat::timeout_ms(self.hb_backoff)
+    }
+
+    /// How long a KVP request of `op` waits for its reply: the host's 750 ms (enumerate) or 2 000 ms (set, delete) under
+    /// [`HostPolicy::kvp_op_timeouts`], else `kvp_reply_timeout_ms` (0 read as 1).
+    #[must_use]
+    pub const fn kvp_timeout_ms(&self, op: KvpOp) -> u64 {
+        if self.policy().kvp_op_timeouts {
+            match op {
+                KvpOp::Enumerate => super::kvp::HOST_ENUMERATE_TIMEOUT_MS,
+                KvpOp::Set | KvpOp::Delete => super::kvp::HOST_SET_DELETE_TIMEOUT_MS,
+            }
+        } else if self.cfg.kvp_reply_timeout_ms == 0 {
+            1
+        } else {
+            self.cfg.kvp_reply_timeout_ms
+        }
+    }
+
+    fn kvp_timeout_of(&self, pending: &KvpPending) -> u64 {
+        self.kvp_timeout_ms(match pending {
+            KvpPending::Enumerate { .. } => KvpOp::Enumerate,
+            KvpPending::Set { .. } => KvpOp::Set,
+            KvpPending::Delete { .. } => KvpOp::Delete,
+        })
+    }
+
+    /// Stages an item of pool 0 or 3 to be pushed to the guest after the next KVP negotiation ([`HostPolicy::kvp_push`]);
+    /// without the policy it is kept and never sent. At most [`kvp::MAX_ITEMS_PER_POOL`] per pool.
+    ///
+    /// # Errors
+    /// [`EngineError::PoolNotSettable`], [`EngineError::Codec`] for an item the codec would refuse,
+    /// [`EngineError::QueueFull`] at the cap.
+    pub fn stage_host_item(
+        &mut self,
+        pool: u8,
+        value_type: u32,
+        key: &[u8],
+        value: &[u8],
+    ) -> Result<(), EngineError> {
+        if !kvp::is_settable_pool(pool) {
+            return Err(EngineError::PoolNotSettable);
+        }
+        kvp::build_set(pool, value_type, key, value).map_err(EngineError::Codec)?;
+        if self.kvp_staged.iter().filter(|i| i.pool == pool).count() >= kvp::MAX_ITEMS_PER_POOL {
+            return Err(EngineError::QueueFull);
+        }
+        self.kvp_staged.push(StagedItem {
+            pool,
+            value_type,
+            key: key.to_vec(),
+            value: value.to_vec(),
+        });
+        Ok(())
+    }
+
+    /// Starts a harvest of the guest's four pools now, if none is running; the on-demand enumerate of the host's management
+    /// API. Returns whether one was started.
+    ///
+    /// # Errors
+    /// [`EngineError::NotNegotiated`] without KVP versions.
+    pub fn request_harvest(&mut self, now_ms: u64) -> Result<bool, EngineError> {
+        let now = self.clamp_now(now_ms);
+        let v = self.negotiated[Service::Kvp.index()].ok_or(EngineError::NotNegotiated)?;
+        if self.harvest.is_some() {
+            return Ok(false);
+        }
+        self.harvest = Some(Harvest {
+            pool: 0,
+            items: Vec::new(),
+        });
+        self.send_enumerate(now, v, 0, 0);
+        Ok(true)
     }
 
     /// Forgets a service's versions: its schedule stops and its replies are counted and dropped.
@@ -493,7 +753,13 @@ impl IcEngine {
         if self.negotiated[Service::Heartbeat.index()].is_some()
             && self.cfg.heartbeat_interval_ms != 0
         {
-            consider(self.hb_due);
+            match self.hb_out {
+                // Under the policy the next request waits for this one to finish: its timeout is the deadline.
+                Some(out) if self.policy().heartbeat_backoff => {
+                    consider(out.sent.saturating_add(self.heartbeat_timeout_ms()));
+                }
+                _ => consider(self.hb_due),
+            }
         }
         if self.negotiated[Service::TimeSync.index()].is_some() {
             consider(self.ts_due);
@@ -501,9 +767,11 @@ impl IcEngine {
         if self.negotiated[Service::Kvp.index()].is_some() {
             consider(self.kvp_due);
         }
-        let kvp_wait = self.cfg.kvp_reply_timeout_ms.max(1);
-        for (_, sent) in self.kvp_pending.values() {
-            consider(sent.saturating_add(kvp_wait));
+        for (pending, sent) in self.kvp_pending.values() {
+            consider(sent.saturating_add(self.kvp_timeout_of(pending)));
+        }
+        if !self.kvp_push_queue.is_empty() && self.negotiated[Service::Kvp.index()].is_some() {
+            consider(self.last_now);
         }
         if let Some((_, sent)) = self.sd_out {
             consider(sent.saturating_add(self.cfg.shutdown_timeout_ms.max(1)));
@@ -591,7 +859,12 @@ impl IcEngine {
         if self.cfg.heartbeat_interval_ms == 0 || !Self::is_due(now, self.hb_due) {
             return;
         }
-        if self.hb_out.take().is_some() {
+        if self.policy().heartbeat_backoff {
+            // Sequential, as the host's loop: the next request waits for this one to be answered or to time out.
+            if self.hb_out.is_some() {
+                return;
+            }
+        } else if self.hb_out.take().is_some() {
             self.hb_missed = self.hb_missed.saturating_add(1);
             Self::bump(&mut self.stats.heartbeat_misses);
             if self.hb_missed >= self.cfg.heartbeat_miss_limit.max(1)
@@ -608,7 +881,11 @@ impl IcEngine {
         match Self::request(v, Service::Heartbeat, txn, &payload) {
             Ok(packet) => {
                 self.hb_last_seq = Some(seq);
-                self.hb_out = Some(HbOutstanding { txn, seq });
+                self.hb_out = Some(HbOutstanding {
+                    txn,
+                    seq,
+                    sent: now,
+                });
                 self.push(Event::Send {
                     service: Service::Heartbeat,
                     packet,
@@ -629,7 +906,7 @@ impl IcEngine {
             self.push(Event::TimeSync(TimeSyncEvent::Unanswered));
         }
         self.ts_due = Self::next_due(now, self.cfg.timesync_interval_ms);
-        let flags = if self.cfg.allow_clock_step {
+        let flags = if self.cfg.allow_clock_step || self.ts_sync_pending {
             timesync::FLAG_SYNC
         } else {
             timesync::FLAG_SAMPLE
@@ -654,8 +931,14 @@ impl IcEngine {
             return;
         }
         let txn = self.alloc_txn(|_| false);
-        match sample.to_packet_for(self.cfg.profile, &v, txn) {
+        let built = if self.policy().timesync_below4_samples {
+            sample.to_packet_host(self.cfg.profile, &v, txn)
+        } else {
+            sample.to_packet_for(self.cfg.profile, &v, txn)
+        };
+        match built {
             Ok(packet) => {
+                self.ts_sync_pending = false;
                 self.ts_last_reference = Some(sample.reference_time);
                 self.ts_out = Some(txn);
                 self.push(Event::Send {
@@ -670,7 +953,39 @@ impl IcEngine {
         }
     }
 
+    /// Sends as many staged items as the in-flight cap allows ([`HostPolicy::kvp_push`]).
+    fn drain_kvp_push(&mut self, now: u64) {
+        while let Some(item) = self.kvp_push_queue.pop_front() {
+            let payload = match kvp::build_set(item.pool, item.value_type, &item.key, &item.value) {
+                Ok(p) => p,
+                Err(error) => {
+                    self.push(Event::Fault {
+                        service: Service::Kvp,
+                        error,
+                    });
+                    continue;
+                }
+            };
+            let pending = KvpPending::Set {
+                pool: item.pool,
+                value_type: item.value_type,
+                key: item.key.clone(),
+                value: item.value.clone(),
+            };
+            // Any other refusal drops the item; only a full table keeps it for the next tick.
+            if self.send_host_kvp(now, item.pool, &payload, pending) == Err(EngineError::QueueFull)
+            {
+                self.kvp_push_queue.push_front(item);
+                break;
+            }
+        }
+    }
+
     fn tick_kvp(&mut self, now: u64, v: IcVersions) {
+        if self.policy().kvp_push {
+            self.drain_kvp_push(now);
+            return;
+        }
         if !Self::is_due(now, self.kvp_due) {
             return;
         }
@@ -713,11 +1028,18 @@ impl IcEngine {
     }
 
     fn expire(&mut self, now: u64) {
-        let kvp_wait = self.cfg.kvp_reply_timeout_ms.max(1);
+        if self.policy().heartbeat_backoff {
+            if let Some(out) = self.hb_out {
+                let timeout = self.heartbeat_timeout_ms();
+                if now.saturating_sub(out.sent) >= timeout {
+                    self.heartbeat_failed(timeout);
+                }
+            }
+        }
         let late: Vec<u8> = self
             .kvp_pending
             .iter()
-            .filter(|(_, (_, sent))| now.saturating_sub(*sent) >= kvp_wait)
+            .filter(|(_, (p, sent))| now.saturating_sub(*sent) >= self.kvp_timeout_of(p))
             .map(|(t, _)| *t)
             .collect();
         for t in late {
@@ -745,6 +1067,41 @@ impl IcEngine {
         }
     }
 
+    /// One failed heartbeat under [`HostPolicy::heartbeat_backoff`] (a timeout or a wrong sequence; the host does not
+    /// disconnect for either): counts a miss, raises the back-off level up to `miss_limit - 1`, and declares the guest
+    /// unresponsive at the limit. `timeout` is `Some` for a timeout, which is reported as an event.
+    fn heartbeat_failed_with(&mut self, timeout: Option<u64>) {
+        self.hb_out = None;
+        self.hb_missed = self.hb_missed.saturating_add(1);
+        Self::bump(&mut self.stats.heartbeat_misses);
+        let limit = self.cfg.heartbeat_miss_limit.max(1);
+        self.hb_backoff = (self.hb_backoff + 1).min(limit - 1);
+        if let Some(timeout_ms) = timeout {
+            self.push(Event::HeartbeatTimeout {
+                timeout_ms,
+                misses: self.hb_missed,
+            });
+        }
+        if self.hb_missed >= limit && self.hb_status != HbStatus::Unresponsive {
+            self.hb_status = HbStatus::Unresponsive;
+            self.push(Event::GuestState(GuestState::Unresponsive));
+        }
+    }
+
+    fn heartbeat_failed(&mut self, timeout: u64) {
+        self.heartbeat_failed_with(Some(timeout));
+    }
+
+    /// The host disconnects `service` and negotiates again: forget its versions and outstanding request, tell the caller.
+    fn disconnect(&mut self, service: Service, reason: DisconnectReason) {
+        Self::bump(&mut self.stats.disconnects);
+        self.negotiated[service.index()] = None;
+        if service == Service::Heartbeat {
+            self.hb_out = None;
+        }
+        self.push(Event::Disconnect { service, reason });
+    }
+
     fn finish_shutdown(&mut self, outcome: ShutdownOutcome) {
         self.sd_outcome = Some(outcome);
         self.push(Event::Outcome(outcome));
@@ -766,9 +1123,15 @@ impl IcEngine {
             return Err(EngineError::AlreadyRequested);
         }
         let txn = self.alloc_txn(|_| false);
-        let packet = request
-            .to_packet_for(self.cfg.profile, Some(&v), txn)
-            .map_err(EngineError::Codec)?;
+        let packet = if self.policy().shutdown_host_shape {
+            let mut host = request.clone();
+            host.reason_code = shutdown::HOST_REASON_CODE;
+            host.timeout_seconds = shutdown::HOST_TIMEOUT_SECONDS;
+            host.to_packet_gated(self.cfg.profile, Some(&v), txn)
+        } else {
+            request.to_packet_for(self.cfg.profile, Some(&v), txn)
+        }
+        .map_err(EngineError::Codec)?;
         self.sd_out = Some((txn, now));
         self.push(Event::Send {
             service: Service::Shutdown,
@@ -860,14 +1223,38 @@ impl IcEngine {
 
     /// Feeds one packet the guest sent on `service`'s channel. Anything that is not a valid reply to a pending request is
     /// counted in [`EngineStats`] and otherwise ignored.
+    ///
+    /// Under [`HostPolicy::strict_receive`] the buffer may hold several IC messages back to back
+    /// ([`split_packets`]) and each is checked by [`parse_packet_strict`].
     pub fn on_packet(&mut self, now_ms: u64, service: Service, packet: &[u8]) {
         let now = self.clamp_now(now_ms);
+        if self.policy().strict_receive {
+            for one in split_packets(packet) {
+                self.on_one_packet(now, service, one, true);
+            }
+        } else {
+            self.on_one_packet(now, service, packet, false);
+        }
+    }
+
+    fn on_one_packet(&mut self, now: u64, service: Service, packet: &[u8], strict: bool) {
         let Some(v) = self.negotiated[service.index()] else {
             Self::bump(&mut self.stats.not_negotiated);
             return;
         };
-        let Ok((h, payload)) = parse_packet(packet, Some(&v)) else {
+        let parsed = if strict {
+            parse_packet_strict(packet, Some(&v))
+        } else {
+            parse_packet(packet, Some(&v))
+        };
+        let Ok((h, payload)) = parsed else {
             Self::bump(&mut self.stats.bad_packets);
+            if service == Service::Heartbeat
+                && self.policy().heartbeat_backoff
+                && self.hb_out.is_some()
+            {
+                self.disconnect(Service::Heartbeat, DisconnectReason::BadReply);
+            }
             return;
         };
         if h.msg_type != service.message_type() {
@@ -891,6 +1278,10 @@ impl IcEngine {
             Self::bump(&mut self.stats.unexpected_replies);
             return;
         };
+        if self.policy().heartbeat_backoff {
+            self.on_heartbeat_host(h, payload, out.seq);
+            return;
+        }
         if h.status != 0 || !heartbeat::is_valid_reply_for(self.cfg.profile, out.seq, payload) {
             Self::bump(&mut self.stats.bad_replies);
             return;
@@ -908,14 +1299,56 @@ impl IcEngine {
         }
     }
 
+    /// A reply to the outstanding heartbeat under [`HostPolicy::heartbeat_backoff`]: a bad status, a reply longer than 16
+    /// bytes or one too short to read disconnects; a wrong sequence is a failure without a disconnect; a right one shrinks
+    /// the back-off by one level.
+    fn on_heartbeat_host(&mut self, h: &IcHeader, payload: &[u8], request_seq: u64) {
+        let reason = if h.status != 0 {
+            Some(DisconnectReason::BadStatus(h.status))
+        } else if payload.len() > heartbeat::HOST_MAX_REPLY_SIZE {
+            Some(DisconnectReason::OversizedReply)
+        } else if heartbeat::seq_for(self.cfg.profile, payload).is_err() {
+            Some(DisconnectReason::BadReply)
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            Self::bump(&mut self.stats.bad_replies);
+            self.disconnect(Service::Heartbeat, reason);
+            return;
+        }
+        if !heartbeat::is_valid_reply_for(self.cfg.profile, request_seq, payload) {
+            Self::bump(&mut self.stats.bad_replies);
+            self.heartbeat_failed_with(None);
+            return;
+        }
+        self.hb_out = None;
+        self.hb_missed = 0;
+        self.hb_backoff = self.hb_backoff.saturating_sub(1);
+        let next = match self.hb_status {
+            HbStatus::Unknown => Some(GuestState::Responsive),
+            HbStatus::Unresponsive => Some(GuestState::Recovered),
+            HbStatus::Responsive => None,
+        };
+        self.hb_status = HbStatus::Responsive;
+        if let Some(s) = next {
+            self.push(Event::GuestState(s));
+        }
+    }
+
     fn on_timesync(&mut self, h: &IcHeader, payload: &[u8]) {
         if self.ts_out != Some(h.transaction_id) {
             Self::bump(&mut self.stats.unexpected_replies);
             return;
         }
-        if h.status != 0
-            || timesync::TimeSample::from_payload_for(self.cfg.profile, payload).is_err()
-        {
+        let below4 = self.policy().timesync_below4_samples
+            && self.negotiated[Service::TimeSync.index()].is_some_and(|v| v.message.major < 4);
+        let readable = if below4 {
+            timesync::TimeSample::from_payload_below4(payload).is_ok()
+        } else {
+            timesync::TimeSample::from_payload_for(self.cfg.profile, payload).is_ok()
+        };
+        if h.status != 0 || !readable {
             Self::bump(&mut self.stats.bad_replies);
             return;
         }
@@ -933,10 +1366,15 @@ impl IcEngine {
             return;
         }
         self.sd_out = None;
-        let outcome = if h.status == shutdown::STATUS_OK {
+        let status = if self.policy().shutdown_host_shape {
+            shutdown::host_reply_status(h.status)
+        } else {
+            h.status
+        };
+        let outcome = if status == shutdown::STATUS_OK {
             ShutdownOutcome::Accepted
         } else {
-            ShutdownOutcome::Refused(h.status)
+            ShutdownOutcome::Refused(status)
         };
         self.finish_shutdown(outcome);
     }

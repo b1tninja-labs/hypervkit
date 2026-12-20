@@ -120,7 +120,8 @@ fn heartbeat_sequence_steps_by_two_and_never_zero() {
         }
     }
     assert_eq!(seqs.len(), 20);
-    assert_eq!(seqs[0], 1);
+    // The host's counter adds 2 before each send, so the first request is 2 (decompile, no Windows guest run).
+    assert_eq!(seqs[0], 2);
     for w in seqs.windows(2) {
         assert_eq!(w[1], w[0] + 2);
     }
@@ -783,6 +784,16 @@ fn fuzz_once(seed: u64, steps: u32, max_events: usize) {
         shutdown_timeout_ms: rng.below(3) * 3_000,
         max_events,
         max_pending_kvp: 4,
+        host_policy: HostPolicy {
+            heartbeat_backoff: rng.below(2) == 0,
+            timesync_first_sample_syncs: rng.below(2) == 0,
+            timesync_below4_samples: rng.below(2) == 0,
+            kvp_push: rng.below(2) == 0,
+            kvp_op_timeouts: rng.below(2) == 0,
+            shutdown_host_shape: rng.below(2) == 0,
+            strict_receive: rng.below(2) == 0,
+            txn_from_one: rng.below(2) == 0,
+        },
     };
     let mut e = engine_with(cfg);
     let mut now = 0u64;

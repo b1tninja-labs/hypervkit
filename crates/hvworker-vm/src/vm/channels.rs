@@ -224,8 +224,11 @@ impl Monitor {
                 let now = self.clock.now();
                 let mut channel =
                     IcChannel::new(relid, kind, send, recv, now).with_profile(self.ic_profile);
-                if self.engine.is_some() {
+                if let Some(engine) = &self.engine {
                     channel = channel.with_engine();
+                    if engine.strict_receive() {
+                        channel = channel.with_strict_receive();
+                    }
                 }
                 if let Some(after) = self.shutdown_after {
                     channel.request_shutdown_at(now + after);

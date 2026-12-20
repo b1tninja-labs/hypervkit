@@ -179,10 +179,13 @@ fn heartbeat_reply_of_16_bytes_is_accepted() {
 }
 
 #[test]
-fn heartbeat_reply_of_40_bytes_is_accepted() {
+fn heartbeat_reply_of_40_bytes_is_read_but_the_host_buffer_refuses_it() {
     let reply = heartbeat::build_request(10);
     assert_eq!(heartbeat::seq_for(WIN, &reply), Ok(10));
-    assert!(heartbeat::is_valid_reply_for(WIN, 9, &reply));
+    // The host's reply buffer is 16 bytes: a longer reply fails the transaction (0x8007006f), so it is not a valid reply
+    // under the Windows profile even with the right sequence; the Linux profile is unchanged.
+    assert!(!heartbeat::is_valid_reply_for(WIN, 9, &reply));
+    assert!(heartbeat::is_valid_reply_for(LINUX, 9, &reply));
     assert_eq!(heartbeat::seq_for(LINUX, &reply), Ok(10));
     // Any length from 16 to the packet limit reads the first 8 bytes only.
     for n in [16, 17, 39, 41, 1000, hvworker_hv::ic::MAX_PAYLOAD] {
@@ -231,13 +234,13 @@ fn heartbeat_request_payload_may_be_16_or_40() {
 
 #[test]
 fn heartbeat_sequence_steps_by_two_like_the_host_and_never_sends_zero() {
-    // Windows profile: 1, 3, 5, ... is taken by the guest model for a long run.
+    // Windows profile: the host's 2, 4, 6, ... is taken by the guest model for a long run.
     let mut guest = GuestHeartbeat::new();
     let mut last = None;
     for i in 0..2000u64 {
         let s = heartbeat::next_seq(WIN, last);
         assert_ne!(s, 0, "request {i}");
-        assert_eq!(s, 2 * i + 1);
+        assert_eq!(s, 2 * i + 2);
         assert!(
             guest.takes(&heartbeat::build_request_for(WIN, s)),
             "request {i} (seq {s}) dropped"
@@ -253,7 +256,7 @@ fn heartbeat_sequence_steps_by_two_like_the_host_and_never_sends_zero() {
     assert_eq!(taken, [true, true, false]);
     // Zero is never valid, at the start or later; and the step never lands on zero at the wrap.
     assert!(!GuestHeartbeat::new().takes(&heartbeat::build_request_for(WIN, 0)));
-    assert_eq!(heartbeat::next_seq(WIN, Some(u64::MAX - 1)), 1);
+    assert_eq!(heartbeat::next_seq(WIN, Some(u64::MAX - 1)), 2);
     assert_eq!(heartbeat::next_seq(WIN, Some(u64::MAX)), 1);
     // The Linux profile keeps counting by one.
     assert_eq!(heartbeat::next_seq(LINUX, None), 1);

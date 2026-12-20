@@ -89,6 +89,20 @@ pub fn parse_reply(payload: &[u8]) -> Result<(Vec<IcVersion>, Vec<IcVersion>), I
     parse(payload)
 }
 
+/// As [`parse_reply`] with the host's count rule (opt-in, `IcProfile::WindowsShaped` hosts; from decompile, no Windows guest
+/// run, `docs/ic-host-side-ghidra-2026-12-20.md` section 2): `EpIcMsgValidateIcMsgNegotiate` accepts **at most one** version
+/// in each list, so a reply with two or more in either list is refused.
+///
+/// # Errors
+/// As [`parse_reply`]; [`IcError::Invalid`] when either list holds more than one version.
+pub fn parse_reply_strict(payload: &[u8]) -> Result<(Vec<IcVersion>, Vec<IcVersion>), IcError> {
+    let (frame, message) = parse_reply(payload)?;
+    if frame.len() > 1 || message.len() > 1 {
+        return Err(IcError::Invalid);
+    }
+    Ok((frame, message))
+}
+
 /// The header of a negotiation request for `profile` (type 0, request flags): frame and message versions per
 /// [`IcProfile::negotiate_header_versions`].
 #[must_use]

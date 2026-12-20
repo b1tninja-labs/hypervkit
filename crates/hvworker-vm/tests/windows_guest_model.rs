@@ -1767,7 +1767,10 @@ fn a_windows_guest_boots_the_bus_and_every_service_answers_and_the_run_ends_clea
         );
         assert_eq!(pair[1].word, pair[0].word + 2, "the sequence steps by two");
     }
-    assert_eq!(beats[0].word, 1);
+    assert_eq!(
+        beats[0].word, 2,
+        "the host's counter adds 2 before the first send"
+    );
     let engine = rig.engine_report();
     assert_eq!(engine.guest_state, Some(GuestState::Responsive));
     assert_eq!(engine.stats.heartbeat_misses, 0);

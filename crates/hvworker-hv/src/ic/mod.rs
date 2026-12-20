@@ -51,6 +51,9 @@ pub enum IcError {
     /// A negotiation reply whose two counts are zero: the guest found no common version (confirmed by decompile,
     /// `docs/ghidra-icsvc-findings.md` section 3: status 0 and an 8-byte all-zero payload, not an error status).
     NoCommonVersion,
+    /// A request the host itself refuses to send because the negotiated message version is too low for it (the shutdown
+    /// restart and hibernate flags, status `0x80070032` on the host; `docs/ic-host-side-ghidra-2026-12-20.md` section 4.3).
+    Unsupported,
 }
 
 impl fmt::Display for IcError {
@@ -62,6 +65,7 @@ impl fmt::Display for IcError {
             Self::Invalid => "invalid IC field",
             Self::VersionMismatch => "IC version does not match the negotiated pair",
             Self::NoCommonVersion => "the guest found no common IC version",
+            Self::Unsupported => "the negotiated IC message version does not support the request",
         })
     }
 }
@@ -294,6 +298,79 @@ pub fn parse_packet<'a>(
         }
     }
     Ok((h, &packet[HEADER_SIZE..]))
+}
+
+/// Highest message type the host's header validator accepts (`EpIcMsgValidateIcMsgHdr`: `type <= 8`; from decompile, no
+/// Windows guest run: `docs/ic-host-side-ghidra-2026-12-20.md` section 2).
+pub const HOST_MAX_MESSAGE_TYPE: u16 = 8;
+
+/// As [`parse_packet`] with the host's header validator on top, for [`IcProfile::WindowsShaped`] (opt-in; from decompile,
+/// no Windows guest run, `docs/ic-host-side-ghidra-2026-12-20.md` sections 2 and 6.5): the flags byte must be 1 to 5 and
+/// the message type at most [`HOST_MAX_MESSAGE_TYPE`]; and, when `negotiated` is given, a non-negotiation message whose
+/// frame and message versions are **both zero** is refused (the lenient parser takes it).
+///
+/// # Errors
+/// As [`parse_packet`]; [`IcError::Invalid`] for flags outside 1 to 5 or a type above 8; [`IcError::VersionMismatch`] for
+/// zero versions on a non-negotiation message once a pair is negotiated.
+pub fn parse_packet_strict<'a>(
+    packet: &'a [u8],
+    negotiated: Option<&IcVersions>,
+) -> Result<(IcHeader, &'a [u8]), IcError> {
+    let (h, payload) = parse_packet(packet, negotiated)?;
+    if !(1..=5).contains(&h.flags) || h.msg_type > HOST_MAX_MESSAGE_TYPE {
+        return Err(IcError::Invalid);
+    }
+    if negotiated.is_some()
+        && h.msg_type != NEGOTIATE_TYPE
+        && h.frame == IcVersion::new(0, 0)
+        && h.message == IcVersion::new(0, 0)
+    {
+        return Err(IcError::VersionMismatch);
+    }
+    Ok((h, payload))
+}
+
+/// The IC messages one read holds, back to back (`ICEndpoint::DispatchBuffer` loops over a read; from decompile, no Windows
+/// guest run). Each item is one message: [`HEADER_SIZE`] plus the payload size its header declares. A tail that is shorter
+/// than a header and all zero is ring padding and is dropped; any other tail (a header that does not fit, a declared size
+/// past the end) is yielded **once, whole**, for the caller to refuse and count, and ends the iteration. Yields at most
+/// `buf.len() / HEADER_SIZE + 1` items.
+#[must_use]
+pub const fn split_packets(buf: &[u8]) -> SplitPackets<'_> {
+    SplitPackets { rest: buf }
+}
+
+/// The iterator of [`split_packets`].
+#[derive(Clone, Debug)]
+pub struct SplitPackets<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Iterator for SplitPackets<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<&'a [u8]> {
+        let rest = self.rest;
+        if rest.is_empty() {
+            return None;
+        }
+        if rest.len() < HEADER_SIZE {
+            self.rest = &[];
+            return if rest.iter().all(|&b| b == 0) {
+                None
+            } else {
+                Some(rest)
+            };
+        }
+        let size = HEADER_SIZE + usize::from(u16::from_le_bytes([rest[10], rest[11]]));
+        if size > rest.len() {
+            self.rest = &[];
+            return Some(rest);
+        }
+        let (one, tail) = rest.split_at(size);
+        self.rest = tail;
+        Some(one)
+    }
 }
 
 /// Version negotiation (message type 0). Request and reply share one payload layout: u16 framework count, u16 message

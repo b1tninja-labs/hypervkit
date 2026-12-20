@@ -14,7 +14,7 @@
 
 use crate::vm::{EngineReport, HarvestedPool, MAX_ENGINE_HARVESTS, MAX_ENGINE_LOG_LINES};
 use hvworker_hv::ic::engine::{
-    EngineConfig, Event, IcEngine, Service, ShutdownOutcome, TimeSyncEvent,
+    DisconnectReason, EngineConfig, Event, IcEngine, Service, ShutdownOutcome, TimeSyncEvent,
 };
 use hvworker_hv::ic::timesync::{self, ClockSource, TimeSample};
 use hvworker_hv::ic::{self, IcHeader, IcProfile, IcVersion, IcVersions};
@@ -119,10 +119,15 @@ impl IcKind {
     }
 
     /// The message versions the negotiation request of `profile` offers: as [`Self::message_versions`] except that a
-    /// Windows time-sync offer is 4.0 only (the one version the guest lists, findings section 3).
+    /// Windows-shaped offer is the host's own list (`docs/ic-host-side-ghidra-2026-12-20.md` section 3, from decompile, no
+    /// Windows guest run): heartbeat 3.0 and 3.1, time sync 1.0, 3.0 and 4.0.
     fn message_versions_for(self, profile: IcProfile) -> Vec<IcVersion> {
-        if profile == IcProfile::WindowsShaped && self == Self::TimeSync {
-            return timesync::offered_message_versions(profile).to_vec();
+        if profile == IcProfile::WindowsShaped {
+            match self {
+                Self::TimeSync => return timesync::HOST_OFFERED_MESSAGE_VERSIONS.to_vec(),
+                Self::Heartbeat => return ic::heartbeat::HOST_OFFERED_MESSAGE_VERSIONS.to_vec(),
+                Self::Shutdown | Self::Kvp => {}
+            }
         }
         let pairs: &[(u16, u16)] = match self {
             Self::Shutdown => &SHUTDOWN_MESSAGE_VERSIONS,
@@ -200,6 +205,9 @@ pub struct IcChannel {
     /// IC messages (pipe header stripped) the guest wrote after the negotiation, until the monitor takes them
     /// ([`Self::take_inbox`]); engine mode only. At most [`MAX_PACKETS_PER_PASS`] per pass, as every ring read.
     inbox: Vec<Vec<u8>>,
+    /// The host's receive rules ([`Self::with_strict_receive`]): a negotiation reply lists at most one version per list and
+    /// the inbox keeps every IC message of a read.
+    strict_receive: bool,
 }
 
 /// A pipe header (flags 1 and the message size) followed by `message`; IC messages on a ring carry it
@@ -261,7 +269,33 @@ impl IcChannel {
             engine: false,
             new_versions: None,
             inbox: Vec::new(),
+            strict_receive: false,
         }
+    }
+
+    /// Selects the host's receive rules (`docs/ic-host-side-ghidra-2026-12-20.md` section 2; from decompile, no Windows guest
+    /// run): a negotiation reply with more than one version in either list is refused (as `EpIcMsgValidateIcMsgNegotiate`
+    /// does), and [`Self::take_inbox_messages`] hands over every complete IC message of a read. Only a
+    /// [`IcProfile::WindowsShaped`] channel changes; Linux ignores it.
+    #[must_use]
+    pub fn with_strict_receive(mut self) -> Self {
+        self.strict_receive = true;
+        self
+    }
+
+    fn is_strict(&self) -> bool {
+        self.strict_receive && self.profile == IcProfile::WindowsShaped
+    }
+
+    /// The host disconnected the channel and negotiates again ([`ic::engine::Event::Disconnect`]): back to the stage before the
+    /// negotiation request, which goes out on the next pass, with no versions and an empty inbox.
+    pub fn renegotiate(&mut self, now: Duration) {
+        self.stage = 0;
+        self.opened = now.saturating_sub(NEGOTIATE_DELAY);
+        self.versions = None;
+        self.new_versions = None;
+        self.inbox.clear();
+        self.diagnosed = false;
     }
 
     /// Puts the channel under the periodic engine: it still sends the negotiation request and reads the guest's reply, but
@@ -288,6 +322,23 @@ impl IcChannel {
     /// The IC messages the guest wrote since the last call, each trimmed to its header's size when that header parses (engine
     /// mode). A packet that does not parse is handed over as it is: the engine counts it.
     pub fn take_inbox(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.inbox)
+            .into_iter()
+            .map(|m| {
+                let end = IcHeader::parse_prefix(&m)
+                    .ok()
+                    .map(|h| ic::HEADER_SIZE + usize::from(h.payload_size))
+                    .filter(|&end| end <= m.len())
+                    .unwrap_or(m.len());
+                m[..end].to_vec()
+            })
+            .collect()
+    }
+
+    /// As [`Self::take_inbox`] but each item holds **every** complete IC message of one read, back to back, for an engine
+    /// that splits them ([`ic::split_packets`]); trailing bytes after the last complete message are left out. A read whose
+    /// first message does not parse or fit is handed over whole.
+    pub fn take_inbox_messages(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.inbox)
     }
 
@@ -546,11 +597,20 @@ impl IcChannel {
     /// reply (anything else is ignored, as in the single-stage exchange); afterwards every packet goes to the inbox.
     fn on_engine_packet(&mut self, body: &[u8], results: &mut IcResults, log: &mut Vec<String>) {
         if self.stage >= 3 {
-            let end = IcHeader::parse_prefix(body)
-                .ok()
-                .map(|h| ic::HEADER_SIZE + usize::from(h.payload_size))
-                .filter(|&end| end <= body.len())
-                .unwrap_or(body.len());
+            // Walk the messages of the read: the end of the last complete one. A read whose first message does not parse or
+            // fit is kept whole, as it always was.
+            let mut end = 0usize;
+            while let Some(rest) = body.get(end..) {
+                let Some(h) = IcHeader::parse_prefix(rest).ok() else {
+                    break;
+                };
+                let size = ic::HEADER_SIZE + usize::from(h.payload_size);
+                if size > rest.len() {
+                    break;
+                }
+                end += size;
+            }
+            let end = if end == 0 { body.len() } else { end };
             self.inbox.push(body[..end].to_vec());
             return;
         }
@@ -586,7 +646,12 @@ impl IcChannel {
         payload: &[u8],
         log: &mut Vec<String>,
     ) -> Option<IcVersions> {
-        let (frame, message) = match ic::negotiate::parse_reply(payload) {
+        let parsed = if self.is_strict() {
+            ic::negotiate::parse_reply_strict(payload)
+        } else {
+            ic::negotiate::parse_reply(payload)
+        };
+        let (frame, message) = match parsed {
             Ok((f, m)) => (f.first().copied(), m.first().copied()),
             Err(ic::IcError::NoCommonVersion) => {
                 log.push(format!("ic {:?} negotiation: no common version", self.kind));
@@ -694,9 +759,15 @@ impl IcChannel {
         };
         if self.stage == 1 && header.msg_type == ic::NEGOTIATE_TYPE {
             let payload = payload_of(header, body);
+            let strict = self.is_strict();
             let chosen = ic::negotiate::parse(payload)
                 .ok()
-                .and_then(|(frame, message)| Some((*frame.first()?, *message.first()?)));
+                .and_then(|(frame, message)| {
+                    if strict && (frame.len() > 1 || message.len() > 1) {
+                        return None;
+                    }
+                    Some((*frame.first()?, *message.first()?))
+                });
             if header.status == 0
                 && ic::negotiate::parse_reply(payload) == Err(ic::IcError::NoCommonVersion)
             {
@@ -807,6 +878,14 @@ impl IcKind {
     }
 }
 
+fn describe_disconnect(reason: DisconnectReason) -> String {
+    match reason {
+        DisconnectReason::BadStatus(status) => format!("reply status {status:#x}"),
+        DisconnectReason::OversizedReply => "reply longer than 16 bytes".to_owned(),
+        DisconnectReason::BadReply => "unreadable reply".to_owned(),
+    }
+}
+
 /// A clock that is never read: the engine asks its clock only for a time sample, and a time-sync channel is not given to
 /// the engine without a configured clock. It answers zero rather than the host's time, so that a mistake cannot hand the
 /// guest real time.
@@ -861,6 +940,13 @@ impl EngineHost {
         report
     }
 
+    /// Whether the engine runs the host's receive rules ([`ic::engine::HostPolicy::strict_receive`] on a Windows-shaped
+    /// engine): the channels are then built with [`IcChannel::with_strict_receive`].
+    #[must_use]
+    pub fn strict_receive(&self) -> bool {
+        self.engine.policy().strict_receive
+    }
+
     /// The clock time at which the engine next has something to do, if it does.
     #[must_use]
     pub fn next_deadline(&self) -> Option<Duration> {
@@ -888,6 +974,7 @@ impl EngineHost {
         signal: &mut impl FnMut(u32) -> String,
     ) {
         let now_ms = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);
+        let strict = self.strict_receive();
         for channel in channels.iter_mut().filter(|c| c.is_engine()) {
             let service = channel.kind.engine_service();
             if let Some(versions) = channel.take_negotiated() {
@@ -897,7 +984,12 @@ impl EngineHost {
                     self.engine.set_negotiated(service, versions);
                 }
             }
-            for packet in channel.take_inbox() {
+            let inbox = if strict {
+                channel.take_inbox_messages()
+            } else {
+                channel.take_inbox()
+            };
+            for packet in inbox {
                 self.engine.on_packet(now_ms, service, &packet);
             }
             if channel.take_shutdown_wanted(now) {
@@ -958,6 +1050,22 @@ impl EngineHost {
                     });
                 } else {
                     self.report.harvests_dropped += 1;
+                }
+            }
+            Event::HeartbeatTimeout { timeout_ms, misses } => self.note(format!(
+                "heartbeat timed out after {timeout_ms} ms ({misses} in a row) at {now_ms} ms"
+            )),
+            Event::Disconnect { service, reason } => {
+                self.note(format!(
+                    "{service:?} disconnected for a new negotiation ({}) at {now_ms} ms",
+                    describe_disconnect(reason)
+                ));
+                let now = Duration::from_millis(now_ms);
+                if let Some(channel) = channels
+                    .iter_mut()
+                    .find(|c| c.is_engine() && c.kind.engine_service() == service)
+                {
+                    channel.renegotiate(now);
                 }
             }
             Event::Kvp(news) => self.note(format!("kvp {news:?} at {now_ms} ms")),

@@ -414,3 +414,62 @@ fn late_offers_beyond_the_table_limit_are_refused_with_the_rdv_offer_counted() {
     // The RDV offer kept its relid throughout.
     assert!(host.offered_relids().contains(&RDV_RELID));
 }
+
+/// The mixed-endian wire bytes of a GUID written as text, parsed here and not by the code under test.
+fn guid_text(text: &str) -> [u8; 16] {
+    let hex: Vec<u8> = text
+        .bytes()
+        .filter(|b| *b != b'-')
+        .map(|b| match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            _ => panic!("not a GUID: {text}"),
+        })
+        .collect();
+    assert_eq!(hex.len(), 32, "{text}");
+    let byte = |i: usize| hex[2 * i] << 4 | hex[2 * i + 1];
+    let mut out = [0u8; 16];
+    // Groups 1 to 3 little-endian, the rest as written.
+    for (i, o) in [3usize, 2, 1, 0, 5, 4, 7, 6].into_iter().enumerate() {
+        out[i] = byte(o);
+    }
+    for (i, o) in out.iter_mut().enumerate().skip(8) {
+        *o = byte(i);
+    }
+    out
+}
+
+#[test]
+fn the_windows_instance_guids_are_the_host_default_instance_table() {
+    // `docs/ic-host-side-ghidra-2026-12-20.md` section 2.1, table `0x180054360` of `vmiccore.dll` (feature index 1 to 4),
+    // read from decompile, no Windows guest run; the same values as the guest's table (`ghidra-icsvc-findings.md`
+    // section 2).
+    assert_eq!(
+        instances(&windows()),
+        [
+            guid_text("fd149e91-82e0-4a7d-afa6-2a4166cbd7c0"),
+            guid_text("2dd1ce17-079e-403c-b352-a1921ee207ee"),
+            guid_text("b6650ff7-33bc-4840-8048-e0676786f393"),
+            guid_text("242ff919-07db-4180-9c2e-b86cb68c8c55"),
+        ]
+    );
+    // The type GUIDs are the host's table `0x1800543f0`.
+    let classes: Vec<[u8; 16]> = configured_services(&windows())
+        .iter()
+        .map(|(_, offer)| offer.class)
+        .collect();
+    assert_eq!(
+        classes,
+        [
+            guid_text("57164f39-9115-4e78-ab55-382f3bd5422d"),
+            guid_text("9527e630-d0ae-497b-adce-e80ab0175caf"),
+            guid_text("0e0b6031-5213-4934-818b-38d90ced39db"),
+            guid_text("a9a0f4e7-5a45-4d96-b827-8a841e8c03e6"),
+        ]
+    );
+    // The Linux profile keeps its repeated-byte instances.
+    assert_eq!(
+        instances(&VmConfig::default()),
+        [HEARTBEAT_INSTANCE, TIMESYNC_INSTANCE]
+    );
+}

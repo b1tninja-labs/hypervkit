@@ -19,6 +19,12 @@ pub const TYPE_DWORD: u32 = 4;
 /// 64-bit unsigned integer, size 8.
 pub const TYPE_QWORD: u32 = 11;
 
+/// How long the host waits for the answer to an enumerate: 750 ms (`0x2ee`; from decompile, no Windows guest run:
+/// `docs/ic-host-side-ghidra-2026-12-20.md` section 4.4). A policy value; no codec reads a clock.
+pub const HOST_ENUMERATE_TIMEOUT_MS: u64 = 750;
+/// How long the host waits for the answer to a set or delete: 2 000 ms (same source).
+pub const HOST_SET_DELETE_TIMEOUT_MS: u64 = 2_000;
+
 /// Operations seen host to guest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {

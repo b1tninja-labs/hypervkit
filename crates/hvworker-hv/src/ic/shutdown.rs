@@ -1,4 +1,4 @@
-use super::{IcError, IcHeader, IcProfile, IcVersions};
+use super::{IcError, IcHeader, IcProfile, IcVersion, IcVersions};
 
 /// Message type of shutdown (handler registered for type 3: confirmed by decompile, findings section 6).
 pub const MESSAGE_TYPE: u16 = 3;
@@ -22,6 +22,43 @@ pub const STATUS_OK: u32 = 0;
 /// Reply status for refusal. **Chosen here**: `E_FAIL`.
 pub const STATUS_FAIL: u32 = 0x8000_4005;
 
+/// The reason code the host always sends (`ICShutdownParent::Execute`, from decompile, no Windows guest run:
+/// `docs/ic-host-side-ghidra-2026-12-20.md` section 4.3).
+pub const HOST_REASON_CODE: u32 = 0x8000_0000;
+/// The timeout the host always sends: 0 seconds (same source).
+pub const HOST_TIMEOUT_SECONDS: u32 = 0;
+/// The status the host gives a request it refuses to send because the negotiated version is too low
+/// (`ERROR_NOT_SUPPORTED`, `0x80070032`; same source).
+pub const STATUS_NOT_SUPPORTED: u32 = 0x8007_0032;
+/// What the host's transaction layer makes of a reply status that is not zero and not negative (`E_FAIL`, `0x80004005`:
+/// "Invalid transaction status code"; same source).
+pub const STATUS_HOST_INVALID: u32 = 0x8000_4005;
+/// Lowest negotiated message version that allows [`FLAG_RESTART`]: 3.1 (same source).
+pub const RESTART_MIN_VERSION: IcVersion = IcVersion::new(3, 1);
+/// Lowest negotiated message version that allows [`FLAG_HIBERNATE`]: 3.2 (same source).
+pub const HIBERNATE_MIN_VERSION: IcVersion = IcVersion::new(3, 2);
+
+/// What the host's transaction layer makes of a reply `status` (`MsgTransactRequest`, from decompile, no Windows guest
+/// run): 0 stays 0, a negative status (high bit set) is passed through as the HRESULT, any other non-zero status becomes
+/// [`STATUS_HOST_INVALID`].
+#[must_use]
+pub const fn host_reply_status(status: u32) -> u32 {
+    if status == 0 || status & 0x8000_0000 != 0 {
+        status
+    } else {
+        STATUS_HOST_INVALID
+    }
+}
+
+/// The status the host answers a request with before sending anything when `flags` needs a higher message version than
+/// `negotiated`: [`STATUS_NOT_SUPPORTED`] for restart below 3.1 or hibernate below 3.2, else `None`.
+#[must_use]
+pub fn version_gate_status(flags: u32, negotiated: IcVersion) -> Option<u32> {
+    let refused = (flags & FLAG_RESTART != 0 && negotiated < RESTART_MIN_VERSION)
+        || (flags & FLAG_HIBERNATE != 0 && negotiated < HIBERNATE_MIN_VERSION);
+    refused.then_some(STATUS_NOT_SUPPORTED)
+}
+
 /// What the host asks the guest to do. Layout (confirmed by decompile for Windows, findings section 6): reason code +0
 /// (passed as `dwReason`), timeout in seconds +4, flags +8, message +0xc (2048 bytes). [`Self::to_payload`] writes the
 /// message as UTF-8 (the Linux-observed profile; a Windows guest reads UTF-16LE, see [`Self::to_payload_for`]). No
@@ -39,6 +76,39 @@ pub struct ShutdownRequest {
 }
 
 impl ShutdownRequest {
+    /// The request the host builds: [`HOST_REASON_CODE`] and [`HOST_TIMEOUT_SECONDS`] are constants of the host, only the
+    /// message and the flags vary (from decompile, no Windows guest run).
+    #[must_use]
+    pub fn host_default(message: impl Into<String>, flags: u32) -> Self {
+        Self {
+            reason_code: HOST_REASON_CODE,
+            timeout_seconds: HOST_TIMEOUT_SECONDS,
+            flags,
+            message: message.into(),
+        }
+    }
+
+    /// As [`Self::to_packet_for`] for a host that refuses what the negotiated message version does not allow: restart
+    /// needs 3.1 and hibernate 3.2 ([`version_gate_status`]); below that nothing is sent. Linux is not gated.
+    ///
+    /// # Errors
+    /// [`IcError::Unsupported`] when the host would answer `0x80070032`; otherwise as [`Self::to_packet_for`].
+    pub fn to_packet_gated(
+        &self,
+        profile: IcProfile,
+        versions: Option<&IcVersions>,
+        transaction_id: u8,
+    ) -> Result<Vec<u8>, IcError> {
+        if profile == IcProfile::WindowsShaped {
+            if let Some(v) = versions {
+                if version_gate_status(self.flags, v.message).is_some() {
+                    return Err(IcError::Unsupported);
+                }
+            }
+        }
+        self.to_packet_for(profile, versions, transaction_id)
+    }
+
     /// Serialises the payload.
     ///
     /// # Errors

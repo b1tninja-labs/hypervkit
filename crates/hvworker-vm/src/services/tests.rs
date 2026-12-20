@@ -584,8 +584,21 @@ fn a_windows_time_sync_offer_is_4_0_only() {
     let request = recv.read(&mut memory);
     let header = IcHeader::parse_prefix(&request[0][IC_AT..]).unwrap();
     let offered = ic::negotiate::parse(payload_of(&header, &request[0][IC_AT..])).unwrap();
-    assert_eq!(offered.1, [IcVersion::new(4, 0)]);
+    // The host's own list (`ic-host-side-ghidra-2026-12-20.md` section 3): 1.0, 3.0 and 4.0; a guest that lists 4.0 only still
+    // matches it.
+    assert_eq!(
+        offered.1,
+        [
+            IcVersion::new(1, 0),
+            IcVersion::new(3, 0),
+            IcVersion::new(4, 0)
+        ]
+    );
     assert_eq!(offered.0, [IcVersion::new(1, 0), IcVersion::new(3, 0)]);
+    assert_eq!(
+        ic::negotiate::pick(&offered.1, &[IcVersion::new(4, 0)]),
+        Some(IcVersion::new(4, 0))
+    );
 }
 
 #[test]
@@ -639,11 +652,12 @@ fn a_windows_heartbeat_channel_sends_16_bytes_with_seq_1_and_reads_a_16_byte_rep
     ));
     assert_eq!(
         ic::heartbeat::seq_for(IcProfile::WindowsShaped, payload),
-        Ok(1)
+        Ok(2),
+        "the host's counter adds 2 before the first send"
     );
     // The guest replies with 16 bytes: request + 1, state 1.
     let mut reply = vec![0u8; 16];
-    reply[..8].copy_from_slice(&2u64.to_le_bytes());
+    reply[..8].copy_from_slice(&3u64.to_le_bytes());
     reply[8..12].copy_from_slice(&1u32.to_le_bytes());
     guest_reply(&send, &mut memory, ic::heartbeat::MESSAGE_TYPE, 0, &reply);
     let mut signals = Signals(Vec::new());
@@ -655,7 +669,7 @@ fn a_windows_heartbeat_channel_sends_16_bytes_with_seq_1_and_reads_a_16_byte_rep
         &mut signals,
     );
     assert_eq!(channel.stage, 3);
-    assert_eq!(results.heartbeat_reply, Some(2));
+    assert_eq!(results.heartbeat_reply, Some(3));
 }
 
 #[test]
@@ -895,4 +909,339 @@ fn past_the_log_cap_a_negotiation_reply_is_logged_only_when_it_is_accepted_with_
     let log = step(&mut channel, &mut memory, later, &mut results, &mut signals);
     assert_eq!(negotiation_lines(&log), 1, "{log:?}");
     assert!(results.shutdown_negotiated);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Host-shaped behaviours (`docs/ic-host-side-ghidra-2026-12-20.md`; from decompile, no Windows guest run)
+// ---------------------------------------------------------------------------------------------------------------
+
+#[test]
+fn the_windows_offers_are_the_host_lists_and_the_linux_offers_did_not_move() {
+    let v = IcVersion::new;
+    assert_eq!(
+        IcKind::Heartbeat.message_versions_for(IcProfile::WindowsShaped),
+        [v(3, 0), v(3, 1)]
+    );
+    assert_eq!(
+        IcKind::TimeSync.message_versions_for(IcProfile::WindowsShaped),
+        [v(1, 0), v(3, 0), v(4, 0)]
+    );
+    assert_eq!(
+        IcKind::Shutdown.message_versions_for(IcProfile::WindowsShaped),
+        [v(1, 0), v(3, 0), v(3, 1), v(3, 2)]
+    );
+    assert_eq!(
+        IcKind::Kvp.message_versions_for(IcProfile::WindowsShaped),
+        [v(3, 0), v(4, 0), v(5, 0)]
+    );
+    for kind in [IcKind::Heartbeat, IcKind::TimeSync] {
+        assert_eq!(
+            kind.message_versions_for(IcProfile::LinuxObserved),
+            [v(3, 0), v(4, 0)]
+        );
+    }
+}
+
+fn two_version_reply() -> Vec<u8> {
+    ic::negotiate::build(
+        &[IcVersion::new(3, 0)],
+        &[IcVersion::new(3, 0), IcVersion::new(3, 1)],
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_strict_channel_refuses_a_negotiation_reply_with_two_versions_and_a_lenient_one_takes_the_first()
+ {
+    for kind in [IcKind::Heartbeat, IcKind::Shutdown] {
+        for strict in [true, false] {
+            let (channel, mut memory, send, recv) = channel(kind);
+            let mut channel = channel.with_profile(IcProfile::WindowsShaped).with_engine();
+            if strict {
+                channel = channel.with_strict_receive();
+            }
+            let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+            let at = Duration::from_secs(2);
+            step(&mut channel, &mut memory, at, &mut results, &mut signals);
+            recv.read(&mut memory);
+            guest_reply(
+                &send,
+                &mut memory,
+                ic::NEGOTIATE_TYPE,
+                0,
+                &two_version_reply(),
+            );
+            step(&mut channel, &mut memory, at, &mut results, &mut signals);
+            assert_eq!(
+                channel.stage,
+                if strict { 1 } else { 3 },
+                "{kind:?} strict {strict}"
+            );
+            assert_eq!(channel.take_negotiated().is_some(), !strict);
+        }
+    }
+    // The Linux profile ignores the switch.
+    let (channel, mut memory, send, recv) = channel(IcKind::Shutdown);
+    let mut channel = channel.with_strict_receive();
+    let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+    let at = Duration::from_secs(2);
+    step(&mut channel, &mut memory, at, &mut results, &mut signals);
+    recv.read(&mut memory);
+    guest_reply(
+        &send,
+        &mut memory,
+        ic::NEGOTIATE_TYPE,
+        0,
+        &two_version_reply(),
+    );
+    step(&mut channel, &mut memory, at, &mut results, &mut signals);
+    assert_eq!(channel.stage, 3);
+}
+
+#[test]
+fn the_inbox_keeps_every_message_of_a_read_for_the_strict_engine_and_the_first_for_the_old_path() {
+    let (channel, mut memory, send, recv) = channel(IcKind::Heartbeat);
+    let mut channel = channel.with_profile(IcProfile::WindowsShaped).with_engine();
+    let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+    let at = Duration::from_secs(2);
+    step(&mut channel, &mut memory, at, &mut results, &mut signals);
+    recv.read(&mut memory);
+    guest_reply(
+        &send,
+        &mut memory,
+        ic::NEGOTIATE_TYPE,
+        0,
+        &negotiation_reply(),
+    );
+    step(&mut channel, &mut memory, at, &mut results, &mut signals);
+    let one = |seq: u8| {
+        let mut h = IcHeader::request(ic::heartbeat::MESSAGE_TYPE, 16, seq);
+        h.flags = 5;
+        let mut m = ic::write_packet(&h, &[seq; 16]).unwrap();
+        m.truncate(ic::HEADER_SIZE + 16);
+        m
+    };
+    let both = [one(1), one(2)].concat();
+    assert!(send.write(&mut memory, &pipe_packet(&both)));
+    step(&mut channel, &mut memory, at, &mut results, &mut signals);
+    let split: Vec<Vec<u8>> = {
+        let mut c = channel.clone();
+        c.take_inbox_messages()
+    };
+    assert_eq!(split.len(), 1);
+    assert_eq!(
+        split[0][..both.len()],
+        both[..],
+        "both messages, back to back"
+    );
+    assert_eq!(
+        ic::split_packets(&split[0]).count(),
+        2,
+        "ring padding is not a message"
+    );
+    let old = channel.take_inbox();
+    assert_eq!(
+        old,
+        [one(1)],
+        "the old path hands over the first message only"
+    );
+}
+
+#[test]
+fn a_renegotiating_channel_goes_back_to_the_negotiation_request() {
+    let (channel, mut memory, send, recv) = channel(IcKind::Heartbeat);
+    let mut channel = channel.with_profile(IcProfile::WindowsShaped).with_engine();
+    let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+    let at = Duration::from_secs(2);
+    step(&mut channel, &mut memory, at, &mut results, &mut signals);
+    recv.read(&mut memory);
+    guest_reply(
+        &send,
+        &mut memory,
+        ic::NEGOTIATE_TYPE,
+        0,
+        &negotiation_reply(),
+    );
+    step(&mut channel, &mut memory, at, &mut results, &mut signals);
+    assert_eq!(channel.stage, 3);
+    let later = Duration::from_secs(40);
+    channel.renegotiate(later);
+    assert_eq!(channel.stage, 0);
+    assert_eq!(channel.take_negotiated(), None);
+    assert!(channel.take_inbox().is_empty());
+    assert_eq!(
+        channel.negotiation_due(),
+        Some(later + Duration::from_nanos(1))
+    );
+    step(&mut channel, &mut memory, later, &mut results, &mut signals);
+    assert_eq!(channel.stage, 0, "not before the instant it is due");
+    let later = later + Duration::from_millis(1);
+    step(&mut channel, &mut memory, later, &mut results, &mut signals);
+    assert_eq!(channel.stage, 1, "the negotiation request goes out again");
+    let packets = recv.read(&mut memory);
+    assert_eq!(packets.len(), 1);
+    let h = IcHeader::parse_prefix(&packets[0][IC_AT..]).unwrap();
+    assert_eq!(h.msg_type, ic::NEGOTIATE_TYPE);
+}
+
+fn heartbeat_host(
+    policy: ic::engine::HostPolicy,
+) -> (EngineHost, IcChannel, SparseMemory, Ring, Ring) {
+    let (channel, mut memory, send, recv) = channel(IcKind::Heartbeat);
+    let mut channel = channel.with_profile(IcProfile::WindowsShaped).with_engine();
+    let mut host = EngineHost::new(
+        EngineConfig {
+            heartbeat_interval_ms: 2_000,
+            timesync_interval_ms: 0,
+            kvp_harvest_interval_ms: 0,
+            host_policy: policy,
+            ..EngineConfig::default()
+        },
+        None,
+    );
+    let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+    let at = Duration::from_secs(2);
+    step(&mut channel, &mut memory, at, &mut results, &mut signals);
+    recv.read(&mut memory);
+    guest_reply(
+        &send,
+        &mut memory,
+        ic::NEGOTIATE_TYPE,
+        0,
+        &negotiation_reply(),
+    );
+    step(&mut channel, &mut memory, at, &mut results, &mut signals);
+    let mut chans = [channel];
+    let mut log = Vec::new();
+    host.step(
+        &mut chans,
+        &mut memory,
+        at,
+        &mut results,
+        &mut log,
+        &mut signals.call(),
+    );
+    let [channel] = chans;
+    (host, channel, memory, send, recv)
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_bad_heartbeat_reply_makes_the_host_negotiate_again_and_a_wrong_sequence_does_not() {
+    let policy = ic::engine::HostPolicy {
+        heartbeat_backoff: true,
+        ..ic::engine::HostPolicy::OFF
+    };
+    let (mut host, channel, mut memory, send, recv) = heartbeat_host(policy);
+    let mut chans = [channel];
+    let (mut results, mut signals, mut log) =
+        (IcResults::default(), Signals(Vec::new()), Vec::new());
+    let wrote = recv.read(&mut memory);
+    assert_eq!(
+        wrote.len(),
+        1,
+        "the first request went out with the negotiation"
+    );
+    let h = IcHeader::parse_prefix(&wrote[0][IC_AT..]).unwrap();
+    let hb_reply = |seq: u64, len: usize| {
+        let mut payload = vec![0u8; len];
+        payload[..8].copy_from_slice(&seq.to_le_bytes());
+        let mut rh = h.reply(u16::try_from(len).unwrap(), 0);
+        rh.status = 0;
+        let mut m = rh.to_bytes().to_vec();
+        m.extend_from_slice(&payload);
+        m
+    };
+    // A wrong sequence: counted, the channel stays negotiated.
+    assert!(send.write(&mut memory, &pipe_packet(&hb_reply(99, 16))));
+    let at = Duration::from_millis(2_100);
+    chans[0].service(&mut memory, at, &mut results, &mut log, &mut signals.call());
+    host.step(
+        &mut chans,
+        &mut memory,
+        at,
+        &mut results,
+        &mut log,
+        &mut signals.call(),
+    );
+    assert_eq!(chans[0].stage, 3);
+    assert_eq!(host.report().stats.disconnects, 0);
+    assert_eq!(host.report().stats.bad_replies, 1);
+    // The next request goes out at the tick after the failure; answer it with a 17-byte reply: a disconnect.
+    let at = Duration::from_millis(4_100);
+    host.step(
+        &mut chans,
+        &mut memory,
+        at,
+        &mut results,
+        &mut log,
+        &mut signals.call(),
+    );
+    let wrote = recv.read(&mut memory);
+    assert_eq!(wrote.len(), 1);
+    let h = IcHeader::parse_prefix(&wrote[0][IC_AT..]).unwrap();
+    let seq = ic::heartbeat::seq_for(IcProfile::WindowsShaped, payload_of(&h, &wrote[0][IC_AT..]))
+        .unwrap();
+    let mut payload = vec![0u8; 17];
+    payload[..8].copy_from_slice(&(seq + 1).to_le_bytes());
+    let mut m = h.reply(17, 0).to_bytes().to_vec();
+    m.extend_from_slice(&payload);
+    assert!(send.write(&mut memory, &pipe_packet(&m)));
+    let at = Duration::from_millis(4_200);
+    chans[0].service(&mut memory, at, &mut results, &mut log, &mut signals.call());
+    host.step(
+        &mut chans,
+        &mut memory,
+        at,
+        &mut results,
+        &mut log,
+        &mut signals.call(),
+    );
+    assert_eq!(host.report().stats.disconnects, 1);
+    assert_eq!(chans[0].stage, 0, "back to the negotiation");
+    assert!(
+        host.report()
+            .log
+            .iter()
+            .any(|l| l.contains("disconnected for a new negotiation")
+                && l.contains("longer than 16")),
+        "{:?}",
+        host.report().log
+    );
+    // The negotiation request goes out again on a later pass, and the answer starts a new heartbeat at once.
+    let at = Duration::from_millis(4_600);
+    chans[0].service(&mut memory, at, &mut results, &mut log, &mut signals.call());
+    assert_eq!(chans[0].stage, 1);
+    let wrote = recv.read(&mut memory);
+    assert_eq!(wrote.len(), 1);
+    assert_eq!(
+        IcHeader::parse_prefix(&wrote[0][IC_AT..]).unwrap().msg_type,
+        ic::NEGOTIATE_TYPE
+    );
+    guest_reply(
+        &send,
+        &mut memory,
+        ic::NEGOTIATE_TYPE,
+        0,
+        &negotiation_reply(),
+    );
+    chans[0].service(&mut memory, at, &mut results, &mut log, &mut signals.call());
+    host.step(
+        &mut chans,
+        &mut memory,
+        at,
+        &mut results,
+        &mut log,
+        &mut signals.call(),
+    );
+    let wrote = recv.read(&mut memory);
+    assert_eq!(
+        wrote.len(),
+        1,
+        "a heartbeat right after the new negotiation"
+    );
+    assert_eq!(
+        IcHeader::parse_prefix(&wrote[0][IC_AT..]).unwrap().msg_type,
+        ic::heartbeat::MESSAGE_TYPE
+    );
 }
