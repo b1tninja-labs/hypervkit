@@ -596,3 +596,46 @@ fn the_ide_disk_factory_applies_the_disk_policy_and_names_no_path() {
     let e = ide_factory_from_file(&std::env::temp_dir()).expect_err("a directory");
     assert_eq!(e, crate::vm::WindowsDiskError::NotAFile);
 }
+
+// ---- BEGIN round 4 survivors (docs/mutation-audit-round4-2026-12-20.md): multiboot_boot.rs ----
+
+// multiboot_boot.rs:55 `LOW_END` 0x9_F000 -> 0x9_F001: the literal, through the layout the guest is given.
+#[test]
+fn the_low_available_region_ends_at_0x9f000() {
+    let layout = boot(Vec::new()).layout();
+    assert_eq!(layout[0].base, 0);
+    assert_eq!(layout[0].len, 0x9_F000);
+    assert_eq!(layout[1].base, 0x9_F000);
+    assert_eq!(layout[1].len, 0x10_0000 - 0x9_F000);
+}
+
+// multiboot_boot.rs:528 `end > self.size` -> `>=` in `SysMemory::zero`: a zero that ends exactly at the end of memory.
+#[test]
+fn zeroing_up_to_exactly_the_end_of_memory_succeeds() {
+    let size = 1usize << 20;
+    let mut host = hvworker_sys::GuestMemory::new(size).expect("host memory");
+    assert!(host.write(size - 16, &[9u8; 16]));
+    let mut mem = SysMemory::new(&mut host, size as u64);
+    assert!(!mem.zero(size as u64 - 16, 17), "one byte past the end");
+    assert!(mem.zero(size as u64 - 16, 16), "exactly to the end");
+    assert!(mem.zero(size as u64, 0), "nothing at the end");
+    let bytes = host.read(size - 16, 16).unwrap();
+    assert!(bytes.iter().all(|b| *b == 0));
+}
+
+// multiboot_boot.rs:591 `meta.len() > cap` -> `!(...)`, and `>` -> `>=`: a real file under the per-test temp root.
+#[test]
+fn read_file_capped_reads_a_file_under_the_cap_and_refuses_one_over_it() {
+    let dir = std::env::temp_dir().join(format!("hvworker-mb-cap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("ten");
+    std::fs::write(&file, [0x5Au8; 10]).unwrap();
+    let under = read_file_capped(&file, 10);
+    let over = read_file_capped(&file, 9);
+    let roomy = read_file_capped(&file, 1 << 20);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(under.unwrap(), vec![0x5A; 10]);
+    assert_eq!(over, Err(ReadCapError::TooLarge));
+    assert_eq!(roomy.unwrap().len(), 10);
+}
+// ---- END round 4 survivors: multiboot_boot.rs ----

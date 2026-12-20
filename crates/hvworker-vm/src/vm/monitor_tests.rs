@@ -4300,3 +4300,189 @@ mod ic_channel_close {
     }
 }
 // ---- END guest-closes-an-IC-channel tests ----
+
+// ---- BEGIN round 4 survivors (docs/mutation-audit-round4-2026-12-20.md): channels.rs and synthdev_wiring.rs ----
+mod survivors4_channels {
+    use super::*;
+
+    // channels.rs:156 `*relid == channel.relid` -> `!=` (retain polarity) and channels.rs:163 drop `channel_vp.remove`:
+    // the guest closes one of two open IC channels. The other keeps its channel, its processor and its service; the
+    // closed one loses all three and says so once.
+    #[test]
+    fn closing_one_of_two_ic_channels_keeps_the_other_and_forgets_the_closed_ones_processor() {
+        let hv = Fake::new(2);
+        let (mut m, _) = monitor(2);
+        m.configure_services(&VmConfig::default());
+        guest_posts(&mut m, &hv, 0, &contact(0));
+        for (relid, handle, first) in [(1u32, 0xe1u32, 0x30u64), (2, 0xe2, 0x40)] {
+            let pfns: Vec<u64> = (first..first + 8).collect();
+            for payload in message::gpadl_messages(relid, handle, &pfns).unwrap() {
+                guest_posts(&mut m, &hv, 0, &payload);
+            }
+        }
+        guest_posts(&mut m, &hv, 0, &open(1, 0xe1, 1));
+        guest_posts(&mut m, &hv, 0, &open(2, 0xe2, 0));
+        let relids = |m: &Monitor| m.channels.iter().map(|c| c.relid).collect::<Vec<u32>>();
+        assert_eq!(relids(&m), [1, 2]);
+        assert_eq!(m.channel_vp.get(&1), Some(&1));
+        assert_eq!(m.channel_vp.get(&2), Some(&0));
+
+        guest_posts(&mut m, &hv, 0, &message::close(1));
+        assert_eq!(relids(&m), [2], "only the closed channel is dropped");
+        assert_eq!(m.channels[0].kind, IcKind::TimeSync);
+        assert_eq!(m.channel_vp.get(&1), None, "the closed channel's processor");
+        assert_eq!(m.channel_vp.get(&2), Some(&0), "the open channel keeps its");
+        assert_eq!(
+            log_count(&m, "channel 1 closed; Heartbeat service dropped"),
+            1
+        );
+        assert_eq!(log_count(&m, "channel 2 closed"), 0);
+    }
+}
+
+mod survivors4_display {
+    use super::*;
+    use crate::synthdev::hid::KeyInfo;
+    use crate::synthdev::video::Mode;
+    use crate::vm::{GuestDialect, MAX_QUEUED_EVENTS};
+
+    fn rig() -> (Monitor, Fake, [(Ring, Ring); 3]) {
+        let hv = Fake::new(1);
+        let (mut m, _) = monitor(1);
+        m.configure_services(&VmConfig {
+            dialect: GuestDialect::Windows,
+            windows_display: true,
+            ..VmConfig::default()
+        });
+        let ids: Vec<u32> = m.probes.iter().map(|id| id.0).collect();
+        assert_eq!(ids.len(), 3);
+        guest_posts(&mut m, &hv, 0, &contact(0));
+        let rings: Vec<(Ring, Ring)> = ids
+            .iter()
+            .zip([0x40u64, 0x50, 0x60])
+            .map(|(&relid, first)| {
+                let handle = 0x100 + relid;
+                let pfns: Vec<u64> = (first..first + 8).collect();
+                for payload in message::gpadl_messages(relid, handle, &pfns).unwrap() {
+                    guest_posts(&mut m, &hv, 0, &payload);
+                }
+                guest_posts(&mut m, &hv, 0, &open(relid, handle, 0));
+                split_gpadl(&pfns, 4).unwrap()
+            })
+            .collect();
+        let rings: [(Ring, Ring); 3] = rings.try_into().ok().unwrap();
+        (m, hv, rings)
+    }
+
+    fn le32(v: u32) -> [u8; 4] {
+        v.to_le_bytes()
+    }
+
+    fn vmsg(kind: u32, body: &[u8]) -> Vec<u8> {
+        let mut m = le32(kind).to_vec();
+        m.extend_from_slice(&le32(u32::try_from(8 + body.len()).unwrap()));
+        m.extend_from_slice(body);
+        m
+    }
+
+    fn ask(m: &mut Monitor, send: &Ring, txid: u64, payload: &[u8]) {
+        assert!(send.write_packet(&mut Mem(&mut m.memory), 6, txid, 1, payload));
+    }
+
+    fn drain(m: &mut Monitor, recv: &Ring) -> usize {
+        recv.read(&mut Mem(&mut m.memory)).len()
+    }
+
+    // synthdev_wiring.rs:235 and :236 drop `s.vram_gpa = ...` / `s.mode = ...` in `VideoProbe::publish`: the real
+    // message sequence (version, VRAM location, situation update) is visible in the report's `vram_gpa` and `mode`.
+    #[test]
+    fn the_video_probe_publishes_the_vram_address_and_the_mode() {
+        let (mut m, hv, rings) = rig();
+        ask(&mut m, &rings[0].0, 1, &vmsg(1, &le32(0x0005_0003)));
+        let mut vram = 0u64.to_le_bytes().to_vec();
+        vram.push(1);
+        vram.extend_from_slice(&0x1000_0000u64.to_le_bytes());
+        ask(&mut m, &rings[0].0, 2, &vmsg(3, &vram));
+        let mut sit = 0u64.to_le_bytes().to_vec();
+        sit.push(1);
+        sit.push(1);
+        sit.extend_from_slice(&le32(0));
+        sit.push(0x20);
+        for value in [640u32, 480, 2560] {
+            sit.extend_from_slice(&le32(value));
+        }
+        ask(&mut m, &rings[0].0, 3, &vmsg(5, &sit));
+        m.service(&hv, WakeReason::Poll);
+        let d = m.report(Ending::Deadline, Duration::ZERO).display.unwrap();
+        assert_eq!(d.vram_gpa, Some(0x1000_0000));
+        assert_eq!(
+            d.mode,
+            Some(Mode {
+                active: true,
+                vram_offset: 0,
+                width: 640,
+                height: 480,
+                pitch: 2560,
+            })
+        );
+    }
+
+    // synthdev_wiring.rs:211 drop `s.events_dropped = ...` in `DisplayInput::key`: only keys are sent.
+    #[test]
+    fn a_full_key_queue_counts_the_dropped_event() {
+        let (m, _hv, _rings) = rig();
+        let input = m.display_input().unwrap();
+        for _ in 0..MAX_QUEUED_EVENTS {
+            assert!(input.key(4, KeyInfo::default()));
+        }
+        assert!(!input.key(4, KeyInfo::default()));
+        let d = m.report(Ending::Deadline, Duration::ZERO).display.unwrap();
+        assert_eq!(d.events_dropped, 1);
+        assert_eq!(d.events_queued, 32);
+        assert!(!input.key(4, KeyInfo::default()));
+        let d = m.report(Ending::Deadline, Duration::ZERO).display.unwrap();
+        assert_eq!(d.events_dropped, 2);
+    }
+
+    // synthdev_wiring.rs:60 `MAX_EVENTS_PER_POLL` 8 -> 9: the literal. 20 pointer reports and 20 key events arrive as
+    // 8, 8 and 4 per poll.
+    #[test]
+    fn a_poll_delivers_at_most_eight_events_per_device() {
+        let (mut m, hv, rings) = rig();
+        let mut hid = [le32(0), le32(4), le32(0x0002_0000)].concat();
+        hid.resize(16, 0);
+        ask(&mut m, &rings[1].0, 1, &hid);
+        ask(
+            &mut m,
+            &rings[2].0,
+            1,
+            &[le32(1), le32(0x0001_0000)].concat(),
+        );
+        m.service(&hv, WakeReason::Poll);
+        let mut ack = [le32(3), le32(1)].concat();
+        ack.resize(16, 0);
+        assert!(
+            rings[1]
+                .0
+                .write_packet(&mut Mem(&mut m.memory), 6, 0, 0, &ack)
+        );
+        m.service(&hv, WakeReason::Poll);
+        let _ = drain(&mut m, &rings[1].1);
+        let _ = drain(&mut m, &rings[2].1);
+        let input = m.display_input().unwrap();
+        for n in 0..20u16 {
+            assert!(input.pointer(0, n, 0, 0));
+            assert!(input.key(n + 1, KeyInfo::default()));
+        }
+        let mut pointer = Vec::new();
+        let mut keys = Vec::new();
+        for _ in 0..3 {
+            m.service(&hv, WakeReason::Poll);
+            pointer.push(drain(&mut m, &rings[1].1));
+            keys.push(drain(&mut m, &rings[2].1));
+        }
+        assert_eq!(pointer, [8, 8, 4]);
+        assert_eq!(keys, [8, 8, 4]);
+    }
+}
+// ---- END round 4 survivors: channels.rs and synthdev_wiring.rs ----
