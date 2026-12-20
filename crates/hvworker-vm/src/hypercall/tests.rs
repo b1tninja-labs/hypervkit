@@ -279,10 +279,17 @@ mod profile {
             .iter()
             .map(|c: &ExpectedCall| c.code)
             .collect();
-        assert_eq!(codes, [0x0001, 0x0002, 0x0008, 0x000a, 0x0046, 0x8001]);
+        assert_eq!(
+            codes,
+            [
+                0x0001, 0x0002, 0x0003, 0x0008, 0x0009, 0x000a, 0x000b, 0x0013, 0x0014, 0x0015,
+                0x0046, 0x005c, 0x005d, 0x8001, 0x8005
+            ]
+        );
         assert!(expected_call(0x46).is_some_and(|c| c.source.contains("K16")));
         assert!(expected_call(0x8001).is_some_and(|c| c.source.contains("K10")));
-        assert!(expected_call(0x5c).is_none() && expected_call(0x5d).is_none());
+        // The two VMBus calls are recorded, and served, not refused (see `windows_doc`).
+        assert!(expected_call(0x5c).is_some() && expected_call(0x5d).is_some());
     }
 
     #[test]
@@ -562,6 +569,335 @@ mod hostile {
             let a = call(profile, control, gpa, &fill);
             assert_eq!(a, call(profile, control, gpa, &fill));
         }
+    }
+}
+
+/// The Windows hypercall knowledge of `docs/windows-hypercalls-ghidra-2026-12-20.md` as data: names, tolerated statuses and
+/// the VMBus calls that are served rather than refused.
+mod windows_doc {
+    use super::*;
+    use crate::hypercall::status::{
+        GuestReaction, NT_HV_STATUS_BASE, NT_STATUS_UNSUCCESSFUL, POST_MESSAGE_MAX_PAYLOAD,
+        VMBUS_SERVED_CODES, WINDOWS_EXPECTED_CALLS, WINDOWS_TOLERATED_STATUS, expected_call,
+        guest_reaction, post_message_rejected_before_call, served_by_vmbus, tolerated_status,
+    };
+    use crate::hypercall::{Disposition, HypercallProfile};
+    use std::collections::BTreeMap;
+
+    const DOC: &str = include_str!("../../../../docs/windows-hypercalls-ghidra-2026-12-20.md");
+
+    fn windows() -> HypercallHandler {
+        HypercallHandler::with_profile(HypercallProfile::WindowsShaped)
+    }
+
+    /// The PDB function name an entry's name starts with.
+    fn pdb_name(name: &str) -> &str {
+        name.split(" (").next().unwrap()
+    }
+
+    #[test]
+    fn every_entry_names_a_function_the_doc_names_and_says_where_the_name_is_from() {
+        let mut previous = None;
+        for call in WINDOWS_EXPECTED_CALLS {
+            assert!(previous < Some(call.code), "not in code order: {call:?}");
+            previous = Some(call.code);
+            assert!(
+                call.name.contains("PDB function name")
+                    || call.name.contains("unconfirmed, from memory"),
+                "{call:?}"
+            );
+            assert!(
+                call.source
+                    .contains("windows-hypercalls-ghidra-2026-12-20.md"),
+                "{call:?}"
+            );
+            // A name read from the PDB is a function the doc lists; one from memory (0x46) is still named there.
+            let function = pdb_name(call.name);
+            if call.name.contains("PDB function name") {
+                assert!(DOC.contains(function), "{function} is not in the doc");
+            }
+            // The code appears in the doc as a literal in the form the doc writes it.
+            let plain = format!("`0x{:04x}`", call.code);
+            let short = format!("`0x{:x}`", call.code);
+            let fast = format!("`0x1{:04x}`", call.code);
+            assert!(
+                DOC.contains(&plain) || DOC.contains(&short) || DOC.contains(&fast),
+                "code {:#x} is not in the doc",
+                call.code
+            );
+        }
+        // Names the doc settles: the debugger call has no 'not established' wording any more.
+        let debugger = expected_call(0x000a).unwrap();
+        assert!(
+            debugger
+                .name
+                .starts_with("HvlInvokeHypervisorDebugger (PDB function name")
+        );
+        assert!(!debugger.name.contains("not established"));
+        // Only 0x46 is a TLFS name with no PDB function of its own, and 0x8001's and 0x9's source rows say what they are.
+        for (code, name) in [
+            (0x0003, "HvlFlushRangeListTb"),
+            (0x000b, "HvlSendSyntheticClusterIpi"),
+            (0x0013, "HvlpSlowFlushAddressSpaceTbEx"),
+            (0x0014, "HvlpFastFlushListTbEx"),
+            (0x0015, "HvlpSlowSendSyntheticClusterIpiEx"),
+            (0x0009, "HvlParkedVirtualProcessors"),
+            (0x8005, "HvlpSetupSchedulerAssist"),
+            (0x005c, "WinHvPostMessage2"),
+            (0x005d, "WinHvSignalEvent"),
+        ] {
+            assert_eq!(pdb_name(expected_call(code).unwrap().name), name);
+        }
+        assert!(
+            expected_call(0x46)
+                .unwrap()
+                .name
+                .starts_with("GetPartitionId (TLFS name, unconfirmed")
+        );
+    }
+
+    #[test]
+    fn the_tolerated_status_table_covers_every_expected_call_once() {
+        let rows: Vec<u16> = WINDOWS_TOLERATED_STATUS.iter().map(|r| r.code).collect();
+        let calls: Vec<u16> = WINDOWS_EXPECTED_CALLS.iter().map(|c| c.code).collect();
+        assert_eq!(rows, calls);
+        assert!(tolerated_status(0x1234).is_none());
+        assert_eq!(guest_reaction(0x1234, 0), None);
+    }
+
+    #[test]
+    fn the_guests_reaction_to_each_status_is_the_docs() {
+        use GuestReaction::{
+            BecomesUnsuccessful, Fails, Ignored, Retried, RetriedUnlessStateWordIsOne, Success,
+            ToleratedMaskStaysZero,
+        };
+        // (code, status, reaction)
+        let cases: &[(u16, u16, GuestReaction)] = &[
+            // 0x46 ignores the status and stores the output page whatever it is.
+            (0x46, 0, Ignored),
+            (0x46, 2, Ignored),
+            (0x46, 0xffff, Ignored),
+            // 0x8001: zero is success, anything else is tolerated and the mask stays 0.
+            (0x8001, 0, Success),
+            (0x8001, 2, ToleratedMaskStaysZero),
+            (0x8001, 0x13, ToleratedMaskStaysZero),
+            (0x8001, 0xffff, ToleratedMaskStaysZero),
+            // The cluster IPI calls map any non-zero status to STATUS_UNSUCCESSFUL.
+            (0x0b, 0, Success),
+            (0x0b, 2, BecomesUnsuccessful),
+            (0x0b, 0x13, BecomesUnsuccessful),
+            (0x15, 0, Success),
+            (0x15, 2, BecomesUnsuccessful),
+            (0x15, 0x12, BecomesUnsuccessful),
+            // PostMessage: 0x13 always retried, 0x12 unless the state word is 1, 2 and the rest fail.
+            (0x5c, 0, Success),
+            (0x5c, 0x13, Retried),
+            (0x5c, 0x12, RetriedUnlessStateWordIsOne),
+            (0x5c, 2, Fails),
+            (0x5c, 1, Fails),
+            (0x5c, 0x14, Fails),
+            (0x5c, 0xffff, Fails),
+            // The calls whose status is never read.
+            (0x01, 2, Ignored),
+            (0x02, 2, Ignored),
+            (0x03, 2, Ignored),
+            (0x08, 2, Ignored),
+            (0x09, 2, Ignored),
+            (0x0a, 2, Ignored),
+            (0x13, 2, Ignored),
+            (0x14, 2, Ignored),
+            (0x5d, 2, Ignored),
+            (0x5d, 0, Ignored),
+            (0x8005, 2, Ignored),
+        ];
+        for &(code, status, want) in cases {
+            assert_eq!(
+                guest_reaction(code, status),
+                Some(want),
+                "{code:#x} {status:#x}"
+            );
+        }
+        // Every code and status has an answer and the rows' own `on_error` is what a non-retry error gets.
+        for row in WINDOWS_TOLERATED_STATUS {
+            for status in [0u16, 1, 2, 3, 0x11, 0x14, 0x8000, 0xffff] {
+                let got = guest_reaction(row.code, status).unwrap();
+                let want = match (row.on_zero, status) {
+                    (None, _) => Ignored,
+                    (Some(zero), 0) => zero,
+                    (Some(_), _) => row.on_error,
+                };
+                assert_eq!(got, want, "{:#x} {status:#x}", row.code);
+            }
+        }
+        // The status this monitor refuses with is never one the guest treats as a retry.
+        assert_eq!(
+            guest_reaction(0x5c, STATUS_INVALID_HYPERCALL_CODE),
+            Some(Fails)
+        );
+        assert_eq!(NT_HV_STATUS_BASE | 0x13, 0xC035_0013);
+        assert_eq!(NT_STATUS_UNSUCCESSFUL, 0xC000_0001);
+    }
+
+    #[test]
+    fn winhvr_rejects_a_post_message_before_the_call_over_f0_bytes_or_with_flags() {
+        assert_eq!(POST_MESSAGE_MAX_PAYLOAD, 0xF0);
+        assert!(!post_message_rejected_before_call(0, 0));
+        assert!(!post_message_rejected_before_call(0xF0, 0));
+        assert!(post_message_rejected_before_call(0xF1, 0));
+        assert!(post_message_rejected_before_call(u32::MAX, 0));
+        assert!(post_message_rejected_before_call(0, 1));
+        assert!(post_message_rejected_before_call(0x10, 0x8000_0000));
+    }
+
+    #[test]
+    fn post_message_and_signal_event_are_served_not_refused_in_the_windows_profile() {
+        assert_eq!(VMBUS_SERVED_CODES, [0x5c, 0x5d]);
+        let memory = SparseMemory::new();
+        for call in WINDOWS_EXPECTED_CALLS {
+            let mut handler = windows();
+            let mut host = host();
+            for control in [
+                u64::from(call.code),
+                u64::from(call.code) | 1 << 16,
+                u64::from(call.code) | 1 << 31,
+                u64::from(call.code) | 1 << 16 | 1 << 31,
+            ] {
+                let out = handler.handle(control, 0x10 << 12, &memory, &mut host);
+                if served_by_vmbus(call.code) {
+                    assert_eq!(out.status, 0, "{control:#x}");
+                } else {
+                    assert_eq!(
+                        out.status,
+                        u64::from(STATUS_INVALID_HYPERCALL_CODE),
+                        "{control:#x}"
+                    );
+                    assert_eq!(out.effect, Effect::None);
+                }
+            }
+            let refused = handler
+                .dispositions()
+                .get(&(call.code, Disposition::Refused));
+            if served_by_vmbus(call.code) {
+                assert_eq!(refused, None, "{:#x} is claimed as refused", call.code);
+                assert!(
+                    handler
+                        .log()
+                        .iter()
+                        .all(|l| !l.starts_with("expected hypercall code")),
+                    "{:?}",
+                    handler.log()
+                );
+            } else {
+                assert_eq!(refused, Some(&4), "{:#x}", call.code);
+            }
+        }
+    }
+
+    #[test]
+    fn exactly_the_vmbus_codes_are_the_ones_the_handler_answers_with_success() {
+        let memory = SparseMemory::new();
+        let mut host = host();
+        let mut handler = windows();
+        let served: Vec<u16> = (0..=u16::MAX)
+            .filter(|&code| {
+                handler
+                    .handle(u64::from(code), 0, &memory, &mut host)
+                    .status
+                    == 0
+            })
+            .collect();
+        assert_eq!(served, VMBUS_SERVED_CODES);
+        for code in &served {
+            assert!(expected_call(*code).is_some());
+        }
+    }
+
+    /// splitmix64 again: a seeded stream.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+    }
+
+    #[test]
+    fn seeded_fuzz_of_20000_control_words_in_the_windows_profile() {
+        let mut rng = Rng(0x7a11_d0c5_0000_0001);
+        let memory = SparseMemory::new();
+        let mut host = host();
+        let mut handler = windows();
+        let mut refused: BTreeMap<u16, u32> = BTreeMap::new();
+        let mut stubbed = 0u32;
+        let mut seen: BTreeMap<u16, u32> = BTreeMap::new();
+        let listed: Vec<u16> = WINDOWS_EXPECTED_CALLS.iter().map(|c| c.code).collect();
+        for n in 0..20_000u32 {
+            // Two thirds of the words use a recorded code, so the table's codes are hit with every bit pattern.
+            let code = if n % 3 == 0 {
+                u16::try_from(rng.next() & 0xffff).unwrap()
+            } else {
+                listed[usize::try_from(rng.next() % listed.len() as u64).unwrap()]
+            };
+            // Fast bit 16, nested bit 31, rep count and start, and the reserved bits in between and above.
+            let control = u64::from(code) | (rng.next() & 0xffff_ffff_ffff_0000);
+            let gpa = rng.next();
+            let before = handler.dispositions().clone();
+            let out = handler.handle(control, gpa, &memory, &mut host);
+            *seen.entry(code).or_default() += 1;
+            let fast = control & 1 << 16 != 0;
+            if served_by_vmbus(code) {
+                assert_eq!(out.status, 0, "{control:#x}");
+                if code == 0x5c && fast {
+                    stubbed += 1;
+                } else {
+                    assert_eq!(
+                        &before,
+                        handler.dispositions(),
+                        "{control:#x} changed a counter"
+                    );
+                }
+            } else {
+                assert_eq!(
+                    out.status,
+                    u64::from(STATUS_INVALID_HYPERCALL_CODE),
+                    "{control:#x}"
+                );
+                assert_eq!(out.effect, Effect::None);
+                *refused.entry(code).or_default() += 1;
+            }
+            // The nested and fast bits never change which call it is.
+            assert_eq!(call_code(control), code);
+        }
+        for (code, n) in &refused {
+            assert_eq!(
+                handler.dispositions().get(&(*code, Disposition::Refused)),
+                Some(n),
+                "{code:#x}"
+            );
+        }
+        let refused_total: u32 = handler
+            .dispositions()
+            .iter()
+            .filter(|((_, d), _)| *d == Disposition::Refused)
+            .map(|(_, n)| *n)
+            .sum();
+        assert_eq!(refused_total, refused.values().sum::<u32>());
+        let stub_total: u32 = handler
+            .dispositions()
+            .iter()
+            .filter(|((_, d), _)| *d == Disposition::Stubbed)
+            .map(|(_, n)| *n)
+            .sum();
+        assert_eq!(stub_total, stubbed);
+        assert_eq!(handler.counts(), &seen);
+        // Every recorded code was hit.
+        for code in listed {
+            assert!(seen.contains_key(&code), "{code:#x}");
+        }
+        assert!(stubbed > 0 && !refused.is_empty());
     }
 }
 // ---- hypercall_profile tests: end ----

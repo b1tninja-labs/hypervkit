@@ -115,3 +115,27 @@ call code in the scan (they are register or overlay operations). The other `WinH
    catalogued.
 6. Open: the gate of `0x8005` for a guest; the slow code used by `HvlpSlowFlushListTbEx`; the call code behind
    `HvlWakeVirtualProcessors` (variable); `FUN_140bf5610`, which also reads `HvcallCodeVa`; whether Windows 11 guests issue `0x0009`.
+
+## 6. Implemented (2026-12-20)
+
+Section 5 items 1, 2, 3 and 5 are in `crates/hvworker-vm/src/hypercall/status.rs` and `hypercall/tests.rs`; nothing was run
+against a Windows guest, so everything here is still "from decompile".
+
+- `WINDOWS_EXPECTED_CALLS` has 15 entries in code order: `0x1`, `0x2`, `0x3`, `0x8`, `0x9`, `0xa`, `0xb`, `0x13`, `0x14`, `0x15`,
+  `0x46`, `0x5c`, `0x5d`, `0x8001`, `0x8005`. Each name says whether it is a PDB function name or a TLFS name that is
+  unconfirmed and from memory; `0x000a` is `HvlInvokeHypervisorDebugger` and the "identity not established" wording is gone from
+  the table (matrix H13 and `ghidra-ntoskrnl-hv-findings.md` were not edited).
+- `WINDOWS_TOLERATED_STATUS` and `guest_reaction(code, status)` record, per code, what the guest does with a status: `0x46`
+  ignores it; `0x8001` tolerates any non-zero status (the mask stays 0); `0xb` and `0x15` turn a non-zero status into
+  `0xC0000001`; `0x5c` retries `0x13` always and `0x12` unless a state word is 1 and fails on `0x2` and every other status;
+  `post_message_rejected_before_call` is the `winhvr` check (size over `0xF0` or non-zero flags). The flush, switch,
+  spin-wait, debugger, `0x9`, `0x5d` and `0x8005` rows are "ignored". The values `0x12` and `0x13` are from the decompile
+  only (their TLFS names stay unconfirmed, from memory). The handler does not consult the table.
+- `0x5c` and `0x5d` are served by the handler's VMBus arms (status 0, never counted as refused, never named in the
+  "expected hypercall code" log line); `VMBUS_SERVED_CODES` and `served_by_vmbus` say so and tests compare the list with what
+  the handler answers over all 65,536 codes.
+- Every unserved call is still answered `0x0002` (this document gives no other value). The nested bit 31 is not part of the
+  call code (`call_code` masks 16 bits); a test pins that in the Windows profile.
+- Tests (`hypercall::tests::windows_doc`): names against this document, every reaction table-driven, the `0x5c` pre-call
+  check, the served-versus-refused consistency, and a seeded fuzz of 20,000 control words (fast, nested, rep and reserved
+  bits). Two mutations were applied and seen to fail: `0xb` on-error changed to ignored, and `0x5d` removed from the served list.
