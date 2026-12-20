@@ -218,8 +218,12 @@ impl Pit8254 {
         edge
     }
 
-    /// The clock time in nanoseconds at which the next edge happens, for a host that sleeps until then; `None` when
-    /// the channel is stopped or (mode 0) already fired.
+    /// The clock time in nanoseconds at which the next edge **not yet reported by [`poll`](Pit8254::poll)** happens, for a
+    /// host that sleeps until then; `None` when the channel is stopped or (mode 0) its one edge was reported already.
+    ///
+    /// An edge that has passed and was not polled yet gives a time in the past (the host is due at once). Counting from the
+    /// edges *elapsed* instead (the first version did) pushed the answer one period past `now` whenever the host's sleep
+    /// overshot the boundary, so a host that wakes only at this time never looked again (`docs/multiboot-cli-real-run-2026-12-20.md`).
     #[must_use]
     pub fn next_deadline_ns(&self) -> Option<u64> {
         if !self.armed {
@@ -227,9 +231,9 @@ impl Pit8254 {
         }
         let n = self.n();
         let tick = match self.mode {
-            Some(0) if self.total_edges() == 0 => self.load_tick.saturating_add(n),
+            Some(0) if self.edges_seen == 0 => self.load_tick.saturating_add(n),
             Some(2 | 3) => {
-                let next = self.total_edges().max(self.edges_seen).saturating_add(1);
+                let next = self.edges_seen.saturating_add(1);
                 self.load_tick.saturating_add(next.saturating_mul(n))
             }
             _ => return None,

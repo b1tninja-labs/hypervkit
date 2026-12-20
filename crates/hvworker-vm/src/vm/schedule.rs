@@ -1,6 +1,7 @@
 //! When the monitor looks again: the servicing pass, the pumps it runs, the next-wake computation and the console-text
 //! fallback for a guest that powers off.
 
+use super::extint::{EXTINT_ARMED_RECHECK, EXTINT_RETRY};
 use super::{
     Hypervisor, Monitor, NET_POLL, OUTBOX_RETRY, POWER_OFF_GRACE, POWER_OFF_LINES, REPLY_POLL,
     WakeReason,
@@ -15,6 +16,17 @@ impl Monitor {
     /// channels and outboxes. No processor is cancelled: the hypervisor and the guest memory are reachable from this
     /// thread while the processors run, as `housekeep` already relied on when an exit of one processor posted to another.
     pub(super) fn service(&mut self, hv: &impl Hypervisor, reason: WakeReason) {
+        self.service_parked(hv, reason, None);
+    }
+
+    /// [`Monitor::service`] when processor `parked` is waiting for the monitor's answer (so its registers may be written):
+    /// the cancel of [`Monitor::deliver_extint`] arrives this way.
+    pub(super) fn service_parked(
+        &mut self,
+        hv: &impl Hypervisor,
+        reason: WakeReason,
+        parked: Option<u32>,
+    ) {
         match reason {
             WakeReason::Timer => self.wake_counts.timer += 1,
             WakeReason::Poll => self.wake_counts.poll += 1,
@@ -28,6 +40,7 @@ impl Monitor {
         self.pump_console();
         self.deliver_msi(hv);
         self.deliver_chipset(hv);
+        self.deliver_extint(hv, parked);
         self.housekeep(hv, true);
     }
 
@@ -95,6 +108,16 @@ impl Monitor {
         }
         if let Some(at) = self.chipset.as_ref().and_then(ChipsetHost::next_due) {
             consider(at, WakeReason::Timer);
+        }
+        if let Some(chipset) = self.chipset.as_ref().filter(|c| c.peek_extint().is_some()) {
+            // A PIC vector waits for processor 0 to be parked; the cancel that should park it may have been missed, and a
+            // processor halted after an interrupt-window request never gets its exit.
+            let every = if chipset.extint_window_armed() {
+                EXTINT_ARMED_RECHECK
+            } else {
+                EXTINT_RETRY
+            };
+            consider(self.last_service + every, WakeReason::Poll);
         }
         if !self.probes_open.is_empty() {
             // A probe channel never says when the guest will write; look again unless an exit comes first.

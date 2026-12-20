@@ -124,3 +124,110 @@ in the output.
 `cargo fmt --check` exit 0; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace --no-fail-fast`
 2369 passed, 0 failed; `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace` clean; `cargo +1.85 check --workspace
 --all-targets` clean.
+
+## PIT ticks reach the guest: cause found and fixed (2026-12-20, later the same day)
+
+The section "PIT interrupts" above ended with *cause not found* and two leads. Both leads were right, and a third cause
+stood behind them. The pinned test `multiboot_cli_pit_ticks_are_not_delivered_to_the_guest_observed_2026_12_20` (history: it
+asserted no `ticks=` line, `ended: deadline`, `wakeups 0`) was **replaced** by passing tests that expect `ticks=00000003`.
+Tree: a clean `git archive` copy of `f44aa74` plus the changed files (listed below), a `CARGO_TARGET_DIR` outside the
+repository; the partition runs used `scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter <x>` (64 MiB, one vCPU,
+20 s guest timeout, no disk, no network).
+
+### Facts from the SDK header (`WinHvPlatformDefs.h`, 10.0.26100.0, read in place)
+
+- Registers: `WHvRegisterPendingInterruption` 0x80000000 (:312), `WHvRegisterInterruptState` 0x80000001 (:313),
+  `WHvRegisterPendingEvent` 0x80000002 (:314), `WHvX64RegisterDeliverabilityNotifications` 0x80000004 (:316),
+  `WHvRegisterInternalActivityState` 0x80000005 (:318).
+- `WHV_X64_PENDING_INTERRUPTION_REGISTER` (:974-989): `InterruptionPending` bit 0, `InterruptionType` bits 1-3 (0 =
+  `WHvX64PendingInterrupt`, 2 NMI, 3 exception; :3250-3255), `DeliverErrorCode`, `InstructionLength`, `InterruptionVector`
+  bits 16-31, `ErrorCode` high half. `WHV_X64_INTERRUPT_STATE_REGISTER` (:960-970): `InterruptShadow` bit 0, `NmiMasked` bit 1.
+- `WHV_DELIVERABILITY_NOTIFICATIONS_REGISTER` (:1192-1208): `NmiNotification` bit 0, `InterruptNotification` bit 1,
+  `InterruptPriority` bits 2-5, `Sint` in the high 16 bits. It is answered by `WHvRunVpExitReasonX64InterruptWindow` (0x7,
+  :2815; context :3257-3260 names the `WHV_X64_PENDING_INTERRUPTION_TYPE` that became deliverable).
+- `WHV_INTERNAL_ACTIVITY_REGISTER` (:1212-1223): `StartupSuspend` bit 0, `HaltSuspend` bit 1, `IdleSuspend` bit 2.
+- `WHV_X64_PENDING_EXT_INT_EVENT` (:1021-1037, `WHvX64PendingEventExtInt` = 5, :996): an `ExtInt` pending **event** with an 8-bit
+  vector exists too; **not tried** here (the pending interruption of type 0 worked).
+- `WHV_INTERRUPT_TYPE` (:3442-3450) has Fixed 0, LowestPriority 1, Nmi 4, Init 5, Sipi 6, LocalInt1 9: **no ExtInt type for
+  `WHvRequestInterrupt`**, so a request through that call always goes to the emulated local APIC. `WHV_X64_LOCAL_APIC_EMULATION_MODE`
+  (:2704-2709) is None, XApic, X2Apic; the partition here uses XApic (value 1).
+- The header says nothing about a halted processor and an injection. That part below is measured, not read.
+
+### What was measured, in the order the causes were removed
+
+Instrumentation: `eprintln!` in a scratch copy only (the wait loop, `service`, every `request_interrupt` and its result, the
+registers read before an injection); the existing counters (`wakeups`, `io ports`) from `--verbose`.
+
+1. **The monitor did not wake for the tick.** In the unmodified tree every `DBG wait` line showed a due time (`Some((19.8 ms,
+   Timer))`) that moved forward by one period each time without a servicing pass: `wakeups 0`, 0 `service` lines in 5 s, 0
+   `request_interrupt`. Cause: `Pit8254::next_deadline_ns` for modes 2 and 3 used `max(total_edges, edges_seen) + 1`, the
+   first period boundary after the edges **elapsed**; the monitor's `recv_timeout` overshoots the boundary by a few
+   milliseconds on Windows, the edge has then elapsed but not been polled, so the deadline jumps one period into the future
+   and `wake_if_due` finds nothing due, for ever. (The one wake-up of the earlier `pause` probe was a run in which the wait
+   did not overshoot.) Mode 0 had the same flaw (an unpolled elapsed edge gave `None`). Fix: count from `edges_seen`, so an
+   unpolled edge is due at once (`hvworker-chipset/src/pit.rs`). Result alone: `wakeups 325 (timer 325)`.
+2. **A fixed request to a disabled local APIC is dropped.** With the first fix only: 1 `request_interrupt` (Fixed, vector 32,
+   edge, destination 0) returned `Ok(())`, the guest's handler never ran (`io ports` `20: 1`, no EOI), and the PIC kept IRQ 0
+   in service, so no second request followed. A guest that never writes the APIC's spurious-vector register (a Multiboot
+   kernel on the 8259) has its local APIC software-disabled, which drops a fixed interrupt silently. Fix: the 8259's vectors
+   are no longer requested through the APIC; with `legacy_irq` they are queued (`ChipsetHost::with_extint_delivery`) and the
+   monitor writes `WHvRegisterPendingInterruption` (type 0, the vector) into processor 0 (`hvworker-vm/src/vm/extint.rs`).
+3. **An interruption written to a halted processor does not wake it.** With the second fix only, the registers read before
+   the first injection were `RFLAGS` 0x212, `InterruptState` 0, `PendingInterruption` 0 and **`InternalActivityState` 2**
+   (`HaltSuspend`); the write returned `Ok(())` and the handler still never ran (`io ports 20: 1`). Writing `InternalActivityState` with
+   `HaltSuspend` cleared in the same call as the injection woke it: `ticks=00000003`, `io ports 20: 4` (the kernel's ICW1 and
+   three EOIs), `exits per vp: [62]`, `wakeups 6 (timer 3, ..., cancelled 3)`, report line `chipset legacy extint: injected 3 deferred
+   0 window exits 0 stops requested 3 dropped 0 failures 0 max queued 1`.
+
+Also measured: the vCPU of a guest that executed `hlt` under the emulated APIC does **not** produce a `WHvRunVpExitReasonX64Halt`
+exit (none in any run); `WHvCancelRunVirtualProcessor` returns it from `WHvRunVirtualProcessor` (a `Canceled` exit, counted as
+`cancelled`), after which its registers can be read and written while its thread waits for the monitor's answer. That is the
+mechanism: a servicing pass that finds a vector waiting cancels processor 0 (`stops requested`); the thread's `Cancelled`
+request is answered by `Monitor::service_parked`, which reads `RFLAGS`, `InterruptState`, `PendingInterruption` and
+`InternalActivityState`, and injects when `IF` is set, no interrupt shadow is active and nothing is pending.
+
+**The interrupt window never came.** With `IF` clear (the kernel spins about 268 million iterations before `sti`) the vector
+waits (`deferred 1`) and the `DeliverabilityNotifications` write (`InterruptNotification`) returned `Ok(())`, but in the runs
+after `sti; pause` and after `sti; hlt` the report said `window exits 0`; before the periodic recheck existed the `sti; hlt` run
+went to its 20 s deadline. What delivers in that case is the periodic cancel (`EXTINT_ARMED_RECHECK`, 10 ms while a window is
+armed; `EXTINT_RETRY`, 5 ms while no window is armed): `injected 3 deferred 1 window exits 0 stops requested 4`. The window
+request is kept because the header documents it and it costs one write; nothing relies on it. A tick that arrives while `IF` is
+clear is therefore delivered up to 10 ms after `sti`. Not measured: an interrupt shadow (`sti` immediately before the
+cancel), a guest that enables its local APIC (the fixed-request route is not used for the 8259 any more), more than one
+processor, and the ExtInt pending-event route.
+
+### What changed
+
+- `crates/hvworker-chipset/src/pit.rs` (+ `pit/tests.rs`, 2 tests): `next_deadline_ns` counts from `edges_seen`.
+- `crates/hvworker-sys/src/msr.rs`, `run.rs`, `lib.rs`: the register numbers and values above (`REG_PENDING_INTERRUPTION`,
+  `REG_INTERRUPT_STATE`, `REG_DELIVERABILITY_NOTIFICATIONS`, `REG_INTERNAL_ACTIVITY_STATE`, `pending_external_interrupt`,
+  `DELIVERABILITY_INTERRUPT_NOTIFICATION`, `INTERNAL_ACTIVITY_HALT_SUSPEND`) and `EXIT_INTERRUPT_WINDOW` (1 test).
+- `crates/hvworker-vm/src/chipset_host.rs` (+ `chipset_host/tests.rs`, 5 tests): `with_extint_delivery`, the queue
+  (`EXTINT_QUEUE_CAP` = 16, the host's choice, overflow counted), `ExtIntReport`.
+- `crates/hvworker-vm/src/vm/extint.rs` (+ `extint/tests.rs`, 14 tests with a scripted hypervisor), `vm/exits.rs` (the
+  interrupt-window exit and the call after every exit), `vm/schedule.rs` (`service_parked`, the retry in `next_due`),
+  `vm/run_loop.rs` (the `Cancelled` request is answered parked), `vm/handle.rs` (`legacy_irq` turns the route on),
+  `vm/monitor.rs` (one field), `vm.rs`, `lib.rs`, `report.rs` and `vm/run_report.rs` (the `chipset legacy extint:` line, only
+  with the route on).
+- `crates/hvworker/tests/multiboot_cli_real.rs`: the pinned test is gone; five ignored tests replace it (halted, running,
+  interrupts off then `pause`, interrupts off then `hlt`; the kernel's wait is a `TickWait`), each expecting `ticks=00000003`, exit 0,
+  no `ended: deadline`, and four writes to port 0x20.
+
+Without `legacy_irq` nothing changes: `linux_golden.rs` and `linux_golden_cli.rs` pass untouched, the route is off by default
+in `ChipsetHost`, and the new report line is printed only when it is on.
+
+### Mutation checks (scratch copy, each reverted)
+
+1. `pit.rs` back to counting from `total_edges()`: the two new pit tests fail (`a_period_end_that_passed_unpolled_is_due_now_not_one_period_later`,
+   `a_mode_0_edge_that_passed_unpolled_is_due_now_and_gone_after_the_poll`) and the real halted test fails after 20.4 s.
+2. `extint.rs` with the `HaltSuspend` clear disabled (`if false && ...`): `a_halted_processor_is_woken_by_clearing_halt_suspend_with_the_injection_and_other_bits_stay`
+   fails and the real halted test fails after 20.3 s.
+3. `handle.rs` without `.with_extint_delivery()` (the fixed-request route again): the real halted test fails after 20.3 s.
+
+### Gates (clean `git archive` copy of `f44aa74` plus the 19 changed source files)
+
+`cargo fmt --check` exit 0; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace --no-fail-fast`
+exit 0, 156 `test result` lines, 2418 passed, 0 failed, 77 ignored; `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`
+clean; `cargo +1.85 check --workspace --all-targets` clean. Partition runs on that tree: the eleven `multiboot` tests (four
+`multiboot_real`, seven `multiboot_cli_real`), `the_host_kernel_boots_and_answers_the_integration_components` (60.1 s) and
+`ioapic_and_hpet_are_seen_by_the_guest` (40.1 s) all passed.

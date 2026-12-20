@@ -30,7 +30,10 @@ pub mod synthdev;
 pub mod vm;
 
 pub use bus::{IoAccess, PortBus};
-pub use chipset_host::{ChipsetHost, ChipsetReport, IdeBackend, IdeFactory, LegacyReport};
+pub use chipset_host::{
+    ChipsetHost, ChipsetReport, EXTINT_QUEUE_CAP, ExtIntReport, IdeBackend, IdeFactory,
+    LegacyReport,
+};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use devices::{CmosStub, Pit, Pm1a, SleepRegs, Uart16550};
 pub use follow::{ConsoleFollow, FollowHandle, Stream, TerminalFollow};

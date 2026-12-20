@@ -291,6 +291,9 @@ impl RunReport {
                 "chipset i/o apic entries (pin, raw, unmasked): {:x?}",
                 c.ioapic_entries
             );
+            if let Some(extint) = c.legacy.as_ref().and_then(|l| l.extint) {
+                let _ = writeln!(out, "{}", extint.text());
+            }
             for line in &c.log {
                 let _ = writeln!(out, "chipset: {line}");
             }

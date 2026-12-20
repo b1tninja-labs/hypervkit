@@ -448,6 +448,128 @@ mod legacy {
         }
     }
 
+    fn extint_host() -> (ChipsetHost, Arc<ManualClock>) {
+        let clock = Arc::new(ManualClock::new());
+        let host = ChipsetHost::new(clock.clone(), BASE)
+            .with_legacy(None, &[])
+            .with_extint_delivery();
+        (host, clock)
+    }
+
+    #[test]
+    fn with_extint_delivery_the_pic_vectors_are_queued_for_the_monitor_and_not_returned_as_apic_requests()
+     {
+        let (mut h, clock) = extint_host();
+        init_pic(&mut h);
+        program_pit(&mut h, 0x34, 1193);
+        assert_eq!(h.peek_extint(), None);
+        clock.advance(Duration::from_micros(1500));
+        assert!(h.sync().is_empty(), "no local-APIC request for the 8259");
+        assert_eq!(h.peek_extint(), Some(0x20));
+        let report = h.report().legacy.unwrap();
+        assert_eq!(report.pic_deliveries, 1, "the PIC acknowledged it");
+        assert_eq!(report.last_vector, Some(0x20));
+        assert_eq!(report.extint.unwrap().max_queued, 1);
+        // Not taken yet: the PIC holds IRQ 0 in service, so the guest's EOI is what lets the next one through.
+        clock.advance(Duration::from_millis(5));
+        assert!(h.sync().is_empty());
+        assert_eq!(h.report().legacy.unwrap().pic_deliveries, 1);
+        h.extint_injected();
+        assert_eq!(h.peek_extint(), None);
+        assert_eq!(h.report().legacy.unwrap().extint.unwrap().injected, 1);
+        outb(&mut h, 0x20, 0x20); // EOI
+        assert!(h.sync().is_empty());
+        assert_eq!(
+            h.peek_extint(),
+            Some(0x20),
+            "the edge that waited follows the EOI"
+        );
+    }
+
+    #[test]
+    fn without_extint_delivery_the_report_has_no_extint_part_and_sync_returns_the_vector_as_before()
+    {
+        let (mut h, clock) = legacy_host(None);
+        init_pic(&mut h);
+        program_pit(&mut h, 0x34, 1193);
+        clock.advance(Duration::from_micros(1500));
+        assert_eq!(vectors(&h.sync()), [0x20]);
+        assert_eq!(h.peek_extint(), None);
+        assert_eq!(h.report().legacy.unwrap().extint, None);
+        // The setters do nothing without the route.
+        h.extint_injected();
+        h.extint_deferred();
+        h.extint_window_exit();
+        h.extint_stop_requested();
+        assert!(!h.extint_window_armed() && !h.extint_backlog());
+        assert_eq!(h.report().legacy.unwrap().extint, None);
+    }
+
+    #[test]
+    fn with_extint_delivery_without_the_legacy_devices_does_nothing() {
+        let clock = Arc::new(ManualClock::new());
+        let h = ChipsetHost::new(clock, BASE).with_extint_delivery();
+        assert_eq!(h.peek_extint(), None);
+        assert_eq!(h.report().legacy, None);
+    }
+
+    #[test]
+    fn a_full_extint_queue_drops_the_next_acknowledged_vector_and_counts_it() {
+        let (mut h, clock) = extint_host();
+        init_pic(&mut h);
+        program_pit(&mut h, 0x34, 1193);
+        {
+            let e = h.legacy.as_mut().unwrap().extint.as_mut().unwrap();
+            e.queue
+                .extend(std::iter::repeat_n(0x77u8, EXTINT_QUEUE_CAP));
+        }
+        clock.advance(Duration::from_micros(1500));
+        assert!(h.sync().is_empty());
+        let report = h.report().legacy.unwrap();
+        assert_eq!(report.extint.unwrap().dropped, 1);
+        assert_eq!(
+            report.pic_deliveries, 1,
+            "the PIC acknowledged it all the same"
+        );
+        assert_eq!(h.peek_extint(), Some(0x77), "the oldest stays at the front");
+        assert!(h.extint_backlog());
+    }
+
+    #[test]
+    fn the_extint_counters_saturate_and_a_failure_is_logged() {
+        let (mut h, _) = extint_host();
+        {
+            let e = h.legacy.as_mut().unwrap().extint.as_mut().unwrap();
+            e.counts.injected = u32::MAX;
+            e.counts.deferred = u32::MAX;
+            e.counts.window_exits = u32::MAX;
+            e.counts.stops_requested = u32::MAX;
+            e.counts.failures = u32::MAX;
+            e.queue.push_back(1);
+        }
+        h.extint_injected();
+        h.extint_deferred();
+        h.extint_window_exit();
+        h.extint_stop_requested();
+        h.extint_failed("why");
+        let c = h.report().legacy.unwrap().extint.unwrap();
+        assert_eq!(
+            (
+                c.injected,
+                c.deferred,
+                c.window_exits,
+                c.stops_requested,
+                c.failures
+            ),
+            (u32::MAX, u32::MAX, u32::MAX, u32::MAX, u32::MAX)
+        );
+        assert!(
+            !h.extint_window_armed(),
+            "the window exit cleared the request"
+        );
+        assert!(h.report().log.iter().any(|l| l.contains("why")));
+    }
+
     #[test]
     fn a_masked_or_uninitialised_pic_delivers_nothing() {
         let (mut h, clock) = legacy_host(None);

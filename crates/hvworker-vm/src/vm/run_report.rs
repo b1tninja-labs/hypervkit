@@ -659,6 +659,9 @@ impl RunReport {
                     legacy.com1_input_dropped
                 );
             }
+            if let Some(extint) = chipset.legacy.as_ref().and_then(|l| l.extint) {
+                let _ = writeln!(out, "{}", extint.text());
+            }
             // ---- ide_compat: begin ----
             if let Some(legacy) = &chipset.legacy {
                 if legacy.ide_compat == hvworker_virtio::ata::AtaCompat::Legacy {

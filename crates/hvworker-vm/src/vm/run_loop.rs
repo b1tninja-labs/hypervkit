@@ -178,7 +178,7 @@ pub(super) fn run_vps(
                 }
                 Request::Exit(from, exit) => (from, monitor.handle_exit(hv, from, &exit)),
                 Request::Cancelled(from) => {
-                    monitor.service(hv, WakeReason::Cancelled);
+                    monitor.service_parked(hv, WakeReason::Cancelled, Some(from));
                     (from, Step::Continue)
                 }
             };

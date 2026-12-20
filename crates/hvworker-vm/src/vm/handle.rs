@@ -345,6 +345,8 @@ impl Vm {
         let chipset = config.chipset.then(|| {
             let host = ChipsetHost::new(clock.clone(), wall_seconds());
             if config.legacy_irq {
+                // The 8259's vectors go to processor 0 as external interrupts (`vm::extint`): a guest on the 8259 normally
+                // never enables its local APIC, which drops a fixed request.
                 host.with_legacy_compat(
                     config
                         .ide
@@ -353,6 +355,7 @@ impl Vm {
                     &config.com1_input,
                     config.ide_compat,
                 )
+                .with_extint_delivery()
             } else {
                 host
             }

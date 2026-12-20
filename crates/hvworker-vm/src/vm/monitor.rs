@@ -135,6 +135,10 @@ pub(super) struct Monitor {
     /// Elements moved by emulated string MMIO (`movs`, `stos` against a device window).
     pub(super) mmio_string_elements: u64,
     // ---- mmio_string: end ----
+    // ---- extint: begin (own block) ----
+    /// The clock time of the last cancel of processor 0 for an external interrupt (`vm::extint`).
+    pub(super) extint_last_stop: Option<Duration>,
+    // ---- extint: end ----
 }
 
 impl Monitor {
@@ -204,6 +208,9 @@ impl Monitor {
             // ---- mmio_string: begin (own block) ----
             mmio_string_elements: 0,
             // ---- mmio_string: end ----
+            // ---- extint: begin (own block) ----
+            extint_last_stop: None,
+            // ---- extint: end ----
         }
     }
 

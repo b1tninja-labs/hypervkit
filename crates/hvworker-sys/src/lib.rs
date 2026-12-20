@@ -279,17 +279,20 @@ pub use dirty::{MAP_EXECUTE, MAP_READ, MAP_TRACK_DIRTY_PAGES, MAP_WRITE, dirty_b
 pub use interrupt::{DestinationMode, InterruptControl, InterruptType, TriggerMode};
 pub use io::{IO_CONTEXT_WORDS, IoPortContext, SegmentOverride};
 pub use msr::{
-    EXIT_MSR_ACCESS, MSR_ACTION_ENTRY_SIZE, MsrAccess, MsrAction, MsrActionEntry,
-    PROPERTY_MSR_ACTION_LIST, PROPERTY_X64_MSR_EXIT_BITMAP, REG_PENDING_EVENT, encode_action_list,
-    pending_gp_fault,
+    DELIVERABILITY_INTERRUPT_NOTIFICATION, EXIT_MSR_ACCESS, INTERNAL_ACTIVITY_HALT_SUSPEND,
+    MSR_ACTION_ENTRY_SIZE, MsrAccess, MsrAction, MsrActionEntry, PROPERTY_MSR_ACTION_LIST,
+    PROPERTY_X64_MSR_EXIT_BITMAP, REG_DELIVERABILITY_NOTIFICATIONS, REG_INTERNAL_ACTIVITY_STATE,
+    REG_INTERRUPT_STATE, REG_PENDING_EVENT, REG_PENDING_INTERRUPTION, encode_action_list,
+    pending_external_interrupt, pending_gp_fault,
 };
 pub use regs::{
     CODE_SELECTOR, CODE32_ATTRIBUTES, CR0_PROTECTED, DATA_SELECTOR, DATA32_ATTRIBUTES, Entry32,
     FLAT_LIMIT, GDT_LIMIT, RegisterName,
 };
 pub use run::{
-    AccessType, Canceller, EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, EXIT_MEMORY_ACCESS,
-    ExitContext, GuestMemory, MemoryAccess, RegisterValue, Run, SegmentInfo, reg,
+    AccessType, Canceller, EXIT_HALT, EXIT_HYPERCALL, EXIT_INTERRUPT_WINDOW, EXIT_IO_PORT,
+    EXIT_MEMORY_ACCESS, ExitContext, GuestMemory, MemoryAccess, RegisterValue, Run, SegmentInfo,
+    reg,
 };
 pub use translate::{TranslateFlags, TranslateResult, Translation};
 pub use xsave::XSAVE_MIN_SIZE;

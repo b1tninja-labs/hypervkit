@@ -84,6 +84,39 @@ pub fn pending_gp_fault() -> crate::RegisterValue {
     crate::RegisterValue(bytes)
 }
 
+/// `WHvRegisterPendingInterruption` on x64 (`WinHvPlatformDefs.h:312`; the layout is `WHV_X64_PENDING_INTERRUPTION_REGISTER`,
+/// :974-989): the interruption the processor takes at its next entry. Read it before writing: one already pending is not
+/// to be overwritten.
+pub const REG_PENDING_INTERRUPTION: u32 = 0x8000_0000;
+
+/// `WHvRegisterInterruptState` on x64 (`WinHvPlatformDefs.h:313`; `WHV_X64_INTERRUPT_STATE_REGISTER`, :960-970): bit 0 is
+/// `InterruptShadow` (the instruction after `sti` or `mov ss`), bit 1 `NmiMasked`.
+pub const REG_INTERRUPT_STATE: u32 = 0x8000_0001;
+
+/// `WHvX64RegisterDeliverabilityNotifications` (`WinHvPlatformDefs.h:316`; :1192-1208): which interruptions the host wants an
+/// exit for once the processor can take them.
+pub const REG_DELIVERABILITY_NOTIFICATIONS: u32 = 0x8000_0004;
+
+/// `WHvRegisterInternalActivityState` on x64 (`WinHvPlatformDefs.h:318`; `WHV_INTERNAL_ACTIVITY_REGISTER`, :1212-1223):
+/// bit 0 `StartupSuspend`, bit 1 `HaltSuspend`, bit 2 `IdleSuspend`. A processor that executed `hlt` under the emulated
+/// local APIC reads back [`INTERNAL_ACTIVITY_HALT_SUSPEND`] here (measured 2026-12-20: the value was 2), and an interruption
+/// written to `WHvRegisterPendingInterruption` does not wake it: the host clears the bit with the injection.
+pub const REG_INTERNAL_ACTIVITY_STATE: u32 = 0x8000_0005;
+
+/// `HaltSuspend`, bit 1 of [`REG_INTERNAL_ACTIVITY_STATE`].
+pub const INTERNAL_ACTIVITY_HALT_SUSPEND: u64 = 1 << 1;
+
+/// The value of [`REG_DELIVERABILITY_NOTIFICATIONS`] that asks for a `WHvRunVpExitReasonX64InterruptWindow` exit
+/// (`InterruptNotification`, bit 1, priority 0).
+pub const DELIVERABILITY_INTERRUPT_NOTIFICATION: u64 = 1 << 1;
+
+/// The value of [`REG_PENDING_INTERRUPTION`] that injects the external interrupt `vector`: `InterruptionPending` bit 0,
+/// `InterruptionType` bits 1-3 = 0 (`WHvX64PendingInterrupt`, :3252), `InterruptionVector` bits 16-31.
+#[must_use]
+pub const fn pending_external_interrupt(vector: u8) -> u64 {
+    1 | ((vector as u64) << 16)
+}
+
 /// A decoded MSR-access exit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MsrAccess {
@@ -181,6 +214,22 @@ mod tests {
         assert_eq!(first >> 16, 13, "vector #GP");
         assert_eq!(v[4..], [0; 12], "error code 0, no parameter");
         assert_eq!(REG_PENDING_EVENT, 0x8000_0002);
+    }
+
+    #[test]
+    fn the_external_interrupt_value_uses_the_pending_interruption_layout() {
+        let v = pending_external_interrupt(0x20);
+        assert_eq!(v & 1, 1, "InterruptionPending");
+        assert_eq!((v >> 1) & 7, 0, "type: external interrupt");
+        assert_eq!((v >> 16) & 0xffff, 0x20, "vector");
+        assert_eq!(v >> 32, 0, "no error code");
+        assert_eq!(pending_external_interrupt(0xff) >> 16, 0xff);
+        assert_eq!(REG_PENDING_INTERRUPTION, 0x8000_0000);
+        assert_eq!(REG_INTERRUPT_STATE, 0x8000_0001);
+        assert_eq!(REG_DELIVERABILITY_NOTIFICATIONS, 0x8000_0004);
+        assert_eq!(DELIVERABILITY_INTERRUPT_NOTIFICATION, 2);
+        assert_eq!(REG_INTERNAL_ACTIVITY_STATE, 0x8000_0005);
+        assert_eq!(INTERNAL_ACTIVITY_HALT_SUSPEND, 2);
     }
 
     #[test]

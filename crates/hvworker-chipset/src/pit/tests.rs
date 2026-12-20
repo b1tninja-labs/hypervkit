@@ -114,6 +114,38 @@ fn the_deadline_is_the_next_edge_and_moves_after_each_one() {
 }
 
 #[test]
+fn a_period_end_that_passed_unpolled_is_due_now_not_one_period_later() {
+    // The host sleeps until the deadline and wakes late (a timer wait overshoots): the edge that ended while it slept must
+    // still be due, or the host that wakes only at the deadline never polls (docs/multiboot-cli-real-run-2026-12-20.md).
+    for mode in [2u8, 3] {
+        let (mut p, clock) = pit();
+        program(&mut p, mode, 1193);
+        let due = p.next_deadline_ns().unwrap();
+        clock.advance_ns(due + 400_000); // overshoot by 0.4 ms
+        let late = p.next_deadline_ns().unwrap();
+        assert!(late <= clock.now_ns(), "mode {mode}: {late} is past {due}");
+        assert!(p.poll(), "mode {mode}: the edge is still there");
+        let next = p.next_deadline_ns().unwrap();
+        assert!(
+            next > clock.now_ns() && next - due >= 999_000 && next - due <= 1_001_000 + 1_000_000,
+            "mode {mode}: {next}"
+        );
+    }
+}
+
+#[test]
+fn a_mode_0_edge_that_passed_unpolled_is_due_now_and_gone_after_the_poll() {
+    let (mut p, clock) = pit();
+    program(&mut p, 0, 1000);
+    let due = p.next_deadline_ns().unwrap();
+    clock.advance_ns(due + 5_000_000);
+    let late = p.next_deadline_ns().expect("the edge is not reported yet");
+    assert!(late <= clock.now_ns(), "{late}");
+    assert!(p.poll());
+    assert_eq!(p.next_deadline_ns(), None, "a one-shot is spent");
+}
+
+#[test]
 fn latch_and_read_back_return_the_count_low_then_high() {
     let (mut p, clock) = pit();
     program(&mut p, 2, 0x4000);

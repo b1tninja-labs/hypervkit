@@ -11,8 +11,9 @@ use crate::hypercall::Effect;
 use crate::msr::MsrOutcome;
 use crate::pci_host::PciHost;
 use hvworker_sys::{
-    EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, EXIT_MEMORY_ACCESS, EXIT_MSR_ACCESS, ExitContext,
-    GuestMemory, HResult, InterruptControl, IoPortContext, REG_PENDING_EVENT, RegisterValue, reg,
+    EXIT_HALT, EXIT_HYPERCALL, EXIT_INTERRUPT_WINDOW, EXIT_IO_PORT, EXIT_MEMORY_ACCESS,
+    EXIT_MSR_ACCESS, ExitContext, GuestMemory, HResult, InterruptControl, IoPortContext,
+    REG_PENDING_EVENT, RegisterValue, reg,
 };
 
 impl Monitor {
@@ -77,6 +78,14 @@ impl Monitor {
                 }
                 Ok(())
             }
+            EXIT_INTERRUPT_WINDOW if self.chipset.is_some() => {
+                // The processor can take the external interrupt the monitor asked to be told about: the request is spent
+                // and the delivery below injects the waiting vector (`vm::extint`).
+                if let Some(chipset) = self.chipset.as_mut() {
+                    chipset.extint_window_exit();
+                }
+                Ok(())
+            }
             EXIT_MSR_ACCESS => match self.msr_exit(hv, vp, exit, next) {
                 Some(done) => done,
                 None => {
@@ -105,6 +114,7 @@ impl Monitor {
         }
         self.deliver_msi(hv);
         self.deliver_chipset(hv);
+        self.deliver_extint(hv, Some(vp));
         self.housekeep(hv, false);
         Step::Continue
     }

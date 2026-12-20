@@ -154,10 +154,73 @@ fn label_sig(label: &'static str) -> &'static str {
     }
 }
 
+/// How the test kernel waits for its three PIT interrupts.
+#[derive(Clone, Copy)]
+enum TickWait {
+    /// `sti`, then `hlt` until the count is reached (the guest is halted inside the hypervisor when the tick comes).
+    Halt,
+    /// `sti`, then `pause` until the count is reached (the guest is running when the tick comes).
+    Spin,
+    /// A busy loop of about 268 million iterations with interrupts off (the first ticks come while `IF` is clear), then
+    /// `sti` and `hlt`: the tick waits until interrupts are on, and then wakes the halted guest.
+    BusyThenHalt,
+    /// The same busy loop, then `sti` and `pause` until the count is reached: the guest is running when interrupts come on.
+    BusyThenSpin,
+}
+
+/// IDT with one gate (vector 0x20, the remapped IRQ 0), the 8259 pair remapped to 0x20 and 0x28 with only IRQ 0 unmasked,
+/// the PIT's channel 0 in mode 2 at about 100 Hz, then the wait of `wait` until three interrupts were counted, and `ticks=`.
+fn tick_section(a: &mut Asm, wait: TickWait) {
+    a.mov_mem32(TICKS, 0);
+    a.mov_mem32(IDT_AT + 0x100, 0x0010_0000);
+    a.mov_mem32(IDT_AT + 0x104, 0x0000_8E00);
+    a.mov_r_label(0, "isr");
+    a.b(&[0x66, 0xA3]).dw(IDT_AT + 0x100); // mov [..], ax
+    a.b(&[0xC1, 0xE8, 0x10]); // shr eax, 16
+    a.b(&[0x66, 0xA3]).dw(IDT_AT + 0x106);
+    a.mov_mem32(IDT_AT + 0x200, 0x107 | ((IDT_AT & 0xFFFF) << 16));
+    a.mov_mem32(IDT_AT + 0x204, IDT_AT >> 16);
+    a.b(&[0x0F, 0x01, 0x1D]).dw(IDT_AT + 0x200); // lidt
+    for (port, value) in [
+        (0x20, 0x11),
+        (0x21, 0x20),
+        (0x21, 0x04),
+        (0x21, 0x01),
+        (0xA0, 0x11),
+        (0xA1, 0x28),
+        (0xA1, 0x02),
+        (0xA1, 0x01),
+        (0x21, 0xFE),
+        (0xA1, 0xFF),
+        (0x43, 0x34),
+        (0x40, 0x9C),
+        (0x40, 0x2E),
+    ] {
+        out8(a, port, value);
+    }
+    if matches!(wait, TickWait::BusyThenHalt | TickWait::BusyThenSpin) {
+        a.mov_r(1, 0x1000_0000); // mov ecx, 268435456
+        a.label("busy");
+        a.b(&[0x49]); // dec ecx
+        a.j8(0x75, "busy"); // jnz
+    }
+    a.b(&[0xFB]); // sti
+    a.label("tick_wait");
+    match wait {
+        TickWait::Halt | TickWait::BusyThenHalt => a.b(&[0xF4]), // hlt
+        TickWait::Spin | TickWait::BusyThenSpin => a.b(&[0xF3, 0x90]), // pause
+    };
+    a.load_eax(TICKS);
+    a.b(&[0x83, 0xF8, 0x03]); // cmp eax, 3
+    a.j8(0x72, "tick_wait"); // jb
+    a.b(&[0xFA]); // cli
+    show_mem(a, "ticks=", "k_ticks", TICKS);
+}
+
 /// The CLI test kernel: checks the magic, prints the information structure (flags, command line, the first module's string
 /// and bytes), reads sectors 0 and 1 and IDENTIFY from the IDE disk, then counts three PIT interrupts through the 8259
-/// with `hlt`, and powers off.
-fn cli_kernel(with_disk: bool, with_ticks: bool) -> Vec<u8> {
+/// as `with_ticks` says (`None`: not at all), and powers off.
+fn cli_kernel(with_disk: bool, with_ticks: Option<TickWait>) -> Vec<u8> {
     let mut a = Asm::new(stub_asm::base());
     a.b(&[0x3D]).dw(EXPECTED_EAX); // cmp eax, magic
     a.jcc32(0x85, "bad");
@@ -197,44 +260,8 @@ fn cli_kernel(with_disk: bool, with_ticks: bool) -> Vec<u8> {
         ata_command(&mut a, 0xEC, 0, IDENT, "poll2");
         show_mem(&mut a, "idsec=", "k_idsec", IDENT + 120);
     }
-    if with_ticks {
-        // IDT with one gate (vector 0x20, the remapped IRQ 0), the 8259 pair remapped to 0x20 and 0x28 with only IRQ 0
-        // unmasked, the PIT's channel 0 in mode 2 at about 100 Hz, then `sti` and `hlt` until three interrupts were counted.
-        a.mov_mem32(TICKS, 0);
-        a.mov_mem32(IDT_AT + 0x100, 0x0010_0000);
-        a.mov_mem32(IDT_AT + 0x104, 0x0000_8E00);
-        a.mov_r_label(0, "isr");
-        a.b(&[0x66, 0xA3]).dw(IDT_AT + 0x100); // mov [..], ax
-        a.b(&[0xC1, 0xE8, 0x10]); // shr eax, 16
-        a.b(&[0x66, 0xA3]).dw(IDT_AT + 0x106);
-        a.mov_mem32(IDT_AT + 0x200, 0x107 | ((IDT_AT & 0xFFFF) << 16));
-        a.mov_mem32(IDT_AT + 0x204, IDT_AT >> 16);
-        a.b(&[0x0F, 0x01, 0x1D]).dw(IDT_AT + 0x200); // lidt
-        for (port, value) in [
-            (0x20, 0x11),
-            (0x21, 0x20),
-            (0x21, 0x04),
-            (0x21, 0x01),
-            (0xA0, 0x11),
-            (0xA1, 0x28),
-            (0xA1, 0x02),
-            (0xA1, 0x01),
-            (0x21, 0xFE),
-            (0xA1, 0xFF),
-            (0x43, 0x34),
-            (0x40, 0x9C),
-            (0x40, 0x2E),
-        ] {
-            out8(&mut a, port, value);
-        }
-        a.b(&[0xFB]); // sti
-        a.label("tick_wait");
-        a.b(&[0xF4]); // hlt
-        a.load_eax(TICKS);
-        a.b(&[0x83, 0xF8, 0x03]); // cmp eax, 3
-        a.j8(0x72, "tick_wait"); // jb
-        a.b(&[0xFA]); // cli
-        show_mem(&mut a, "ticks=", "k_ticks", TICKS);
+    if let Some(wait) = with_ticks {
+        tick_section(&mut a, wait);
     }
     a.say("END\n", "k_end");
     a.call("power_off");
@@ -276,7 +303,7 @@ fn text_of(p: &Path) -> String {
 #[test]
 fn ide_disk_without_legacy_irq_is_a_usage_error_before_any_partition() {
     let dir = Scratch::new("usage");
-    let kernel = write(&dir, "k.elf", &cli_kernel(false, false));
+    let kernel = write(&dir, "k.elf", &cli_kernel(false, None));
     let image = write(&dir, "d.img", &disk_image());
     let out = run_cli(
         &dir,
@@ -298,7 +325,7 @@ fn ide_disk_without_legacy_irq_is_a_usage_error_before_any_partition() {
 #[ignore = "needs a partition: owner approved 2026-12-20"]
 fn multiboot_cli_kernel_with_module_cmdline_legacy_irq_and_ide_disk() {
     let dir = Scratch::new("full");
-    let kernel = write(&dir, "k.elf", &cli_kernel(true, false));
+    let kernel = write(&dir, "k.elf", &cli_kernel(true, None));
     let module = write(&dir, "mod.bin", b"hello module");
     let module_arg = format!("{module}=mod one");
     let image = write(&dir, "d.img", &disk_image());
@@ -341,15 +368,17 @@ fn multiboot_cli_kernel_with_module_cmdline_legacy_irq_and_ide_disk() {
     assert!(out.stderr.contains("1f0: 768"), "{}", out.stderr);
 }
 
-/// **Pins an observation, not a requirement.** On 2026-12-20 the PIT's IRQ 0 never reached this guest (PIC remapped to 0x20,
-/// only IRQ 0 unmasked, channel 0 in mode 2 at about 100 Hz, `sti`, `hlt`): the guest waits until the deadline. When the cause
-/// is found and fixed this test is expected to fail, and should then assert `ticks=00000003` instead
-/// (`docs/multiboot-cli-real-run-2026-12-20.md`).
-#[test]
-#[ignore = "needs a partition: owner approved 2026-12-20"]
-fn multiboot_cli_pit_ticks_are_not_delivered_to_the_guest_observed_2026_12_20() {
-    let dir = Scratch::new("ticks");
-    let kernel = write(&dir, "k.elf", &cli_kernel(false, true));
+/// Runs the tick kernel with `--legacy-irq` and checks that the guest's own handler counted three PIT interrupts.
+///
+/// History (`docs/multiboot-cli-real-run-2026-12-20.md`): until the fix of 2026-12-20 this scenario was pinned the other way
+/// round by `multiboot_cli_pit_ticks_are_not_delivered_to_the_guest_observed_2026_12_20` (no `ticks=` line, `ended: deadline`,
+/// `wakeups 0`). Three causes were found and each is needed: the PIT's wake-up time moved one period past `now` whenever the
+/// monitor woke late, so the monitor never looked; the 8259's vector went to the emulated local APIC as a fixed interrupt,
+/// which a guest that never enables its APIC drops; and an interruption written to a processor that executed `hlt` does not
+/// wake it unless `HaltSuspend` is cleared with it.
+fn assert_three_ticks(wait: TickWait, tag: &str) {
+    let dir = Scratch::new(tag);
+    let kernel = write(&dir, "k.elf", &cli_kernel(false, Some(wait)));
     let out = run_cli(
         &dir,
         &[
@@ -360,25 +389,61 @@ fn multiboot_cli_pit_ticks_are_not_delivered_to_the_guest_observed_2026_12_20() 
             "--mem-mib",
             "64",
             "--timeout-secs",
-            "5",
+            "20",
             "--verbose",
         ],
     );
     assert_eq!(out.code, Some(0), "{}", out.stderr);
     assert!(out.stdout.contains("MB OK\n"), "{}", out.stdout);
-    assert!(!out.stdout.contains("ticks="), "{}", out.stdout);
-    assert!(out.stderr.contains("ended: deadline"), "{}", out.stderr);
-    // The kernel did program the 8259 pair and the PIT: 0x20 x1, 0x21 x4, 0xA0 x1, 0xA1 x4, 0x40 x2, 0x43 x1.
-    for port in ["20: 1", "21: 4", "40: 2", "43: 1", "a0: 1", "a1: 4"] {
-        assert!(out.stderr.contains(port), "{port}: {}", out.stderr);
-    }
+    assert!(out.stdout.contains("ticks=00000003\n"), "{}", out.stdout);
+    assert_eq!(field(&out.stdout, "ticks="), Some(3), "{}", out.stdout);
+    assert!(out.stdout.contains("END\n"), "{}", out.stdout);
+    assert!(out.stdout.contains("guest powered off"), "{}", out.stdout);
+    assert!(
+        !out.stderr.contains("ended: deadline"),
+        "the run ended by itself: {}",
+        out.stderr
+    );
+    // The handler's EOI (port 0x20) ran once per tick, on top of the kernel's own ICW1 write.
+    let eois = out
+        .stderr
+        .split("io ports (port: count): {")
+        .nth(1)
+        .and_then(|rest| rest.split("20: ").nth(1))
+        .and_then(|rest| rest.split([',', '}']).next())
+        .and_then(|n| n.trim().parse::<u32>().ok());
+    assert_eq!(eois, Some(4), "1 ICW1 + 3 EOIs: {}", out.stderr);
+}
+
+#[test]
+#[ignore = "needs a partition: owner approved 2026-12-20"]
+fn multiboot_cli_pit_ticks_reach_the_guest_handler_while_it_is_halted() {
+    assert_three_ticks(TickWait::Halt, "ticks-hlt");
+}
+
+#[test]
+#[ignore = "needs a partition: owner approved 2026-12-20"]
+fn multiboot_cli_pit_ticks_reach_the_guest_handler_while_it_is_running() {
+    assert_three_ticks(TickWait::Spin, "ticks-spin");
+}
+
+#[test]
+#[ignore = "needs a partition: owner approved 2026-12-20"]
+fn multiboot_cli_pit_ticks_are_held_while_interrupts_are_off_and_delivered_after_sti() {
+    assert_three_ticks(TickWait::BusyThenSpin, "ticks-window");
+}
+
+#[test]
+#[ignore = "needs a partition: owner approved 2026-12-20"]
+fn multiboot_cli_pit_ticks_are_held_while_interrupts_are_off_and_delivered_to_a_halted_guest() {
+    assert_three_ticks(TickWait::BusyThenHalt, "ticks-window-hlt");
 }
 
 #[test]
 #[ignore = "needs a partition: owner approved 2026-12-20"]
 fn multiboot_cli_kernel_without_the_legacy_flags_boots_and_powers_off() {
     let dir = Scratch::new("plain");
-    let kernel = write(&dir, "k.elf", &cli_kernel(false, false));
+    let kernel = write(&dir, "k.elf", &cli_kernel(false, None));
     let out = run_cli(
         &dir,
         &[
@@ -401,7 +466,7 @@ fn multiboot_cli_kernel_without_the_legacy_flags_boots_and_powers_off() {
 #[ignore = "needs a partition: owner approved 2026-12-20"]
 fn multiboot_cli_kernel_with_two_vcpus() {
     let dir = Scratch::new("smp");
-    let kernel = write(&dir, "k.elf", &cli_kernel(false, false));
+    let kernel = write(&dir, "k.elf", &cli_kernel(false, None));
     let out = run_cli(
         &dir,
         &[

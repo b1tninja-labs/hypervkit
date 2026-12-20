@@ -69,6 +69,9 @@ pub mod reg {
 pub const EXIT_IO_PORT: u32 = 0x0000_0002;
 /// `WHvRunVpExitReasonX64Halt`.
 pub const EXIT_HALT: u32 = 0x0000_0008;
+/// `WHvRunVpExitReasonX64InterruptWindow` (`WinHvPlatformDefs.h:2815`): the processor can take the interruption the host
+/// asked to be told about (`REG_DELIVERABILITY_NOTIFICATIONS`).
+pub const EXIT_INTERRUPT_WINDOW: u32 = 0x0000_0007;
 /// `WHvRunVpExitReasonHypercall`.
 pub const EXIT_HYPERCALL: u32 = 0x0000_1005;
 /// `WHvRunVpExitReasonMemoryAccess` (`WinHvPlatformDefs.h:2810`).

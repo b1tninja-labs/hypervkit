@@ -42,6 +42,14 @@
 //!   fixed interrupt is a stand-in: a guest that stays in 8259 mode never writes the local APIC's EOI, so whether the
 //!   platform delivers the second interrupt of a vector is **unconfirmed** (the proper route is an `ExtINT` pending event,
 //!   which `hvworker-sys` has no type for).
+//!   **That stand-in does not work for a guest that never enables its local APIC** (a Multiboot kernel on the 8259 normally
+//!   does not): the platform accepts the request (`Ok`) and the emulated APIC, software-disabled, drops it, while the PIC
+//!   already holds the vector in service, so no second one follows (measured 2026-12-20,
+//!   `docs/multiboot-cli-real-run-2026-12-20.md`). [`ChipsetHost::with_extint_delivery`] switches the legacy vectors to the
+//!   route a real 8259 takes: they are not returned by [`ChipsetHost::sync`] but queued for the monitor
+//!   ([`ChipsetHost::peek_extint`]), which injects them into processor 0 as an external interrupt when the processor can take
+//!   one and otherwise asks for an interrupt-window exit. The `VmConfig::legacy_irq` path uses it; the default of this type is
+//!   unchanged.
 //! - **COM1 output** is kept in [`LegacyReport::com1_output`] (at most [`COM1_OUTPUT_CAP`] bytes, the rest counted in
 //!   [`LegacyReport::com1_output_dropped`]) and, as the monitor serves each port write ([`ChipsetHost::serve_port`]), also
 //!   handed to the serial device of the [`PortBus`], the one `RunReport::serial`, the follow sink and the power-off scan
@@ -96,6 +104,10 @@ pub const COM1_OUTPUT_CAP: usize = 4 << 20;
 /// The most interrupt acknowledges one [`ChipsetHost::sync`] makes. A guest in the 8259's automatic-EOI mode could
 /// otherwise drain every pending line in one pass; with this cap the rest wait for the next sync.
 pub const MAX_ACKS_PER_SYNC: usize = 16;
+/// The most PIC vectors held for injection while the processor cannot take one (the host's choice, not an observed value):
+/// the 8259 holds one in service per priority level, so a guest that nests more than eight is not modelled. A vector past
+/// the cap is dropped and counted ([`ExtIntReport::dropped`]).
+pub const EXTINT_QUEUE_CAP: usize = 16;
 /// The PIC input the primary IDE channel drives.
 pub const IDE_IRQ: u8 = 14;
 /// The ISA lines of the legacy devices.
@@ -277,6 +289,46 @@ pub struct LegacyReport {
     pub ide: Option<AtaStats>,
     /// The [`AtaCompat`] level the IDE disk was built with; `AtaCompat::Strict` (the default) when there is none.
     pub ide_compat: AtaCompat,
+    /// What the external-interrupt route did; `None` unless [`ChipsetHost::with_extint_delivery`] was used.
+    pub extint: Option<ExtIntReport>,
+}
+
+/// The external-interrupt route's counters (see [`ChipsetHost::with_extint_delivery`]); all of them saturate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExtIntReport {
+    /// Vectors injected as a pending external interrupt.
+    pub injected: u32,
+    /// Times the processor could not take the interrupt (`RFLAGS.IF` clear, an interrupt shadow, or an interruption already
+    /// pending) and an interrupt-window exit was asked for instead.
+    pub deferred: u32,
+    /// Interrupt-window exits the platform delivered.
+    pub window_exits: u32,
+    /// Times the monitor cancelled processor 0 so that it could inject (the processor was running or halted, so its registers
+    /// could not be written).
+    pub stops_requested: u32,
+    /// Vectors dropped because [`EXTINT_QUEUE_CAP`] were already waiting.
+    pub dropped: u32,
+    /// Injections the platform refused (a register read or write that failed).
+    pub failures: u32,
+    /// The most vectors that waited at once.
+    pub max_queued: u32,
+}
+
+impl ExtIntReport {
+    /// The one report line (no trailing newline).
+    #[must_use]
+    pub fn text(&self) -> String {
+        format!(
+            "chipset legacy extint: injected {} deferred {} window exits {} stops requested {} dropped {} failures {} max queued {}",
+            self.injected,
+            self.deferred,
+            self.window_exits,
+            self.stops_requested,
+            self.dropped,
+            self.failures,
+            self.max_queued
+        )
+    }
 }
 
 /// The I/O APIC, the HPET and the RTC, and the lines between them.
@@ -312,6 +364,18 @@ struct Legacy {
     /// Bytes `pending` had no room for, not yet counted in `com1_merge_dropped`.
     pending_lost: u64,
     counts: LegacyReport,
+    /// The external-interrupt route (see [`ChipsetHost::with_extint_delivery`]); `None` delivers through the local APIC.
+    extint: Option<ExtInt>,
+}
+
+/// The external-interrupt route's state.
+#[derive(Default)]
+struct ExtInt {
+    /// Vectors the PIC acknowledged and the processor has not taken, oldest first.
+    queue: std::collections::VecDeque<u8>,
+    /// An interrupt-window exit has been asked for and has not come yet.
+    window_armed: bool,
+    counts: ExtIntReport,
 }
 
 impl Legacy {
@@ -394,8 +458,87 @@ impl ChipsetHost {
             pending: Vec::new(),
             pending_lost: 0,
             counts: LegacyReport::default(),
+            extint: None,
         }));
         self
+    }
+
+    /// Delivers the legacy PIC's vectors as **external interrupts** instead of local-APIC requests (see the module
+    /// documentation). [`ChipsetHost::sync`] then no longer returns them; the monitor takes them with
+    /// [`ChipsetHost::peek_extint`] and [`ChipsetHost::extint_injected`]. Does nothing without
+    /// [`ChipsetHost::with_legacy`].
+    #[must_use]
+    pub fn with_extint_delivery(mut self) -> Self {
+        if let Some(l) = self.legacy.as_mut() {
+            l.extint = Some(ExtInt::default());
+        }
+        self
+    }
+
+    /// The vector waiting for processor 0, if the external-interrupt route is on and one is queued.
+    #[must_use]
+    pub fn peek_extint(&self) -> Option<u8> {
+        self.legacy
+            .as_ref()
+            .and_then(|l| l.extint.as_ref())
+            .and_then(|e| e.queue.front().copied())
+    }
+
+    /// Whether more than the front vector waits.
+    #[must_use]
+    pub fn extint_backlog(&self) -> bool {
+        self.legacy
+            .as_ref()
+            .and_then(|l| l.extint.as_ref())
+            .is_some_and(|e| e.queue.len() > 1)
+    }
+
+    /// Whether an interrupt-window exit has been asked for and has not come.
+    #[must_use]
+    pub fn extint_window_armed(&self) -> bool {
+        self.legacy
+            .as_ref()
+            .and_then(|l| l.extint.as_ref())
+            .is_some_and(|e| e.window_armed)
+    }
+
+    /// The monitor injected the front vector: drops it from the queue and counts it.
+    pub fn extint_injected(&mut self) {
+        if let Some(e) = self.legacy.as_mut().and_then(|l| l.extint.as_mut()) {
+            e.queue.pop_front();
+            e.counts.injected = e.counts.injected.saturating_add(1);
+        }
+    }
+
+    /// The processor could not take the front vector and the monitor asked for an interrupt-window exit.
+    pub fn extint_deferred(&mut self) {
+        if let Some(e) = self.legacy.as_mut().and_then(|l| l.extint.as_mut()) {
+            e.window_armed = true;
+            e.counts.deferred = e.counts.deferred.saturating_add(1);
+        }
+    }
+
+    /// An interrupt-window exit arrived (the request is spent).
+    pub fn extint_window_exit(&mut self) {
+        if let Some(e) = self.legacy.as_mut().and_then(|l| l.extint.as_mut()) {
+            e.window_armed = false;
+            e.counts.window_exits = e.counts.window_exits.saturating_add(1);
+        }
+    }
+
+    /// The monitor cancelled processor 0 so that it could inject.
+    pub fn extint_stop_requested(&mut self) {
+        if let Some(e) = self.legacy.as_mut().and_then(|l| l.extint.as_mut()) {
+            e.counts.stops_requested = e.counts.stops_requested.saturating_add(1);
+        }
+    }
+
+    /// A register read or write of an injection failed.
+    pub fn extint_failed(&mut self, why: &str) {
+        if let Some(e) = self.legacy.as_mut().and_then(|l| l.extint.as_mut()) {
+            e.counts.failures = e.counts.failures.saturating_add(1);
+        }
+        self.note(format!("external interrupt injection failed: {why}"));
     }
 
     /// Queues console input for the guest to read on COM1; returns how many bytes were accepted (all of them unless the
@@ -789,6 +932,16 @@ impl ChipsetHost {
             };
             l.counts.pic_deliveries = l.counts.pic_deliveries.saturating_add(1);
             l.counts.last_vector = Some(vector);
+            if let Some(e) = l.extint.as_mut() {
+                if e.queue.len() < EXTINT_QUEUE_CAP {
+                    e.queue.push_back(vector);
+                    let queued = u32::try_from(e.queue.len()).unwrap_or(u32::MAX);
+                    e.counts.max_queued = e.counts.max_queued.max(queued);
+                } else {
+                    e.counts.dropped = e.counts.dropped.saturating_add(1);
+                }
+                continue;
+            }
             self.pending.push(InterruptControl {
                 interrupt_type: InterruptType::Fixed,
                 destination_mode: DestinationMode::Physical,
@@ -861,6 +1014,7 @@ impl ChipsetHost {
             r.com1_input_dropped = l.uart.input_dropped();
             r.ide = l.ide.as_ref().map(AtaDisk::stats);
             r.ide_compat = l.ide_compat;
+            r.extint = l.extint.as_ref().map(|e| e.counts);
             r
         });
         report

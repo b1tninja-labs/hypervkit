@@ -18,6 +18,7 @@ mod config;
 mod controls;
 mod error;
 mod exits;
+mod extint;
 mod handle;
 mod hypervisor;
 mod logs;
