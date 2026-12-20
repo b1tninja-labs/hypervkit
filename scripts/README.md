@@ -42,7 +42,7 @@ no parameter to change it (the limits live in the tests).
 It scans only those two places, so the ignored tests of `crates/hvworker-vm/tests/kvp_linux.rs` (2),
 `crates/hvworker-vm/tests/probe_linux.rs` (3), `crates/hvworker-vm/tests/storvsc_linux.rs` (2) and
 `crates/hvworker-vm/tests/netvsc_linux.rs` (3) are not listed by `-List` and are not run by it: `-List` printed 26
-ignored tests (11 + 15) at 7567e11 and again on 2026-12-19 on a scratch copy of HEAD 712c29f (a static scan; nothing was started), and the workspace holds 36 at 712c29f (`--ignored --list`; 34 at f3c4f8d: the two new ones are in `netvsc_linux.rs`).
+ignored tests (11 + 15) at 7567e11 and again on 2026-12-19 on a scratch copy of HEAD 712c29f (a static scan; nothing was started), and the workspace holds 36 at 712c29f and again at 66a3610 (`--ignored --list`, 2026-12-19; 34 at f3c4f8d: the two new ones are in `netvsc_linux.rs`). None of the commits since fd53086 added an ignored test.
 The script was not edited for the ten it omits, so the storvsc (including the stage 2 absent-target test), netvsc, KVP and probe real-guest tests are run by hand,
 with the owner's word in chat, as `cargo test -p hvworker-vm --test <name> -- --ignored --nocapture`.
 
@@ -80,5 +80,4 @@ next poll. The first write obeys `-Force`; later writes replace the file the loo
 
 Tests: `python -I scripts/test_ppm2png.py` (22 tests, fixtures generated in a temp directory, nothing committed).
 
-For `docs/quickstart.md`, under the framebuffer bullet about viewing a PPM, add: "or `scripts\view-snapshot.ps1 boot.ppm boot.png -Open`
-(standard library only, no Pillow)."
+Added by 5608b6e. On 2026-12-19 at 66a3610 `python -I scripts/test_ppm2png.py` ran 22 tests, all passed, from a `git archive HEAD` copy; `view-snapshot.ps1` itself (the PowerShell wrapper, its `-Open` and `-Watch` paths and its exit code 2 for a missing Python) was **not run** for this file **(not verified)**. The converter was not tried on a real snapshot here: a snapshot from a guest run is recorded in `docs/graphics-plan.md` (milestone 1, run 3, PNG made from it), and which program made that PNG is not stated there. `docs/quickstart.md` does not mention these two scripts yet (it is edited by another agent, not here).
