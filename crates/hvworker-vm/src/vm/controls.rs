@@ -1,0 +1,69 @@
+//! The handles another thread uses while [`Vm::run`] is running: shut the guest down, feed its console, set the balloon target.
+
+use super::{Request, WakeReason};
+#[cfg(doc)]
+use super::{Vm, VmConfig};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+
+/// A handle for asking the guest to shut down from another thread while [`Vm::run`] is running. Cloneable; the monitor is
+/// woken and, as soon as the shutdown channel is negotiated, sends one shutdown request (flags 0, reason 0). Taken from
+/// [`Vm::request_shutdown`]. Does nothing for the guest when the VM was not configured with [`VmConfig::shutdown`].
+#[derive(Clone)]
+pub struct ShutdownControl {
+    pub(super) flag: Arc<AtomicBool>,
+    pub(super) wake: mpsc::Sender<Request>,
+}
+
+impl ShutdownControl {
+    /// Asks for the shutdown request and wakes the monitor.
+    pub fn request(&self) {
+        self.flag.store(true, Ordering::Release);
+        let _ = self.wake.send(Request::Wake(WakeReason::Input));
+    }
+}
+
+/// A handle for feeding the console from another thread while [`Vm::run`] is running. Cloneable; the bytes reach the
+/// guest as soon as it has receive buffers, and the monitor is woken to deliver them at once rather than at some later
+/// poll. Taken from [`Vm::console_input`].
+#[derive(Clone)]
+pub struct ConsoleInput {
+    pub(super) queue: Arc<Mutex<Vec<u8>>>,
+    pub(super) wake: mpsc::Sender<Request>,
+}
+
+impl ConsoleInput {
+    /// Queues `bytes` for the console and wakes the monitor. Does nothing for the guest when the VM has no console.
+    pub fn push(&self, bytes: &[u8]) {
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.extend_from_slice(bytes);
+        }
+        let _ = self.wake.send(Request::Wake(WakeReason::Input));
+    }
+
+    /// The monitor recomputes how long to wait. No servicing pass is made.
+    #[cfg(test)]
+    pub(super) fn recompute(&self) {
+        let _ = self.wake.send(Request::Recompute);
+    }
+}
+
+/// A handle for setting the balloon target from another thread while [`Vm::run`] is running. Cloneable; the monitor is
+/// woken, sets the target and raises the balloon's configuration-change interrupt at once. Taken from
+/// [`Vm::balloon_control`].
+#[derive(Clone)]
+pub struct BalloonControl {
+    pub(super) target: Arc<Mutex<Option<u32>>>,
+    pub(super) wake: mpsc::Sender<Request>,
+}
+
+impl BalloonControl {
+    /// Asks the guest for `pages` pages (4 KiB units) in the balloon. Does nothing for the guest when the VM has no
+    /// balloon.
+    pub fn set_target_pages(&self, pages: u32) {
+        if let Ok(mut target) = self.target.lock() {
+            *target = Some(pages);
+        }
+        let _ = self.wake.send(Request::Wake(WakeReason::Input));
+    }
+}

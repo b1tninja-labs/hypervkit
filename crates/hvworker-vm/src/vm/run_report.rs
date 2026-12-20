@@ -1,0 +1,346 @@
+//! [`RunReport`] and the types it is made of: how a run [`Ending`], the [`WakeCounts`], and the text a report renders to.
+
+#[cfg(doc)]
+use super::{MAX_OUTBOX, MAX_VMBUS_LOG_LINES, Vm, VmConfig};
+use crate::chipset_host::ChipsetReport;
+use crate::msr::MsrReport;
+use crate::pci_host::PciDeviceReport;
+#[cfg(doc)]
+use crate::services::IcChannel;
+use crate::services::IcResults;
+#[cfg(doc)]
+use hvworker_vmbus::probe::{MAX_PROBE_BYTES, MAX_PROBE_EVENTS, MAX_PROBE_PACKETS};
+use hvworker_vmbus::probe::{ProbeRecord, ProbeStats};
+use std::collections::BTreeMap;
+use std::fmt::{self, Write as _};
+use std::time::Duration;
+
+/// How a [`Vm::run`] ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// The deadline passed.
+    Deadline,
+    /// The guest accepted the host's shutdown request and powered off. The primary signal is the guest's ACPI
+    /// sleep-control write (port 0x608, `SLP_EN` with the S5 type); the fallback is the console text `reboot: Power down`
+    /// or `reboot: System halted` (from the kernel's `kernel_power_off` and `kernel_halt`), needed because a halted
+    /// processor with interrupts off produces no exit under the hypervisor's local APIC emulation (`docs/vmbus-observed.md`).
+    GuestPoweredOff,
+    /// The guest executed `hlt` with interrupts it cannot take.
+    Halt {
+        /// The instruction pointer at the halt.
+        rip: u64,
+    },
+    /// The run call, or an answer to an exit, failed.
+    Failed(String),
+    /// An exit this monitor does not handle; the exit is printed.
+    Unhandled(String),
+}
+
+impl fmt::Display for Ending {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Deadline => write!(f, "deadline"),
+            Self::GuestPoweredOff => write!(f, "guest powered off"),
+            Self::Halt { rip } => write!(f, "halt at rip {rip:#x}"),
+            Self::Failed(why) => write!(f, "run failed: {why}"),
+            Self::Unhandled(exit) => write!(f, "unhandled exit {exit}"),
+        }
+    }
+}
+
+/// One opened channel in a report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelSummary {
+    /// Relative id.
+    pub relid: u32,
+    /// Stage of its exchange (see [`IcChannel::stage`]).
+    pub stage: u8,
+    /// Time since it opened.
+    pub age: Duration,
+}
+
+/// Why the monitor woke without an exit, counted over the life of the [`Vm`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WakeCounts {
+    /// A host timer was due: an IC channel's negotiation delay ran out.
+    pub timer: u32,
+    /// A queued host message (10 ms) or an unanswered IC request (50 ms) had waited that long with no exit.
+    pub poll: u32,
+    /// Something host-side produced work for a device (console input) and said so through the monitor's waker.
+    pub input: u32,
+    /// A processor's run ended without an exit, for a reason this monitor did not give.
+    pub cancelled: u32,
+}
+
+impl WakeCounts {
+    /// All wake-ups.
+    #[must_use]
+    pub fn total(&self) -> u32 {
+        self.timer + self.poll + self.input + self.cancelled
+    }
+}
+
+/// What a run saw. Counts are cumulative over the life of the [`Vm`].
+#[derive(Clone, Debug)]
+pub struct RunReport {
+    /// How the last run ended.
+    pub ending: Ending,
+    /// Exits handled, over all processors (the sum of [`RunReport::vp_exits`]).
+    pub exits: u32,
+    /// Exits handled per virtual processor, indexed by processor number.
+    pub vp_exits: Vec<u32>,
+    /// Servicing passes the monitor made without an exit to cause them (the sum of [`RunReport::wake_counts`]).
+    pub wakeups: u32,
+    /// Those passes by reason.
+    pub wake_counts: WakeCounts,
+    /// Times the monitor cancelled the processors: once per run that ended, to stop the others. Nothing else cancels.
+    pub cancels: u32,
+    /// Wall-clock time of the last run.
+    pub elapsed: Duration,
+    /// I/O port accesses by port.
+    pub port_counts: BTreeMap<u16, u32>,
+    /// Hypercalls by call code.
+    pub hypercall_counts: BTreeMap<u16, u32>,
+    /// The first hypercalls, one line each.
+    pub hypercall_log: Vec<String>,
+    /// The VMBus and IC exchange, one line per event, at most [`MAX_VMBUS_LOG_LINES`].
+    pub vmbus_log: Vec<String>,
+    /// Lines [`RunReport::vmbus_log`] did not keep for want of room.
+    pub vmbus_log_dropped: u64,
+    /// Posts to a processor's `SynIC` slot the platform refused (the guest still held the previous message), over all
+    /// retries. Only the first few are logged.
+    pub post_refusals: u64,
+    /// Host messages dropped because a processor's outbox already held [`MAX_OUTBOX`] (the guest never freed its slot).
+    pub outbox_dropped: u64,
+    /// Whether the guest wrote `SLP_EN` with the S5 sleep type to the ACPI PM1a control register: the primary power-off signal.
+    /// False when the run ended by the console-text fallback or not at all.
+    pub pm1a_powered_off: bool,
+    /// The first [`crate::devices::Uart16550::MAX_OUTPUT`] bytes the guest wrote to the serial port.
+    pub serial: Vec<u8>,
+    /// Serial bytes past that, counted and not kept.
+    pub serial_dropped: u64,
+    /// The opened channels.
+    pub channels: Vec<ChannelSummary>,
+    /// What the IC exchanges showed.
+    pub ic: IcResults,
+    /// Everything the guest wrote to the virtio console (empty when the VM has none).
+    pub console_output: Vec<u8>,
+    /// The virtio console's device status register at the end of the run; `None` when the VM has no PCI console.
+    pub console_status: Option<u32>,
+    /// Whether the guest driver set DRIVER_OK on the console at any time.
+    pub console_driver_ok: bool,
+    /// MSI-X messages injected into the guest, and interrupts dropped (undecodable message, INTx).
+    pub msi_delivered: u32,
+    /// Interrupts the monitor could not deliver.
+    pub msi_dropped: u32,
+    /// The PCI and console events, one line each.
+    pub pci_log: Vec<String>,
+    /// What each PCI device did, in slot order: name, slot, final status, DRIVER_OK seen, queue notifications, MSI-X
+    /// messages delivered, counters. Empty when the VM has no PCI host.
+    pub pci_devices: Vec<PciDeviceReport>,
+    /// Page frame numbers the balloon driver inflated and had not deflated at the end (empty without a balloon).
+    pub balloon_inflated: Vec<u32>,
+    /// The Ethernet frames the guest sent through the network device (empty without one).
+    pub net_frames: Vec<Vec<u8>>,
+    /// What the I/O APIC, HPET and RTC did; None unless [`VmConfig::chipset`] was set.
+    pub chipset: Option<ChipsetReport>,
+    /// What the VMBus probe channels of [`VmConfig::probe`] saw and sent, oldest first over all of them (empty without
+    /// one). Capped at [`MAX_PROBE_PACKETS`] packets, [`MAX_PROBE_EVENTS`] other records and [`MAX_PROBE_BYTES`] bytes
+    /// for the whole run; what did not fit is counted in [`RunReport::probe_dropped`]. The guest chose every byte:
+    /// nothing here is interpreted.
+    pub probe_log: Vec<ProbeRecord>,
+    /// Records kept out of [`RunReport::probe_log`]: those the run-wide caps refused plus those each probe's own caps
+    /// refused before the monitor took them.
+    pub probe_dropped: u64,
+    /// The counters of all the probe channels added together (zero without one): memory operations refused (by
+    /// reason), replies deferred or dropped, polls limited by the memory budget. See [`ProbeStats`].
+    pub probe_stats: ProbeStats,
+    /// The MSR accesses the monitor answered (`crate::msr::RULES`), per entry, and the exits it could not answer.
+    pub msr: MsrReport,
+    /// Times the monitor called the [`VmConfig::net_pump`] hook, over the life of the [`Vm`] (0 without one).
+    pub net_pump_calls: u64,
+}
+
+/// The text of a report's probe log: each record's [`Display`](fmt::Display) form (a header line and a hexdump), then
+/// a line counting the records the caps dropped, if any. Empty when no probe was configured. For a command-line
+/// program to print.
+#[must_use]
+pub fn probe_report_text(report: &RunReport) -> String {
+    let mut text = String::new();
+    for record in &report.probe_log {
+        let _ = write!(text, "{record}");
+    }
+    if report.probe_dropped > 0 {
+        let _ = writeln!(
+            text,
+            "probe: {} records past the caps were not kept",
+            report.probe_dropped
+        );
+    }
+    let s = &report.probe_stats;
+    if s.memory_failures
+        + s.replies_dropped
+        + s.replies_deferred
+        + s.backpressure_polls
+        + s.budget_limited_polls
+        > 0
+    {
+        let r = &s.memory_failure_reasons;
+        let _ = writeln!(
+            text,
+            "probe: memory operations refused {} (too large {}, out of range {}, not backed {}, too many per call {}, poll budget {}); polls stopped by the memory budget {}; replies dropped {}, deferred for a full ring {}, polls held by a full ring {}",
+            s.memory_failures,
+            r.too_large,
+            r.out_of_range,
+            r.unbacked,
+            r.too_many_ops,
+            r.poll_budget,
+            s.budget_limited_polls,
+            s.replies_dropped,
+            s.replies_deferred,
+            s.backpressure_polls
+        );
+    }
+    text
+}
+
+impl RunReport {
+    /// The serial output as text (invalid UTF-8 is replaced).
+    #[must_use]
+    pub fn serial_text(&self) -> String {
+        String::from_utf8_lossy(&self.serial).into_owned()
+    }
+
+    /// Hypercalls with this call code.
+    #[must_use]
+    pub fn hypercalls(&self, code: u16) -> u32 {
+        self.hypercall_counts.get(&code).copied().unwrap_or(0)
+    }
+
+    /// The console output as text (invalid UTF-8 is replaced).
+    #[must_use]
+    pub fn console_text(&self) -> String {
+        String::from_utf8_lossy(&self.console_output).into_owned()
+    }
+
+    /// Prints the report to standard error in the prototype's layout, the probe records included (once).
+    pub fn print(&self) {
+        eprint!("{}", self.diagnostics());
+    }
+
+    /// The text [`RunReport::print`] writes.
+    #[must_use]
+    #[allow(clippy::too_many_lines)] // one line of text per counter of the report
+    pub fn diagnostics(&self) -> String {
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "ended: {} after {} exits, {:?}",
+            self.ending, self.exits, self.elapsed
+        );
+        let _ = writeln!(out, "exits per vp: {:?}", self.vp_exits);
+        let _ = writeln!(
+            out,
+            "channels: {:?} wakeups {} {:?} cancels {}",
+            self.channels, self.wakeups, self.wake_counts, self.cancels
+        );
+        let _ = writeln!(
+            out,
+            "io ports (port: count): {}",
+            crate::report::port_counts_text(&self.port_counts)
+        );
+        let _ = writeln!(
+            out,
+            "hypercall codes (code: count): {:x?}",
+            self.hypercall_counts
+        );
+        for line in &self.vmbus_log {
+            let _ = writeln!(out, "vmbus: {line}");
+        }
+        if self.vmbus_log_dropped + self.post_refusals + self.outbox_dropped + self.serial_dropped
+            > 0
+        {
+            let _ = writeln!(
+                out,
+                "limits: vmbus log lines dropped {}, refused posts {}, outbox messages dropped {}, serial bytes dropped {}",
+                self.vmbus_log_dropped,
+                self.post_refusals,
+                self.outbox_dropped,
+                self.serial_dropped
+            );
+        }
+        for line in &self.hypercall_log {
+            let _ = writeln!(out, "hypercall: {line}");
+        }
+        for line in &self.pci_log {
+            let _ = writeln!(out, "pci: {line}");
+        }
+        if let Some(status) = self.console_status {
+            let _ = writeln!(
+                out,
+                "console: status {status:#x} driver_ok_seen {} msi {} dropped {} output {:?}",
+                self.console_driver_ok,
+                self.msi_delivered,
+                self.msi_dropped,
+                self.console_text()
+            );
+        }
+        for device in &self.pci_devices {
+            let _ = writeln!(
+                out,
+                "pci device {} slot {}: status {:#x} driver_ok_seen {} notifies {:?} msi {} {:?}",
+                device.name,
+                device.slot,
+                device.status,
+                device.driver_ok_seen,
+                device.queue_notifies,
+                device.msi_delivered,
+                device.counters
+            );
+        }
+        if let Some(chipset) = &self.chipset {
+            let _ = writeln!(
+                out,
+                "chipset: ioapic {} hpet {} rtc {} refused {} deliveries {} (level {}) hpet fires {} messages {} dropped {} failures {} eois {} hpet counter {}",
+                chipset.ioapic_accesses,
+                chipset.hpet_accesses,
+                chipset.rtc_accesses,
+                chipset.refused,
+                chipset.ioapic_deliveries,
+                chipset.level_deliveries,
+                chipset.hpet_fires,
+                chipset.hpet_messages,
+                chipset.dropped,
+                chipset.request_failures,
+                chipset.eois,
+                chipset.hpet_counter
+            );
+            let _ = writeln!(
+                out,
+                "chipset i/o apic entries (pin, raw, unmasked): {:x?}",
+                chipset.ioapic_entries
+            );
+            for line in &chipset.log {
+                let _ = writeln!(out, "chipset: {line}");
+            }
+        }
+        let probe = probe_report_text(self);
+        if !probe.is_empty() {
+            let _ = writeln!(
+                out,
+                "----- vmbus probe ({} records) -----",
+                self.probe_log.len()
+            );
+            let _ = write!(out, "{probe}");
+        }
+        let _ = writeln!(out, "pm1a power-off write seen: {}", self.pm1a_powered_off);
+        let _ = writeln!(
+            out,
+            "----- serial output ({} bytes) -----",
+            self.serial.len()
+        );
+        let _ = writeln!(out, "{}", self.serial_text());
+        let _ = writeln!(out, "----- end -----");
+        out
+    }
+}

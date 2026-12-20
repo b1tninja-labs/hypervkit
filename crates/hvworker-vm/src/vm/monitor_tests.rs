@@ -1,10 +1,25 @@
 //! Tests of the monitor and of the thread layout of [`run_vps`] against a scripted [`Hypervisor`]: no partition is created.
 
+use super::config::check_ram;
+use super::offers::configured_services;
+use super::run_loop::run_vps;
 use super::*;
-use crate::clock::ManualClock;
+use crate::bus::IoAccess;
+use crate::chipset_host::ChipsetHost;
+use crate::clock::{Clock, ManualClock, SystemClock};
+use crate::pci_host::{PciDevices, PciHost};
+use crate::services::{IcChannel, IcKind};
+use hvworker_sys::{
+    EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, EXIT_MSR_ACCESS, ExitContext, GuestMemory, HResult,
+    InterruptControl, REG_PENDING_EVENT, RegisterValue, Run, reg,
+};
+use hvworker_vmbus::HvMessage;
 use hvworker_vmbus::message::{self, InitiateContact, Open};
-use std::sync::Mutex;
-use std::sync::atomic::AtomicU32;
+use hvworker_vmbus::probe::{ChannelId, ProbeEvent, ProbeResponder};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 const RAM: usize = 1 << 20;
 /// A guest page the tests put HvPostMessage inputs in.

@@ -1,0 +1,354 @@
+//! [`Vm`]: a partition, its virtual processors and the monitor, and how a Linux guest is booted into them.
+
+use super::config::check_ram;
+use super::monitor::Monitor;
+use super::platform::{chipset_tables, features_buffer, power_management, wall_seconds};
+use super::run_loop::run_vps;
+use super::{
+    BalloonControl, ConsoleInput, EXITS, EXTENDED_VM_EXITS, Ending, LOCAL_APIC_EMULATION_MODE,
+    MAX_CPUS, RunReport, S5_SLP_TYP, SLEEP_CONTROL_PORT, SLEEP_STATUS_PORT,
+    SYNTHETIC_FEATURES_BANKS, SYNTHETIC_MASK, ShutdownControl, VmConfig, VmError,
+};
+use crate::chipset_host::ChipsetHost;
+use crate::clock::{Clock, SystemClock};
+use crate::devices::SleepRegs;
+use crate::pci_host::PciHost;
+use hvworker_boot::boot::{self, BOOT_CS, BOOT_DS};
+use hvworker_sys::{GuestMemory, HResult, Partition, RegisterValue, hypervisor_present, reg};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Where a snapshot frame came from ([`Vm::snapshot_frame`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameSource {
+    /// The virtio-gpu scanout, after a flush.
+    Gpu,
+    /// The boot linear framebuffer (`efifb`).
+    BootFramebuffer,
+}
+
+/// The precedence of [`Vm::snapshot_frame`], on its inputs: a GPU frame that converts to a frame beats the boot framebuffer.
+pub(super) fn choose_frame(
+    gpu: Option<(u32, u32, Vec<u8>)>,
+    boot: Option<crate::fb::FbFrame>,
+) -> Option<(crate::fb::FbFrame, FrameSource)> {
+    let from_gpu = gpu.and_then(|(w, h, bytes)| {
+        let stride = w.checked_mul(4)?;
+        crate::fb::FbFrame::new(w, h, stride, bytes).ok()
+    });
+    match (from_gpu, boot) {
+        (Some(frame), _) => Some((frame, FrameSource::Gpu)),
+        (None, Some(frame)) => Some((frame, FrameSource::BootFramebuffer)),
+        (None, None) => None,
+    }
+}
+
+/// A partition, its virtual processors and everything the monitor keeps for them.
+pub struct Vm {
+    // The partition is declared first so that it is dropped, and its mapping with it, before the memory it maps (the
+    // memory is inside the monitor).
+    partition: Partition,
+    monitor: Monitor,
+    /// The framebuffer's configuration and guest-physical base, when [`VmConfig::framebuffer`] was set.
+    fb: Option<(crate::fb::FbConfig, u64)>,
+}
+
+impl Vm {
+    /// Boots a Linux bzImage: builds the boot plan, allocates `ram` bytes of guest memory at guest-physical 0, creates
+    /// the partition with a local APIC, the synthetic interface and hypercall and unknown-SynIC exits, creates `cpus`
+    /// virtual processors and sets the 64-bit entry registers of processor 0. Nothing runs until [`Vm::run`]. The
+    /// application processors are started by the guest through the hypervisor's local APIC emulation (INIT and SIPI),
+    /// as the first two-processor run showed (`docs/smp-plan.md`).
+    ///
+    /// `cpus` is 1 to [`MAX_CPUS`] (8).
+    ///
+    /// # Errors
+    ///
+    /// [`VmError`] for a missing hypervisor, a processor count outside 1 to 8, a kernel the loader rejects, memory that
+    /// cannot be allocated or a failed platform call.
+    pub fn boot_linux(
+        kernel: &[u8],
+        initrd: &[u8],
+        cmdline: &str,
+        ram: u64,
+        cpus: u8,
+    ) -> Result<Self, VmError> {
+        Self::boot_linux_with_clock(
+            kernel,
+            initrd,
+            cmdline,
+            ram,
+            cpus,
+            Arc::new(SystemClock::new()),
+        )
+    }
+
+    /// As [`Vm::boot_linux`], with the host-time source given.
+    ///
+    /// # Errors
+    ///
+    /// As [`Vm::boot_linux`].
+    pub fn boot_linux_with_clock(
+        kernel: &[u8],
+        initrd: &[u8],
+        cmdline: &str,
+        ram: u64,
+        cpus: u8,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, VmError> {
+        Self::boot_linux_configured(
+            kernel,
+            initrd,
+            cmdline,
+            ram,
+            cpus,
+            clock,
+            &VmConfig::default(),
+        )
+    }
+
+    /// As [`Vm::boot_linux`], with the devices of `config`: with `console`, `net` or `balloon` the ACPI tables declare a PCI host bridge
+    /// ([`PciHost::bridge`]) and one virtio console is on bus 0 slot [`crate::pci_host::CONSOLE_SLOT`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Vm::boot_linux`], and [`VmError::Pci`] if the console cannot be built.
+    pub fn boot_linux_with_config(
+        kernel: &[u8],
+        initrd: &[u8],
+        cmdline: &str,
+        ram: u64,
+        cpus: u8,
+        config: &VmConfig,
+    ) -> Result<Self, VmError> {
+        Self::boot_linux_configured(
+            kernel,
+            initrd,
+            cmdline,
+            ram,
+            cpus,
+            Arc::new(SystemClock::new()),
+            config,
+        )
+    }
+
+    #[allow(clippy::too_many_lines)] // one partition property per step
+    fn boot_linux_configured(
+        kernel: &[u8],
+        initrd: &[u8],
+        cmdline: &str,
+        ram: u64,
+        cpus: u8,
+        clock: Arc<dyn Clock>,
+        config: &VmConfig,
+    ) -> Result<Self, VmError> {
+        if cpus == 0 || cpus > MAX_CPUS {
+            return Err(VmError::InvalidProcessorCount(cpus));
+        }
+        check_ram(ram, config)?;
+        if hypervisor_present() != Ok(true) {
+            return Err(VmError::NoHypervisor);
+        }
+        let devices = config.pci_devices();
+        if config.net_backend.is_some() && !devices.net {
+            return Err(VmError::Pci(
+                "a network backend was given without a network device".to_owned(),
+            ));
+        }
+        let pci = if devices.any() || config.extras.any() {
+            let backend = config.net_backend.as_ref().map(|f| (f.0)());
+            Some(
+                PciHost::with_extras(&devices, &config.extras, backend)
+                    .map_err(|e| VmError::Pci(e.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let madt_chipset = config.chipset.then(|| chipset_tables(cpus));
+        let plan = boot::plan_with_framebuffer(
+            kernel,
+            initrd,
+            cmdline,
+            ram,
+            cpus,
+            pci.as_ref().map(|_| PciHost::bridge()),
+            Some(power_management()),
+            madt_chipset.as_ref(),
+            config.framebuffer,
+        )
+        .map_err(VmError::Boot)?;
+        let size = usize::try_from(ram).map_err(|_| VmError::Memory(ram))?;
+        let mut memory = GuestMemory::new(size).ok_or(VmError::Memory(ram))?;
+        for segment in &plan.segments {
+            let at = usize::try_from(segment.gpa).map_err(|_| VmError::Segment(segment.gpa))?;
+            if !memory.write(at, &segment.bytes) {
+                return Err(VmError::Segment(segment.gpa));
+            }
+        }
+
+        let platform = |call: &'static str| move |hr: HResult| VmError::Platform(call, hr);
+        let partition = Partition::create().map_err(platform("WHvCreatePartition"))?;
+        partition
+            .set_processor_count(u32::from(cpus))
+            .map_err(platform("ProcessorCount"))?;
+        partition
+            .set_property_raw(LOCAL_APIC_EMULATION_MODE, &1u32.to_le_bytes())
+            .map_err(platform("LocalApicEmulationMode"))?;
+        // Topology leaves (HTT, NC, ApicIdSize) so that the processors share one package; empty for one processor.
+        let topology: Vec<_> = hvworker_hv::cpuid::topology_overrides(u32::from(cpus))
+            .iter()
+            .map(hvworker_hv::cpuid::CpuidResult2::to_bytes)
+            .collect();
+        if !topology.is_empty() {
+            partition
+                .set_cpuid_results2(&topology)
+                .map_err(platform("CpuidResultList2"))?;
+        }
+        partition
+            .set_property_raw(SYNTHETIC_FEATURES_BANKS, &features_buffer(SYNTHETIC_MASK))
+            .map_err(platform("SyntheticProcessorFeaturesBanks"))?;
+        partition
+            .set_property_raw(EXTENDED_VM_EXITS, &EXITS.to_le_bytes())
+            .map_err(platform("ExtendedVmExits"))?;
+        partition
+            .set_msr_action_list(&crate::msr::action_entries())
+            .map_err(platform("MsrActionList"))?;
+        partition
+            .exit_on_unhandled_msrs()
+            .map_err(platform("X64MsrExitBitmap"))?;
+        partition.setup().map_err(platform("WHvSetupPartition"))?;
+        partition
+            .map_gpa(&mut memory, 0)
+            .map_err(platform("WHvMapGpaRange"))?;
+        for vp in 0..u32::from(cpus) {
+            partition
+                .create_vp(vp)
+                .map_err(platform("WHvCreateVirtualProcessor"))?;
+        }
+        let e = plan.entry;
+        let flat =
+            |selector, attributes| RegisterValue::segment(0, 0xffff_ffff, selector, attributes);
+        partition
+            .set_registers(
+                0,
+                &[
+                    (reg::CR0, RegisterValue::from_u64(e.cr0)),
+                    (reg::CR3, RegisterValue::from_u64(e.cr3)),
+                    (reg::CR4, RegisterValue::from_u64(e.cr4)),
+                    (reg::EFER, RegisterValue::from_u64(e.efer)),
+                    (reg::GDTR, RegisterValue::table(e.gdt_base, e.gdt_limit)),
+                    (reg::CS, flat(BOOT_CS, 0xA09B)),
+                    (reg::DS, flat(BOOT_DS, 0xC093)),
+                    (reg::ES, flat(BOOT_DS, 0xC093)),
+                    (reg::SS, flat(BOOT_DS, 0xC093)),
+                    (reg::RSI, RegisterValue::from_u64(e.rsi)),
+                    (reg::RFLAGS, RegisterValue::from_u64(2)),
+                    (reg::RIP, RegisterValue::from_u64(e.rip)),
+                ],
+            )
+            .map_err(platform("WHvSetVirtualProcessorRegisters"))?;
+
+        let chipset = config
+            .chipset
+            .then(|| ChipsetHost::new(clock.clone(), wall_seconds()));
+        let mut monitor = Monitor::new(memory, clock, u32::from(cpus));
+        monitor.chipset = chipset;
+        monitor.bus.set_sleep_regs(SleepRegs::new(
+            SLEEP_CONTROL_PORT,
+            SLEEP_STATUS_PORT,
+            S5_SLP_TYP,
+        ));
+        monitor.set_pci(pci);
+        monitor.configure_services(config);
+        let fb = config
+            .framebuffer
+            .and_then(|fb| fb.base_in(ram).map(|base| (fb, base)));
+        Ok(Self {
+            partition,
+            monitor,
+            fb,
+        })
+    }
+
+    /// A copy of the guest's framebuffer, or `None` without [`VmConfig::framebuffer`]. The size is the host's own (the
+    /// configured width, height and stride), never anything the guest wrote; the guest may be running, so the frame can
+    /// be torn but not mis-sized. Its pixels are guest output and untrusted.
+    #[must_use]
+    pub fn framebuffer(&self) -> Option<crate::fb::FbFrame> {
+        let (fb, base) = self.fb?;
+        let bytes = self.monitor.memory.read(
+            usize::try_from(base).ok()?,
+            usize::try_from(fb.size()).ok()?,
+        )?;
+        crate::fb::FbFrame::new(fb.width(), fb.height(), fb.stride(), bytes).ok()
+    }
+
+    /// The frame a snapshot should show, and where it came from. The rule: the GPU's scanout frame once the guest has flushed
+    /// it ([`PciHost::gpu_flushed_frame`]), else the boot framebuffer (`efifb`, [`Vm::framebuffer`]), else `None`. A GPU
+    /// that was set up but never flushed has only a black frame, so the boot framebuffer wins there.
+    #[must_use]
+    pub fn snapshot_frame(&self) -> Option<(crate::fb::FbFrame, FrameSource)> {
+        choose_frame(
+            self.monitor
+                .pci
+                .as_ref()
+                .and_then(PciHost::gpu_flushed_frame),
+            self.framebuffer(),
+        )
+    }
+
+    /// What the VM has seen so far, ending as `ending`.
+    #[must_use]
+    pub fn report(&self, ending: Ending, elapsed: Duration) -> RunReport {
+        self.monitor.report(ending, elapsed)
+    }
+
+    /// Queues host input for the console. Does nothing without one; returns how many bytes were accepted.
+    pub fn push_console_input(&mut self, bytes: &[u8]) -> usize {
+        self.monitor
+            .pci
+            .as_mut()
+            .map_or(0, |pci| pci.push_input(bytes))
+    }
+
+    /// Sets the balloon target before or between runs and raises the configuration change. Returns whether the target
+    /// changed; false without a balloon.
+    pub fn set_balloon_target(&mut self, pages: u32) -> bool {
+        self.monitor
+            .pci
+            .as_mut()
+            .is_some_and(|pci| pci.set_balloon_target(pages))
+    }
+
+    /// A handle that sets the balloon target from another thread during [`Vm::run`] (see [`BalloonControl`]).
+    #[must_use]
+    pub fn balloon_control(&self) -> BalloonControl {
+        self.monitor.balloon_control()
+    }
+
+    /// A handle that asks the guest to shut down from another thread during [`Vm::run`] (see [`ShutdownControl`]).
+    #[must_use]
+    pub fn request_shutdown(&self) -> ShutdownControl {
+        self.monitor.shutdown_control()
+    }
+
+    /// A handle that feeds the console from another thread during [`Vm::run`] (see [`ConsoleInput`]).
+    #[must_use]
+    pub fn console_input(&self) -> ConsoleInput {
+        self.monitor.console_input()
+    }
+
+    /// Runs the processors until the guest halts, an exit cannot be handled, a call fails or `deadline` has passed.
+    ///
+    /// One host thread runs each processor; this thread handles their exits one at a time. It is event-driven: it blocks
+    /// until an exit arrives, a waker calls, something is due (an IC negotiation delay; a retry while a host message is
+    /// queued or an IC reply is awaited) or the deadline passes, and a processor is cancelled only to end the run. After
+    /// each exit and each wake-up the monitor services the opened channels and posts at most one queued message per
+    /// processor. A halt, an unhandled exit or a failure on any processor ends the run for all of them.
+    /// [`RunReport::wake_counts`] says what woke it.
+    pub fn run(&mut self, deadline: Duration) -> RunReport {
+        let started = Instant::now();
+        let ending = run_vps(&self.partition, &mut self.monitor, started, deadline);
+        self.report(ending, started.elapsed())
+    }
+}
