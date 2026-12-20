@@ -1543,6 +1543,8 @@ fn every_linux_pci_vmbus_and_windows_flag_is_refused_with_a_multiboot_kernel() {
         "--shutdown",
         "--kvp",
         "--ic-engine",
+        "--windows-frequency-msrs",
+        "--windows-reference-tsc",
     ];
     for (flag, value) in with_value {
         let e = err(&["--multiboot-kernel", "k", flag, value]);
@@ -1637,3 +1639,94 @@ fn the_help_text_describes_the_multiboot_flags() {
     assert!(help.contains("at most 16;"), "{help}");
     assert!(help.contains("unverified"));
 }
+
+// ---- windows_clock: begin (own block) ----
+
+#[test]
+fn the_windows_clock_flags_are_off_by_default_and_each_sets_only_its_own_field() {
+    let o = run(&["--kernel", "k"]).unwrap();
+    assert!(!o.windows_frequency_msrs && !o.windows_reference_tsc);
+    let c = device_config(&o);
+    assert!(!c.windows_frequency_msrs && !c.windows_reference_tsc);
+    let table: &[(&[&str], bool, bool)] = &[
+        (
+            &["--guest-dialect", "windows", "--windows-frequency-msrs"],
+            true,
+            false,
+        ),
+        (
+            &["--windows-reference-tsc", "--guest-dialect", "windows"],
+            false,
+            true,
+        ),
+        (
+            &[
+                "--guest-dialect",
+                "windows",
+                "--windows-frequency-msrs",
+                "--windows-reference-tsc",
+            ],
+            true,
+            true,
+        ),
+    ];
+    for (args, frequency, tsc) in table {
+        let mut all = vec!["--kernel", "k"];
+        all.extend_from_slice(args);
+        let o = run(&all).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+        let c = device_config(&o);
+        assert_eq!(
+            (c.windows_frequency_msrs, c.windows_reference_tsc),
+            (*frequency, *tsc),
+            "{args:?}"
+        );
+        assert!(c.check_windows().is_ok(), "{args:?}");
+        assert!(
+            c.guest_clock.is_none(),
+            "no flag hands the guest the host's time (W15)"
+        );
+    }
+}
+
+#[test]
+fn the_windows_clock_flags_are_refused_without_the_windows_dialect_and_when_repeated() {
+    let table: &[(&[&str], &str)] = &[
+        (
+            &["--windows-frequency-msrs"],
+            "--windows-frequency-msrs needs --guest-dialect windows",
+        ),
+        (
+            &["--windows-reference-tsc"],
+            "--windows-reference-tsc needs --guest-dialect windows",
+        ),
+        (
+            &["--guest-dialect", "linux", "--windows-reference-tsc"],
+            "--windows-reference-tsc needs --guest-dialect windows",
+        ),
+        (
+            &[
+                "--guest-dialect",
+                "windows",
+                "--windows-frequency-msrs",
+                "--windows-frequency-msrs",
+            ],
+            "--windows-frequency-msrs given twice",
+        ),
+        (
+            &[
+                "--guest-dialect",
+                "windows",
+                "--windows-reference-tsc",
+                "--windows-reference-tsc",
+            ],
+            "--windows-reference-tsc given twice",
+        ),
+    ];
+    for (args, want) in table {
+        let mut all = vec!["--kernel", "k"];
+        all.extend_from_slice(args);
+        let e = err(&all);
+        assert!(e.contains(want), "{args:?}: {e}");
+    }
+}
+// ---- windows_clock: end ----

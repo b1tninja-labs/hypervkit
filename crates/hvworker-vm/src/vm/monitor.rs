@@ -127,6 +127,10 @@ pub(super) struct Monitor {
     pub(super) engine: Option<EngineHost>,
     /// The synthetic display and input channels' shared state, when [`VmConfig::windows_display`] offered them.
     pub(super) display: Option<DisplayWiring>,
+    // ---- mmio_refusals: begin (own block) ----
+    /// Memory-access exits the MMIO bridge refused, by reason (`mmio_bridge::BridgeError::reason`).
+    pub(super) mmio_refusals: BTreeMap<&'static str, u64>,
+    // ---- mmio_refusals: end ----
 }
 
 impl Monitor {
@@ -190,6 +194,9 @@ impl Monitor {
             windows_disk_stats: None,
             windows_netvsc_stats: None,
             display: None,
+            // ---- mmio_refusals: begin (own block) ----
+            mmio_refusals: BTreeMap::new(),
+            // ---- mmio_refusals: end ----
         }
     }
 
@@ -431,6 +438,9 @@ impl Monitor {
                 .as_ref()
                 .map(|s| s.lock().map(|s| *s).unwrap_or_default()),
             display: self.display.as_ref().map(DisplayWiring::report),
+            // ---- mmio_refusals: begin (own block) ----
+            mmio_refusals: self.mmio_refusals.clone(),
+            // ---- mmio_refusals: end ----
         }
     }
 }

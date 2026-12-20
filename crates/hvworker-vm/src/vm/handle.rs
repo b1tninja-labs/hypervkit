@@ -1,5 +1,6 @@
 //! [`Vm`]: a partition, its virtual processors and the monitor, and how a Linux guest is booted into them.
 
+use super::clock_mask::synthetic_mask;
 use super::config::check_ram;
 use super::monitor::Monitor;
 use super::multiboot_boot::{self, MultibootReport};
@@ -8,8 +9,7 @@ use super::run_loop::run_vps;
 use super::{
     BalloonControl, ConsoleInput, DisplayInput, EXITS, EXTENDED_VM_EXITS, Ending,
     LOCAL_APIC_EMULATION_MODE, MAX_CPUS, RunReport, S5_SLP_TYP, SLEEP_CONTROL_PORT,
-    SLEEP_STATUS_PORT, SYNTHETIC_FEATURES_BANKS, SYNTHETIC_MASK, ShutdownControl, VmConfig,
-    VmError,
+    SLEEP_STATUS_PORT, SYNTHETIC_FEATURES_BANKS, ShutdownControl, VmConfig, VmError,
 };
 use crate::chipset_host::ChipsetHost;
 use crate::clock::{Clock, SystemClock};
@@ -271,7 +271,10 @@ impl Vm {
                 .map_err(platform("CpuidResultList2"))?;
         }
         partition
-            .set_property_raw(SYNTHETIC_FEATURES_BANKS, &features_buffer(SYNTHETIC_MASK))
+            .set_property_raw(
+                SYNTHETIC_FEATURES_BANKS,
+                &features_buffer(synthetic_mask(config)),
+            )
             .map_err(platform("SyntheticProcessorFeaturesBanks"))?;
         partition
             .set_property_raw(EXTENDED_VM_EXITS, &EXITS.to_le_bytes())

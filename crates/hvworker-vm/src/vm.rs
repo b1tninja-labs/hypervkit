@@ -13,6 +13,7 @@
 use std::time::Duration;
 
 mod channels;
+pub mod clock_mask;
 mod config;
 mod controls;
 mod error;
@@ -20,10 +21,6 @@ mod exits;
 mod handle;
 mod hypervisor;
 mod logs;
-#[allow(
-    dead_code,
-    reason = "wired into the memory arm of exits.rs by a later task"
-)]
 mod mmio_bridge;
 mod monitor;
 pub mod multiboot_boot;
@@ -55,7 +52,7 @@ use run_loop::{Request, next_rip};
 pub use run_report::{
     ChannelSummary, DisplayReport, Ending, EngineReport, HarvestedPool, MAX_ENGINE_HARVESTS,
     MAX_ENGINE_LOG_LINES, RunReport, WakeCounts, WindowsDiskReport, display_report_text,
-    engine_report_text, probe_report_text, windows_report_text,
+    engine_report_text, probe_report_text, windows_clock_text, windows_report_text,
 };
 pub use synthdev_wiring::{
     DisplayInput, HID_CLASS, KEYBOARD_CLASS, MAX_EVENTS_PER_POLL, MAX_QUEUED_EVENTS, VIDEO_CLASS,
@@ -72,9 +69,6 @@ const LOCAL_APIC_EMULATION_MODE: u32 = 0x0000_1005;
 /// (bit 10), as `docs/linux-guest-plan.md` step 4 and `ROADMAP.md` row `feas.synic` record them. Bit 1 (`X64MsrExit`) lets the
 /// MSR action list of `crate::msr` return an access as an exit; no MSR outside that list exits.
 const EXITS: u64 = (1 << 1) | (1 << 5) | (1 << 10);
-/// The synthetic feature mask the prototype settled on: present, Hv1, run time, reference counter, SynIC, timers,
-/// interrupt control, hypercall MSRs, VP index.
-const SYNTHETIC_MASK: u64 = 0x0040_05ff;
 /// The SINT the host's messages and event flags go to.
 const SINT: u32 = 2;
 /// `WHvRunVpExitReasonX64ApicEoi` (`WinHvPlatformDefs.h:2817`): the guest acknowledged a level-triggered interrupt. The exit
@@ -314,6 +308,7 @@ mod tests {
             windows_disk: None,
             windows_netvsc: None,
             display: None,
+            mmio_refusals: BTreeMap::new(),
         };
         assert_eq!(report.hypercalls(0x5d), 4);
         assert_eq!(report.hypercalls(0x5c), 0);

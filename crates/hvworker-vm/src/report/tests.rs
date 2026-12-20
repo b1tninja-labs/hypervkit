@@ -44,6 +44,9 @@ fn sample() -> RunReport {
         windows_disk: None,
         windows_netvsc: None,
         display: None,
+        // ---- mmio_refusals: begin (own block) ----
+        mmio_refusals: std::collections::BTreeMap::new(),
+        // ---- mmio_refusals: end ----
     };
     r.exits = 5;
     r.vp_exits = vec![5];
@@ -492,3 +495,34 @@ fn the_windows_sections_are_printed_only_when_those_features_were_active() {
         "{text}"
     );
 }
+
+// ---- windows_clock report: begin (own block) ----
+
+#[test]
+fn the_windows_clock_line_is_printed_only_when_a_clock_flag_is_set() {
+    use crate::vm::{GuestDialect, VmConfig, windows_clock_text};
+    let config = |frequency, tsc| VmConfig {
+        dialect: GuestDialect::Windows,
+        windows_frequency_msrs: frequency,
+        windows_reference_tsc: tsc,
+        ..VmConfig::default()
+    };
+    // Off: no bytes at all, and the golden report is as before.
+    assert_eq!(windows_clock_text(&VmConfig::default()), "");
+    assert_eq!(windows_clock_text(&config(false, false)), "");
+    assert_eq!(sample().summary(), SAMPLE_SUMMARY);
+    assert_eq!(sample().verbose_summary(), SAMPLE_VERBOSE);
+    assert_eq!(
+        windows_clock_text(&config(true, false)),
+        "windows clock: frequency msrs true reference tsc false; synthetic feature mask 0x400dff\n"
+    );
+    assert_eq!(
+        windows_clock_text(&config(false, true)),
+        "windows clock: frequency msrs false reference tsc true; synthetic feature mask 0x4007ff\n"
+    );
+    assert_eq!(
+        windows_clock_text(&config(true, true)),
+        "windows clock: frequency msrs true reference tsc true; synthetic feature mask 0x400fff\n"
+    );
+}
+// ---- windows_clock report: end ----

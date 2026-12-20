@@ -212,6 +212,14 @@ pub struct RunOptions {
     /// Offer a Windows-shaped network channel whose frames carry this many trailing zero bytes (`--netvsc-trailing-pad`, 0 to
     /// [`MAX_NETVSC_TRAILING_PAD`]); needs the Windows dialect.
     pub netvsc_trailing_pad: Option<usize>,
+    // ---- windows_clock: begin (own block) ----
+    /// Offer the frequency registers (`--windows-frequency-msrs`; synthetic feature bit 11); needs the Windows dialect.
+    /// **From decompile, unconfirmed against a running partition.**
+    pub windows_frequency_msrs: bool,
+    /// Offer the reference TSC page (`--windows-reference-tsc`; synthetic feature bit 9); needs the Windows dialect.
+    /// **From decompile, unconfirmed against a running partition.**
+    pub windows_reference_tsc: bool,
+    // ---- windows_clock: end ----
     /// Boot a Multiboot kernel and modules instead of a Linux kernel (`--multiboot-kernel`); then [`RunOptions::kernel`] is
     /// [`KernelSource::Multiboot`] and the Linux, PCI, framebuffer, `VMBus` and Windows options are refused.
     pub multiboot: Option<MultibootOptions>,
@@ -456,6 +464,8 @@ pub fn device_config(options: &RunOptions) -> VmConfig {
         ic_engine: options.ic_engine,
         windows_netvsc: options.netvsc_trailing_pad.is_some(),
         netvsc_trailing_pad: options.netvsc_trailing_pad.unwrap_or(0),
+        windows_frequency_msrs: options.windows_frequency_msrs,
+        windows_reference_tsc: options.windows_reference_tsc,
         chipset: options.legacy_irq,
         legacy_irq: options.legacy_irq,
         ..VmConfig::default()
@@ -582,6 +592,13 @@ RUN OPTIONS:
     --netvsc-trailing-pad <N>
                             offer a Windows-shaped synthetic network channel (no peer: no frame goes anywhere) whose
                             received frames carry N trailing zero bytes, 0 to {max_pad}; needs --guest-dialect windows
+    --windows-frequency-msrs
+                            offer the Windows guest the frequency registers (synthetic feature bit 11); needs
+                            --guest-dialect windows. Off by default. **From decompile, unconfirmed**: no partition
+                            has shown what the platform then serves
+    --windows-reference-tsc
+                            offer the Windows guest the reference TSC page (synthetic feature bit 9); needs
+                            --guest-dialect windows. Off by default. **From decompile, unconfirmed**
     --multiboot-kernel <path>
                             boot a Multiboot (version 1) kernel, ELF32, instead of a Linux bzImage, entered in 32-bit
                             protected mode with its modules and information structure placed by hvworker. Opt-in and
@@ -709,6 +726,8 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let mut guest_dialect = None;
     let mut windows_disk = None;
     let mut netvsc_pad = None;
+    let mut windows_frequency_msrs = false;
+    let mut windows_reference_tsc = false;
     let mut mb_kernel = None;
     let mut mb_cmdline = None;
     let mut ide_disk = None;
@@ -720,9 +739,20 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         seen.push(flag);
         match flag {
             "--help" | "-h" => return usage("--help must be the only argument"),
-            "--console" | "--stdin-console" | "--net" | "--balloon" | "--shutdown" | "--kvp"
-            | "--follow" | "--timestamps" | "--verbose" | "--net-switch" | "--ic-engine"
-            | "--legacy-irq" => {
+            "--console"
+            | "--stdin-console"
+            | "--net"
+            | "--balloon"
+            | "--shutdown"
+            | "--kvp"
+            | "--follow"
+            | "--timestamps"
+            | "--verbose"
+            | "--net-switch"
+            | "--ic-engine"
+            | "--legacy-irq"
+            | "--windows-frequency-msrs"
+            | "--windows-reference-tsc" => {
                 let slot = match flag {
                     "--console" => &mut console,
                     "--stdin-console" => &mut stdin_console,
@@ -735,6 +765,8 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--net-switch" => &mut net_switch,
                     "--ic-engine" => &mut ic_engine,
                     "--legacy-irq" => &mut legacy_irq,
+                    "--windows-frequency-msrs" => &mut windows_frequency_msrs,
+                    "--windows-reference-tsc" => &mut windows_reference_tsc,
                     _ => &mut kvp,
                 };
                 if *slot {
@@ -925,6 +957,14 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             )
         }
     };
+    for (given, flag) in [
+        (windows_frequency_msrs, "--windows-frequency-msrs"),
+        (windows_reference_tsc, "--windows-reference-tsc"),
+    ] {
+        if given && !windows {
+            return usage(format!("{flag} needs --guest-dialect windows"));
+        }
+    }
     let mut probes: Vec<ProbeOption> = Vec::new();
     for (index, value) in probe_values.into_iter().enumerate() {
         let probe = parse_probe(value, index)?;
@@ -1140,6 +1180,8 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         ic_engine,
         windows_disk,
         netvsc_trailing_pad,
+        windows_frequency_msrs,
+        windows_reference_tsc,
         multiboot,
         legacy_irq,
         ide_disk,
@@ -1192,6 +1234,8 @@ const REFUSED_WITH_MULTIBOOT: &[&str] = &[
     "--ic-engine",
     "--windows-disk",
     "--netvsc-trailing-pad",
+    "--windows-frequency-msrs",
+    "--windows-reference-tsc",
 ];
 
 /// Parses one `--multiboot-module` value, `<path>[=<string>]`, split at the first `=`. Errors name the module by its number

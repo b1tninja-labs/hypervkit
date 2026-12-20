@@ -3,14 +3,24 @@
 //! `WHV_MEMORY_ACCESS_CONTEXT` carries the instruction bytes, the access type, the guest-physical address and the `CS` and
 //! execution-state words, and nothing decoded (`hvworker_sys::MemoryAccess`; `WinHvPlatformDefs.h:2927-2939`): the
 //! hypervisor never hands over an operand size, a register number or an immediate. So the only question this module
-//! answers about "did WHP decode it" is whether it handed over instruction bytes at all ([`BridgeError::NoInstructionBytes`]),
-//! and a memory arm that decodes with [`hvworker_sys::mmio::decode`] keeps doing so; this bridge is for the accesses that
-//! decoder cannot serve: a 16- or 32-bit code segment ([`code_mode`] reads `CS` and `EFER.LMA`), `movsx`, `0x67`, a
-//! high-byte destination, a segment override.
+//! answers about "did WHP decode it" is whether it handed over instruction bytes at all ([`BridgeError::NoInstructionBytes`]).
+//!
+//! The memory arm of `exits.rs` calls [`emulate`] for every memory-access exit, in every code size: [`code_mode`] reads `CS`
+//! and `EFER.LMA`, so a 32- or 16-bit guest decodes as such (`A0-A3`, `0x67`, `movsx`, a high-byte destination, a segment
+//! override).
+//!
+//! **There is no fallback to the old decoder, [`hvworker_sys::mmio::decode`].** A fallback would be sound only for a refusal
+//! of the new decoder that the old one can serve. A differential run (every `0x00-0xff` first and second byte with fifteen
+//! third bytes and each prefix length, plus two million seeded strings, all as 64-bit code, 2026-12-20) found no input
+//! that the old decoder serves and the new one refuses, except one that no processor produces: an instruction of more than
+//! 15 bytes ([`hvworker_sys::mmio_decode::Refusal::TooLong`]). Where both serve, they agree on direction, size, register,
+//! value and length. Serving a 16-byte "instruction" would answer something that cannot have faulted, so the rule is: the new
+//! decoder's refusal stands, it is counted by name ([`BridgeError::reason`], `RunReport::mmio_refusals`) and the run ends as
+//! it did when the old decoder refused. The test `the_old_decoder_serves_nothing_the_bridge_refuses` in `exits/tests.rs`
+//! repeats the differential on a bounded sample.
 //!
 //! It owns no device and no register file: [`emulate`] takes the registers it needs through [`Regs`] and the device
-//! through [`MmioDevice`], and returns what to write back ([`Completion`]). Nothing calls it yet; the wiring into the
-//! memory arm of `exits.rs` is a later task, so the module is allowed to be dead code until then.
+//! through [`MmioDevice`], and returns what to write back ([`Completion`]).
 
 use hvworker_sys::mmio::Regs;
 use hvworker_sys::mmio_decode::{CodeMode, Direction, MmioInsn, Refusal};
@@ -38,6 +48,38 @@ pub(super) enum BridgeError {
     NoDeviceForLoad { gpa: u64, size: u8 },
     /// The device did not claim a store of `size` bytes at `gpa`.
     NoDeviceForStore { gpa: u64, size: u8 },
+    /// In 64-bit code the next instruction pointer would pass 2^64: no processor could have run that instruction.
+    RipOverflow,
+}
+
+impl BridgeError {
+    /// A short fixed name for the reason, the key of `RunReport::mmio_refusals`.
+    pub(super) fn reason(self) -> &'static str {
+        match self {
+            Self::NoInstructionBytes => "no instruction bytes",
+            Self::CountOutOfRange(_) => "instruction byte count out of range",
+            Self::NotReadOrWrite => "not a read or write",
+            Self::Refused(why) => match why {
+                Refusal::Truncated => "truncated",
+                Refusal::TooLong => "longer than 15 bytes",
+                Refusal::Lock => "lock prefix",
+                Refusal::RepPrefix => "rep prefix",
+                Refusal::StringOperation(_) => "string operation",
+                Refusal::Opcode(_) => "unsupported opcode",
+                Refusal::TwoByteOpcode(_) => "unsupported two-byte opcode",
+                Refusal::ThreeByteOpcode(_) => "three-byte opcode",
+                Refusal::SegmentRegisterMove(_) => "segment register move",
+                Refusal::RegisterOperand => "register operand",
+                Refusal::OpcodeExtension { .. } => "opcode extension",
+                Refusal::RexNotAdjacent => "rex not adjacent",
+                Refusal::MovsxdWithoutRexW => "movsxd without rex.w",
+            },
+            Self::DirectionMismatch => "direction mismatch",
+            Self::NoDeviceForLoad { .. } => "no device for load",
+            Self::NoDeviceForStore { .. } => "no device for store",
+            Self::RipOverflow => "instruction pointer overflow",
+        }
+    }
 }
 
 /// A device window: what [`emulate`] calls to complete the access.
@@ -103,7 +145,8 @@ pub(super) fn decode(access: &MemoryAccess) -> Result<MmioInsn, BridgeError> {
 ///
 /// # Errors
 ///
-/// A [`BridgeError`]; nothing has been written to the device unless the error is [`BridgeError::NoDeviceForStore`].
+/// A [`BridgeError`]. Nothing has been written to the device unless the error is [`BridgeError::NoDeviceForStore`] or
+/// [`BridgeError::RipOverflow`] (the access was performed, and the run ends).
 pub(super) fn emulate(
     access: &MemoryAccess,
     rip: u64,
@@ -138,11 +181,13 @@ pub(super) fn emulate(
             None
         }
     };
-    let next = rip.wrapping_add(u64::from(insn.len));
+    // 64-bit code does not wrap: a sum past 2^64 is refused (finding F3), the narrower modes wrap at their size.
     let next_rip = match code_mode(access) {
-        CodeMode::Bits64 => next,
-        CodeMode::Bits32 => next & 0xffff_ffff,
-        CodeMode::Bits16 => next & 0xffff,
+        CodeMode::Bits64 => rip
+            .checked_add(u64::from(insn.len))
+            .ok_or(BridgeError::RipOverflow)?,
+        CodeMode::Bits32 => rip.wrapping_add(u64::from(insn.len)) & 0xffff_ffff,
+        CodeMode::Bits16 => rip.wrapping_add(u64::from(insn.len)) & 0xffff,
     };
     Ok(Completion { register, next_rip })
 }

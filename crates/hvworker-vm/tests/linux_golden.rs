@@ -1202,10 +1202,11 @@ fn base_report(probe_log: Vec<ProbeRecord>, probe_stats: ProbeStats) -> RunRepor
         probe_stats,
         msr: MsrReport::default(),
         net_pump_calls: 0,
-        engine: None,         // @head-only
-        windows_disk: None,   // @head-only
-        windows_netvsc: None, // @head-only
-        display: None,        // @head-only
+        engine: None,                                         // @head-only
+        windows_disk: None,                                   // @head-only
+        windows_netvsc: None,                                 // @head-only
+        display: None,                                        // @head-only
+        mmio_refusals: std::collections::BTreeMap::default(), // @head-only
     }
 }
 

@@ -176,6 +176,19 @@ pub struct VmConfig {
     /// no Windows guest has run against these responders.
     pub windows_display: bool,
     // ---- windows_display: end ----
+    // ---- windows_clock: begin (own block) ----
+    /// Offer the frequency registers to the guest: sets synthetic feature bit 11 (`AccessFrequencyRegs`) in the partition
+    /// mask ([`crate::vm::clock_mask::synthetic_mask`]). **Needs [`GuestDialect::Windows`]**. Off by default: the mask is
+    /// the constant it always was. **From decompile, unconfirmed against a running partition**: the Windows kernel reads
+    /// MSRs `0x4000_0022` and `0x4000_0023` only if leaf `0x4000_0003` EDX bit 8 is set (K22); that this bit makes WHP set
+    /// it, and what values WHP then serves, are predictions.
+    pub windows_frequency_msrs: bool,
+    /// Offer the reference TSC page: sets synthetic feature bit 9 (`AccessPartitionReferenceTsc`) in the partition mask.
+    /// **Needs [`GuestDialect::Windows`]**. Off by default. **From decompile, unconfirmed against a running partition**:
+    /// Windows enables the page (MSR `0x4000_0021`) only if leaf `0x4000_0003` EAX bits 1 and 9 are both set (K20), and
+    /// boots without it. Nothing in the monitor serves the page; WHP would.
+    pub windows_reference_tsc: bool,
+    // ---- windows_clock: end ----
     // ---- multiboot: begin (own block) ----
     /// Boot a Multiboot kernel and modules instead of a Linux bzImage (see [`MultibootBoot`]; entered with
     /// [`Vm::boot_multiboot_with_config`]). `None` by default: the boot is Linux and every byte is as before. Refused
@@ -631,6 +644,14 @@ impl VmConfig {
             return Err("windows_display needs dialect Windows".to_owned());
         }
         // ---- windows_display check: end ----
+        // ---- windows_clock check: begin ----
+        if self.windows_frequency_msrs && !windows {
+            return Err("windows_frequency_msrs needs dialect Windows".to_owned());
+        }
+        if self.windows_reference_tsc && !windows {
+            return Err("windows_reference_tsc needs dialect Windows".to_owned());
+        }
+        // ---- windows_clock check: end ----
         Ok(())
     }
 

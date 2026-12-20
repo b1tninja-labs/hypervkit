@@ -876,6 +876,8 @@ const FLAGS: &[&str] = &[
     "--ic-engine",
     "--windows-disk",
     "--netvsc-trailing-pad",
+    "--windows-frequency-msrs",
+    "--windows-reference-tsc",
     "--multiboot-kernel",
     "--multiboot-module",
     "--multiboot-cmdline",

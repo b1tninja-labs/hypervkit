@@ -1,6 +1,7 @@
 //! What the monitor does with an exit: I/O ports, memory-mapped chipset and PCI access, MSRs and hypercalls, and the interrupts
 //! the exits leave to deliver.
 
+use super::mmio_bridge::{self, BridgeError, MmioDevice};
 use super::string_io::{StringMemory, StringPort, answer_string_io};
 use super::{EXIT_APIC_EOI, Ending, Hypervisor, Mem, Monitor, Step, next_rip};
 use crate::bus::{IoAccess, PortBus};
@@ -8,7 +9,6 @@ use crate::chipset_host::ChipsetHost;
 use crate::hypercall::Effect;
 use crate::msr::MsrOutcome;
 use crate::pci_host::PciHost;
-use hvworker_sys::mmio::{self, MmioKind};
 use hvworker_sys::{
     EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, EXIT_MEMORY_ACCESS, EXIT_MSR_ACCESS, ExitContext,
     GuestMemory, HResult, InterruptControl, IoPortContext, REG_PENDING_EVENT, RegisterValue, reg,
@@ -175,6 +175,10 @@ impl Monitor {
         }
         let bytes = access.instruction();
         if bytes.is_empty() {
+            *self
+                .mmio_refusals
+                .entry(BridgeError::NoInstructionBytes.reason())
+                .or_default() += 1;
             return Err(format!(
                 "memory access at {:#x} came with no instruction bytes",
                 access.gpa
@@ -188,35 +192,43 @@ impl Monitor {
         for (slot, value) in file.iter_mut().zip(&registers) {
             *slot = value.as_u64();
         }
-        let op = mmio::decode(bytes, &file).map_err(|e| {
-            format!(
-                "instruction {bytes:02x?} at {:#x} not decoded ({e:?}), access at {:#x}",
-                exit.rip, access.gpa
-            )
-        })?;
-        let next = exit.rip + u64::from(op.length);
-        match op.kind {
-            MmioKind::Read { dest_reg, size, .. } => {
-                let Some(loaded) = self.mmio_load(access.gpa, usize::from(size)) else {
-                    return Err(format!("no BAR decodes the read at {:#x}", access.gpa));
-                };
-                let old = file[usize::from(dest_reg & 15)];
-                let new = op.kind.apply_read(old, loaded);
-                Ok(hv.set_registers(
-                    vp,
-                    &[
-                        (u32::from(dest_reg & 15), RegisterValue::from_u64(new)),
-                        (reg::RIP, RegisterValue::from_u64(next)),
-                    ],
-                ))
+        // The code size comes from the exit's `CS`, `CR0.PE` and `EFER.LMA` (`mmio_bridge::code_mode`); the wide decoder
+        // decodes in that size, the direction is checked against the access type, and the next instruction pointer wraps
+        // at the code size (and never in 64-bit code, where an overflow ends the run). There is no fallback to the old
+        // decoder: see the module documentation of `mmio_bridge` for why. A refusal is counted by reason, and ends the run.
+        let outcome = mmio_bridge::emulate(&access, exit.rip, &file, &mut MonitorMmio(self));
+        let done = match outcome {
+            Ok(done) => done,
+            Err(why) => {
+                *self.mmio_refusals.entry(why.reason()).or_default() += 1;
+                return Err(match why {
+                    BridgeError::NoDeviceForLoad { .. } => {
+                        format!("no BAR decodes the read at {:#x}", access.gpa)
+                    }
+                    BridgeError::NoDeviceForStore { .. } => {
+                        format!("no BAR decodes the write at {:#x}", access.gpa)
+                    }
+                    BridgeError::RipOverflow => {
+                        "instruction pointer overflows after the memory exit".to_string()
+                    }
+                    other => format!(
+                        "instruction {bytes:02x?} at {:#x} not decoded ({other:?}), access at {:#x}",
+                        exit.rip, access.gpa
+                    ),
+                });
             }
-            MmioKind::Write { value, size } => {
-                if !self.mmio_store(access.gpa, usize::from(size), value) {
-                    return Err(format!("no BAR decodes the write at {:#x}", access.gpa));
-                }
-                Ok(hv.set_registers(vp, &[(reg::RIP, RegisterValue::from_u64(next))]))
-            }
-        }
+        };
+        let next = RegisterValue::from_u64(done.next_rip);
+        Ok(match done.register {
+            Some((dest, value)) => hv.set_registers(
+                vp,
+                &[
+                    (u32::from(dest), RegisterValue::from_u64(value)),
+                    (reg::RIP, next),
+                ],
+            ),
+            None => hv.set_registers(vp, &[(reg::RIP, next)]),
+        })
     }
 
     /// A load of `size` bytes from guest-physical `gpa`: the chipset's pages first, then the PCI BARs. `None` when nothing
@@ -443,3 +455,19 @@ impl StringPort for MonitorPorts<'_> {
         self.access(port, access, u64::from(value));
     }
 }
+
+/// The monitor as the device window of the MMIO bridge: the chipset's pages first, then the PCI BARs.
+struct MonitorMmio<'a>(&'a mut Monitor);
+
+impl MmioDevice for MonitorMmio<'_> {
+    fn load(&mut self, gpa: u64, size: usize) -> Option<u64> {
+        self.0.mmio_load(gpa, size)
+    }
+
+    fn store(&mut self, gpa: u64, size: usize, value: u64) -> bool {
+        self.0.mmio_store(gpa, size, value)
+    }
+}
+
+#[cfg(test)]
+mod tests;

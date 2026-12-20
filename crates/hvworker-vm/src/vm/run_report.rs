@@ -251,6 +251,11 @@ pub struct RunReport {
     pub windows_netvsc: Option<NetvscStats>,
     /// What the synthetic display and input channels did; `None` unless [`VmConfig::windows_display`] was set and offered.
     pub display: Option<DisplayReport>,
+    // ---- mmio_refusals: begin (own block) ----
+    /// Memory-access exits the MMIO bridge refused, by reason (a fixed name per reason); empty in a run that refused none.
+    /// A refusal ends the run, so the map holds the refusal that ended it and those of earlier runs of the same [`Vm`].
+    pub mmio_refusals: BTreeMap<&'static str, u64>,
+    // ---- mmio_refusals: end ----
 }
 
 /// The one report line of the engine (`None` when it did not run).
@@ -375,6 +380,25 @@ pub fn display_report_text(report: &RunReport, verbose: bool) -> String {
     text
 }
 
+// ---- windows_clock report: begin (own block) ----
+/// The one report line of the Windows clock opt-ins, only when [`VmConfig::windows_frequency_msrs`] or
+/// [`VmConfig::windows_reference_tsc`] is set (empty otherwise, so a run without them prints the same bytes as before). It
+/// names what was **requested** and the resulting synthetic feature mask; it says nothing about what WHP then served,
+/// which is unconfirmed.
+#[must_use]
+pub fn windows_clock_text(config: &super::VmConfig) -> String {
+    if !config.windows_frequency_msrs && !config.windows_reference_tsc {
+        return String::new();
+    }
+    format!(
+        "windows clock: frequency msrs {} reference tsc {}; synthetic feature mask {:#x}\n",
+        config.windows_frequency_msrs,
+        config.windows_reference_tsc,
+        super::clock_mask::synthetic_mask(config)
+    )
+}
+// ---- windows_clock report: end ----
+
 /// The text of a report's probe log: each record's [`Display`](fmt::Display) form (a header line and a hexdump), then
 /// a line counting the records the caps dropped, if any. Empty when no probe was configured. For a command-line
 /// program to print.
@@ -417,6 +441,25 @@ pub fn probe_report_text(report: &RunReport) -> String {
     }
     text
 }
+
+// ---- mmio_refusals: begin (own block) ----
+impl RunReport {
+    /// The report line of the refused memory accesses, empty when there were none (so that a run without a refusal prints
+    /// the same bytes as before).
+    #[must_use]
+    pub fn mmio_refusals_text(&self) -> String {
+        if self.mmio_refusals.is_empty() {
+            return String::new();
+        }
+        let items: Vec<String> = self
+            .mmio_refusals
+            .iter()
+            .map(|(reason, count)| format!("{reason} {count}"))
+            .collect();
+        format!("mmio refusals: {}\n", items.join(", "))
+    }
+}
+// ---- mmio_refusals: end ----
 
 impl RunReport {
     /// The serial output as text (invalid UTF-8 is replaced).
@@ -486,6 +529,9 @@ impl RunReport {
         for line in &self.hypercall_log {
             let _ = writeln!(out, "hypercall: {line}");
         }
+        // ---- mmio_refusals: begin (own block) ----
+        out.push_str(&self.mmio_refusals_text());
+        // ---- mmio_refusals: end ----
         for line in &self.pci_log {
             let _ = writeln!(out, "pci: {line}");
         }

@@ -177,6 +177,9 @@ impl RunReport {
             }
             let _ = writeln!(out);
         }
+        // ---- mmio_refusals: begin (own block) ----
+        out.push_str(&self.mmio_refusals_text());
+        // ---- mmio_refusals: end ----
         for device in &self.pci_devices {
             // The GPU has some twenty counters, nearly all zero in a healthy run: the short report names only the
             // non-zero ones (the long report has them all).

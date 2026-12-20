@@ -272,3 +272,91 @@ fn the_guest_reads_the_synic_msrs_with_apic_emulation() {
         word(&stored, 8)
     );
 }
+
+/// The mask the monitor uses today (`hvworker-vm`, `clock_mask::DEFAULT_MASK`, 0x0040_05ff) plus the two Windows clock
+/// opt-ins: bit 9 (`AccessPartitionReferenceTsc`) and bit 11 (`AccessFrequencyRegs`).
+const WINDOWS_CLOCK_MASK: u64 = 0x0040_05ff | (1 << 9) | (1 << 11);
+
+/// Would record leaves 0x40000003 to 0x40000006 (EAX, EBX, ECX, EDX) and `rdmsr 0x40000022` under the Windows clock mask.
+///
+/// **Never run.** Predictions from the ntoskrnl decompile (`docs/ghidra-ntoskrnl-hv-findings.md` K20 to K22), unconfirmed:
+/// leaf 3 EDX bit 8 appears (the Windows kernel reads the frequency MSRs only if it is set) and EAX bit 9 is set, and
+/// `rdmsr 0x40000022` returns a non-zero value. The test prints; it asserts nothing about the predictions. The MSR read
+/// is last, so a fault there cannot lose the leaf values already stored. Paste the printed values into
+/// `docs/enlightenment-matrix.md` rows C05, C06, C14, C16, C21 to C23, M08.
+#[test]
+#[ignore = "needs a partition: owner approval"]
+fn the_windows_mask_leaf_values_are_recorded() {
+    let mut program = Vec::new();
+    for (at, code) in (0x100u16..).step_by(0x10).zip(0x4000_0003u32..=0x4000_0006) {
+        leaf(code, at, &mut program);
+    }
+    program.extend([0xB0, 0x01, 0xE6, 0x80]); // mov al,1; out 0x80,al: the leaves are stored
+    msr_read(0x4000_0022, 0x140, &mut program);
+    program.extend([0xB0, 0x02, 0xE6, 0x80, 0xF4]); // mov al,2; out 0x80,al; hlt
+    let mut memory = GuestMemory::new(0x1000).expect("host memory");
+    assert!(memory.write(0, &program));
+    let partition = Partition::create().expect("create");
+    partition.set_processor_count(1).expect("processor count");
+    partition
+        .set_property_raw(LOCAL_APIC_EMULATION_MODE, &1u32.to_le_bytes())
+        .expect("apic mode");
+    let mut buffer = [0u8; 16];
+    buffer[..4].copy_from_slice(&1u32.to_le_bytes());
+    buffer[8..].copy_from_slice(&WINDOWS_CLOCK_MASK.to_le_bytes());
+    let set = partition.set_property_raw(SYNTHETIC_FEATURES_BANKS, &buffer);
+    eprintln!("set synthetic features {WINDOWS_CLOCK_MASK:#x}: {set:?}");
+    set.expect("features");
+    let setup = partition.setup();
+    eprintln!("setup: {setup:?}");
+    setup.expect("setup");
+    partition.map_gpa(&mut memory, 0).expect("map gpa");
+    partition.create_vp(0).expect("create vp");
+    partition
+        .set_registers(
+            0,
+            &[
+                (reg::RAX, RegisterValue::from_u64(0)),
+                (reg::RIP, RegisterValue::from_u64(0)),
+                (reg::RFLAGS, RegisterValue::from_u64(2)),
+                (reg::CS, RegisterValue::segment(0, 0xffff, 0, 0x9b)),
+                (DS, RegisterValue::segment(0, 0xffff, 0, 0x93)),
+            ],
+        )
+        .expect("registers");
+    // The first port exit says the leaves are stored; the second, if the MSR read did not fault, that it was read.
+    let first = partition.run_bounded(0, Duration::from_secs(3));
+    eprintln!("first run: {first:?}");
+    let leaves = memory.read(0x100, 0x40).expect("read leaves");
+    let second = partition.run_bounded(0, Duration::from_secs(3));
+    eprintln!("second run: {second:?}");
+    let msr = memory.read(0x140, 8);
+    partition.delete_vp(0).expect("delete vp");
+    drop(partition);
+    drop(memory);
+    for (i, code) in [0x4000_0003u32, 0x4000_0004, 0x4000_0005, 0x4000_0006]
+        .into_iter()
+        .enumerate()
+    {
+        let at = i * 4;
+        eprintln!(
+            "leaf {code:#x}: eax={:#x} ebx={:#x} ecx={:#x} edx={:#x}",
+            word(&leaves, at),
+            word(&leaves, at + 1),
+            word(&leaves, at + 2),
+            word(&leaves, at + 3)
+        );
+    }
+    eprintln!(
+        "prediction, leaf 3 EDX bit 8 set: {}; EAX bit 9 set: {}",
+        (word(&leaves, 3) >> 8) & 1,
+        (word(&leaves, 0) >> 9) & 1
+    );
+    if let Some(msr) = msr {
+        eprintln!(
+            "rdmsr 0x40000022: {:#x}:{:#x} (prediction: non-zero)",
+            word(&msr, 1),
+            word(&msr, 0)
+        );
+    }
+}
