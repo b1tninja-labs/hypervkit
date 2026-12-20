@@ -88,3 +88,91 @@ Two partitions in one process: **not usable on this host as the library builds a
 second cannot map its RAM while the first holds a mapping (`0xC0370008`), so two guests cannot run at the same time; they can run one
 after the other in one process (run 3). Network experiments with two guests on one switch need either two processes (not approved, and
 the in-process switch would not be shared) or a way to map for the second partition that this experiment did not find.
+
+
+## 5. Follow-up: what 0xC0370008 is and which mapping variants were tried (2026-12-19, HEAD 45b61ee)
+
+The owner approved two partitions in one process for these experiments (same envelope for each: 256 MiB at most, 1 processor, at most
+60 s, no disk, no network). Scratch only: the experiments are one stand-alone program outside the repository
+(`D:\temp\claude\s\783438191693\scratchpad\p2exp\src\main.rs`, 13 variants, its own `Cargo.toml`, calls `WinHvPlatform` and `kernel32`
+directly because `hvworker-sys` is the only crate allowed `unsafe` and its API cannot express most variants). No file of the repository
+except this one and `docs/regression-2026-12-19.md` was changed. Every variant ran as its own short process, one process at a time, with
+no guest code and no virtual processor run (variant 8 creates one and does not run it), and a `tasklist` check for strays first.
+
+### 5.1 What the code means (source)
+
+**Read in place, 2026-12-19, from the Windows SDK 10.0.26100.0 header
+`C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\ntstatus.h`, lines 23716 to 23722:**
+
+    // MessageId: STATUS_VID_PARTITION_ALREADY_EXISTS
+    // MessageText:
+    // Cannot create the partition for the virtualization infrastructure driver because another partition with the same name already exists.
+    #define STATUS_VID_PARTITION_ALREADY_EXISTS ((NTSTATUS)0xC0370008L)
+
+`shared\winerror.h` line 53512 has the same value as `ERROR_VID_PARTITION_ALREADY_EXISTS`. The `STATUS_VID_*` block of that header
+(from line 23653) is the status range of the virtualization infrastructure driver ("VID"); `0xC0370009` is the neighbouring
+`STATUS_VID_PARTITION_DOES_NOT_EXIST`. This confirms what the first write-up only recalled: the code is the VID's "another partition with
+the same name already exists". What it does **not** say is why `WHvMapGpaRange` returns a partition-creation status, or what "the same name"
+is (a per-process object name, an object the first mapping creates, or something else): the header gives message text only.
+**Unconfirmed**: the mechanism. The `primarysource` catalogue has nothing on it: `msdocs_search` for `WHvMapGpaRange`,
+`STATUS_VID_PARTITION_ALREADY_EXISTS`, `WHV_E_ HV_STATUS error codes WinHvPlatform` and `Windows Hypervisor Platform partition map GPA
+range` found no page about the platform (only unrelated hits), and `openspecs_search` for `STATUS_VID_PARTITION_ALREADY_EXISTS 0xC0370008`,
+`STATUS_VID_` and `STATUS_HV_OBJECT_IN_USE` (exact) returned nothing. No TLFS and no `hvspec` collection is served (`primarysource_collections`
+lists neither), and `WinHvPlatform.h` documents no limit on mappings. `docs/sources.md` should list the SDK header as the source of this
+code (not edited here).
+
+### 5.2 Variants (bare partitions, tiny memory, all in one process)
+
+How `hvworker-sys` allocates: `GuestMemory::new` calls `VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)` once per
+`GuestMemory`, so each partition's guest RAM is already a separate allocation (base 64 KiB aligned by the allocator), and `map_gpa` calls
+`WHvMapGpaRange(handle, base, gpa, size, 7)` after `WHvSetupPartition`. A and B below are two partitions in one process; "holds" means has
+a mapping. `Err 0xC0370008` is `0xC0370008` verbatim. Partition creation, the processor-count property and setup succeeded in every variant.
+
+| Variant | What was changed | Result, verbatim |
+|---|---|---|
+| v0 baseline | A maps 4 KiB at 0; B created and set up, maps 4 KiB at 0 | A `Ok`; B `Err 0xC0370008` |
+| v1 map before setup | `WHvMapGpaRange` before `WHvSetupPartition` (A and B), then again after | before setup: `Err 0x80070006` (invalid handle, both partitions); after setup: A `Ok`, B `Err 0xC0370008` |
+| v2 unmap A first | A maps; B maps (refused); **A calls `WHvUnmapGpaRange`**; B maps; A maps again; B unmaps; A maps | B while A holds `Err 0xC0370008`; A unmap `Ok`; **B after A unmapped `Ok`**; A again while B holds `Err 0xC0370008`; B unmap `Ok`; **A after B unmapped `Ok`** |
+| v3 alignment | B's host address 4 KiB aligned but not 64 KiB (base + 0x11000), 2 MiB aligned (base + 2 MiB), and a separate 64 KiB `VirtualAlloc` of 64 KiB size, at GPAs 0, 0x200000, 0x100000 | all three `Err 0xC0370008` (A: 64 KiB aligned, `Ok`) |
+| v4 file-mapping backing | A and B each backed by `CreateFileMappingW(INVALID_HANDLE_VALUE)` + `MapViewOfFile` (pagefile-backed section), then B again with `VirtualAlloc` | A `Ok`; B (view) `Err 0xC0370008`; B (`VirtualAlloc`) `Err 0xC0370008` |
+| v5 other GPAs | B at 0x1000, 0x10000, 0x100000, 0x10000000, 0x100000000, 0x8000000000 while A holds 0 | all six `Err 0xC0370008` |
+| v6 properties | `ExtendedVmExits` (code 1) = 0 on A and = 3 on B, set before setup, ProcessorCount 1 | A `Ok`; B `Err 0xC0370008` |
+| v7 same backing | B maps the very host address A mapped | `Err 0xC0370008` |
+| v8 vp before map | `WHvCreateVirtualProcessor(0)` on each partition before mapping | both vp creations `Ok`; A map `Ok`; B map `Err 0xC0370008` |
+| v9 flags | R, RW, RX, RWX in turn on A at 0 and on B at 0x10000, unmapping both between rounds | A `Ok` each time; B `Err 0xC0370008` each time; all unmaps `Ok` |
+| v10 threads | B created, set up and mapped on a second thread while A's thread lives | `Err 0xC0370008` |
+| v11 `WHvMapGpaRange2` | the same map with a process handle: `GetCurrentProcess()` (-1) and a real handle from `OpenProcess(PROCESS_ALL_ACCESS)` on the own pid | A (pseudo handle) `Ok`; B pseudo `Err 0xC0370008`; B real `Err 0xC0370008`; after A's unmap, B real `Ok` |
+| v12 APIC mode | `LocalApicEmulationMode` (code 0x1005) = 1 on both before setup | A `Ok`; B `Err 0xC0370008` |
+| v13 real sizes | B maps 256 MiB first, then A maps 256 MiB; B unmaps; A maps again | B `Ok`; A `Err 0xC0370008`; B unmap `Ok`; A after `Ok` |
+
+Not tried, as instructed or because they need more than the approval covers: `MEM_LARGE_PAGES` (needs a privilege), a second process,
+`WHvPartitionPropertyCodeSeparateSecurityDomain` or the other security-related properties, and anything that changes host state.
+
+### 5.3 Findings
+
+* **No variant let two partitions hold a mapping at once** (13 variants, 27 refused maps): not the order of setup and map, not the
+  size, the alignment, the GPA, the access flags, the backing (`VirtualAlloc`, a pagefile-backed section, the same address, a view),
+  the thread, a created virtual processor, the properties tried, the APIC mode, nor `WHvMapGpaRange2` with a process handle. So **step (c)
+  does not apply**: no change was found to report for the library.
+* **New fact: the slot is the mapping, not the partition.** In v2, v11 and v13 the second partition's map succeeded as soon as the first
+  partition had called `WHvUnmapGpaRange` for its range, with both partitions still alive and set up; and the first partition could not map
+  again while the second held a mapping. The earlier reading (the slot is released when the holder is dropped) was true but not the whole of it.
+  In-process that allows the two partitions to take turns, which is no use to two running guests whose RAM must stay mapped.
+* It does not depend on which partition came first (v13: B first, A refused) and the 4 KiB mapping is refused as firmly as a 256 MiB one.
+* Mapping before `WHvSetupPartition` is not an option (`0x80070006`, invalid handle) for either partition.
+
+### 5.4 Unconfirmed (what was not and could not be settled)
+
+* The mechanism: why a map reports "a partition with the same name already exists" (section 5.1 gives the message, not the cause).
+* Whether the limit is per process or per host. Only one process was used, as approved. If it were per host, the first mapping of any
+  partition anywhere on the host would be refused while another process holds one; the first mappings of this run all succeeded, but other
+  agents' test processes were on the host (see `docs/regression-2026-12-19.md` section 5.1) and whether any of them held a mapping at the time is not known.
+* The host's Hyper-V state: whether it is a property of this host's configuration or of the Windows build (10.0.26300), a host with
+  other virtual machines running (`vmwp` processes of others were present throughout), or a policy. No such setting was read or changed.
+* Whether a library change could avoid it, beyond the variants above (a single partition per process is the only arrangement shown to work).
+
+### 5.5 Verdict update
+
+Unchanged: two guests alive at once in one process are not possible on this host with `WHvMapGpaRange`/`WHvMapGpaRange2` as tried;
+sequentially they are. The `0xC0370008` is the VID's `STATUS_VID_PARTITION_ALREADY_EXISTS` (SDK header, read in place). The next
+experiment that could say more needs the owner: a second process (per-process or per-host?), and nothing in the repository's source needs to change for it.
