@@ -39,13 +39,16 @@ impl HvMessage {
         slot
     }
 
-    /// Reads a slot image; `None` if it is shorter than a header or the size byte overruns it.
+    /// Reads a slot image; `None` if it is shorter than a header or the size byte overruns it or exceeds [`MAX_PAYLOAD`].
     #[must_use]
     pub fn from_bytes(slot: &[u8]) -> Option<Self> {
         if slot.len() < PAYLOAD_OFFSET {
             return None;
         }
         let len = usize::from(slot[4]);
+        if len > MAX_PAYLOAD {
+            return None;
+        }
         let payload = slot.get(PAYLOAD_OFFSET..PAYLOAD_OFFSET + len)?;
         Some(Self {
             message_type: u32::from_le_bytes(slot[0..4].try_into().ok()?),
