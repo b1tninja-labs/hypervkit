@@ -3053,3 +3053,225 @@ mod engine_wiring {
         assert_eq!(&body[..golden.len()], &golden[..]);
     }
 }
+
+mod serial_merge {
+    use super::*;
+    use crate::devices::Uart16550;
+    use crate::follow::{ConsoleFollow, FollowHandle, Stream};
+
+    #[derive(Clone, Default)]
+    struct Seen {
+        bytes: Arc<Mutex<Vec<u8>>>,
+        notes: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl ConsoleFollow for Seen {
+        fn chunk(&mut self, stream: Stream, bytes: &[u8]) {
+            assert_eq!(stream, Stream::Serial);
+            self.bytes.lock().unwrap().extend_from_slice(bytes);
+        }
+        fn note(&mut self, text: &str) {
+            self.notes.lock().unwrap().push(text.to_owned());
+        }
+    }
+
+    fn legacy_monitor(follow: Option<&Seen>) -> (Monitor, Arc<ManualClock>) {
+        let (mut m, clock) = monitor(1);
+        m.chipset = Some(ChipsetHost::new(clock.clone(), 1_800_000_000).with_legacy(None, &[]));
+        if let Some(seen) = follow {
+            m.configure_services(&VmConfig {
+                follow: Some(FollowHandle::new(seen.clone())),
+                ..VmConfig::default()
+            });
+        }
+        (m, clock)
+    }
+
+    /// The guest `out`s each byte to `port`, one exit apiece, through the monitor's own exit handler.
+    fn guest_writes_port(m: &mut Monitor, hv: &Fake, port: u16, bytes: &[u8]) {
+        for (at, &byte) in bytes.iter().enumerate() {
+            let step = m.handle_exit(hv, 0, &out_byte(port, byte, 0x1000 + at as u64));
+            assert_eq!(step, Step::Continue);
+        }
+    }
+
+    fn legacy_counts(m: &Monitor) -> (u64, u64) {
+        let l = m
+            .report(Ending::Deadline, Duration::ZERO)
+            .chipset
+            .unwrap()
+            .legacy
+            .unwrap();
+        (l.com1_merged, l.com1_merge_dropped)
+    }
+
+    #[test]
+    fn login_written_to_port_0x3f8_reaches_the_report_the_follow_sink_and_the_power_off_scan() {
+        let seen = Seen::default();
+        let hv = Fake::new(1);
+        let (mut m, _) = legacy_monitor(Some(&seen));
+        m.results.shutdown_reply = Some(0);
+        guest_writes_port(&mut m, &hv, 0x3f8, b"login:");
+        m.pump_follow();
+        let report = m.report(Ending::Deadline, Duration::ZERO);
+        assert_eq!(report.serial, b"login:");
+        assert_eq!(report.serial_text(), "login:");
+        assert_eq!(report.serial_dropped, 0);
+        assert_eq!(*seen.bytes.lock().unwrap(), b"login:");
+        assert_eq!(report.port_counts.get(&0x3f8), Some(&6));
+        assert_eq!(legacy_counts(&m), (6, 0));
+        assert!(
+            report
+                .diagnostics()
+                .contains("serial merged 6 merge dropped 0")
+        );
+        // The chipset's own log has the same bytes, and the bus's device saw them exactly once.
+        let legacy = report.chipset.unwrap().legacy.unwrap();
+        assert_eq!(legacy.com1_output, b"login:");
+        assert_eq!(m.bus.uart().total_written(), 6);
+        // The power-off scan reads the same stream.
+        assert!(!m.guest_powered_off());
+        guest_writes_port(&mut m, &hv, 0x3f8, b"\n[  3.1] reboot: Power down\n");
+        assert!(m.guest_powered_off());
+        m.pump_follow();
+        assert_eq!(
+            *seen.bytes.lock().unwrap(),
+            b"login:\n[  3.1] reboot: Power down\n"
+        );
+    }
+
+    #[test]
+    fn a_run_whose_guest_prints_the_power_down_line_on_com1_ends_as_powered_off() {
+        let seen = Seen::default();
+        let line = b"reboot: Power down\n";
+        let exits = line
+            .iter()
+            .enumerate()
+            .map(|(at, &b)| Ok(Run::Exited(out_byte(0x3f8, b, 0x1000 + at as u64))))
+            .collect();
+        let hv = Fake::new(1).script(0, exits);
+        let (mut m, _) = legacy_monitor(Some(&seen));
+        m.results.shutdown_reply = Some(0);
+        let ending = run_vps(&hv, &mut m, Instant::now(), Duration::from_secs(5));
+        assert_eq!(ending, Ending::GuestPoweredOff);
+        assert_eq!(*seen.bytes.lock().unwrap(), line);
+        assert_eq!(m.report(ending, Duration::ZERO).serial, line);
+    }
+
+    #[test]
+    fn with_legacy_irq_off_the_old_serial_device_answers_exactly_as_before() {
+        let golden = b"Linux version 6.1\nlogin: ";
+        let seen_plain = Seen::default();
+        let seen_chipset = Seen::default();
+        let hv = Fake::new(1);
+        let (mut plain, _) = monitor(1);
+        plain.configure_services(&VmConfig {
+            follow: Some(FollowHandle::new(seen_plain.clone())),
+            ..VmConfig::default()
+        });
+        let (mut chipset, clock) = monitor(1);
+        chipset.chipset = Some(ChipsetHost::new(clock, 1_800_000_000)); // no with_legacy
+        chipset.configure_services(&VmConfig {
+            follow: Some(FollowHandle::new(seen_chipset.clone())),
+            ..VmConfig::default()
+        });
+        for m in [&mut plain, &mut chipset] {
+            guest_writes_port(m, &hv, 0x3f8, golden);
+            m.pump_follow();
+        }
+        let a = plain.report(Ending::Deadline, Duration::ZERO);
+        let b = chipset.report(Ending::Deadline, Duration::ZERO);
+        assert_eq!(a.serial, golden);
+        assert_eq!(b.serial, a.serial);
+        assert_eq!((a.serial_dropped, b.serial_dropped), (0, 0));
+        assert_eq!(a.port_counts, b.port_counts);
+        assert_eq!(*seen_plain.bytes.lock().unwrap(), golden);
+        assert_eq!(*seen_chipset.bytes.lock().unwrap(), golden);
+        assert!(b.chipset.unwrap().legacy.is_none());
+    }
+
+    #[test]
+    fn the_chipset_uart_owns_the_whole_window_so_the_old_device_sees_no_guest_access() {
+        let hv = Fake::new(1);
+        let (mut m, _) = legacy_monitor(None);
+        for port in 0x3f8..=0x3ffu16 {
+            guest_writes_port(&mut m, &hv, port, b"a");
+        }
+        // Only the transmit register's byte is output; the other seven writes are register writes of the chipset's UART.
+        assert_eq!(m.report(Ending::Deadline, Duration::ZERO).serial, b"a");
+        assert_eq!(m.bus.uart().total_written(), 1);
+        // A read answers from the chipset's UART (line status: transmitter empty), not from the bus's.
+        m.handle_exit(&hv, 0, &in_byte(0x3fd, 0, 0x2000));
+        assert_eq!(hv.answers.lock().unwrap().last().unwrap().1 & 0x60, 0x60);
+        assert_eq!(m.bus.uart().total_written(), 1);
+    }
+
+    #[test]
+    fn com1_bytes_interleave_in_arrival_order_with_the_old_device_and_other_ports() {
+        let seen = Seen::default();
+        let hv = Fake::new(1);
+        let (mut m, _) = legacy_monitor(Some(&seen));
+        guest_writes_port(&mut m, &hv, 0x3f8, b"AB");
+        guest_writes_port(&mut m, &hv, 0x80, b"zz"); // another port between
+        m.bus.write(0x3f8, u32::from(b'C')); // the old device, as a test double for a second writer
+        guest_writes_port(&mut m, &hv, 0x3f8, b"D");
+        m.pump_follow();
+        guest_writes_port(&mut m, &hv, 0x3f8, b"E");
+        m.bus.write(0x3f8, u32::from(b'F'));
+        m.pump_follow();
+        let serial = m.report(Ending::Deadline, Duration::ZERO).serial;
+        assert_eq!(serial, b"ABCDEF");
+        assert_eq!(*seen.bytes.lock().unwrap(), b"ABCDEF");
+        assert_eq!(legacy_counts(&m), (4, 0));
+    }
+
+    #[test]
+    fn the_serial_cap_applies_to_com1_bytes_counts_the_rest_and_tells_the_sink_once() {
+        let seen = Seen::default();
+        let (mut m, _) = legacy_monitor(Some(&seen));
+        let chipset = m.chipset.as_mut().unwrap();
+        let access = IoAccess {
+            write: true,
+            size: 1,
+        };
+        let n = Uart16550::MAX_OUTPUT + 1000;
+        for _ in 0..n {
+            chipset.serve_port(&mut m.bus, 0x3f8, access, u64::from(b'.'));
+        }
+        m.pump_follow();
+        m.pump_follow();
+        let report = m.report(Ending::Deadline, Duration::ZERO);
+        assert_eq!(report.serial.len(), Uart16550::MAX_OUTPUT);
+        assert_eq!(report.serial_dropped, 1000);
+        assert_eq!(
+            legacy_counts(&m),
+            (Uart16550::MAX_OUTPUT as u64, 1000),
+            "merged plus dropped is every byte sent"
+        );
+        assert_eq!(seen.bytes.lock().unwrap().len(), Uart16550::MAX_OUTPUT);
+        assert_eq!(seen.notes.lock().unwrap().len(), 1);
+        assert!(report.diagnostics().contains("serial bytes dropped 1000"));
+        // A power-off line past the cap is still seen: the scan reads the recent bytes, kept or not.
+        m.results.shutdown_reply = Some(0);
+        let hv = Fake::new(1);
+        guest_writes_port(&mut m, &hv, 0x3f8, b"\nreboot: System halted\n");
+        assert!(m.guest_powered_off());
+    }
+
+    #[test]
+    fn a_hostile_64_kib_flood_of_every_byte_value_arrives_whole_and_in_order() {
+        let seen = Seen::default();
+        let hv = Fake::new(1);
+        let (mut m, _) = legacy_monitor(Some(&seen));
+        let flood: Vec<u8> = (0..64u32 << 10)
+            .map(|i| (i * 7 + i / 256).to_le_bytes()[0])
+            .collect();
+        guest_writes_port(&mut m, &hv, 0x3f8, &flood);
+        m.pump_follow();
+        let report = m.report(Ending::Deadline, Duration::ZERO);
+        assert_eq!(report.serial, flood);
+        assert_eq!(*seen.bytes.lock().unwrap(), flood);
+        assert_eq!(report.serial_dropped, 0);
+        assert_eq!(legacy_counts(&m), (flood.len() as u64, 0));
+    }
+}

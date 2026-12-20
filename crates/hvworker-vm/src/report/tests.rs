@@ -250,6 +250,24 @@ fn the_legacy_line_appears_only_when_the_legacy_devices_were_attached() {
 }
 
 #[test]
+fn the_legacy_line_counts_the_com1_bytes_merged_into_the_serial_output_and_those_the_cap_refused() {
+    let mut r = sample();
+    r.chipset = Some(crate::ChipsetReport {
+        legacy: Some(crate::LegacyReport {
+            com1_merged: 123,
+            com1_merge_dropped: 45,
+            ..crate::LegacyReport::default()
+        }),
+        ..crate::ChipsetReport::default()
+    });
+    let text = r.diagnostics();
+    assert!(
+        text.contains("serial merged 123 merge dropped 45 "),
+        "{text}"
+    );
+}
+
+#[test]
 fn the_verbose_hint_is_printed_even_when_both_logs_are_empty() {
     let mut r = sample();
     r.vmbus_log.clear();

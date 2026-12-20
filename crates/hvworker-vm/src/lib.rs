@@ -25,6 +25,7 @@ pub mod pci_host;
 pub mod report;
 pub mod services;
 pub mod storvsc;
+pub mod synthdev;
 pub mod vm;
 
 pub use bus::{IoAccess, PortBus};

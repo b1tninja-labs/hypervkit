@@ -832,4 +832,104 @@ mod legacy {
         let disk = cloned.clone().ide.unwrap().make();
         assert_eq!(disk.len_sectors(), 2);
     }
+
+    fn serve_out(h: &mut ChipsetHost, bus: &mut crate::bus::PortBus, port: u16, bytes: &[u8]) {
+        for &byte in bytes {
+            h.serve_port(bus, port, access(true, 1), u64::from(byte));
+        }
+    }
+
+    #[test]
+    fn com1_bytes_reach_the_bus_serial_device_once_in_order_and_are_counted() {
+        use crate::bus::PortBus;
+        let (mut h, clock) = legacy_host(None);
+        let mut bus = PortBus::new(clock);
+        serve_out(&mut h, &mut bus, 0x3f8, b"login:");
+        // Reads, other registers and other devices add nothing.
+        h.serve_port(&mut bus, 0x3fd, access(false, 1), 0);
+        serve_out(&mut h, &mut bus, 0x3f9, &[0x01]);
+        serve_out(&mut h, &mut bus, 0x20, &[0x11]);
+        assert_eq!(bus.uart().output(), b"login:");
+        assert_eq!(bus.uart().total_written(), 6);
+        // The chipset owns the port: the bus counted each access once and its own device answered none.
+        assert_eq!(bus.counts().get(&0x3f8), Some(&6));
+        let report = h.report().legacy.unwrap();
+        assert_eq!(report.com1_output, b"login:");
+        assert_eq!((report.com1_merged, report.com1_merge_dropped), (6, 0));
+        assert!(h.claims_port_here(0x3f8) && h.claims_port_here(0x3ff));
+    }
+
+    #[test]
+    fn a_transmit_with_the_divisor_latch_set_is_not_output_and_is_not_merged() {
+        use crate::bus::PortBus;
+        let (mut h, clock) = legacy_host(None);
+        let mut bus = PortBus::new(clock);
+        serve_out(&mut h, &mut bus, 0x3fb, &[0x80]); // DLAB
+        serve_out(&mut h, &mut bus, 0x3f8, &[0x0c]); // divisor low
+        serve_out(&mut h, &mut bus, 0x3fb, &[0x03]);
+        serve_out(&mut h, &mut bus, 0x3f8, b"ok");
+        assert_eq!(bus.uart().output(), b"ok");
+        assert_eq!(h.report().legacy.unwrap().com1_merged, 2);
+    }
+
+    #[test]
+    fn without_the_legacy_devices_serve_port_leaves_the_bus_serial_device_to_the_bus() {
+        use crate::bus::PortBus;
+        let clock = Arc::new(ManualClock::new());
+        let mut h = ChipsetHost::new(clock.clone(), BASE);
+        let mut bus = PortBus::new(clock);
+        assert!(!h.claims_port_here(0x3f8));
+        bus.write(0x3f8, u32::from(b'A'));
+        serve_out(&mut h, &mut bus, 0x70, &[0x0a]);
+        bus.write(0x3f8, u32::from(b'B'));
+        assert_eq!(bus.uart().output(), b"AB");
+        assert!(h.report().legacy.is_none());
+    }
+
+    #[test]
+    fn bytes_from_both_devices_land_in_the_order_they_arrived() {
+        use crate::bus::PortBus;
+        let (mut h, clock) = legacy_host(None);
+        let mut bus = PortBus::new(clock);
+        bus.write(0x3f8, u32::from(b'A'));
+        serve_out(&mut h, &mut bus, 0x3f8, b"BC");
+        bus.write(0x3f8, u32::from(b'D'));
+        serve_out(&mut h, &mut bus, 0x3f8, b"E");
+        assert_eq!(bus.uart().output(), b"ABCDE");
+        assert_eq!(h.report().legacy.unwrap().com1_merged, 3);
+    }
+
+    #[test]
+    fn the_serial_cap_is_shared_and_what_it_refuses_is_counted_as_merge_dropped() {
+        use crate::bus::PortBus;
+        use crate::devices::Uart16550;
+        let (mut h, clock) = legacy_host(None);
+        let mut bus = PortBus::new(clock);
+        for _ in 0..Uart16550::MAX_OUTPUT - 10 {
+            bus.write(0x3f8, u32::from(b'.'));
+        }
+        serve_out(&mut h, &mut bus, 0x3f8, &[b'x'; 30]);
+        assert_eq!(bus.uart().output().len(), Uart16550::MAX_OUTPUT);
+        assert_eq!(bus.uart().dropped(), 20);
+        let report = h.report().legacy.unwrap();
+        assert_eq!((report.com1_merged, report.com1_merge_dropped), (10, 20));
+        assert_eq!(report.com1_merged + report.com1_merge_dropped, 30);
+    }
+
+    #[test]
+    fn a_flood_past_both_caps_keeps_the_cap_and_counts_every_other_byte() {
+        use crate::bus::PortBus;
+        use crate::devices::Uart16550;
+        let (mut h, clock) = legacy_host(None);
+        let mut bus = PortBus::new(clock);
+        let n = Uart16550::MAX_OUTPUT + 70_000;
+        for _ in 0..n {
+            h.serve_port(&mut bus, 0x3f8, access(true, 1), u64::from(b'z'));
+        }
+        assert_eq!(bus.uart().output().len(), Uart16550::MAX_OUTPUT);
+        let report = h.report().legacy.unwrap();
+        assert_eq!(report.com1_merged, Uart16550::MAX_OUTPUT as u64);
+        assert_eq!(report.com1_merge_dropped, 70_000);
+        assert_eq!(report.com1_tx_total, n as u64);
+    }
 }

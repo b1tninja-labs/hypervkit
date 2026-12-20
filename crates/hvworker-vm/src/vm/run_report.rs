@@ -157,7 +157,9 @@ pub struct RunReport {
     /// Whether the guest wrote `SLP_EN` with the S5 sleep type to the ACPI PM1a control register: the primary power-off signal.
     /// False when the run ended by the console-text fallback or not at all.
     pub pm1a_powered_off: bool,
-    /// The first [`crate::devices::Uart16550::MAX_OUTPUT`] bytes the guest wrote to the serial port.
+    /// The first [`crate::devices::Uart16550::MAX_OUTPUT`] bytes the guest wrote to the serial port, which with
+    /// [`VmConfig::legacy_irq`] are the bytes it wrote to the legacy COM1 (counted in
+    /// `chipset.legacy.com1_merged`; the chipset owns the port then and the bus's own device sees none).
     pub serial: Vec<u8>,
     /// Serial bytes past that, counted and not kept.
     pub serial_dropped: u64,
@@ -398,7 +400,7 @@ impl RunReport {
             if let Some(legacy) = &chipset.legacy {
                 let _ = writeln!(
                     out,
-                    "chipset legacy: pic {} pit {} uart {} ide {} (port 0x43 shared writes {}) pic deliveries {} (last vector {:x?}) pit edges {} coalesced {} foreign {} ide irqs {} com1 tx {} kept {} dropped {} rx accepted {} dropped {}",
+                    "chipset legacy: pic {} pit {} uart {} ide {} (port 0x43 shared writes {}) pic deliveries {} (last vector {:x?}) pit edges {} coalesced {} foreign {} ide irqs {} com1 tx {} kept {} dropped {} serial merged {} merge dropped {} rx accepted {} dropped {}",
                     legacy.pic_accesses,
                     legacy.pit_accesses,
                     legacy.uart_accesses,
@@ -413,6 +415,8 @@ impl RunReport {
                     legacy.com1_tx_total,
                     legacy.com1_output.len(),
                     legacy.com1_output_dropped,
+                    legacy.com1_merged,
+                    legacy.com1_merge_dropped,
                     legacy.com1_input_accepted,
                     legacy.com1_input_dropped
                 );

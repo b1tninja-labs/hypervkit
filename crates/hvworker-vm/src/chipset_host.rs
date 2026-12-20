@@ -43,7 +43,13 @@
 //!   platform delivers the second interrupt of a vector is **unconfirmed** (the proper route is an `ExtINT` pending event,
 //!   which `hvworker-sys` has no type for).
 //! - **COM1 output** is kept in [`LegacyReport::com1_output`] (at most [`COM1_OUTPUT_CAP`] bytes, the rest counted in
-//!   [`LegacyReport::com1_output_dropped`]); nothing merges it into `RunReport::serial` yet.
+//!   [`LegacyReport::com1_output_dropped`]) and, as the monitor serves each port write ([`ChipsetHost::serve_port`]), also
+//!   handed to the serial device of the [`PortBus`], the one `RunReport::serial`, the follow sink and the power-off scan
+//!   read. **One owner**: with the legacy devices attached the 16550 here owns ports 0x3F8 to 0x3FF
+//!   ([`ChipsetHost::claims_port_here`] is checked before the bus on every exit, string I/O included), so the bus's own
+//!   serial device never answers a guest access and the bytes cannot arrive twice; without them nothing changes. The bus
+//!   device is the shared sink and its [`crate::Uart16550::MAX_OUTPUT`] cap is the one cap: [`LegacyReport::com1_merged`]
+//!   counts the bytes it kept and [`LegacyReport::com1_merge_dropped`] those it did not (past the cap).
 //! - **String I/O** (`ins` and `outs`) is not wired: see the `hurd.stringio` row and the report of this change.
 //!
 //! Level pins need the guest's EOI. `WHvRunVpExitReasonX64ApicEoi` ("an exit caused by an APIC EOI of a level-triggered
@@ -53,6 +59,7 @@
 
 use crate::bus::{IoAccess, PortBus, merge_read};
 use crate::clock::Clock;
+use crate::devices::Uart16550;
 use hvworker_chipset::hpet::{self, Hpet, HpetConfig, Route};
 use hvworker_chipset::ioapic::{self, Delivery, DeliveryMode, DestMode, IoApic, PINS, Trigger};
 use hvworker_chipset::pic::Pic8259;
@@ -258,6 +265,10 @@ pub struct LegacyReport {
     pub com1_output: Vec<u8>,
     /// Transmitted bytes not kept for want of room.
     pub com1_output_dropped: u64,
+    /// Transmitted bytes the serial path of the port bus kept (the `RunReport::serial` bytes that came from COM1 here).
+    pub com1_merged: u64,
+    /// Transmitted bytes the serial path did not keep (its cap was reached, or the unmerged buffer of a caller that never merges overflowed).
+    pub com1_merge_dropped: u64,
     /// Input bytes the host queued for COM1.
     pub com1_input_accepted: u64,
     /// Input bytes refused because the queue was at `Uart16550Rx::INPUT_CAP`.
@@ -291,6 +302,11 @@ struct Legacy {
     ide_line: bool,
     out: Vec<u8>,
     out_dropped: u64,
+    /// Transmitted bytes the serial path of the bus has not been given yet (what one access produced, unless the caller
+    /// never merges: at most [`COM1_OUTPUT_CAP`]).
+    pending: Vec<u8>,
+    /// Bytes `pending` had no room for, not yet counted in `com1_merge_dropped`.
+    pending_lost: u64,
     counts: LegacyReport,
 }
 
@@ -310,6 +326,11 @@ impl Legacy {
                 self.out.push(byte);
             } else {
                 self.out_dropped = self.out_dropped.saturating_add(1);
+            }
+            if self.pending.len() < COM1_OUTPUT_CAP {
+                self.pending.push(byte);
+            } else {
+                self.pending_lost = self.pending_lost.saturating_add(1);
             }
         }
     }
@@ -353,6 +374,8 @@ impl ChipsetHost {
             ide_line: false,
             out: Vec::new(),
             out_dropped: 0,
+            pending: Vec::new(),
+            pending_lost: 0,
             counts: LegacyReport::default(),
         }));
         self
@@ -385,7 +408,36 @@ impl ChipsetHost {
                 u32::try_from(rax & 0xffff_ffff).unwrap_or(0),
             );
         }
-        self.port_io(port, access, rax)
+        let rax = self.port_io(port, access, rax);
+        if access.write {
+            self.merge_com1(bus);
+        }
+        rax
+    }
+
+    /// Gives the serial device of `bus` the COM1 bytes transmitted since the last call, in order, and counts what it kept
+    /// and what it refused (see the module documentation). Nothing without the legacy devices.
+    fn merge_com1(&mut self, bus: &mut PortBus) {
+        let Some(l) = self.legacy.as_mut() else {
+            return;
+        };
+        if l.pending.is_empty() && l.pending_lost == 0 {
+            return;
+        }
+        let fresh = std::mem::take(&mut l.pending);
+        let lost = std::mem::take(&mut l.pending_lost);
+        let (total, refused) = (bus.uart().total_written(), bus.uart().dropped());
+        for &byte in &fresh {
+            bus.write_sized(Uart16550::BASE, 1, u32::from(byte));
+        }
+        let sent = fresh.len() as u64;
+        let taken = bus.uart().total_written() - total;
+        let capped = bus.uart().dropped() - refused;
+        let counts = &mut l.counts;
+        counts.com1_merged = counts.com1_merged.saturating_add(taken - capped);
+        counts.com1_merge_dropped = counts
+            .com1_merge_dropped
+            .saturating_add(capped + (sent - taken) + lost);
     }
 
     /// Whether an access to `port` must also be given to the port bus: a write to the PIT's control port 0x43 when the
