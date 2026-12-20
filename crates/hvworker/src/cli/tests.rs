@@ -1,0 +1,1017 @@
+use super::*;
+
+#[test]
+fn the_printed_streams_carry_no_escape_osc_or_other_terminal_control() {
+    // An OSC 52 clipboard write, a CSI colour, a title set, a C1 CSI, a bell and DEL, in both streams.
+    let osc52 = b"\x1b]52;c;aGVsbG8=\x07 ok\n";
+    let csi = b"\x1b[31mred\x1b[0m \x9b2J \x7f\x00 end";
+    let out = stream_output(Some(osc52), csi);
+    for b in &out {
+        assert!(
+            matches!(b, b'\n' | b'\r' | b'\t' | 0x20..=0x7e),
+            "byte {b:#x} reached the terminal: {out:?}"
+        );
+    }
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.starts_with(".]52;c;aGVsbG8=. ok\n--- serial ---\n"),
+        "{text}"
+    );
+    assert!(text.contains(".[31mred.[0m"), "{text}");
+    assert!(text.ends_with(" end\n"), "{text}");
+}
+
+#[test]
+fn without_a_console_only_the_serial_stream_is_printed() {
+    assert_eq!(
+        stream_output(None, b"login: "),
+        b"--- serial ---\nlogin: \n"
+    );
+}
+
+fn run(args: &[&str]) -> Result<RunOptions, UsageError> {
+    let mut all = vec!["run"];
+    all.extend_from_slice(args);
+    match parse(&all)? {
+        Command::Run(o) => Ok(o),
+        other => panic!("not a run: {other:?}"),
+    }
+}
+
+fn err(args: &[&str]) -> String {
+    run(args).expect_err("should be refused").0
+}
+
+#[test]
+fn defaults() {
+    let o = run(&["--kernel", "k"]).unwrap();
+    assert_eq!(o.kernel, KernelSource::Path("k".into()));
+    assert_eq!(o.initrd, InitrdSource::None);
+    assert_eq!(o.cmdline, DEFAULT_CMDLINE);
+    assert_eq!((o.cpus, o.mem_mib, o.timeout_secs), (1, 256, 60));
+    assert!(!o.console && !o.stdin_console);
+    assert_eq!(mem_bytes(&o), 256 << 20);
+}
+
+#[test]
+fn everything_given() {
+    let o = run(&[
+        "--kernel",
+        "wsl",
+        "--initrd",
+        "builtin-sleeper",
+        "--cmdline",
+        "a b",
+        "--cpus",
+        "8",
+        "--mem-mib",
+        "512",
+        "--console",
+        "--stdin-console",
+        "--timeout-secs",
+        "5",
+    ])
+    .unwrap();
+    assert_eq!(o.kernel, KernelSource::Wsl);
+    assert_eq!(o.initrd, InitrdSource::BuiltinSleeper);
+    assert_eq!(o.cmdline, "a b");
+    assert_eq!((o.cpus, o.mem_mib, o.timeout_secs), (8, 512, 5));
+    assert!(o.console && o.stdin_console);
+}
+
+const SHUTDOWN: &str = "0e0b6031-5213-4934-818b-38d90ced39db";
+const SHUTDOWN_BYTES: [u8; 16] = [
+    0x31, 0x60, 0x0b, 0x0e, 0x13, 0x52, 0x34, 0x49, 0x81, 0x8b, 0x38, 0xd9, 0x0c, 0xed, 0x39, 0xdb,
+];
+
+#[test]
+fn guid_is_mixed_endian() {
+    assert_eq!(parse_guid(SHUTDOWN).unwrap(), SHUTDOWN_BYTES);
+    assert_eq!(
+        parse_guid(&SHUTDOWN.to_uppercase()).unwrap(),
+        SHUTDOWN_BYTES
+    );
+    // The same layout the monitor's own constant uses.
+    assert_eq!(
+        parse_guid("a9a0f4e7-5a45-4d96-b827-8a841e8c03e6").unwrap(),
+        [
+            0xe7, 0xf4, 0xa0, 0xa9, 0x45, 0x5a, 0x96, 0x4d, 0xb8, 0x27, 0x8a, 0x84, 0x1e, 0x8c,
+            0x03, 0xe6
+        ]
+    );
+}
+
+#[test]
+fn guid_forms_are_strict() {
+    for bad in [
+        "",
+        "{0e0b6031-5213-4934-818b-38d90ced39db}",
+        "0e0b6031521349348-18b-38d90ced39db",
+        "0e0b6031-5213-4934-818b-38d90ced39d",
+        "0e0b6031-5213-4934-818b-38d90ced39dbb",
+        "0e0b6031-5213-4934-818b38d90ced39db-",
+        "0e0b6031-5213-4934-818b-38d90ced39dg",
+        "0e0b603-15213-4934-818b-38d90ced39db",
+        "0e0b6031-5213-4934-818b-38d90ced39d+",
+        " 0e0b6031-5213-4934-818b-38d90ced39db",
+    ] {
+        assert!(parse_guid(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn probe_forms() {
+    let o = run(&["--kernel", "k", "--probe", SHUTDOWN]).unwrap();
+    assert_eq!(o.probes.len(), 1);
+    assert_eq!(o.probes[0].class, SHUTDOWN_BYTES);
+    assert_eq!(o.probes[0].instance, [0x50; 16]);
+    assert_eq!(o.probes[0].name, "probe0");
+    let inst = "11111111-2222-3333-4444-555555555555";
+    let o = run(&[
+        "--kernel",
+        "k",
+        "--probe",
+        &format!("{SHUTDOWN},{inst}:sd"),
+        "--probe",
+        &format!("{SHUTDOWN}:other"),
+    ])
+    .unwrap();
+    assert_eq!(o.probes[0].name, "sd");
+    assert_eq!(o.probes[0].instance, parse_guid(inst).unwrap());
+    assert_eq!(o.probes[1].instance, [0x51; 16]);
+    assert_eq!(o.probes[1].name, "other");
+    assert_eq!(run(&["--kernel", "k"]).unwrap().probes.len(), 0);
+}
+
+#[test]
+fn probe_refusals() {
+    let k = |p: &str| err(&["--kernel", "k", "--probe", p]);
+    assert!(k("nonsense").contains("class"));
+    assert!(k(&format!("{SHUTDOWN},bad")).contains("instance"));
+    assert!(k(&format!("{SHUTDOWN}:")).contains("empty"));
+    assert!(k(&format!("{SHUTDOWN}:a b")).contains("letters"));
+    assert!(k(&format!("{SHUTDOWN}:{}", "n".repeat(33))).contains("longer"));
+    assert!(err(&["--kernel", "k", "--probe"]).contains("needs a value"));
+    // The same instance twice (the default instance of a second probe is another one).
+    let dup = format!("{SHUTDOWN},11111111-2222-3333-4444-555555555555");
+    assert!(err(&["--kernel", "k", "--probe", &dup, "--probe", &dup]).contains("same instance"));
+    assert!(
+        err(&[
+            "--kernel",
+            "k",
+            "--probe",
+            &format!("{SHUTDOWN}:x"),
+            "--probe",
+            &format!("{SHUTDOWN},11111111-2222-3333-4444-555555555555:x"),
+        ])
+        .contains("same name")
+    );
+    let mut args = vec!["--kernel", "k"];
+    let values: Vec<String> = (0..5).map(|i| format!("{SHUTDOWN}:p{i}")).collect();
+    for v in values.iter().take(4) {
+        args.extend(["--probe", v]);
+    }
+    assert_eq!(run(&args).unwrap().probes.len(), 4);
+    args.extend(["--probe", &values[4]]);
+    assert!(err(&args).contains("more than 4"));
+}
+
+#[test]
+fn kvp_daemon_initrd_rules() {
+    let o = run(&["--kernel", "k", "--initrd", "builtin-kvp-daemon"]).unwrap();
+    assert_eq!(o.initrd, InitrdSource::BuiltinKvpDaemon);
+    assert!(o.kvp, "the daemon implies --kvp");
+    assert_eq!(o.kvp_daemon_seconds, None);
+    let o = run(&[
+        "--kernel",
+        "k",
+        "--initrd",
+        "builtin-kvp-daemon",
+        "--kvp",
+        "--kvp-daemon-seconds",
+        "50",
+    ])
+    .unwrap();
+    assert_eq!(o.kvp_daemon_seconds, Some(50));
+    let with = |s: &str| {
+        err(&[
+            "--kernel",
+            "k",
+            "--initrd",
+            "builtin-kvp-daemon",
+            "--kvp-daemon-seconds",
+            s,
+        ])
+    };
+    assert!(with("0").contains("outside"));
+    assert!(with("51").contains("outside"));
+    assert!(with("x").contains("not a number"));
+    assert!(
+        err(&["--kernel", "k", "--kvp-daemon-seconds", "5"])
+            .contains("needs --initrd builtin-kvp-daemon")
+    );
+    assert!(
+        err(&[
+            "--kernel",
+            "k",
+            "--initrd",
+            "builtin-sleeper",
+            "--kvp-daemon-seconds",
+            "5"
+        ])
+        .contains("needs --initrd builtin-kvp-daemon")
+    );
+    assert!(
+        err(&[
+            "--kernel",
+            "k",
+            "--initrd",
+            "builtin-kvp-daemon",
+            "--kvp-daemon-seconds",
+            "5",
+            "--kvp-daemon-seconds",
+            "6"
+        ])
+        .contains("twice")
+    );
+    assert!(check_initrd(&InitrdSource::BuiltinKvpDaemon, |_| false).is_ok());
+}
+
+#[test]
+fn a_probe_cannot_take_the_instance_of_a_service_this_run_offers() {
+    // A GUID of one repeated byte is that byte sixteen times in either endianness.
+    let inst = |b: u8| {
+        let h = format!("{b:02x}");
+        format!(
+            "{SHUTDOWN},{}-{}-{}-{}-{}",
+            h.repeat(4),
+            h.repeat(2),
+            h.repeat(2),
+            h.repeat(2),
+            h.repeat(6)
+        )
+    };
+    let base = ["--kernel", "k"];
+    let with = |extra: &[&str], probe: &str| {
+        let mut args = base.to_vec();
+        args.extend_from_slice(extra);
+        args.extend(["--probe", probe]);
+        run(&args)
+    };
+    // Heartbeat (0x11) and time sync (0x22) are always offered.
+    for b in [0x11u8, 0x22] {
+        let e = with(&[], &inst(b)).unwrap_err().to_string();
+        assert!(e.contains("instance GUID is the"), "{e}");
+    }
+    // Shutdown (0x33) and KVP (0x44) only when asked for.
+    assert!(with(&[], &inst(0x33)).is_ok());
+    assert!(with(&[], &inst(0x44)).is_ok());
+    assert!(with(&["--shutdown"], &inst(0x33)).is_err());
+    assert!(with(&["--shutdown-after", "5"], &inst(0x33)).is_err());
+    assert!(with(&["--kvp"], &inst(0x44)).is_err());
+    assert!(with(&["--initrd", "builtin-kvp-daemon"], &inst(0x44)).is_err());
+    // The default instance of a probe is none of them.
+    assert!(with(&["--shutdown", "--kvp"], SHUTDOWN).is_ok());
+}
+
+#[test]
+fn the_kvp_daemon_must_finish_inside_the_timeout_with_room_to_boot() {
+    let daemon = |secs: &str, timeout: &str| {
+        run(&[
+            "--kernel",
+            "k",
+            "--initrd",
+            "builtin-kvp-daemon",
+            "--kvp-daemon-seconds",
+            secs,
+            "--timeout-secs",
+            timeout,
+        ])
+    };
+    assert!(daemon("12", "22").is_ok());
+    let e = daemon("12", "21").unwrap_err().to_string();
+    assert!(e.contains("--timeout-secs 21"), "{e}");
+    assert!(daemon("50", "30").is_err());
+    assert!(daemon("50", "60").is_ok());
+}
+
+#[test]
+fn help_lists_probe_and_daemon() {
+    let h = help_text();
+    for t in [
+        "--probe <class-guid>",
+        "--kvp-daemon-seconds",
+        "builtin-kvp-daemon",
+        "--follow",
+        "--timestamps",
+    ] {
+        assert!(h.contains(t), "{t}");
+    }
+}
+
+#[test]
+fn follow_and_timestamps_parse_and_default_off() {
+    let o = run(&["--kernel", "k"]).unwrap();
+    assert!(!o.follow && !o.timestamps);
+    let o = run(&["--kernel", "k", "--follow"]).unwrap();
+    assert!(o.follow && !o.timestamps);
+    let o = run(&["--timestamps", "--kernel", "k", "--follow"]).unwrap();
+    assert!(o.follow && o.timestamps);
+    let o = run(&["--kernel", "k", "--follow", "--console", "--timestamps"]).unwrap();
+    assert!(o.follow && o.timestamps && o.console);
+}
+
+#[test]
+fn verbose_parses_defaults_off_and_does_not_repeat() {
+    assert!(!run(&["--kernel", "k"]).unwrap().verbose);
+    assert!(run(&["--verbose", "--kernel", "k"]).unwrap().verbose);
+    assert!(
+        run(&["--kernel", "k", "--follow", "--verbose"])
+            .unwrap()
+            .verbose
+    );
+    assert!(err(&["--kernel", "k", "--verbose", "--verbose"]).contains("twice"));
+    assert!(help_text().contains("--verbose"));
+}
+
+#[test]
+fn timestamps_need_follow_and_neither_repeats() {
+    assert!(err(&["--kernel", "k", "--timestamps"]).contains("--timestamps needs --follow"));
+    assert!(err(&["--kernel", "k", "--follow", "--follow"]).contains("twice"));
+    assert!(err(&["--kernel", "k", "--follow", "--timestamps", "--timestamps"]).contains("twice"));
+    // A value is not taken by the switch: the next word is still a flag.
+    assert!(err(&["--kernel", "k", "--follow", "x"]).contains("unknown option"));
+}
+
+#[test]
+fn initrd_forms() {
+    let o = run(&["--kernel", "k", "--initrd", "x.cpio"]).unwrap();
+    assert_eq!(o.initrd, InitrdSource::Path("x.cpio".into()));
+    let o = run(&[
+        "--kernel",
+        "k",
+        "--initrd",
+        "builtin-hvc-writer",
+        "--console",
+    ])
+    .unwrap();
+    assert_eq!(o.initrd, InitrdSource::BuiltinHvcWriter);
+}
+
+#[test]
+fn kernel_is_never_implicit() {
+    assert!(err(&[]).contains("--kernel is required"));
+    assert!(err(&["--cpus", "2"]).contains("--kernel is required"));
+}
+
+#[test]
+fn cpus_range() {
+    for bad in ["0", "9", "-1", "x", ""] {
+        assert!(
+            err(&["--kernel", "k", "--cpus", bad]).contains("--cpus"),
+            "{bad}"
+        );
+    }
+    for good in ["1", "8"] {
+        assert!(run(&["--kernel", "k", "--cpus", good]).is_ok());
+    }
+}
+
+#[test]
+fn mem_and_timeout_range() {
+    assert!(err(&["--kernel", "k", "--mem-mib", "63"]).contains("outside"));
+    assert!(err(&["--kernel", "k", "--mem-mib", "16385"]).contains("outside"));
+    assert!(run(&["--kernel", "k", "--mem-mib", "64"]).is_ok());
+    assert!(err(&["--kernel", "k", "--timeout-secs", "0"]).contains("outside"));
+    assert!(err(&["--kernel", "k", "--timeout-secs", "86401"]).contains("outside"));
+}
+
+#[test]
+fn dependent_and_repeated_flags() {
+    assert!(err(&["--kernel", "k", "--stdin-console"]).contains("needs --console"));
+    assert!(err(&["--kernel", "k", "--initrd", "builtin-hvc-writer"]).contains("--console"));
+    assert!(err(&["--kernel", "a", "--kernel", "b"]).contains("twice"));
+    assert!(err(&["--kernel", "k", "--console", "--console"]).contains("twice"));
+    assert!(err(&["--kernel"]).contains("needs a value"));
+    assert!(err(&["--kernel", "k", "--bogus"]).contains("unknown option"));
+    assert!(err(&["--kernel", "k", "--help"]).contains("only argument"));
+}
+
+#[test]
+fn device_flags_default_off() {
+    let o = run(&["--kernel", "k"]).unwrap();
+    assert!(!o.net && !o.balloon && !o.shutdown && !o.kvp);
+    assert_eq!(
+        (
+            o.balloon_target_pages,
+            o.shutdown_after_secs,
+            o.console_of_record
+        ),
+        (None, None, None)
+    );
+}
+
+#[test]
+fn device_flags_given() {
+    let o = run(&[
+        "--kernel",
+        "k",
+        "--net",
+        "--balloon",
+        "--balloon-target-pages",
+        "1000",
+        "--shutdown",
+        "--kvp",
+    ])
+    .unwrap();
+    assert!(o.net && o.balloon && o.shutdown && o.kvp);
+    assert_eq!(o.balloon_target_pages, Some(1000));
+    assert_eq!(o.shutdown_after_secs, None);
+    assert!(err(&["--kernel", "k", "--net", "--net"]).contains("twice"));
+    assert!(err(&["--kernel", "k", "--kvp", "--kvp"]).contains("twice"));
+}
+
+#[test]
+fn balloon_target_rules() {
+    assert!(err(&["--kernel", "k", "--balloon-target-pages", "5"]).contains("needs --balloon"));
+    let b = ["--kernel", "k", "--balloon", "--balloon-target-pages"];
+    let with = |v: &'static str| {
+        let mut a = b.to_vec();
+        a.push(v);
+        run(&a)
+    };
+    for bad in ["0", "x", "-1", "", "65537", "4294967296"] {
+        assert!(with(bad).is_err(), "{bad}");
+    }
+    // 256 MiB is 65536 pages.
+    assert_eq!(with("65536").unwrap().balloon_target_pages, Some(65536));
+    assert_eq!(with("1").unwrap().balloon_target_pages, Some(1));
+    assert!(
+        err(&["--kernel", "k", "--balloon", "--balloon-target-pages"]).contains("needs a value")
+    );
+    assert!(
+        run(&[
+            "--kernel",
+            "k",
+            "--balloon",
+            "--mem-mib",
+            "512",
+            "--balloon-target-pages",
+            "131072"
+        ])
+        .is_ok()
+    );
+}
+
+#[test]
+fn shutdown_after_implies_shutdown_and_is_bounded() {
+    let o = run(&["--kernel", "k", "--shutdown-after", "10"]).unwrap();
+    assert!(o.shutdown);
+    assert_eq!(o.shutdown_after_secs, Some(10));
+    let o = run(&["--kernel", "k", "--shutdown", "--shutdown-after", "59"]).unwrap();
+    assert!(o.shutdown);
+    for bad in ["0", "60", "x", "-1", ""] {
+        assert!(
+            err(&["--kernel", "k", "--shutdown-after", bad]).contains("--shutdown-after"),
+            "{bad}"
+        );
+    }
+    assert!(err(&["--kernel", "k", "--shutdown-after"]).contains("needs a value"));
+    assert!(
+        err(&[
+            "--kernel",
+            "k",
+            "--shutdown-after",
+            "1",
+            "--shutdown-after",
+            "2"
+        ])
+        .contains("twice")
+    );
+    assert!(
+        err(&[
+            "--kernel",
+            "k",
+            "--timeout-secs",
+            "1",
+            "--shutdown-after",
+            "1"
+        ])
+        .contains("at least 2")
+    );
+    assert!(
+        run(&[
+            "--kernel",
+            "k",
+            "--timeout-secs",
+            "2",
+            "--shutdown-after",
+            "1"
+        ])
+        .is_ok()
+    );
+}
+
+#[test]
+fn cmdline_append_extends_the_default() {
+    let o = run(&["--kernel", "k", "--cmdline-append", "quiet"]).unwrap();
+    assert_eq!(o.cmdline, format!("{DEFAULT_CMDLINE} quiet"));
+    assert!(err(&["--kernel", "k", "--cmdline-append", "  "]).contains("empty"));
+    assert!(err(&["--kernel", "k", "--cmdline-append"]).contains("needs a value"));
+    assert!(
+        err(&[
+            "--kernel",
+            "k",
+            "--cmdline-append",
+            "a",
+            "--cmdline-append",
+            "b"
+        ])
+        .contains("twice")
+    );
+    let e = err(&["--kernel", "k", "--cmdline", "x", "--cmdline-append", "y"]);
+    assert!(e.contains("--cmdline replaces"));
+    assert!(err(&["--kernel", "k", "--cmdline", ""]).contains("empty"));
+    // --cmdline alone still replaces.
+    assert_eq!(
+        run(&["--kernel", "k", "--cmdline", "x"]).unwrap().cmdline,
+        "x"
+    );
+}
+
+#[test]
+fn console_of_record_preset() {
+    let o = run(&["--kernel", "k", "--console", "--console-of-record", "hvc0"]).unwrap();
+    assert_eq!(o.console_of_record, Some(ConsoleOfRecord::Hvc0));
+    assert_eq!(o.cmdline, CMDLINE_HVC0_RECORD);
+    assert!(o.cmdline.contains("console=hvc0") && o.cmdline.contains("8250.nr_uarts=0"));
+    let o = run(&[
+        "--kernel",
+        "k",
+        "--console",
+        "--console-of-record",
+        "hvc0",
+        "--cmdline-append",
+        "quiet",
+    ])
+    .unwrap();
+    assert_eq!(o.cmdline, format!("{CMDLINE_HVC0_RECORD} quiet"));
+    assert!(err(&["--kernel", "k", "--console-of-record", "hvc0"]).contains("needs --console"));
+    assert!(
+        err(&["--kernel", "k", "--console", "--console-of-record", "ttyS0"])
+            .contains("not a preset")
+    );
+    assert!(
+        err(&[
+            "--kernel",
+            "k",
+            "--console",
+            "--console-of-record",
+            "console=hvc0 x"
+        ])
+        .contains("not a preset")
+    );
+    assert!(err(&["--kernel", "k", "--console", "--console-of-record"]).contains("needs a value"));
+    assert!(
+        err(&[
+            "--kernel",
+            "k",
+            "--console",
+            "--console-of-record",
+            "hvc0",
+            "--cmdline",
+            "x"
+        ])
+        .contains("--cmdline replaces")
+    );
+}
+
+#[test]
+fn subcommands() {
+    assert_eq!(
+        parse::<&str>(&[]).unwrap_err().0,
+        "no subcommand; try --help"
+    );
+    assert_eq!(parse(&["--help"]), Ok(Command::Help));
+    assert_eq!(parse(&["info"]), Ok(Command::Info));
+    assert!(parse(&["info", "x"]).is_err());
+    assert!(parse(&["boot"]).is_err());
+}
+
+#[test]
+fn kernel_resolution() {
+    let none = |_: &Path| false;
+    let all = |_: &Path| true;
+    let p = KernelSource::Path("k".into());
+    assert_eq!(resolve_kernel(&p, all), Ok(PathBuf::from("k")));
+    assert!(
+        resolve_kernel(&p, none)
+            .unwrap_err()
+            .0
+            .contains("does not exist")
+    );
+    assert_eq!(
+        resolve_kernel(&KernelSource::Wsl, all),
+        Ok(PathBuf::from(WSL_KERNEL_CANDIDATES[0]))
+    );
+    assert!(resolve_kernel(&KernelSource::Wsl, none).is_err());
+}
+
+#[test]
+fn initrd_check() {
+    let none = |_: &Path| false;
+    assert!(check_initrd(&InitrdSource::Path("x".into()), none).is_err());
+    assert!(check_initrd(&InitrdSource::Path("x".into()), |_| true).is_ok());
+    assert!(check_initrd(&InitrdSource::BuiltinSleeper, none).is_ok());
+    assert!(check_initrd(&InitrdSource::None, none).is_ok());
+}
+
+#[test]
+fn help_mentions_exit_codes() {
+    let h = help_text();
+    assert!(h.contains("EXIT CODES") && h.contains("--stdin-console"));
+    for flag in [
+        "--net",
+        "--balloon ",
+        "--balloon-target-pages",
+        "--shutdown ",
+        "--shutdown-after",
+        "--kvp",
+        "--cmdline-append",
+        "--console-of-record hvc0",
+    ] {
+        assert!(h.contains(flag), "{flag}");
+    }
+}
+
+#[test]
+fn exit_code_of_an_ending() {
+    use hvworker_vm::Ending;
+    assert_eq!(exit_code(&Ending::GuestPoweredOff), EXIT_OK);
+    assert_eq!(exit_code(&Ending::Deadline), EXIT_OK);
+    assert_eq!(exit_code(&Ending::Halt { rip: 1 }), EXIT_OK);
+    assert_eq!(exit_code(&Ending::Failed("x".into())), EXIT_UNHANDLED);
+    assert_eq!(exit_code(&Ending::Unhandled("x".into())), EXIT_UNHANDLED);
+}
+
+#[test]
+fn framebuffer_flags_parse_and_default_to_off() {
+    let o = run(&["--kernel", "k"]).unwrap();
+    assert_eq!(
+        (o.framebuffer, o.fb_snapshot, o.fb_every_secs),
+        (None, None, None)
+    );
+    assert_eq!(
+        o.cmdline, DEFAULT_CMDLINE,
+        "no framebuffer, no console=tty0"
+    );
+    let o = run(&[
+        "--kernel",
+        "k",
+        "--framebuffer",
+        "1024x768",
+        "--fb-snapshot",
+        "out/boot.ppm",
+        "--fb-every-secs",
+        "10",
+    ])
+    .unwrap();
+    let fb = o.framebuffer.unwrap();
+    assert_eq!((fb.width(), fb.height(), fb.stride()), (1024, 768, 4096));
+    assert_eq!(o.fb_snapshot, Some(PathBuf::from("out/boot.ppm")));
+    assert_eq!(o.fb_every_secs, Some(10));
+    assert!(run(&["--kernel", "k", "--framebuffer", "1920X1200"]).is_ok());
+}
+
+#[test]
+fn framebuffer_sizes_are_bounded_and_strict() {
+    assert!(parse_framebuffer("1920x1200").is_ok());
+    assert!(parse_framebuffer("64x64").is_ok());
+    for bad in [
+        "1921x1200",
+        "1920x1201",
+        "63x768",
+        "1024x63",
+        "0x0",
+        "1024",
+        "x768",
+        "1024x",
+        "1024x768x2",
+        "-1x768",
+        "+1024x768",
+        " 1024x768",
+        "1024 x768",
+        "99999x99999",
+        "100000x100000",
+        "99999999999999999999x1",
+        "",
+        "1e3x768",
+        "0x400",
+    ] {
+        assert!(parse_framebuffer(bad).is_err(), "{bad:?} should be refused");
+    }
+    assert!(err(&["--kernel", "k", "--framebuffer", "1921x1200"]).contains("outside"));
+}
+
+#[test]
+fn framebuffer_flags_need_their_prerequisites_and_are_not_repeated() {
+    assert!(err(&["--kernel", "k", "--fb-snapshot", "a.ppm"]).contains("needs --framebuffer"));
+    assert!(
+        err(&[
+            "--kernel",
+            "k",
+            "--framebuffer",
+            "640x480",
+            "--fb-every-secs",
+            "5"
+        ])
+        .contains("needs --fb-snapshot")
+    );
+    assert!(
+        err(&[
+            "--kernel",
+            "k",
+            "--framebuffer",
+            "640x480",
+            "--fb-snapshot",
+            ""
+        ])
+        .contains("empty")
+    );
+    assert!(
+        err(&[
+            "--kernel",
+            "k",
+            "--framebuffer",
+            "640x480",
+            "--framebuffer",
+            "640x480"
+        ])
+        .contains("twice")
+    );
+    assert!(err(&["--kernel", "k", "--framebuffer"]).contains("needs a value"));
+}
+
+#[test]
+fn periodic_snapshots_are_at_most_seven() {
+    let base = [
+        "--kernel",
+        "k",
+        "--framebuffer",
+        "640x480",
+        "--fb-snapshot",
+        "a.ppm",
+    ];
+    let with = |every: &str, timeout: &str| {
+        let mut args = base.to_vec();
+        args.extend(["--fb-every-secs", every, "--timeout-secs", timeout]);
+        run(&args)
+    };
+    assert!(with("10", "60").is_ok(), "6 periodic files");
+    assert!(with("9", "63").is_ok(), "7 periodic files");
+    assert!(
+        with("9", "72").unwrap_err().0.contains("at most 7"),
+        "8 periodic files"
+    );
+    assert!(with("60", "60").is_ok());
+    assert!(with("61", "60").unwrap_err().0.contains("outside"));
+    assert!(with("0", "60").unwrap_err().0.contains("outside"));
+    assert!(with("1", "60").unwrap_err().0.contains("60 periodic"));
+}
+
+#[test]
+fn the_framebuffer_console_goes_in_front_of_the_serial_one() {
+    let o = run(&["--kernel", "k", "--framebuffer", "1024x768"]).unwrap();
+    assert!(
+        o.cmdline.contains("console=tty0 console=ttyS0"),
+        "{}",
+        o.cmdline
+    );
+    assert_eq!(o.cmdline.matches("console=").count(), 2);
+    // The serial console stays last, so it is the console of record.
+    assert!(o.cmdline.rfind("console=ttyS0") > o.cmdline.rfind("console=tty0"));
+    let o = run(&[
+        "--kernel",
+        "k",
+        "--framebuffer",
+        "1024x768",
+        "--console",
+        "--console-of-record",
+        "hvc0",
+    ])
+    .unwrap();
+    assert!(
+        o.cmdline
+            .contains("console=tty0 console=ttyS0 console=hvc0"),
+        "{}",
+        o.cmdline
+    );
+    let o = run(&[
+        "--kernel",
+        "k",
+        "--framebuffer",
+        "1024x768",
+        "--cmdline-append",
+        "quiet",
+    ])
+    .unwrap();
+    assert!(o.cmdline.ends_with(" quiet") && o.cmdline.contains("console=tty0 console=ttyS0"));
+    // An explicit --cmdline is the caller's, untouched.
+    let o = run(&[
+        "--kernel",
+        "k",
+        "--framebuffer",
+        "1024x768",
+        "--cmdline",
+        "console=ttyS0",
+    ])
+    .unwrap();
+    assert_eq!(o.cmdline, "console=ttyS0");
+    assert_eq!(
+        with_framebuffer_console("a console=tty0 b"),
+        "a console=tty0 b"
+    );
+    assert_eq!(with_framebuffer_console("a b"), "a b console=tty0");
+    assert_eq!(with_framebuffer_console(""), "console=tty0");
+    assert_eq!(
+        with_framebuffer_console("console=ttyS0"),
+        "console=tty0 console=ttyS0"
+    );
+    assert_eq!(
+        with_framebuffer_console("x console=ttyS0 y"),
+        "x console=tty0 console=ttyS0 y"
+    );
+}
+
+#[test]
+fn gpu_and_net_switch_flags_parse_and_default_to_off() {
+    let o = run(&["--kernel", "k"]).unwrap();
+    assert_eq!((o.gpu, o.net_switch, o.net_peer), (None, false, None));
+    let o = run(&["--kernel", "k", "--gpu", "1024x768", "--net-switch"]).unwrap();
+    assert_eq!(
+        o.gpu,
+        Some(GpuConfig {
+            width: 1024,
+            height: 768
+        })
+    );
+    assert!(o.net_switch && !o.net, "--net-switch is its own device");
+    assert!(run(&["--kernel", "k", "--gpu", "64X64"]).is_ok());
+    assert!(run(&["--kernel", "k", "--gpu", "1920x1200"]).is_ok());
+}
+
+#[test]
+fn gpu_sizes_are_bounded_and_strict() {
+    for bad in [
+        "",
+        "x",
+        "1024",
+        "1024x",
+        "x768",
+        "0x0",
+        "63x64",
+        "64x63",
+        "1921x1200",
+        "1920x1201",
+        "-1x64",
+        "+64x64",
+        " 64x64",
+        "64x64 ",
+        "64x64x64",
+        "0x40x0",
+        "99999x99999",
+        "100000x64",
+        "4294967296x64",
+        "1e3x64",
+        "64,64",
+        "０64x64",
+    ] {
+        assert!(parse_gpu(bad).is_err(), "{bad:?} should be refused");
+    }
+    let e = err(&["--kernel", "k", "--gpu", "1921x1200"]);
+    assert!(e.contains("outside 64x64 to 1920x1200"), "{e}");
+    assert!(err(&["--kernel", "k", "--gpu"]).contains("needs a value"));
+    assert!(err(&["--kernel", "k", "--gpu", "64x64", "--gpu", "64x64"]).contains("twice"));
+}
+
+#[test]
+fn net_switch_peer_and_dhcp_need_each_other_and_are_strict() {
+    let o = run(&["--kernel", "k", "--net-switch", "--net-peer", "10.0.2.2"]).unwrap();
+    assert_eq!(
+        o.net_peer,
+        Some(PeerOption {
+            ip: [10, 0, 2, 2],
+            dhcp: Some((15, 4))
+        })
+    );
+    let o = run(&[
+        "--kernel",
+        "k",
+        "--net-switch",
+        "--net-peer",
+        "10.0.2.2",
+        "--net-dhcp",
+        "30:2",
+    ])
+    .unwrap();
+    assert_eq!(o.net_peer.unwrap().dhcp, Some((30, 2)));
+    let o = run(&[
+        "--kernel",
+        "k",
+        "--net-switch",
+        "--net-peer",
+        "10.0.2.2",
+        "--net-dhcp",
+        "off",
+    ])
+    .unwrap();
+    assert_eq!(o.net_peer.unwrap().dhcp, None);
+    assert!(err(&["--kernel", "k", "--net-peer", "10.0.2.2"]).contains("needs --net-switch"));
+    assert!(
+        err(&["--kernel", "k", "--net-switch", "--net-dhcp", "15:4"]).contains("needs --net-peer")
+    );
+    assert!(
+        err(&["--kernel", "k", "--net", "--net-switch"]).contains("alternatives"),
+        "the echo peer and the switch are two backends of one device"
+    );
+    for bad in [
+        "",
+        "10.0.2",
+        "10.0.2.2.2",
+        "10.0.2.256",
+        "10.0.2.-1",
+        "10.0.2.+1",
+        "10..2.2",
+        "10.0.2.0",
+        "10.0.2.255",
+        "0.0.2.2",
+        "224.0.0.1",
+        "255.255.255.255",
+        "a.b.c.d",
+        "010.0.2.0002",
+        "10.0.2.2 ",
+        "1000.0.2.2",
+    ] {
+        let e = err(&["--kernel", "k", "--net-switch", "--net-peer", bad]);
+        assert!(e.contains("--net-peer"), "{bad:?}: {e}");
+    }
+    for bad in [
+        "", "15", "15:", ":4", "0:4", "15:0", "15:17", "250:10", "255:1", "a:b", "15:4:1", "-1:4",
+    ] {
+        let e = err(&[
+            "--kernel",
+            "k",
+            "--net-switch",
+            "--net-peer",
+            "10.0.2.2",
+            "--net-dhcp",
+            bad,
+        ]);
+        assert!(e.contains("--net-dhcp"), "{bad:?}: {e}");
+    }
+    // The peer may not sit inside the pool it serves.
+    let e = err(&["--kernel", "k", "--net-switch", "--net-peer", "10.0.2.16"]);
+    assert!(e.contains("inside the DHCP pool"), "{e}");
+    assert!(
+        run(&[
+            "--kernel",
+            "k",
+            "--net-switch",
+            "--net-peer",
+            "10.0.2.16",
+            "--net-dhcp",
+            "off",
+        ])
+        .is_ok()
+    );
+}
+
+#[test]
+fn memory_is_kept_below_the_pci_window_for_every_pci_device_including_a_gpu() {
+    // 3072 MiB is the limit with a PCI device, the plain limit is higher.
+    assert!(run(&["--kernel", "k", "--mem-mib", "4000"]).is_ok());
+    for device in [
+        &["--gpu", "64x64"][..],
+        &["--net-switch"],
+        &["--net"],
+        &["--console"],
+        &["--balloon"],
+    ] {
+        let mut args = vec!["--kernel", "k", "--mem-mib", "3073"];
+        args.extend_from_slice(device);
+        let e = err(&args);
+        assert!(e.contains("3072 MiB"), "{device:?}: {e}");
+        args[3] = "3072";
+        assert!(run(&args).is_ok(), "{device:?}");
+    }
+    let o = run(&["--kernel", "k", "--gpu", "64x64"]).unwrap();
+    assert_eq!(ram_limit_mib(&o), 3072);
+}
+
+#[test]
+fn a_snapshot_needs_a_framebuffer_or_a_gpu() {
+    assert!(err(&["--kernel", "k", "--fb-snapshot", "a.ppm"]).contains("--framebuffer or --gpu"));
+    let o = run(&["--kernel", "k", "--gpu", "64x64", "--fb-snapshot", "a.ppm"]).unwrap();
+    assert_eq!(o.fb_snapshot, Some(PathBuf::from("a.ppm")));
+    assert!(o.framebuffer.is_none());
+}
