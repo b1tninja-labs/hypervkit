@@ -23,7 +23,7 @@ pub mod queue;
 pub mod rng;
 pub mod vsock;
 
-pub use ata::AtaDisk;
+pub use ata::{AtaCompat, AtaDisk};
 pub use balloon::BalloonDevice;
 pub use blk::{BlkDevice, BlkError, BlockBackend, MemBackend, ReadOnlyMemBackend};
 pub use console::ConsoleDevice;

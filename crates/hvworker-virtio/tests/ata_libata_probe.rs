@@ -179,16 +179,17 @@ fn device_check_finds_nothing_on_device_1() {
 }
 
 #[test]
-fn deviation_task_file_writes_aimed_at_device_1_land_in_device_0() {
-    // The module documents that device 0's state is kept while device 1 is selected, but only reads are gated:
-    // a write with device 1 selected changes the registers device 0 reads back after the select flips.
+fn task_file_writes_aimed_at_device_1_do_not_reach_device_0() {
+    // Device 0's state is kept while device 1 is selected: a write with device 1 selected is dropped, so the
+    // registers device 0 reads back after the select flips are still the reset signature (this was a deviation
+    // test until the writes were gated in both compatibility modes).
     let mut d = disk(64);
     soft_reset(&mut d);
     select(&mut d, 1);
     d.write_reg(REG_COUNT, 0x55);
     d.write_reg(REG_LBA_LOW, 0xAA);
     select(&mut d, 0);
-    assert_eq!(signature(&mut d), (0x55, 0xAA, 0, 0));
+    assert_eq!(signature(&mut d), (1, 1, 0, 0));
 }
 
 #[test]
@@ -372,18 +373,14 @@ fn identify_packet_aborts_on_an_ata_disk_with_the_signature_intact() {
 }
 
 #[test]
-fn deviation_identify_has_no_integrity_word() {
-    // A driver verifies the checksum only when the low byte of word 255 is 0xA5; the model sets neither the
-    // signature nor a checksum, so a checker that requires one would reject it, and one that skips passes.
+fn identify_carries_the_integrity_word_a_driver_verifies() {
+    // Word 255: signature 0xA5 in the low byte, a checksum in the high byte, the 512 bytes sum to zero (this
+    // was a deviation test until the word was added in both compatibility modes).
     let mut d = disk(300);
     let (w, bytes) = identify_words(&mut d);
-    assert_eq!(w[255], 0);
-    assert_ne!(w[255] & 0xFF, 0xA5);
+    assert_eq!(w[255] & 0xFF, 0xA5);
     let sum = bytes.iter().fold(0u8, |a, b| a.wrapping_add(*b));
-    assert_ne!(
-        sum, 0,
-        "the byte sum is not zero: the word is not a checksum"
-    );
+    assert_eq!(sum, 0);
 }
 
 #[test]

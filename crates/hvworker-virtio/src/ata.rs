@@ -41,8 +41,9 @@
 //!   sectors per track = the sector count register (0 aborts with `ABRT`), cylinders = the disk's sectors
 //!   divided by heads times sectors per track, at most 65 535. The values are recorded and reported in
 //!   `IDENTIFY` words 54 to 58; bit 6 of the drive/head register is not examined;
-//! * device 1 is absent: with it selected every register reads zero, the data port reads zero and commands are
-//!   ignored; the state of device 0 is kept and resumes when device 0 is selected again;
+//! * device 1 is absent: with it selected every register reads zero, the data port reads zero, commands are
+//!   ignored and task-file writes (other than the drive/head and device control registers) are dropped; the
+//!   state of device 0 is kept and resumes when device 0 is selected again;
 //! * a command written while a transfer is in progress (`DRQ` set) or while `SRST` is held is ignored and
 //!   counted; task-file writes during a transfer are ignored;
 //! * transfers are one sector at a time: the backend is asked for 512 bytes when a sector is needed and the
@@ -53,6 +54,17 @@
 //!   Reading the status register clears it; the alternate status register does not;
 //! * a range that does not fit in the disk fails at once with `IDNF` (a real device might transfer the sectors
 //!   that fit first).
+//!
+//! * the [`AtaCompat`] knob (unconfirmed, from memory): [`AtaCompat::Strict`], the default, aborts every command
+//!   not listed above; [`AtaCompat::Legacy`] also completes `RECALIBRATE` 0x10, `EXECUTE DEVICE DIAGNOSTIC` 0x90
+//!   (reset signature, error register 0x01), `SEEK` 0x70, `READ VERIFY` 0x40 and 0x41 (range check only),
+//!   `FLUSH CACHE` 0xE7 (the backend is flushed), `IDLE` 0xE3, `IDLE IMMEDIATE` 0xE1, `STANDBY` 0xE2,
+//!   `STANDBY IMMEDIATE` 0xE0 and `CHECK POWER MODE` 0xE5 (sector count 0xFF, active) as success with no data
+//!   and an interrupt. `NOP` 0x00 still aborts in both modes: from memory the real command may abort too, and
+//!   an abort is the safer answer when unsure. `READ VERIFY EXT` 0x42 and `FLUSH CACHE EXT` 0xEA are not
+//!   answered in either mode;
+//! * `IDENTIFY` word 255 carries the integrity signature 0xA5 in its low byte and a checksum in its high byte
+//!   such that the 512 bytes sum to zero modulo 256 (unconfirmed, from memory), in both modes;
 //!
 //! The write policy is the backend's: when [`BlockBackend::read_only`] is true a write command aborts, and a
 //! backend that refuses a write ends the command with `ERR` and `ABRT`.
@@ -115,6 +127,28 @@ pub const CMD_WRITE_MULTIPLE: u8 = 0xC5;
 pub const CMD_SET_MULTIPLE: u8 = 0xC6;
 /// `INITIALIZE DEVICE PARAMETERS` (unconfirmed, from memory/libata).
 pub const CMD_INIT_PARAMS: u8 = 0x91;
+/// `RECALIBRATE` (unconfirmed, from memory; answered in [`AtaCompat::Legacy`] only).
+pub const CMD_RECALIBRATE: u8 = 0x10;
+/// `EXECUTE DEVICE DIAGNOSTIC` (unconfirmed, from memory; [`AtaCompat::Legacy`] only).
+pub const CMD_DIAGNOSTIC: u8 = 0x90;
+/// `SEEK` (unconfirmed, from memory; [`AtaCompat::Legacy`] only).
+pub const CMD_SEEK: u8 = 0x70;
+/// `READ VERIFY SECTORS` (unconfirmed, from memory; [`AtaCompat::Legacy`] only).
+pub const CMD_READ_VERIFY: u8 = 0x40;
+/// `READ VERIFY SECTORS` without retries (unconfirmed, from memory; [`AtaCompat::Legacy`] only).
+pub const CMD_READ_VERIFY_NORETRY: u8 = 0x41;
+/// `FLUSH CACHE` (unconfirmed, from memory; [`AtaCompat::Legacy`] only).
+pub const CMD_FLUSH_CACHE: u8 = 0xE7;
+/// `IDLE IMMEDIATE` (unconfirmed, from memory; [`AtaCompat::Legacy`] only).
+pub const CMD_IDLE_IMMEDIATE: u8 = 0xE1;
+/// `IDLE` (unconfirmed, from memory; [`AtaCompat::Legacy`] only).
+pub const CMD_IDLE: u8 = 0xE3;
+/// `STANDBY IMMEDIATE` (unconfirmed, from memory; [`AtaCompat::Legacy`] only).
+pub const CMD_STANDBY_IMMEDIATE: u8 = 0xE0;
+/// `STANDBY` (unconfirmed, from memory; [`AtaCompat::Legacy`] only).
+pub const CMD_STANDBY: u8 = 0xE2;
+/// `CHECK POWER MODE` (unconfirmed, from memory; [`AtaCompat::Legacy`] only).
+pub const CMD_CHECK_POWER_MODE: u8 = 0xE5;
 /// The largest multiple-mode block size the model accepts, in sectors (unconfirmed: the model's own bound).
 pub const MAX_MULTIPLE: u8 = 16;
 
@@ -182,6 +216,16 @@ impl Geometry {
 pub const MAX_SECTORS_PER_COMMAND: u32 = 65_536;
 /// The largest capacity the 28-bit commands can address, in sectors.
 const LBA28_LIMIT: u64 = 1 << 28;
+
+/// How many commands beyond the core set the disk answers (unconfirmed, from memory).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum AtaCompat {
+    /// Every command outside the core set aborts with `ABRT`. The default.
+    #[default]
+    Strict,
+    /// An older driver's probe commands (see the module documentation) complete with no data and an interrupt.
+    Legacy,
+}
 
 /// Counters for tests and for the caller; all saturate.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -272,6 +316,7 @@ pub struct AtaDisk<B> {
     blk: u8,
     /// The sectors of the current block already moved.
     blk_pos: u8,
+    compat: AtaCompat,
 }
 
 const SIGNATURE: [[u8; 2]; 4] = [[1, 0], [1, 0], [0, 0], [0, 0]];
@@ -284,7 +329,18 @@ impl<B: BlockBackend> AtaDisk<B> {
 
     /// A disk with the given serial number (at most 20 characters) and model (at most 40); longer strings are cut.
     pub fn with_identity(backend: B, serial: &str, model: &str) -> Self {
+        Self::with_identity_compat(backend, serial, model, AtaCompat::Strict)
+    }
+
+    /// A disk with the default identity and the given [`AtaCompat`] level.
+    pub fn with_compat(backend: B, compat: AtaCompat) -> Self {
+        Self::with_identity_compat(backend, "HVWORKER0001", "hvworker ATA disk", compat)
+    }
+
+    /// A disk with the given identity (see [`AtaDisk::with_identity`]) and [`AtaCompat`] level.
+    pub fn with_identity_compat(backend: B, serial: &str, model: &str, compat: AtaCompat) -> Self {
         Self {
+            compat,
             backend,
             serial: serial.chars().take(20).collect(),
             model: model.chars().take(40).collect(),
@@ -305,6 +361,11 @@ impl<B: BlockBackend> AtaDisk<B> {
             blk: 1,
             blk_pos: 0,
         }
+    }
+
+    /// The [`AtaCompat`] level chosen at construction.
+    pub fn compat(&self) -> AtaCompat {
+        self.compat
     }
 
     /// The backend.
@@ -432,6 +493,9 @@ impl<B: BlockBackend> AtaDisk<B> {
                     self.stats.ignored_writes = self.stats.ignored_writes.saturating_add(1);
                     return;
                 }
+                if self.dev1() {
+                    return; // device 1 is absent: its task file is not device 0's
+                }
                 if port == REG_ERROR {
                     self.features = v;
                 } else {
@@ -540,6 +604,43 @@ impl<B: BlockBackend> AtaDisk<B> {
                 }
             }
             CMD_SET_FEATURES => self.intrq = true,
+            _ if self.compat == AtaCompat::Legacy => self.legacy_command(cmd),
+            _ => self.fail(ER_ABRT),
+        }
+    }
+
+    /// The commands only [`AtaCompat::Legacy`] answers; anything else aborts as in `Strict`.
+    fn legacy_command(&mut self, cmd: u8) {
+        match cmd {
+            CMD_RECALIBRATE
+            | CMD_SEEK
+            | CMD_IDLE
+            | CMD_IDLE_IMMEDIATE
+            | CMD_STANDBY
+            | CMD_STANDBY_IMMEDIATE => self.intrq = true,
+            CMD_DIAGNOSTIC => {
+                // unconfirmed, from memory: the reset signature, and 0x01 (no error detected) in the error
+                // register, which the generic command entry cleared
+                self.tf = SIGNATURE;
+                self.error = 0x01;
+                self.intrq = true;
+            }
+            CMD_READ_VERIFY | CMD_READ_VERIFY_NORETRY => match self.range(false) {
+                Ok(_) => self.intrq = true,
+                Err(e) => self.fail(e),
+            },
+            CMD_FLUSH_CACHE => {
+                if self.backend.flush().is_ok() {
+                    self.intrq = true;
+                } else {
+                    self.fail(ER_ABRT);
+                }
+            }
+            CMD_CHECK_POWER_MODE => {
+                self.tf[0][1] = self.tf[0][0];
+                self.tf[0][0] = 0xFF; // unconfirmed, from memory: active or idle
+                self.intrq = true;
+            }
             _ => self.fail(ER_ABRT),
         }
     }
@@ -766,6 +867,11 @@ impl<B: BlockBackend> AtaDisk<B> {
             self.buf[i * 2] = b[0];
             self.buf[i * 2 + 1] = b[1];
         }
+        // word 255: signature 0xA5, then a checksum byte that makes the 512 bytes sum to zero (unconfirmed)
+        self.buf[SECTOR - 2] = 0xA5;
+        self.buf[SECTOR - 1] = 0;
+        let sum = self.buf.iter().fold(0u8, |a, b| a.wrapping_add(*b));
+        self.buf[SECTOR - 1] = 0u8.wrapping_sub(sum);
     }
 }
 
