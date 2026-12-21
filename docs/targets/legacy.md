@@ -895,3 +895,27 @@ them. There is no `root=`, no ACPI or PCI arbiter module and no disk.
 
 **Next.** One run with the gzip file as a third, first module (`initrd $(ramdisk-create)`), `--multiboot-cmdline
 "console=com0 TERM=mach-gnu-color"`, 512 MiB, no `--ide-disk`.
+
+### 16.17 The installer's Hurd system starts from the RAM disk (2026-12-21, one partition, owner's word in chat)
+
+The three modules of 16.16, `--multiboot-cmdline "console=com0 TERM=mach-gnu-color"`, 512 MiB, one CPU, no disk, no network,
+`--timeout-secs 120`, release build of 5efe53a's code, one CR on stdin at 20 s.
+
+**Observed** on COM1:
+
+    rd0: 17334272 bytes @e1fa5000
+    3 multiboot modules
+    start ext2fs: Hurd server bootstrap: ext2fs[gunzip:device:rd0] exec startup proc auth.
+    /usr/libexec/console-run: /dev/console: Read-only file system
+    /usr/libexec/console-run: /hurd/term: Read-only file system
+    /usr/libexec/console-run: /tmp/console: Read-only file system
+    /usr/libexec/console-run: /hurd/term: Read-only file system
+    /usr/libexec/console-run: Cannot start console terminal
+
+The run ended at the deadline with the kernel idle.
+
+**Reading.** The whole Hurd bootstrap runs: `ext2fs` inflates and mounts the RAM disk, then `exec`, `startup`, `proc` and
+`auth`, and a user program (`console-run`). The read-only errors are **this run's own fault**: the `ext2fs` line kept
+`--readonly` from the earlier disk command, and the menu of 16.16 does not have it.
+
+**Next.** The same run without `--readonly`. A RAM disk is written in guest memory, so nothing on the host is writable.
