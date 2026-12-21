@@ -672,3 +672,25 @@ The R6 tick-fix run reported 39 deferred ticks; this one reports 1,603, on a lat
 **Next.** Record processor 0's instruction pointer, privilege level and interrupt flag at the end of the run (a small monitor
 change, so outside this documents-only phase) and match the address against `gnumach`'s symbols if the file has them
 (**not checked**).
+
+### 16.8 Where gnumach stops (2026-12-20, one partition, owner's word in chat)
+
+The run of section 16.7 repeated on 335550f, which adds a `--verbose` report of processor 0 at the end of a Multiboot run.
+Same command line, the same three files, 256 MiB, one CPU, 60 s. The console was the same: nothing after `2 multiboot modules`.
+The run ended at the deadline after 63,817 exits, with 5,793 timer interrupts injected and 33 deferred (16.7 had 1,603
+deferred; the large figure did not repeat and is still unexplained).
+
+**Observed.** `eip 0xc101f5cc`, CPL 0, `IF` set, paging on, `esp 0xcf855fb0`, `ebp 0`. The code and stack read failed: the
+translation was asked for with no validation flag, changed to `VALIDATE_READ` afterwards and **not yet run on a partition**.
+
+**Read from the `gnumach` file** (in place, not run): the byte before that address is `f4` (`hlt`). The other branch of the
+same small function passes `machine_idle`, `../i386/i386at/model_dep.c` and `cpu == cpu_number ()` to an error call, so the
+function is `machine_idle`. One direct call to it was found, at `0xc1046315`.
+
+**Reading.** At the sample the kernel was idle: neither spinning nor crashed. That is what a system looks like when every
+thread is waiting. It is one sample, so it does not show that the kernel was idle throughout, and it does not say which
+thread waits or for what. Together with 16.7 (no prompt, no `start` line) the likeliest place is a thread blocked before the
+boot script reaches the resume step (**unconfirmed**).
+
+**Next.** Read `bootstrap_create` in the file, starting from the references to the `%d multiboot modules` string, to find what
+it calls next and what can block there. That is static analysis and needs no partition.
