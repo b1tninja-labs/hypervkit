@@ -795,3 +795,31 @@ raised during the probe (**unconfirmed**). Whether `strict` is enough for the re
 **Next.** Translate the guest's linear address for string port I/O when `CR0.PG` is set (`WHvTranslateGva` is already bound in
 `hvworker-sys`), page by page, ending the run as now when a page does not translate; a failing test first. String MMIO with
 paging on stays refused until something hits it.
+
+### 16.13 With paging-on string I/O, `ext2fs` reads the disk (2026-12-21, one partition, owner's word in chat)
+
+The command of 16.12 on a release build of the tree committed as 5efe53a (string port I/O translates linear addresses), a
+new 64 MiB image of zeros, `--ide-compat` `strict`. Four gates, and `cargo +1.85 check`, passed on a clean copy first
+(2,803 passed, 0 failed, 106 ignored).
+
+**Observed** on COM1:
+
+    hd0: hvworker ATA disk, 8063MB w/0kB Cache, CHS=16383/16/63
+    Partition check (DOS partitions):
+     hd0:hd0: recal_intr: status=0x51 { DriveReady SeekComplete Error }
+    hd0: recal_intr: error=0x04 { DriveStatusError }
+     unknown partition table
+    start ext2fs: ext2fs: device:hd0: panic: get_hypermetadata: bad magic number 0 (should be 0xef53)
+
+The run ended at the deadline with the kernel idle. The image was unchanged.
+
+**Reading.** The whole path works: gnumach's IDE driver identifies the disk, reads it with `rep insw`, and `ext2fs.static`
+gets the sectors and rejects them because a blank disk has no file system. This is the expected end of this rung; a real
+root (R7) is now limited by having an image, not by the monitor, as far as this run goes. Writes were not exercised.
+
+**Two things seen, not acted on.**
+
+* The `recal_intr` errors are the driver's RECALIBRATE being refused by `strict`; `--ide-compat legacy` completes that
+  command (not tried in this run).
+* The driver reports 8063MB, `CHS=16383/16/63`, for a 64 MiB image. Those are the usual capped geometry values; whether the
+  model's IDENTIFY data reports them for a small disk on purpose has **not been checked**.
