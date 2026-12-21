@@ -425,6 +425,20 @@ owner's word in chat in that session (`AGENTS.md`).
 
 ## 13. Owner questions (decided: none)
 
+**Update 2026-12-20 to 2026-12-21: O1 to O7 are decided.** The heading above records the state when this note was written. The owner
+was shown a plain-language table of O1 to O7, each with a recommended default, and answered "accept all seven defaults". O8 to
+O10 stay open. No partition run is authorised by these answers.
+
+| # | Decided |
+|---|---|
+| O1 | A separate grant for starting a VM, outside the five tiers, with CPU, memory and VM-count limits applied |
+| O2 | A worker runs as a restricted account or token inside a job object; which rights WHP needs is unconfirmed and needs a test |
+| O3 | A forced kill of a worker is `destructive` |
+| O4 | A worker stops when its supervisor stops; closing a client or viewer leaves it running |
+| O5 | Fixed conservative bounds: 64 KiB per control line, 4 viewers per worker, 1 MiB console scrollback, 256 KiB queue per viewer, 100 events a second, 30 s shutdown wait before a forced stop, no maximum lifetime (proposed values, not measured) |
+| O6 | The control channel is the worker's standard input and output, held by the supervisor |
+| O7 | No new `unsafe` for named pipes in `hvworker-sys`; a client-facing pipe belongs to the supervisor side |
+
 - **O1.** Is "start an hvworker partition" a new policy tier, a separate grant outside the five tiers, or covered by `provision`
   or `operate`? Do hyperward's limits (`memory_mb`, `processors`, `vms`) apply to a worker start?
 - **O2.** Under which account does a worker run: the broker's service account, or a restricted account or token inside a job
