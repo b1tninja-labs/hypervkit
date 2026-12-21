@@ -538,7 +538,8 @@ fn name_s5(slp_typ_a: u8) -> Vec<u8> {
     out
 }
 
-/// `Device(RTC_)`: `_HID` `PNP0B00` (EISAID `41 D0 0B 00`), `_CRS` = `IO(Decode16, 0x70, 0x70, 1, 2)` (§6.4.2.5) and`n/// `IRQNoFlags(){irq}` (§6.4.2.1: `0x22`, mask low byte, mask high byte), End Tag. `irq` is at most 15.
+/// `Device(RTC_)`: `_HID` `PNP0B00` (EISAID `41 D0 0B 00`), `_CRS` = `IO(Decode16, 0x70, 0x70, 1, 2)` (§6.4.2.5) and
+/// `IRQNoFlags(){irq}` (§6.4.2.1: `0x22`, mask low byte, mask high byte), End Tag. `irq` is at most 15.
 fn rtc_device(irq: u8) -> Vec<u8> {
     let mask = 1u16 << (irq & 15);
     let mut r = vec![0x47, 0x01, 0x70, 0x00, 0x70, 0x00, 0x01, 0x02];

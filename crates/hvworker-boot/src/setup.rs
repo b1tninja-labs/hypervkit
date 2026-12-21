@@ -8,7 +8,7 @@
 /// Why a kernel image could not be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupError {
-    /// The image is shorter than the header.
+    /// The image is shorter than the header, or (from a boot plan) its code and init area end before the 64-bit entry.
     TooShort,
     /// The `HdrS` magic at 0x202 is missing.
     BadMagic,

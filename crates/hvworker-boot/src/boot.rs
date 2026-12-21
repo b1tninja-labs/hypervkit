@@ -443,6 +443,11 @@ fn plan_core(
     if load < 0x10_0000 || initrd_end > ram || !(0x10_0000..=4 << 30).contains(&ram) {
         return Err(BootError::OutOfMemory);
     }
+    // The entry point is 0x200 past the load address. An image whose code and init area both end at or before it has
+    // nothing there: `rip` would be outside the kernel, in the initramfs or past the end of RAM.
+    if u64::from(header.init_size).max(protected.len() as u64) <= 0x200 {
+        return Err(BootError::Setup(crate::setup::SetupError::TooShort));
+    }
     // The framebuffer takes the top of RAM; the kernel and the initramfs must end below it.
     let fb_base = match framebuffer {
         None => None,
