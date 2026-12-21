@@ -5,7 +5,7 @@ use super::logs::{ProbeLog, VmbusLog};
 use super::offers::{build_host, configured_services, default_services};
 use super::synthdev_wiring::{DisplayInput, DisplayWiring};
 use super::{
-    BalloonControl, ChannelSummary, ConsoleInput, Ending, NetPump, Request, RunReport,
+    BalloonControl, ChannelSummary, ConsoleInput, Ending, NetPump, Request, RunReport, SerialInput,
     ShutdownControl, VmConfig, WakeCounts, WindowsDiskReport,
 };
 use crate::bus::PortBus;
@@ -25,7 +25,7 @@ use hvworker_vmbus::Host;
 use hvworker_vmbus::message::Offer;
 use hvworker_vmbus::probe::{ChannelId, ProbeStats};
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -88,6 +88,10 @@ pub(super) struct Monitor {
     pub(super) inbox: mpsc::Receiver<Request>,
     /// Bytes [`ConsoleInput`] handles queued and the monitor has not yet given the console.
     pub(super) input_queue: Arc<Mutex<Vec<u8>>>,
+    /// Bytes [`SerialInput`] handles queued and the monitor has not yet given COM1.
+    pub(super) serial_queue: Arc<Mutex<Vec<u8>>>,
+    /// What waited in the UART's queue at the last servicing pass, for [`SerialInput::pending`].
+    pub(super) serial_backlog: Arc<AtomicUsize>,
     /// A balloon target [`BalloonControl`] handles queued and the monitor has not yet given the balloon.
     pub(super) balloon_queue: Arc<Mutex<Option<u32>>>,
     /// Set by [`ShutdownControl::request`]; the monitor hands it to the shutdown channel and clears it.
@@ -183,6 +187,8 @@ impl Monitor {
             requests,
             inbox,
             input_queue: Arc::new(Mutex::new(Vec::new())),
+            serial_queue: Arc::new(Mutex::new(Vec::new())),
+            serial_backlog: Arc::new(AtomicUsize::new(0)),
             balloon_queue: Arc::new(Mutex::new(None)),
             shutdown_flag: Arc::new(AtomicBool::new(false)),
             shutdown_after: None,
@@ -338,8 +344,34 @@ impl Monitor {
         }
     }
 
+    pub(super) fn serial_input(&self) -> SerialInput {
+        SerialInput {
+            queue: self.serial_queue.clone(),
+            backlog: self.serial_backlog.clone(),
+            wake: self.requests.clone(),
+        }
+    }
+
+    /// Moves what [`SerialInput::push`] queued into COM1's receiver and records how much still waits there.
+    fn take_serial_input(&mut self) {
+        let bytes = self
+            .serial_queue
+            .lock()
+            .map(|mut queue| std::mem::take(&mut *queue))
+            .unwrap_or_default();
+        let Some(chipset) = self.chipset.as_mut() else {
+            return;
+        };
+        if !bytes.is_empty() {
+            chipset.push_com1_input(&bytes);
+        }
+        self.serial_backlog
+            .store(chipset.com1_queued_input(), Ordering::Release);
+    }
+
     /// Moves what [`ConsoleInput::push`] queued into the console.
     pub(super) fn take_pushed_input(&mut self) {
+        self.take_serial_input();
         let bytes = self
             .input_queue
             .lock()

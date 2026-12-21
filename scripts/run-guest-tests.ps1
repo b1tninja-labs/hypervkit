@@ -35,6 +35,7 @@ $files = @(Get-Item (Join-Path $root 'crates\hvworker-vm\tests\linux.rs') -Error
          @(Get-Item (Join-Path $root 'crates\hvworker\tests\legacy_devices_real.rs') -ErrorAction SilentlyContinue) +
          @(Get-Item (Join-Path $root 'crates\hvworker\tests\guest_reset_real.rs') -ErrorAction SilentlyContinue) +
          @(Get-Item (Join-Path $root 'crates\hvworker\tests\ide_irq_real.rs') -ErrorAction SilentlyContinue) +
+         @(Get-Item (Join-Path $root 'crates\hvworker\tests\serial_stdin_real.rs') -ErrorAction SilentlyContinue) +
          @(Get-Item (Join-Path $root 'crates\hvworker\tests\multiboot_smp_real.rs') -ErrorAction SilentlyContinue) +
          @(Get-Item (Join-Path $root 'crates\hvworker\tests\hurd_rehearsal_real.rs') -ErrorAction SilentlyContinue)
 $tests = @()

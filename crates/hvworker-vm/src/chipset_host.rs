@@ -587,6 +587,12 @@ impl ChipsetHost {
             .map_or(0, |l| l.uart.push_input_slice(bytes))
     }
 
+    /// Bytes waiting in COM1's host-side receive queue (0 without legacy devices).
+    #[must_use]
+    pub fn com1_queued_input(&self) -> usize {
+        self.legacy.as_ref().map_or(0, |l| l.uart.queued_input())
+    }
+
     /// Whether `port` is the chipset's on this host: the RTC's, and the legacy devices' when attached (the IDE ports only
     /// with a disk). Without [`ChipsetHost::with_legacy`] this is [`ChipsetHost::claims_port`].
     #[must_use]

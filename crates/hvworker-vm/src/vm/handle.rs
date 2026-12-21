@@ -9,7 +9,7 @@ use super::run_loop::run_vps;
 use super::{
     BalloonControl, ConsoleInput, DisplayInput, EXITS, EXTENDED_VM_EXITS, Ending,
     LOCAL_APIC_EMULATION_MODE, MAX_CPUS, RunReport, S5_SLP_TYP, SLEEP_CONTROL_PORT,
-    SLEEP_STATUS_PORT, SYNTHETIC_FEATURES_BANKS, ShutdownControl, VmConfig, VmError,
+    SLEEP_STATUS_PORT, SYNTHETIC_FEATURES_BANKS, SerialInput, ShutdownControl, VmConfig, VmError,
 };
 use crate::chipset_host::ChipsetHost;
 use crate::clock::{Clock, SystemClock};
@@ -422,6 +422,12 @@ impl Vm {
     #[must_use]
     pub fn report(&self, ending: Ending, elapsed: Duration) -> RunReport {
         self.monitor.report(ending, elapsed)
+    }
+
+    /// A handle that feeds the legacy COM1 from another thread during [`Vm::run`] (see [`SerialInput`]).
+    #[must_use]
+    pub fn serial_input(&self) -> SerialInput {
+        self.monitor.serial_input()
     }
 
     /// Queues host input for the console. Does nothing without one; returns how many bytes were accepted.

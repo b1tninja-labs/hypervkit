@@ -213,6 +213,7 @@ impl fmt::Debug for RunOptions {
             console,
             timeout_secs,
             stdin_console,
+            serial_stdin,
             net,
             balloon,
             balloon_target_pages,
@@ -255,6 +256,7 @@ impl fmt::Debug for RunOptions {
             .field("console", console)
             .field("timeout_secs", timeout_secs)
             .field("stdin_console", stdin_console)
+            .field("serial_stdin", serial_stdin)
             .field("net", net)
             .field("balloon", balloon)
             .field("balloon_target_pages", balloon_target_pages)
@@ -311,6 +313,9 @@ pub struct RunOptions {
     pub timeout_secs: u64,
     /// Push stdin lines to the console.
     pub stdin_console: bool,
+    /// Give the bytes of stdin to the guest's COM1 receiver, with the console in raw mode when stdin is a terminal. Needs
+    /// `legacy_irq`; implies `follow`.
+    pub serial_stdin: bool,
     /// Put the echo virtio network device on the PCI host.
     pub net: bool,
     /// Put the virtio memory balloon on the PCI host.
@@ -703,6 +708,10 @@ RUN OPTIONS:
                             hypercall logs, the PCI and chipset logs) instead of the short one
     --timestamps            prefix each followed line with [seconds.millis] since the run started; needs --follow
     --stdin-console         push lines of stdin to the console (needs --console)
+    --serial-stdin          type into the guest's COM1: stdin goes to the serial receiver, a terminal is put in
+                            raw mode (restored at the end), a pipe is passed through and its end leaves the guest
+                            running. Ctrl-] then . ends the run; Ctrl-] Ctrl-] sends one Ctrl-]. Needs
+                            --legacy-irq; implies --follow
     --timeout-secs <N>      stop the guest after N seconds, 1 to {max_timeout}; default {timeout}
     --cmdline-append <str>  text appended (after a space) to the default command line or to the
                             --console-of-record preset; not with --cmdline
@@ -889,6 +898,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let mut shutdown_after = None;
     let mut console = false;
     let mut stdin_console = false;
+    let mut serial_stdin = false;
     let mut net = false;
     let mut balloon = false;
     let mut shutdown = false;
@@ -928,6 +938,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             "--help" | "-h" => return usage("--help must be the only argument"),
             "--console"
             | "--stdin-console"
+            | "--serial-stdin"
             | "--net"
             | "--balloon"
             | "--shutdown"
@@ -945,6 +956,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                 let slot = match flag {
                     "--console" => &mut console,
                     "--stdin-console" => &mut stdin_console,
+                    "--serial-stdin" => &mut serial_stdin,
                     "--net" => &mut net,
                     "--balloon" => &mut balloon,
                     "--shutdown" => &mut shutdown,
@@ -1052,6 +1064,9 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             other => return usage(format!("unknown option {other}")),
         }
     }
+    check_serial_stdin(serial_stdin, stdin_console, legacy_irq)?;
+    // The serial output is the other half of the terminal.
+    let follow = follow || serial_stdin;
     let (multiboot, ide_disk) = parse_multiboot(
         &seen,
         &MultibootFlags {
@@ -1372,6 +1387,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         console,
         timeout_secs,
         stdin_console,
+        serial_stdin,
         net,
         balloon,
         balloon_target_pages,
@@ -1413,6 +1429,26 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         ));
     }
     Ok(options)
+}
+
+/// What `--serial-stdin` needs: the legacy COM1 (the only serial port with a receiver), and standard input to itself.
+fn check_serial_stdin(
+    serial_stdin: bool,
+    stdin_console: bool,
+    legacy_irq: bool,
+) -> Result<(), UsageError> {
+    if !serial_stdin {
+        return Ok(());
+    }
+    if stdin_console {
+        return usage("--serial-stdin and --stdin-console both read standard input; give one");
+    }
+    if !legacy_irq {
+        return usage(
+            "--serial-stdin needs --legacy-irq (only the legacy COM1 receives; for a Linux guest use --console --stdin-console)",
+        );
+    }
+    Ok(())
 }
 
 /// The `--ide-compat` value: `strict` (the default) or `legacy`, and only with `--ide-disk`.
@@ -1640,9 +1676,11 @@ pub fn check_initrd(
 pub fn exit_code(ending: &hvworker_vm::Ending) -> u8 {
     use hvworker_vm::Ending;
     match ending {
-        Ending::Deadline | Ending::Halt { .. } | Ending::GuestPoweredOff | Ending::GuestReset => {
-            EXIT_OK
-        }
+        Ending::Deadline
+        | Ending::Halt { .. }
+        | Ending::GuestPoweredOff
+        | Ending::GuestReset
+        | Ending::HostStopped => EXIT_OK,
         Ending::Failed(_) | Ending::Unhandled(_) => EXIT_UNHANDLED,
     }
 }

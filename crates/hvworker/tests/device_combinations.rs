@@ -853,6 +853,7 @@ const FLAGS: &[&str] = &[
     "--verbose",
     "--timestamps",
     "--stdin-console",
+    "--serial-stdin",
     "--timeout-secs",
     "--cmdline-append",
     "--console-of-record",

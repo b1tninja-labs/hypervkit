@@ -3396,6 +3396,55 @@ mod serial_merge {
     }
 
     #[test]
+    fn serial_input_reaches_com1_and_pending_counts_what_the_guest_has_not_taken() {
+        let hv = Fake::new(1);
+        let (mut m, _) = legacy_monitor(None);
+        let input = m.serial_input();
+        input.push(b"hello");
+        assert_eq!(input.pending(), 5, "queued but not yet serviced");
+        m.service(&hv, WakeReason::Input);
+        // The FIFO is off: one byte is in the receiver, four wait in the host queue.
+        assert_eq!(input.pending(), 4);
+        let report = m.report(Ending::Deadline, Duration::ZERO);
+        let legacy = report.chipset.as_ref().unwrap().legacy.as_ref().unwrap();
+        assert_eq!(
+            (legacy.com1_input_accepted, legacy.com1_input_dropped),
+            (5, 0)
+        );
+        assert!(
+            !report.summary().contains("serial input:"),
+            "{}",
+            report.summary()
+        );
+    }
+
+    #[test]
+    fn serial_input_past_the_uart_queue_is_dropped_counted_and_reported_in_both_forms() {
+        let hv = Fake::new(1);
+        let (mut m, _) = legacy_monitor(None);
+        m.serial_input().push(&vec![b'x'; 5000]);
+        m.service(&hv, WakeReason::Input);
+        let report = m.report(Ending::Deadline, Duration::ZERO);
+        let legacy = report.chipset.as_ref().unwrap().legacy.as_ref().unwrap();
+        // One byte sits in the receiver beside the 4096 of the queue.
+        assert_eq!(legacy.com1_input_accepted, 4097);
+        assert_eq!(legacy.com1_input_dropped, 903);
+        for text in [report.summary(), report.verbose_summary()] {
+            assert!(text.contains("serial input: 903 bytes dropped"), "{text}");
+        }
+    }
+
+    #[test]
+    fn serial_input_without_legacy_devices_does_nothing() {
+        let hv = Fake::new(1);
+        let (mut m, _) = monitor(1);
+        let input = m.serial_input();
+        input.push(b"ignored");
+        m.service(&hv, WakeReason::Input);
+        assert_eq!(input.pending(), 0);
+    }
+
+    #[test]
     fn login_written_to_port_0x3f8_reaches_the_report_the_follow_sink_and_the_power_off_scan() {
         let seen = Seen::default();
         let hv = Fake::new(1);

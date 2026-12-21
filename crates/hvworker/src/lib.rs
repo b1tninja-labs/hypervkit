@@ -5,6 +5,7 @@
 
 pub mod cli;
 pub mod netsim;
+pub mod serial_attach;
 
 /// The name of this crate, as Cargo knows it.
 #[must_use]

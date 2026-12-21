@@ -39,6 +39,9 @@ pub enum Ending {
     /// Only a run with the legacy PC devices ([`ChipsetHost::with_legacy_pc`]) can end this way. The monitor does not
     /// restart the guest; the run ends at the exit that wrote the request, as it does for a power-off.
     GuestReset,
+    /// The host asked for the run to stop ([`crate::SerialInput::stop_run`], the `Ctrl-] .` of `--serial-stdin`). The guest was not
+    /// told; it is torn down with the partition.
+    HostStopped,
     /// The guest executed `hlt` with interrupts it cannot take.
     Halt {
         /// The instruction pointer at the halt.
@@ -56,6 +59,7 @@ impl fmt::Display for Ending {
             Self::Deadline => write!(f, "deadline"),
             Self::GuestPoweredOff => write!(f, "guest powered off"),
             Self::GuestReset => write!(f, "guest reset"),
+            Self::HostStopped => write!(f, "stopped by the host"),
             Self::Halt { rip } => write!(f, "halt at rip {rip:#x}"),
             Self::Failed(why) => write!(f, "run failed: {why}"),
             Self::Unhandled(exit) => write!(f, "unhandled exit {exit}"),

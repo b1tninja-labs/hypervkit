@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use hvworker::cli::{self, Command, InitrdSource, RunOptions};
 use hvworker::netsim;
+use hvworker::serial_attach::{self, PumpEnd, ZeroRead};
+use hvworker_sys::{RawConsole, RawModeError};
 use hvworker_vm::initrd::{
     KVP_DAEMON_SECONDS, hvc_writer_initrd, kvp_daemon_initrd_for, sleeper_initrd,
 };
@@ -177,7 +179,10 @@ fn run(options: &RunOptions) -> ExitCode {
             }
         });
     }
+    // Held for the run: dropping it (here, or in an unwinding panic) puts the terminal back.
+    let terminal = options.serial_stdin.then(|| start_serial_stdin(&vm));
     let report = run_with_snapshots(&mut vm, options);
+    drop(terminal);
     print_streams(options, &report);
     // The summary writes the probe records too, once. It never repeats the serial text: that was printed above, or streamed.
     eprint!(
@@ -201,6 +206,41 @@ fn run(options: &RunOptions) -> ExitCode {
         println!("guest reset");
     }
     ExitCode::from(cli::exit_code(&report.ending))
+}
+
+/// `--serial-stdin`: puts a console in raw mode and starts the thread that carries standard input to COM1. The returned
+/// guard restores the console's mode when dropped (`None` when stdin is not a console or the mode cannot be changed).
+fn start_serial_stdin(vm: &Vm) -> Option<RawConsole> {
+    let (terminal, zero) = match RawConsole::enter() {
+        Ok(terminal) => {
+            eprintln!("hvworker: serial stdin: raw terminal; Ctrl-] . ends the run");
+            (Some(terminal), ZeroRead::CtrlZ)
+        }
+        Err(RawModeError::NotAConsole) => (None, ZeroRead::Eof),
+        Err(error) => {
+            eprintln!(
+                "hvworker: serial stdin: {error}; input is passed through as the console gives it"
+            );
+            (None, ZeroRead::Eof)
+        }
+    };
+    let input = vm.serial_input();
+    // Not joined: a console read cannot be interrupted, and the process ends when the run does.
+    std::thread::spawn(move || {
+        let end = serial_attach::pump(std::io::stdin().lock(), zero, &input, || {
+            std::thread::sleep(Duration::from_millis(1));
+        });
+        match end {
+            PumpEnd::Quit => input.stop_run(),
+            // Nothing reads any more, so give the keys (Ctrl-C included) back to the system.
+            PumpEnd::Eof => hvworker_sys::restore_now(),
+            PumpEnd::Failed(why) => {
+                hvworker_sys::restore_now();
+                eprintln!("hvworker: serial stdin: reading failed: {why}");
+            }
+        }
+    });
+    terminal
 }
 
 /// The most the boot planner can place: it refuses RAM above 4 GiB (`hvworker_boot` `plan_core`), so no kernel or initramfs

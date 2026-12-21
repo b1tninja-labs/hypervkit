@@ -1,9 +1,9 @@
 //! The handles another thread uses while [`Vm::run`] is running: shut the guest down, feed its console, set the balloon target.
 
-use super::{Request, WakeReason};
+use super::{Ending, Request, WakeReason};
 #[cfg(doc)]
 use super::{Vm, VmConfig};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 /// A handle for asking the guest to shut down from another thread while [`Vm::run`] is running. Cloneable; the monitor is
@@ -45,6 +45,41 @@ impl ConsoleInput {
     #[cfg(test)]
     pub(super) fn recompute(&self) {
         let _ = self.wake.send(Request::Recompute);
+    }
+}
+
+/// A handle for feeding the guest's serial port (the legacy COM1's receiver, so only with [`VmConfig::legacy_irq`]) from
+/// another thread while [`Vm::run`] is running. Cloneable. Each push wakes the monitor, which moves the bytes into the UART's
+/// receive queue and then raises IRQ 4 as the guest's interrupt enables ask. A byte that does not fit the UART's queue is
+/// dropped and counted there (the run report says so when the count is not zero). Taken from [`Vm::serial_input`].
+#[derive(Clone)]
+pub struct SerialInput {
+    pub(super) queue: Arc<Mutex<Vec<u8>>>,
+    pub(super) backlog: Arc<AtomicUsize>,
+    pub(super) wake: mpsc::Sender<Request>,
+}
+
+impl SerialInput {
+    /// Queues `bytes` for COM1 and wakes the monitor. An empty slice only wakes it, which also refreshes
+    /// [`SerialInput::pending`]. Does nothing for the guest when the VM has no legacy devices.
+    pub fn push(&self, bytes: &[u8]) {
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.extend_from_slice(bytes);
+        }
+        let _ = self.wake.send(Request::Wake(WakeReason::Input));
+    }
+
+    /// Ends the run: [`Vm::run`] returns with [`Ending::HostStopped`] after stopping the processors. The guest is not told.
+    pub fn stop_run(&self) {
+        let _ = self.wake.send(Request::Finished(Ending::HostStopped));
+    }
+
+    /// Bytes pushed that the guest has not yet taken: those the monitor has not moved plus those that waited in the UART's
+    /// queue behind its receiver at the last servicing pass. A producer that can wait uses this to hold back.
+    #[must_use]
+    pub fn pending(&self) -> usize {
+        let queued = self.queue.lock().map_or(0, |q| q.len());
+        queued.saturating_add(self.backlog.load(Ordering::Acquire))
     }
 }
 

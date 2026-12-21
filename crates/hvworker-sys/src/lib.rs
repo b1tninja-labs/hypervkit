@@ -254,6 +254,7 @@ impl Drop for Partition {
 
 mod capabilities;
 mod clock_frequency;
+mod console_mode;
 mod cpuid;
 mod dirty;
 mod final_path;
@@ -275,6 +276,11 @@ pub use clock_frequency::{
     MAX_INTERRUPT_CLOCK_HZ, MAX_PROCESSOR_CLOCK_HZ, MIN_INTERRUPT_CLOCK_HZ, MIN_PROCESSOR_CLOCK_HZ,
     PROPERTY_INTERRUPT_CLOCK_FREQUENCY, PROPERTY_PROCESSOR_CLOCK_FREQUENCY,
     interrupt_clock_hz_is_valid, processor_clock_hz_is_valid,
+};
+pub use console_mode::{
+    ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_MOUSE_INPUT, ENABLE_PROCESSED_INPUT,
+    ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_WINDOW_INPUT, ModeSource, RawConsole, RawMode,
+    RawModeError, StdinConsole, raw_input_mode, restore_now, stdin_is_console,
 };
 pub use cpuid::{CPUID_RESULT2_SIZE, CpuidOutput, PROPERTY_CPUID_RESULT_LIST2};
 pub use dirty::{MAP_EXECUTE, MAP_READ, MAP_TRACK_DIRTY_PAGES, MAP_WRITE, dirty_bitmap_words};

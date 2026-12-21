@@ -103,6 +103,17 @@ impl RunReport {
             self.msr.total(),
             self.pm1a_powered_off
         );
+        let serial_dropped = self
+            .chipset
+            .as_ref()
+            .and_then(|c| c.legacy.as_ref())
+            .map_or(0, |l| l.com1_input_dropped);
+        if serial_dropped > 0 {
+            let _ = writeln!(
+                out,
+                "serial input: {serial_dropped} bytes dropped: the guest did not read them and COM1's queue was full"
+            );
+        }
         let msrs: Vec<String> = self
             .msr
             .counts

@@ -39,7 +39,7 @@ pub use config::{
     ProbeResponderFactory, ProbeSpec, VmConfig, WINDOWS_DISK_ID, WINDOWS_DISK_INSTANCE,
     WINDOWS_NETVSC_INSTANCE, WindowsDisk, WindowsDiskError, ram_limit,
 };
-pub use controls::{BalloonControl, ConsoleInput, ShutdownControl};
+pub use controls::{BalloonControl, ConsoleInput, SerialInput, ShutdownControl};
 pub use error::VmError;
 pub use handle::{FrameSource, Vm};
 pub use hvworker_virtio::ata::AtaCompat;
