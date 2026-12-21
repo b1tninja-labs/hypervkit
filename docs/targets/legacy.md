@@ -775,3 +775,23 @@ the kernel idle at the same address as before (3,559 timer interrupts deferred).
 command line printed in the R6 document carries the quotes and should not be copied; that document has not been edited here.
 The next rung is R7, a read-only root: it needs Q3 (a disk copy outside `D:\hurd`, who makes it, its size and write policy)
 and the decision on refusing a `D:\hurd` path (16.6).
+
+### 16.12 A blank disk: gnumach reaches paging-on string I/O (2026-12-21, one partition, owner's word in chat)
+
+The command of 16.11 plus `--ide-disk` with a 64 MiB image of zeros generated in the session scratch directory (not under
+`D:\hurd`, not in the tree), `--ide-compat` left at `strict`, and `root=device:hd0` (the whole disk, a blank image having no
+partition). Release build of 0a33cf9.
+
+**Observed.** COM1 carried `Probing PCI hardware.` and `intnull(14)`. The run ended after 924 ms and 2,906 exits, exit code
+4: `string I/O with paging on (CR0.PG): linear addresses are not translated`, port `0x1F0`, `rip 0xc1069c1e`, where the
+bytes are `f3 66 6d` (`rep insw`). The guest had made 2 accesses to `0x1F6`, 4 to `0x1F7` and 2 to `0x3F6`. The image was
+unchanged. The PIC had injected 55 interrupts.
+
+**Reading.** gnumach's own IDE driver drives the model and gets as far as reading a sector with a string instruction, so
+this is the first evidence for rung 4 (paging-on string I/O and string MMIO, restated in 16.5): every real kernel read of this
+disk goes through it. `intnull(14)` is the kernel's text for an interrupt 14 nothing had claimed, presumably the disk's,
+raised during the probe (**unconfirmed**). Whether `strict` is enough for the rest of the driver is not yet known.
+
+**Next.** Translate the guest's linear address for string port I/O when `CR0.PG` is set (`WHvTranslateGva` is already bound in
+`hvworker-sys`), page by page, ending the run as now when a page does not translate; a failing test first. String MMIO with
+paging on stays refused until something hits it.
