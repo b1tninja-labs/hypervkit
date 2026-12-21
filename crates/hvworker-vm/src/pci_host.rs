@@ -358,6 +358,13 @@ impl PciDeviceReport {
     }
 }
 
+/// Adds the counter of a cap only once the cap was hit, so a run that hits none reports what it did before.
+fn push_non_zero(counters: &mut Vec<(&'static str, u64)>, name: &'static str, value: u64) {
+    if value != 0 {
+        counters.push((name, value));
+    }
+}
+
 /// The PCI bus with its virtio devices on it.
 pub struct PciHost {
     bus: PciBus,
@@ -569,8 +576,9 @@ impl PciHost {
         hit
     }
 
-    /// Serves the queues for host-produced work (console input, frames the network backend has queued). Input held
-    /// back for "after the guest wrote" is released here once the console has output.
+    /// Serves the queues for host-produced work (console input, frames the network backend has queued) and for work a
+    /// per-call budget left over. The console is skipped only when it has neither. Input held back for "after the guest
+    /// wrote" is released here once the console has output.
     pub fn pump(&mut self, memory: &mut hvworker_sys::GuestMemory) {
         if !self.reply.is_empty() && !self.output().is_empty() {
             let reply = std::mem::take(&mut self.reply);
@@ -581,7 +589,7 @@ impl PciHost {
         let mut mem = VirtioMem(memory);
         for slot in &mut self.slots {
             match &mut slot.kind {
-                Kind::Console(_) if pending == 0 => {}
+                Kind::Console(d) if pending == 0 && !d.more_work() => {}
                 _ => slot.pump(&mut mem),
             }
         }
@@ -742,10 +750,14 @@ impl PciHost {
             .iter()
             .map(|slot| {
                 let counters = match &slot.kind {
-                    Kind::Console(d) => vec![
-                        ("output_bytes", d.device().output().len() as u64),
-                        ("pending_input", d.device().pending_input() as u64),
-                    ],
+                    Kind::Console(d) => {
+                        let mut counters = vec![
+                            ("output_bytes", d.device().output().len() as u64),
+                            ("pending_input", d.device().pending_input() as u64),
+                        ];
+                        push_non_zero(&mut counters, "output_dropped", d.device().output_dropped());
+                        counters
+                    }
                     Kind::Net(d) => vec![
                         ("transmitted", d.device().transmitted()),
                         ("received", d.device().received()),
@@ -756,13 +768,21 @@ impl PciHost {
                         ("work_left_over", d.device().work_left_over()),
                         ("queue_enable_zero_ignored", d.queue_enable_zero_ignored()),
                     ],
-                    Kind::Balloon(d) => vec![
-                        ("target_pages", u64::from(d.device().target_pages())),
-                        ("actual_pages", u64::from(d.device().actual_pages())),
-                        ("inflated", d.device().inflated_pages().len() as u64),
-                        ("unknown_deflates", d.device().unknown_deflates()),
-                        ("stats_updates", d.device().stats_updates()),
-                    ],
+                    Kind::Balloon(d) => {
+                        let mut counters = vec![
+                            ("target_pages", u64::from(d.device().target_pages())),
+                            ("actual_pages", u64::from(d.device().actual_pages())),
+                            ("inflated", d.device().inflated_pages().len() as u64),
+                            ("unknown_deflates", d.device().unknown_deflates()),
+                            ("stats_updates", d.device().stats_updates()),
+                        ];
+                        push_non_zero(
+                            &mut counters,
+                            "inflate_refused",
+                            d.device().inflate_refused(),
+                        );
+                        counters
+                    }
                     Kind::Gpu(d) => {
                         let g = d.device();
                         let s = g.stats();

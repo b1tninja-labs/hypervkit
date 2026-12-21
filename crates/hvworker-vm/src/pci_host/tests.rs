@@ -984,3 +984,145 @@ fn the_delivered_counters_saturate_instead_of_wrapping() {
     assert_eq!(host.delivered, u32::MAX);
     assert_eq!(host.slots[0].delivered, u32::MAX);
 }
+
+// ---- work left over by a budget, and the counters of the caps, through the PCI host ---------------------------------
+
+/// Where the one data buffer of the capped-device tests lies: 1 MiB, ending at the end of a 2 MiB RAM.
+const BULK_AT: u64 = 0x10_0000;
+const BULK_LEN: u32 = 1 << 20;
+
+/// A host with one device in slot 3 and a driver that writes the registers through its BAR.
+struct OneDevice {
+    host: PciHost,
+    memory: hvworker_sys::GuestMemory,
+}
+
+impl OneDevice {
+    /// Brings the device up with `VERSION_1` alone and `queues` queues at [`OneDevice::rings`].
+    fn new(devices: &PciDevices, queues: u64) -> Self {
+        let mut host = PciHost::with_devices(devices).unwrap();
+        place(&mut host, 3, MEM64_BASE);
+        let mut d = Self {
+            host,
+            memory: hvworker_sys::GuestMemory::new(2 * RAM).unwrap(),
+        };
+        d.w(0x14, 1, 1);
+        d.w(0x14, 1, 3);
+        d.w(0x08, 4, 1);
+        d.w(0x0c, 4, 1);
+        d.w(0x14, 1, 0xb);
+        for q in 0..queues {
+            let (desc, avail, used) = Self::rings(q);
+            d.w(0x16, 2, q);
+            d.w(0x20, 8, desc);
+            d.w(0x28, 8, avail);
+            d.w(0x30, 8, used);
+            d.w(0x1c, 2, 1);
+        }
+        d.w(0x14, 1, 0xf);
+        d
+    }
+
+    fn rings(q: u64) -> (u64, u64, u64) {
+        let base = 0x1_0000 * (q + 1);
+        (base, base + 0x2000, base + 0x3000)
+    }
+
+    fn w(&mut self, offset: u64, size: usize, value: u64) {
+        assert!(
+            self.host
+                .mmio_write(MEM64_BASE + offset, size, value, &mut self.memory)
+        );
+    }
+
+    fn put(&mut self, at: u64, bytes: &[u8]) {
+        assert!(self.memory.write(usize::try_from(at).unwrap(), bytes));
+    }
+
+    /// Descriptor `i` of queue `q`: the whole bulk buffer, device-readable.
+    fn bulk_desc(&mut self, q: u64, i: u16) {
+        let mut d = [0u8; 16];
+        d[..8].copy_from_slice(&BULK_AT.to_le_bytes());
+        d[8..12].copy_from_slice(&BULK_LEN.to_le_bytes());
+        self.put(Self::rings(q).0 + 16 * u64::from(i), &d);
+    }
+
+    /// Makes `head` available entry `n` of queue `q`, without a notification.
+    fn publish(&mut self, q: u64, n: u16, head: u16) {
+        let avail = Self::rings(q).1;
+        self.put(avail + 4 + 2 * u64::from(n), &head.to_le_bytes());
+        self.put(avail + 2, &(n + 1).to_le_bytes());
+    }
+
+    fn notify(&mut self, q: u64) {
+        self.w(0x3000 + 4 * q, 2, q);
+    }
+
+    fn used_idx(&self, q: u64) -> u16 {
+        let at = usize::try_from(Self::rings(q).2 + 2).unwrap();
+        let b = self.memory.read(at, 2).unwrap();
+        u16::from_le_bytes([b[0], b[1]])
+    }
+
+    fn report(&self) -> PciDeviceReport {
+        self.host.device_reports().remove(0)
+    }
+}
+
+#[test]
+fn console_transmit_left_over_by_the_budget_is_served_by_a_pump_without_host_input() {
+    let mut d = OneDevice::new(
+        &PciDevices {
+            console: true,
+            ..PciDevices::default()
+        },
+        2,
+    );
+    let tx = 1;
+    for i in 0..20 {
+        d.bulk_desc(tx, i);
+        d.publish(tx, i, i);
+    }
+    d.notify(tx);
+    assert_eq!(d.used_idx(tx), 16, "one notification moves 16 MiB");
+    assert_eq!(d.host.pending_input(), 0);
+    d.host.pump(&mut d.memory);
+    assert_eq!(d.used_idx(tx), 20, "the pump takes what was left");
+    assert_eq!(d.report().counter("output_dropped"), 4 << 20);
+}
+
+#[test]
+fn balloon_pages_past_the_cap_are_counted_in_the_report() {
+    let mut d = OneDevice::new(
+        &PciDevices {
+            balloon: true,
+            ..PciDevices::default()
+        },
+        1,
+    );
+    let per_chain = BULK_LEN / 4;
+    d.bulk_desc(0, 0);
+    for round in 0..17u16 {
+        let first = u32::from(round) * per_chain;
+        let pfns: Vec<u8> = (first..first + per_chain)
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        d.put(BULK_AT, &pfns);
+        d.publish(0, round, 0);
+        d.notify(0);
+    }
+    assert_eq!(d.used_idx(0), 17);
+    assert_eq!(d.report().counter("inflate_refused"), u64::from(per_chain));
+}
+
+#[test]
+fn the_cap_counters_are_left_out_while_they_are_zero() {
+    for report in all_devices().device_reports() {
+        for (name, _) in &report.counters {
+            assert!(
+                !["output_dropped", "inflate_refused"].contains(name),
+                "{name}"
+            );
+        }
+    }
+}
