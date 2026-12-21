@@ -867,3 +867,31 @@ supply.
 and `exec` all run as far as a file system without Hurd programs allows. Going further needs a Hurd root file system: Q3, a
 copy made by the owner outside `D:\hurd`, with its size and write policy, and the decision on refusing a `D:\hurd` path
 (16.6). The disk model is read-only; whether a full boot needs writes is **not known**.
+
+### 16.16 Direct boot of the installer: what `mini.iso` asks for (2026-12-21, download approved in chat, nothing run)
+
+Downloaded with the owner's word from `cdimage.debian.org/cdimage/ports/latest/hurd-i386/20260314/mini.iso` to
+`D:\temp\hvworker-hurd-files\mini-20260314\` (outside the tree): 43,059,200 bytes, SHA-256
+`e8400fa60f333854701eee82654be76b35651265fb9a18ca9e1b75977ad45767`. Debian's checksum files in those directories list the
+netinst image but not this one, so **no published checksum was compared**.
+
+**Read from `boot/grub/grub.cfg`**, the text install entry: `multiboot gnumach.gz TERM=mach-gnu-color`, then these modules:
+
+    module --nounzip /boot/initrd.gz initrd '$(ramdisk-create)'
+    module ext2fs.static ext2fs --multiboot-command-line='${kernel-command-line}' --host-priv-port='${host-port}'
+        --device-master-port='${device-port}' --exec-server-task='${exec-task}' -T typed gunzip:device:rd0
+        '$(task-create)' '$(task-resume)'
+    module exec.static exec '$(exec-task=task-create)'
+
+The single quotes are GRUB's own quoting and are removed by GRUB, which confirms 16.10: the module string must not carry
+them. There is no `root=`, no ACPI or PCI arbiter module and no disk.
+
+* `gnumach.gz`, `ext2fs.static` and `exec.static` are byte-identical to the files already used here.
+* `initrd.gz` is passed compressed (`--nounzip`) and `ext2fs` inflates it itself (`gunzip:device:rd0`), so no inflate is
+  needed in the monitor. Uncompressed it is 122,613,760 bytes, ext2 with 4 KiB blocks, and contains the strings
+  `hurd/startup` and `servers/exec`.
+* So the installer needs no disk copy (Q3) to get past 16.15. Whether 256 MiB is enough with a 117 MiB RAM disk, and
+  whether the monitor's devices satisfy the installer, is **not known** until it is run.
+
+**Next.** One run with the gzip file as a third, first module (`initrd $(ramdisk-create)`), `--multiboot-cmdline
+"console=com0 TERM=mach-gnu-color"`, 512 MiB, no `--ide-disk`.
