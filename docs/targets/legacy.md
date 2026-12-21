@@ -919,3 +919,21 @@ The run ended at the deadline with the kernel idle.
 `--readonly` from the earlier disk command, and the menu of 16.16 does not have it.
 
 **Next.** The same run without `--readonly`. A RAM disk is written in guest memory, so nothing on the host is writable.
+
+### 16.18 The Debian GNU/Hurd installer runs (2026-12-21, one partition, owner's word in chat)
+
+16.17 again without `--readonly`; nothing else changed.
+
+**Observed** on COM1, in order: the Hurd bootstrap (`exec startup proc auth`), `Setting up translators: ... /hurd/pci-arbiter
+/hurd/acpi /hurd/shutdown.`, `Creating device nodes: ...`, `syslogd, klogd`, then the installer's full-screen interface: a
+"Low memory" notice, and after the one CR sent at 20 s (the screen appeared at about 34 s) the **"Select your location"**
+dialog with its continent list, above a `screen` status line with `installer`, two shells and a log window. The run ended
+at the deadline (138,581 exits, 120 s) with the kernel idle, waiting for input.
+
+**Reading.** On this monitor the Hurd boots to an interactive program on the serial line, from the unmodified files of
+`mini.iso`, with the legacy PC devices only: no disk, no network, no ACPI tables, no PCI. This is past every earlier stop
+on this ladder. That the CR is what dismissed the notice is inferred from the order of events.
+
+**Not shown.** No key other than CR has been sent; nothing was installed; the installer's memory notice says 512 MiB counts
+as low. Installing would need a writable disk (the model is read-only) and probably a network card (none under
+`--legacy-irq`): both are design decisions for the owner.
