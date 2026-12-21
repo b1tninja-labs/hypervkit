@@ -170,3 +170,36 @@ arrive earlier (a pipe that is written at once) can lose some of their beginning
 binary with stdin a pipe. Two lines (one of 120 characters) were echoed by the guest's tty and answered by the program,
 `/proc/interrupts` showed `IR-IO-APIC 4-edge ttyS0`, `/proc/tty/driver/serial` showed a `16550A`, nothing was dropped and
 the guest powered itself off. The raw mode on a real console window is still untried (section 5, question 4).
+
+## 7. A usable terminal: the controls an interactive run passes (2026-12-21, owner request)
+
+This answers question 2 of section 5 and replaces the **Display limit** of section 2.A for a run with `--serial-stdin`. Every
+other path (`--follow` without the flag, the report printed after a run, the virtio console's `hvc0:` lines, `[hvworker: ...]`
+notes) filters as before.
+
+`--terminal-control <auto|on|off>` (needs `--serial-stdin`). `auto`, the default, is on when standard output is a console that
+accepts virtual terminal processing and there are no `--timestamps`. `on` also covers an output that is not a console (a
+terminal reached through a pipe); it is refused with `--timestamps`. `off` is the old view.
+
+**Passed** (`hvworker_vm::follow::terminal::TerminalFilter`): BS, TAB, LF, CR, printable ASCII; well-formed UTF-8 except C1
+controls and invisible formatting and direction characters; CSI cursor movement, erase (not `3J`), insert, delete, scroll,
+scroll region, SGR without 10 to 19, save and restore cursor; the modes `4`, `?1`, `?7`, `?25`, `?47`, `?1047`, `?1049`;
+`ESC 7`, `ESC 8`, `ESC D`, `ESC E`, `ESC M`.
+
+**Consumed and dropped:** OSC (window title, clipboard), DCS, APC, PM, SOS and `ESC k`; device status and attribute requests
+and every other sequence that makes a terminal answer, ENQ included; window operations; character-set and font switches
+(`ESC ( 0`, SO, SI); reset (`ESC c`); mouse, focus and paste modes; BEL and the other control bytes. A byte that is not UTF-8
+becomes `.`. No sequence is copied from the guest: an allowed one is written again from its parsed numbers. A sequence may be
+split across any number of writes; a string is given up after 4096 bytes, a CSI after 64.
+
+**Putting it back.** At the end of the run the sink undoes what the guest left set (alternate screen, colour, hidden cursor,
+scroll region, modes), and `VtConsole` (`hvworker-sys`) restores the console's output mode. On a panic or a console control
+event it writes a fixed reset sequence first. A process killed from outside does neither, as in section 2.B.
+
+**Limits.** Line drawing made with a character-set switch shows as the letters behind it (`q`, `x`, `l`, `k`). Keypad modes are
+dropped. A serial line has no window size: a full-screen program assumes its own (80 columns by 24 or 25 lines is usual), so
+make the window at least that large. A program that asks the terminal where the cursor is gets no answer.
+
+**Unconfirmed:** nothing of this has been seen on a real console window. To check by hand: conhost and Windows Terminal;
+backspace and arrow keys in a shell; the Hurd installer's dialogs; how a bare LF moves the cursor; the screen after
+`Ctrl-] .`, after Ctrl-Break, and the shell prompt afterwards.

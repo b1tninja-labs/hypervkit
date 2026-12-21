@@ -179,3 +179,29 @@ fn the_uart_cap_and_counters_are_unchanged_by_following() {
     assert_eq!(followed, crate::Uart16550::MAX_OUTPUT);
     assert_eq!(capture.1.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn terminal_control_applies_to_the_serial_stream_only_and_finish_puts_it_back() {
+    let shared = Shared::default();
+    let mut sink = TerminalFollow::new(shared.clone(), Arc::new(ManualClock::new()), true)
+        .with_terminal_control(true);
+    sink.chunk(Stream::Serial, b"ab\x08\x1b[3");
+    sink.chunk(Stream::Serial, b"1mred\x1b]0;t\x07");
+    sink.chunk(Stream::Console, b"\x1b[2J\n");
+    sink.chunk(Stream::Serial, b"\x1b[?25l");
+    sink.finish();
+    assert_eq!(
+        shared.text(),
+        "ab\x08\x1b[31mred\n\x1b[0m[  0.000] hvc0: .[2J\n\x1b[?25l\x1b[?25h"
+    );
+}
+
+#[test]
+fn finish_writes_nothing_without_terminal_control() {
+    let shared = Shared::default();
+    let sink = TerminalFollow::new(shared.clone(), Arc::new(ManualClock::new()), false)
+        .with_terminal_control(false);
+    let handle = FollowHandle::new(sink);
+    handle.finish();
+    assert_eq!(shared.text(), "");
+}

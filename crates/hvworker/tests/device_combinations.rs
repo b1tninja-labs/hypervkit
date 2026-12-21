@@ -854,6 +854,7 @@ const FLAGS: &[&str] = &[
     "--timestamps",
     "--stdin-console",
     "--serial-stdin",
+    "--terminal-control",
     "--timeout-secs",
     "--cmdline-append",
     "--console-of-record",

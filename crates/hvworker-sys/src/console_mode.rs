@@ -15,6 +15,11 @@
 //!
 //! The restore is idempotent: whichever route runs first does the work, the others see it done.
 //!
+//! [`VtConsole`] is the output half, for a terminal that is to act on the guest's cursor and colour sequences: it turns on
+//! virtual terminal processing on the standard output and restores the mode the same ways. On the abnormal routes (a panic,
+//! a console control event) it writes the caller's reset sequence first; on a normal end the caller has already put the
+//! screen right.
+//!
 //! The logic is generic over [`ModeSource`] so that the tests drive it with a fake console. What no test here has seen is a
 //! real console: the Win32 calls (`GetStdHandle`, `GetConsoleMode`, `SetConsoleMode`, `SetConsoleCtrlHandler`) are declared
 //! from their documented signatures and are **unconfirmed on a real conhost or Windows Terminal window**.
@@ -46,7 +51,18 @@ pub const fn raw_input_mode(old: u32) -> u32 {
         | ENABLE_VIRTUAL_TERMINAL_INPUT
 }
 
-/// Why a console could not be put in raw mode.
+/// `ENABLE_PROCESSED_OUTPUT`: backspace, tab, CR and LF act, and virtual terminal processing needs it.
+pub const ENABLE_PROCESSED_OUTPUT: u32 = 0x0001;
+/// `ENABLE_VIRTUAL_TERMINAL_PROCESSING`: VT sequences written to the console act.
+pub const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+
+/// The output mode of a console that acts on VT sequences; every other bit is kept.
+#[must_use]
+pub const fn vt_output_mode(old: u32) -> u32 {
+    old | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING
+}
+
+/// Why a console could not be put in the wanted mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RawModeError {
     /// The standard input is not a console (a pipe, a file or no handle). Not a failure: the caller reads bytes as they come.
@@ -58,8 +74,8 @@ pub enum RawModeError {
 impl core::fmt::Display for RawModeError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::NotAConsole => f.write_str("standard input is not a console"),
-            Self::SetFailed => f.write_str("the console refused the raw input mode"),
+            Self::NotAConsole => f.write_str("the standard handle is not a console"),
+            Self::SetFailed => f.write_str("the console refused the mode"),
         }
     }
 }
@@ -89,9 +105,18 @@ impl<S: ModeSource> RawMode<S> {
     ///
     /// [`RawModeError::NotAConsole`] when the mode cannot be read; [`RawModeError::SetFailed`] when it cannot be written (the
     /// mode is then as it was).
-    pub fn enter(mut source: S) -> Result<Self, RawModeError> {
+    pub fn enter(source: S) -> Result<Self, RawModeError> {
+        Self::enter_with(source, raw_input_mode)
+    }
+
+    /// [`RawMode::enter`] with the new mode computed by `mode`.
+    ///
+    /// # Errors
+    ///
+    /// As [`RawMode::enter`].
+    pub fn enter_with(mut source: S, mode: fn(u32) -> u32) -> Result<Self, RawModeError> {
         let saved = source.get().ok_or(RawModeError::NotAConsole)?;
-        if !source.set(raw_input_mode(saved)) {
+        if !source.set(mode(saved)) {
             return Err(RawModeError::SetFailed);
         }
         Ok(Self {
@@ -134,6 +159,52 @@ impl ModeSource for StdinConsole {
 
     fn set(&mut self, mode: u32) -> bool {
         imp::set(mode)
+    }
+}
+
+/// The real standard output.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StdoutConsole;
+
+impl ModeSource for StdoutConsole {
+    fn get(&mut self) -> Option<u32> {
+        imp::get_output()
+    }
+
+    fn set(&mut self, mode: u32) -> bool {
+        imp::set_output(mode)
+    }
+}
+
+/// The standard output with virtual terminal processing on, until dropped.
+#[derive(Debug)]
+pub struct VtConsole {
+    inner: RawMode<StdoutConsole>,
+    reset: &'static [u8],
+}
+
+impl VtConsole {
+    /// Turns virtual terminal processing on. `reset` is written to the standard output before the mode is restored when
+    /// the guard is dropped by a panic, or the process is ended from the console.
+    ///
+    /// # Errors
+    ///
+    /// [`RawModeError::NotAConsole`] when the output is not a console, [`RawModeError::SetFailed`] when the console refuses
+    /// the mode.
+    pub fn enter(reset: &'static [u8]) -> Result<Self, RawModeError> {
+        let inner = RawMode::enter_with(StdoutConsole, vt_output_mode)?;
+        imp::arm_output(inner.saved(), reset);
+        Ok(Self { inner, reset })
+    }
+}
+
+impl Drop for VtConsole {
+    fn drop(&mut self) {
+        imp::disarm_output();
+        if std::thread::panicking() {
+            imp::write_reset(self.reset);
+        }
+        self.inner.restore();
     }
 }
 
@@ -185,10 +256,18 @@ pub fn restore_now() {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod imp {
+    use std::io::Write;
+    use std::sync::OnceLock;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// `STD_INPUT_HANDLE`, `(DWORD)-10`.
     const STD_INPUT_HANDLE: u32 = 0xFFFF_FFF6;
+    /// `STD_OUTPUT_HANDLE`, `(DWORD)-11`.
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5;
+    /// As [`ARMED`], for the output mode.
+    static ARMED_OUTPUT: AtomicU64 = AtomicU64::new(0);
+    /// What to write before the output mode is restored.
+    static RESET: OnceLock<&[u8]> = OnceLock::new();
     /// Bit 32 set: a guard is armed; the low 32 bits are the mode to restore.
     static ARMED: AtomicU64 = AtomicU64::new(0);
     const ARMED_BIT: u64 = 1 << 32;
@@ -208,38 +287,77 @@ mod imp {
         ) -> i32;
     }
 
-    fn handle() -> Option<isize> {
+    fn handle(which: u32) -> Option<isize> {
         // SAFETY: takes a constant and returns a handle value; touches no memory of ours.
-        let h = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        let h = unsafe { GetStdHandle(which) };
         (h != 0 && h != -1).then_some(h)
     }
 
-    pub(super) fn get() -> Option<u32> {
-        let h = handle()?;
+    fn mode_of(which: u32) -> Option<u32> {
+        let h = handle(which)?;
         let mut mode = 0u32;
         // SAFETY: `mode` is a live, writable u32 for the duration of the call; `h` is a handle value the call validates.
         let ok = unsafe { GetConsoleMode(h, &raw mut mode) };
         (ok != 0).then_some(mode)
     }
 
-    pub(super) fn set(mode: u32) -> bool {
-        let Some(h) = handle() else { return false };
+    fn set_mode_of(which: u32, mode: u32) -> bool {
+        let Some(h) = handle(which) else { return false };
         // SAFETY: plain integers; the system rejects a handle that is not a console.
         unsafe { SetConsoleMode(h, mode) != 0 }
     }
 
+    pub(super) fn get() -> Option<u32> {
+        mode_of(STD_INPUT_HANDLE)
+    }
+
+    pub(super) fn set(mode: u32) -> bool {
+        set_mode_of(STD_INPUT_HANDLE, mode)
+    }
+
+    pub(super) fn get_output() -> Option<u32> {
+        mode_of(STD_OUTPUT_HANDLE)
+    }
+
+    pub(super) fn set_output(mode: u32) -> bool {
+        set_mode_of(STD_OUTPUT_HANDLE, mode)
+    }
+
+    pub(super) fn write_reset(reset: &[u8]) {
+        let mut out = std::io::stdout();
+        let _ = out.write_all(reset);
+        let _ = out.flush();
+    }
+
     /// Runs on a thread the system creates. Restores and returns FALSE so the default handling (ending the process) goes on.
     unsafe extern "system" fn on_ctrl(_kind: u32) -> i32 {
+        restore_armed_output();
         restore_armed();
         0
     }
 
     pub(super) fn arm(saved: u32) {
         ARMED.store(ARMED_BIT | u64::from(saved), Ordering::SeqCst);
+        add_handler();
+    }
+
+    pub(super) fn arm_output(saved: u32, reset: &'static [u8]) {
+        let _ = RESET.set(reset);
+        ARMED_OUTPUT.store(ARMED_BIT | u64::from(saved), Ordering::SeqCst);
+        add_handler();
+    }
+
+    /// One registration per armed guard: each disarm removes one.
+    fn add_handler() {
         // SAFETY: registers a function with the signature the system expects; it lives for the whole process.
         unsafe {
             SetConsoleCtrlHandler(Some(on_ctrl), 1);
         }
+    }
+
+    pub(super) fn disarm_output() {
+        ARMED_OUTPUT.store(0, Ordering::SeqCst);
+        disarm();
     }
 
     pub(super) fn disarm() {
@@ -256,6 +374,16 @@ mod imp {
             set(u32::try_from(was & 0xFFFF_FFFF).unwrap_or(0));
         }
     }
+
+    fn restore_armed_output() {
+        let was = ARMED_OUTPUT.swap(0, Ordering::SeqCst);
+        if was & ARMED_BIT != 0 {
+            if let Some(reset) = RESET.get() {
+                write_reset(reset);
+            }
+            set_output(u32::try_from(was & 0xFFFF_FFFF).unwrap_or(0));
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -268,7 +396,21 @@ mod imp {
         false
     }
 
+    pub(super) fn get_output() -> Option<u32> {
+        None
+    }
+
+    pub(super) fn set_output(_: u32) -> bool {
+        false
+    }
+
+    pub(super) fn write_reset(_: &[u8]) {}
+
     pub(super) fn arm(_: u32) {}
+
+    pub(super) fn arm_output(_: u32, _: &'static [u8]) {}
+
+    pub(super) fn disarm_output() {}
 
     pub(super) fn disarm() {}
 
@@ -407,6 +549,16 @@ mod tests {
         let probe = fake.clone();
         assert_eq!(RawMode::enter(fake).unwrap_err(), RawModeError::SetFailed);
         assert_eq!(*probe.mode.borrow(), Some(COOKED));
+    }
+
+    #[test]
+    fn the_output_mode_adds_vt_processing_and_is_restored() {
+        let fake = Fake::console(0x0002);
+        {
+            let _guard = RawMode::enter_with(fake.clone(), vt_output_mode).unwrap();
+            assert_eq!(*fake.mode.borrow(), Some(0x0007));
+        }
+        assert_eq!(*fake.mode.borrow(), Some(0x0002));
     }
 
     #[test]

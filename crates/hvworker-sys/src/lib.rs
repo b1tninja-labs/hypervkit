@@ -279,8 +279,9 @@ pub use clock_frequency::{
 };
 pub use console_mode::{
     ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_MOUSE_INPUT, ENABLE_PROCESSED_INPUT,
-    ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_WINDOW_INPUT, ModeSource, RawConsole, RawMode,
-    RawModeError, StdinConsole, raw_input_mode, restore_now, stdin_is_console,
+    ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+    ENABLE_WINDOW_INPUT, ModeSource, RawConsole, RawMode, RawModeError, StdinConsole,
+    StdoutConsole, VtConsole, raw_input_mode, restore_now, stdin_is_console, vt_output_mode,
 };
 pub use cpuid::{CPUID_RESULT2_SIZE, CpuidOutput, PROPERTY_CPUID_RESULT_LIST2};
 pub use dirty::{MAP_EXECUTE, MAP_READ, MAP_TRACK_DIRTY_PAGES, MAP_WRITE, dirty_bitmap_words};

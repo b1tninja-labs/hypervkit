@@ -8,7 +8,9 @@
 //! the kept buffer); the sink is told once, with [`ConsoleFollow::note`], when that first happens.
 //!
 //! Guest bytes are untrusted. [`TerminalFollow`] is the sink for a terminal and passes only printable ASCII, `\n`, `\r`
-//! and `\t` (see [`sanitise`]), so a guest cannot send the person's terminal an escape sequence.
+//! and `\t` (see [`sanitise`]), so a guest cannot send the person's terminal an escape sequence. The one exception is asked for:
+//! [`TerminalFollow::with_terminal_control`], for an interactive serial terminal, filters the serial stream through
+//! [`terminal::TerminalFilter`], an allowlist of line editing, cursor, erase and colour controls.
 
 use std::fmt::{self, Write as _};
 use std::io::Write;
@@ -16,6 +18,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::clock::Clock;
+
+pub mod terminal;
+use terminal::TerminalFilter;
 
 /// Which device a chunk of followed output came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +38,9 @@ pub trait ConsoleFollow: Send {
 
     /// A line from the host about the stream itself (a cap was reached), not guest data.
     fn note(&mut self, _text: &str) {}
+
+    /// The run is over: put back whatever the stream left set.
+    fn finish(&mut self) {}
 }
 
 /// A shareable sink for [`crate::VmConfig::follow`]: cloning shares the one sink.
@@ -43,6 +51,11 @@ impl FollowHandle {
     /// Wraps `sink`.
     pub fn new(sink: impl ConsoleFollow + 'static) -> Self {
         Self(Arc::new(Mutex::new(sink)))
+    }
+
+    /// Calls [`ConsoleFollow::finish`]; for the program, once the run has ended.
+    pub fn finish(&self) {
+        self.with(|s| s.finish());
     }
 
     fn with(&self, f: impl FnOnce(&mut dyn ConsoleFollow)) {
@@ -130,6 +143,8 @@ pub struct TerminalFollow<W: Write + Send> {
     timestamps: bool,
     /// The stream whose line is open (no `\n` yet), if any.
     open: Option<Stream>,
+    /// Set when the serial stream is an interactive terminal's.
+    terminal: Option<TerminalFilter>,
 }
 
 impl<W: Write + Send> TerminalFollow<W> {
@@ -142,7 +157,16 @@ impl<W: Write + Send> TerminalFollow<W> {
             origin,
             timestamps,
             open: None,
+            terminal: None,
         }
+    }
+
+    /// With `on`, the serial stream keeps the controls of [`TerminalFilter`] and gets no timestamps; the console stream is
+    /// filtered as before. Only for a person's interactive terminal.
+    #[must_use]
+    pub fn with_terminal_control(mut self, on: bool) -> Self {
+        self.terminal = on.then(TerminalFilter::default);
+        self
     }
 
     /// The writer, for a test to read back.
@@ -170,6 +194,19 @@ impl<W: Write + Send> ConsoleFollow for TerminalFollow<W> {
             buf.push(b'\n');
             self.open = None;
         }
+        if let Some(filter) = &mut self.terminal {
+            if stream == Stream::Serial {
+                let start = buf.len();
+                filter.feed(bytes, &mut buf);
+                if let Some(&last) = buf[start..].last() {
+                    self.open = (last != b'\n').then_some(stream);
+                }
+                let _ = self.out.write_all(&buf);
+                let _ = self.out.flush();
+                return;
+            }
+            filter.plain(&mut buf);
+        }
         for &byte in bytes {
             if self.open.is_none() {
                 buf.extend_from_slice(self.prefix(stream).as_bytes());
@@ -185,9 +222,23 @@ impl<W: Write + Send> ConsoleFollow for TerminalFollow<W> {
     }
 
     fn note(&mut self, text: &str) {
+        if let Some(filter) = &mut self.terminal {
+            let mut plain = Vec::new();
+            filter.plain(&mut plain);
+            let _ = self.out.write_all(&plain);
+        }
         let lead = if self.open.take().is_some() { "\n" } else { "" };
         let _ = writeln!(self.out, "{lead}[hvworker: {}]", sanitise_text(text));
         let _ = self.out.flush();
+    }
+
+    fn finish(&mut self) {
+        if let Some(filter) = &mut self.terminal {
+            let mut reset = Vec::new();
+            filter.reset(&mut reset);
+            let _ = self.out.write_all(&reset);
+            let _ = self.out.flush();
+        }
     }
 }
 

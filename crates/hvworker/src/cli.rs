@@ -146,6 +146,19 @@ pub enum ConsoleOfRecord {
     Hvc0,
 }
 
+/// `--terminal-control`: whether the followed serial output of a `--serial-stdin` run keeps its terminal controls
+/// ([`hvworker_vm::follow::terminal`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TerminalControl {
+    /// When standard output is a console that accepts VT sequences and there are no `--timestamps`.
+    #[default]
+    Auto,
+    /// Also when standard output is not such a console (a terminal reached through a pipe).
+    On,
+    /// Never: controls are shown as `.`.
+    Off,
+}
+
 /// Stands for a file path in a `Debug` print: the paths of the command line never reach a log or a panic message.
 struct Hidden;
 
@@ -216,6 +229,7 @@ impl fmt::Debug for RunOptions {
             timeout_secs,
             stdin_console,
             serial_stdin,
+            terminal_control,
             net,
             balloon,
             balloon_target_pages,
@@ -249,7 +263,8 @@ impl fmt::Debug for RunOptions {
             ide_disk,
             ide_compat,
         } = self;
-        f.debug_struct("RunOptions")
+        let mut shown = f.debug_struct("RunOptions");
+        shown
             .field("kernel", &KernelShown(kernel))
             .field("initrd", &InitrdShown(initrd))
             .field("cmdline", cmdline)
@@ -290,8 +305,12 @@ impl fmt::Debug for RunOptions {
             .field("legacy_irq", legacy_irq)
             .field("multiboot_smp_tables", multiboot_smp_tables)
             .field("ide_disk", &ide_disk.as_ref().map(|_| Hidden))
-            .field("ide_compat", ide_compat)
-            .finish()
+            .field("ide_compat", ide_compat);
+        // Printed only when given, so that the transcripts of runs without the flag are what they were.
+        if *terminal_control != TerminalControl::Auto {
+            shown.field("terminal_control", terminal_control);
+        }
+        shown.finish()
     }
 }
 
@@ -318,6 +337,8 @@ pub struct RunOptions {
     /// Give the bytes of stdin to the guest's COM1 receiver, with the console in raw mode when stdin is a terminal. Needs
     /// `legacy_irq`; implies `follow`.
     pub serial_stdin: bool,
+    /// `--terminal-control`; needs `serial_stdin` when not [`TerminalControl::Auto`].
+    pub terminal_control: TerminalControl,
     /// Put the echo virtio network device on the PCI host.
     pub net: bool,
     /// Put the virtio memory balloon on the PCI host.
@@ -716,6 +737,11 @@ RUN OPTIONS:
                             running. Ctrl-] then . ends the run; Ctrl-] Ctrl-] sends one Ctrl-]. A Linux guest is
                             given a receiving COM1 on the I/O APIC (its ttyS0); --multiboot-kernel needs
                             --legacy-irq. Implies --follow
+    --terminal-control <auto|on|off>
+                            with --serial-stdin, let the serial output move the cursor, erase and colour (and
+                            nothing else: no title, clipboard, query or character-set sequence; see
+                            docs/console-attach-2026-12-20.md). auto (default): when stdout is a console and
+                            there are no --timestamps. on: also when stdout is not a console. off: show '.'
     --timeout-secs <N>      stop the guest after N seconds, 1 to {max_timeout}; default {timeout}
     --cmdline-append <str>  text appended (after a space) to the default command line or to the
                             --console-of-record preset; not with --cmdline
@@ -931,6 +957,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let mut mb_cmdline = None;
     let mut ide_disk = None;
     let mut ide_compat = None;
+    let mut terminal_control = None;
     let mut legacy_irq = false;
     let mut multiboot_smp_tables = false;
     let mut mb_modules: Vec<&str> = Vec::new();
@@ -1006,7 +1033,8 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             | "--multiboot-kernel"
             | "--multiboot-cmdline"
             | "--ide-disk"
-            | "--ide-compat" => {
+            | "--ide-compat"
+            | "--terminal-control" => {
                 let Some(value) = it.next() else {
                     return usage(format!("{flag} needs a value"));
                 };
@@ -1036,6 +1064,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--multiboot-cmdline" => mb_cmdline.replace(value).is_some(),
                     "--ide-disk" => ide_disk.replace(value).is_some(),
                     "--ide-compat" => ide_compat.replace(value).is_some(),
+                    "--terminal-control" => terminal_control.replace(value).is_some(),
                     _ => timeout_secs.replace(value).is_some(),
                 };
                 if taken {
@@ -1075,6 +1104,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             console_of_record == Some("hvc0"),
         )?;
     }
+    let terminal_control = parse_terminal_control(terminal_control, serial_stdin, timestamps)?;
     // The serial output is the other half of the terminal.
     let follow = follow || serial_stdin;
     let (multiboot, ide_disk) = parse_multiboot(
@@ -1402,6 +1432,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         timeout_secs,
         stdin_console,
         serial_stdin,
+        terminal_control,
         net,
         balloon,
         balloon_target_pages,
@@ -1464,6 +1495,42 @@ fn check_serial_stdin(
         );
     }
     Ok(())
+}
+
+/// The `--terminal-control` value: `auto` (the default), `on` or `off`, and only with `--serial-stdin`. `on` is refused with
+/// `--timestamps`, whose prefixes would land in the middle of a screen.
+fn parse_terminal_control(
+    value: Option<&str>,
+    serial_stdin: bool,
+    timestamps: bool,
+) -> Result<TerminalControl, UsageError> {
+    let Some(value) = value else {
+        return Ok(TerminalControl::Auto);
+    };
+    if !serial_stdin {
+        return usage("--terminal-control needs --serial-stdin");
+    }
+    match value {
+        "auto" => Ok(TerminalControl::Auto),
+        "on" if timestamps => usage("--terminal-control on cannot be combined with --timestamps"),
+        "on" => Ok(TerminalControl::On),
+        "off" => Ok(TerminalControl::Off),
+        other => usage(format!(
+            "--terminal-control: {other:?} is not auto, on or off"
+        )),
+    }
+}
+
+/// Whether this run's serial stream keeps its terminal controls. `vt_console` is whether standard output is a console that
+/// has been put in VT processing.
+#[must_use]
+pub fn terminal_control_applies(options: &RunOptions, vt_console: bool) -> bool {
+    options.serial_stdin
+        && match options.terminal_control {
+            TerminalControl::Auto => vt_console && !options.timestamps,
+            TerminalControl::On => true,
+            TerminalControl::Off => false,
+        }
 }
 
 /// The `--ide-compat` value: `strict` (the default) or `legacy`, and only with `--ide-disk`.

@@ -2097,3 +2097,50 @@ fn serial_stdin_is_refused_where_nothing_would_receive_or_stdin_is_taken() {
     assert!(message.contains("both read standard input"), "{message}");
     assert!(help_text().contains("--serial-stdin"));
 }
+
+#[test]
+fn terminal_control_is_auto_by_default_and_needs_serial_stdin() {
+    let base = ["--kernel", "k", "--serial-stdin"];
+    let with = |extra: &[&str]| run(&[&base[..], extra].concat());
+    let auto = with(&[]).unwrap();
+    assert_eq!(auto.terminal_control, TerminalControl::Auto);
+    assert!(terminal_control_applies(&auto, true));
+    assert!(!terminal_control_applies(&auto, false));
+    let stamped = with(&["--timestamps"]).unwrap();
+    assert!(!terminal_control_applies(&stamped, true));
+    let on = with(&["--terminal-control", "on"]).unwrap();
+    assert!(terminal_control_applies(&on, false));
+    let off = with(&["--terminal-control", "off"]).unwrap();
+    assert!(!terminal_control_applies(&off, true));
+    // Without serial input the output is filtered as ever, console or not.
+    let follow = run(&["--kernel", "k", "--follow"]).unwrap();
+    assert!(!terminal_control_applies(&follow, true));
+    assert!(!format!("{auto:?}").contains("terminal_control"));
+    assert!(format!("{off:?}").contains("terminal_control: Off"));
+    assert!(
+        err(&["--kernel", "k", "--follow", "--terminal-control", "on"])
+            .contains("needs --serial-stdin")
+    );
+    assert!(
+        err(&[
+            "--kernel",
+            "k",
+            "--serial-stdin",
+            "--timestamps",
+            "--terminal-control",
+            "on"
+        ])
+        .contains("--timestamps")
+    );
+    assert!(
+        err(&[
+            "--kernel",
+            "k",
+            "--serial-stdin",
+            "--terminal-control",
+            "raw"
+        ])
+        .contains("not auto, on or off")
+    );
+    assert!(help_text().contains("--terminal-control <auto|on|off>"));
+}

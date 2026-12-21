@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use hvworker::cli::{self, Command, InitrdSource, RunOptions};
 use hvworker::netsim;
 use hvworker::serial_attach::{self, PumpEnd, ZeroRead};
-use hvworker_sys::{RawConsole, RawModeError};
+use hvworker_sys::{RawConsole, RawModeError, VtConsole};
+use hvworker_vm::follow::terminal::TERMINAL_RESET;
 use hvworker_vm::initrd::{
     KVP_DAEMON_SECONDS, hvc_writer_initrd, kvp_daemon_initrd_for, sleeper_initrd,
 };
@@ -127,6 +128,11 @@ fn run(options: &RunOptions) -> ExitCode {
         None
     };
     let mut config = vm_config(options, sim.as_ref());
+    // Held until the run has ended and the screen is put right: VT processing on the console for the guest's sequences.
+    let screen = start_screen(options);
+    if cli::terminal_control_applies(options, screen.is_some()) {
+        config.follow = Some(follow_sink(options, true));
+    }
     if let Some(path) = &options.windows_disk {
         // Opened read-only here and nowhere else; the error names the kind of failure, not the path.
         match hvworker_vm::vm::WindowsDisk::from_file(path) {
@@ -172,6 +178,11 @@ fn run(options: &RunOptions) -> ExitCode {
     // Held for the run: dropping it (here, or in an unwinding panic) puts the terminal back.
     let terminal = options.serial_stdin.then(|| start_serial_stdin(&vm));
     let report = run_with_snapshots(&mut vm, options);
+    // What the guest left set on the screen is undone before anything else is printed.
+    if let Some(follow) = &config.follow {
+        follow.finish();
+    }
+    drop(screen);
     drop(terminal);
     print_streams(options, &report);
     // The summary writes the probe records too, once. It never repeats the serial text: that was printed above, or streamed.
@@ -337,15 +348,37 @@ fn vm_config(options: &RunOptions, sim: Option<&netsim::NetSim>) -> VmConfig {
             .iter()
             .map(|p| ProbeSpec::new(p.class, p.instance, &p.name))
             .collect(),
-        follow: options.follow.then(|| {
-            FollowHandle::new(TerminalFollow::new(
-                std::io::stdout(),
-                Arc::new(SystemClock::new()),
-                options.timestamps,
-            ))
-        }),
+        follow: options.follow.then(|| follow_sink(options, false)),
         unknown_msr: options.unknown_msr,
         ..cli::device_config(options)
+    }
+}
+
+/// The sink of the followed output; `terminal_control` keeps the serial stream's terminal controls.
+fn follow_sink(options: &RunOptions, terminal_control: bool) -> FollowHandle {
+    FollowHandle::new(
+        TerminalFollow::new(
+            std::io::stdout(),
+            Arc::new(SystemClock::new()),
+            options.timestamps,
+        )
+        .with_terminal_control(terminal_control),
+    )
+}
+
+/// Turns on VT processing when this run's serial output is to act on a console. `None` when it is not wanted, standard
+/// output is not a console, or the console refuses.
+fn start_screen(options: &RunOptions) -> Option<VtConsole> {
+    if !cli::terminal_control_applies(options, true) {
+        return None;
+    }
+    match VtConsole::enter(TERMINAL_RESET) {
+        Ok(screen) => Some(screen),
+        Err(RawModeError::NotAConsole) => None,
+        Err(error) => {
+            eprintln!("hvworker: serial stdin: standard output: {error}");
+            None
+        }
     }
 }
 
