@@ -128,15 +128,15 @@ Register facts the entry did **not** read back (ES, FS, GS, LDTR, TR, IDTR, GDTR
 
 Policy already in `docs/legacy-pc-devices-2026-12-20.md` (and kept here as the class rule): **an unclaimed port reads all ones and drops
 writes**; with `--legacy-irq` the chipset claims the 8259 pair, PIT channel 0, COM1 and (with a disk) the primary IDE channel, answering
-byte accesses only (a wider access to one of them is refused, counted and logged).
+byte accesses only, except the IDE data port 0x1F0, which takes 1, 2 or 4 bytes (any other width is refused, counted and logged).
 
 Design choices the class has to hold, each with the owner or evidence gate:
 
 | Device | Choice now | Alternatives | Gate |
 |---|---|---|---|
-| Interrupt controller | 8259 pair, vectors injected into processor 0 as a pending interruption (`vm::extint`, queue cap 16 with an overflow counter) | I/O APIC route (the model exists; **no delivery in any run**) for an APIC build of the kernel | a guest that enables its local APIC (not run); which build Debian gnumach is is **unconfirmed** |
+| Interrupt controller | 8259 pair, vectors injected into processor 0 as a pending interruption (`vm::extint`, queue cap 16 with an overflow counter) | I/O APIC route for an APIC build of the kernel (delivered ttyS0 IRQ4 to a Linux guest with `--serial-stdin`, section 16.6; no Multiboot guest has used it) | a guest that enables its local APIC (not run); which build Debian gnumach is is **unconfirmed** |
 | Timer | PIT channel 0 (mode 2 and 3), channel 2 and port 0x61 | local APIC timer (not modelled for legacy), HPET (undiscoverable: no ACPI table) | gnumach's use of the latch for microsecond reads is **unconfirmed** |
-| Clock | CMOS RTC from host wall time; memory map bytes derived from RAM size | none | the guest clock policy for Windows (W15) is **not** applied to the legacy target; the RTC reads host time (section 16.2: for any chipset run, not only `--legacy-irq`) (`ROADMAP.md` row `dev.chipset.attach`, **unverified for the host-time claim here**); whether that conflicts with W15's "no time sample unless set" is a cross-target question (section 13) |
+| Clock | CMOS RTC from host wall time; memory map bytes derived from RAM size | none | the guest clock policy for Windows (W15) is **not** applied to the legacy target; the RTC reads host time (section 16.2: for any chipset run, not only `--legacy-irq`) (`ROADMAP.md` row `dev.chipset.attach`, verified in section 16.2 and 16.6); whether that conflicts with W15's "no time sample unless set" is a cross-target question (section 13) |
 | Console | COM1 16550 with receive and IRQ4 | VGA text + 8042 keys (not built; the register stubs do not draw, the 8042 never produces a key) | owner question Q9 (serial default) |
 | Disk | IDE PIO at 0x1F0, read-only, `strict` or `legacy` command set | PCI IDE with bus-master DMA, AHCI (no model), floppy (absent) | gnumach's driver choice **unconfirmed**; `--ide-disk` needs `--legacy-irq`; policy P2 (RAM overlay) of the plan is **not built** |
 | NIC | none | NE2000 (smallest, port I/O only), RTL8139, PCnet, DEC 21140 "tulip" (the one the reported Hyper-V boot used; **unconfirmed**) | Q8; needs PCI I/O BAR routing in `PciHost` (today only the configuration ports are routed) |
@@ -147,7 +147,7 @@ Design choices the class has to hold, each with the owner or evidence gate:
 ## 5. What the hand-assembled rehearsals prove, and what a real gnumach still has to
 
 The stubs are 2 KiB kernels assembled in Rust (`crates/hvworker/tests/common/mod.rs`, `stub_asm/mod.rs`); no binary is in the
-repository. They are **not drivers** and they poll where a kernel would wait for an interrupt.
+repository. They are **not drivers** and some poll where a kernel would wait; the IRQ14, serial and rehearsal stubs take interrupts.
 
 **Proved (one real partition each, 2026-12-20, owner-approved partition runs):**
 - WHP accepts the Multiboot entry state and runs 32-bit code with paging off; the loader, info block, module and command line reach a guest.
@@ -160,9 +160,9 @@ repository. They are **not drivers** and they poll where a kernel would wait for
 
 **Not proved, and what only a real gnumach (or a faithful mini-gnumach rehearsal) can show (items 1, 2 and 4 are partly answered by the R6 banner run and the IRQ14 stub run: section 16.1; the same section updates risk 6):**
 1. **That any of the unconfirmed register facts match what a real kernel needs.** The stubs read back what the model was designed to say; a kernel checks it against its own idea of the chip. This is the most important limit.
-2. **Paging-on behaviour.** Every real kernel enables paging within its first instructions; string I/O and string MMIO are refused there, and the wide MMIO decoder has never seen kernel code.
+2. **Paging-on behaviour.** Every real kernel enables paging within its first instructions; string I/O and string MMIO are refused there, and no gnumach MMIO access has been shown through the wide decoder.
 3. **A guest that programs the local APIC** (an APIC-timer or I/O APIC build, SMP bring-up by the kernel's own code).
-4. **IRQ14 (IDE) and IRQ4 (serial) delivery**, an interrupt shadow, nested interrupts, and EOI behaviour under a long-running guest.
+4. **IRQ14 (IDE) and IRQ4 (serial) delivery** (both since shown with stubs, not with gnumach: sections 16.1 and 16.6), an interrupt shadow, nested interrupts, and EOI behaviour under a long-running guest.
 5. **Command sequences a real IDE driver sends** (the model's `legacy` set is "all unconfirmed from memory").
 6. **gnumach's memory-map handling, its use of `mem_lower`/`mem_upper`, its modules' bootstrap command-line protocol, and whether it stops on a missing BIOS data area.**
 7. **MSRs and CPUID a real i386 kernel reads** (an unknown MSR is a counted `#GP`; the table is data, `--unknown-msr` selects the policy).
@@ -184,10 +184,10 @@ runs of the ignored tests (and the widening of the envelope as needed), but neit
 | **R2** | 32-bit entry (`Entry32`, registers, decoder mode) | **built, run**; some registers not read back | none |
 | **R2b** | real run of the entry | **done** (`docs/multiboot-real-run-2026-12-20.md`) | superseded |
 | **R3** | string port I/O | **built, run** (paging off, 16 and 32 bit) | paging-on and 64-bit refused by design |
-| **R4** | ATA PIO model | **built, run by polling**; IRQ14 run with a stub (section 16); semantics unconfirmed | Q3 for a disk in a real boot (the CLI already has `--ide-disk`, read-only, a path policy refusing network and device paths; whether it refuses a path under `D:\hurd` by name is **unverified**: the plan wanted that and this pass did not read the code for it) |
+| **R4** | ATA PIO model | **built, run by polling**; IRQ14 run with a stub (section 16); semantics unconfirmed | Q3 for a disk in a real boot (the CLI already has `--ide-disk`, read-only, a path policy refusing network and device paths; it does **not** refuse a path under `D:\hurd` by name: sections 16.2 and 16.6) |
 | **R4b** | backing: read-only file, bounded RAM overlay (P1, P2) | P1 is what `--ide-disk` is; **P2 overlay not built**; P3 never | Q3 |
 | **R5** | interrupt path: PIC, PIT, a delivery route | **built, run with a stub** (`hurd.pit-delivery` `[ok]`); I/O APIC route and a guest-enabled local APIC not run | none further for processor 0 |
-| **R5b** | serial receive and IRQ4 | **built**; IRQ4 delivery not run (still true, section 16) | IRQ4 still unshown (section 16.1) |
+| **R5b** | serial receive and IRQ4 | **built, run**: a Multiboot stub through the 8259, Linux through the I/O APIC (section 16.6); not gnumach | none further for stubs |
 | **R6** | gnumach banner on serial, no disk | **superseded by section 16: done as a banner-only boot (6db610f)**; was `[open]` (`hurd.boot.banner`) | **Q1**, **Q4** (the three files), **Q12** (partition run), and note the envelope is widened as needed by the owner's 2026-12-20 word |
 | **R7** | root filesystem read-only through the IDE model | `[open]` (`hurd.boot.root`) | Q3, Q4, R6 |
 | **R8** | `login:` on serial, writes to a bounded overlay | `[open]` (`hurd.boot.login`) | Q3 (P2), Q6 (time, RAM) |
@@ -240,10 +240,10 @@ Derived from `docs/layout.md` and the module tree (**code**); the target a crate
 
 ## 9. Invariants of this target
 
-1. Everything is opt-in under `--multiboot-kernel` or `--legacy-irq` and leaves the default untouched; a test pins each default.
+1. Everything is opt-in under `--multiboot-kernel` or `--legacy-irq` and leaves the default untouched (`--serial-stdin` also attaches the receiving UART to a Linux guest); a test pins each default.
 2. Linux transcripts stay byte-identical (the two golden tests).
 3. The disk is read-only, never written, its path printed nowhere, a regular file of whole 512-byte sectors; a write policy beyond that (P2 overlay) is an owner decision; P3 (a write to a file) is never built without a separate decision.
-4. Nothing under `D:\hurd` is read, written or deleted by a run, a test or this document; any boot would use a **copy** the owner places elsewhere.
+4. Nothing under `D:\hurd` is read, written or deleted by a run, a test or this document; any boot would use a **copy** the owner places elsewhere. This is a rule for people and agents; the program does not enforce it (section 16.2).
 5. No binary, kernel, initrd, disk image, firmware or decompiler dump in the tree; stub kernels are assembled in Rust at test time.
 6. No download without the owner's yes with source, filename and size; no partition without the owner's word (the approved envelope: one partition at a time; widened by the owner on 2026-12-20 for the ignored tests; records in the run documents).
 7. Every register or protocol fact that no source here confirms stays **unconfirmed**; a model that matches its own reading is not evidence (`docs/hurd-plan.md` risk 2).
@@ -255,8 +255,8 @@ Derived from `docs/layout.md` and the module tree (**code**); the target a crate
 | # | Risk | Evidence | Mitigation |
 |---|---|---|---|
 | 1 | Models verified only against themselves; a real kernel finds the first wrong register | every legacy register fact is from memory; the ATA cross-check could not read libata | rehearsal rungs (section 6), then R6 as the measurement; keep "unconfirmed" labels |
-| 2 | Paging on ends the run at the first string access, and the wide decoder has not seen kernel code | string I/O and string MMIO refuse `CR0.PG` | rung 4 above, only on evidence |
-| 3 | A guest that enables its local APIC changes the interrupt route | only a PIC-injected tick has been shown, into processor 0 | rehearsal covers it before gnumach |
+| 2 | Paging on ends the run at the first string access, and the wide decoder has not seen kernel code | string I/O and string MMIO refuse `CR0.PG` (no gnumach refusal seen) | rung 4 above, only on evidence |
+| 3 | A guest that enables its local APIC changes the interrupt route | for Multiboot only PIC-injected PIT, IRQ14 and IRQ4 into processor 0; Linux has taken IRQ4 through the I/O APIC | rehearsal covers it before gnumach |
 | 4 | SMP: only processor 0 receives the 8259; whether gnumach finds its processors from the MP and ACPI tables is unknown; the MP layout is from memory | `docs/multiboot-smp-tables-real-run-2026-12-20.md` | start with 1 vCPU (Q6) |
 | 5 | The IDE model's behaviour for an old driver (`legacy` command set) is a guess | `docs/ata-libata-crosscheck-2026-12-20.md` | rehearsal and R7 |
 | 6 | Time and RAM: the envelope's 60 s and 256 MiB may be too small for a Hurd boot | plan section 7 | Q6 |
@@ -535,9 +535,9 @@ this pass re-ran nothing.
   (23 steps, 1 and 2 CPUs with `--multiboot-smp-tables`) found `mem_lower` 636 vs 640 KiB and that a PCI bus with only the host bridge
   `1B36:0008` is what it sees.
 - **IRQ14 is shown with a stub guest** (`--legacy-irq --ide-disk`, PIO reads, nIEN, PIC masks and cascade). Not shown: gnumach's own IDE driver, IRQ15,
-  a write interrupt, IRQ4, an enabled local APIC, I/O APIC, HPET, SMP.
+  a write interrupt, HPET, SMP. IRQ4, an enabled local APIC and the I/O APIC were also unshown when this was written; 8e0d52c and c5a5967 changed that for IRQ4 and, for Linux only, the other two (section 16.6).
 - **Rung status:** R6 is done as a banner-only boot with no disk (section 6's R6 row, "`[open]`", is stale); R5c (IRQ14) done with a stub; R5
-  tick rate fixed; the R4 row's "IRQ14 not run" and the section 1.1 IDE row's "in progress" are stale (the R5b row is about IRQ4, still unshown); R0, R7 to R11 unchanged. `ROADMAP.md` had no diff since 76797ae when the evidence check ran; HEAD 501f80b ("Doc pass 8") has since added roadmap rows and banner evidence on
+  tick rate fixed; the R4 row's "IRQ14 not run" and the section 1.1 IDE row's "in progress" are stale (the R5b row is about IRQ4: section 16.6); R0, R7 to R11 unchanged. `ROADMAP.md` had no diff since 76797ae when the evidence check ran; HEAD 501f80b ("Doc pass 8") has since added roadmap rows and banner evidence on
   `hurd.boot.banner`, so that gap is closed there (this pass did not diff it).
 - **Section 5 "not proved" items 1, 2 and 4 are partly answered:** gnumach's PCI, RTC, floppy/SCSI/IDE and PIT probes were accepted by the models
   with no unhandled exit; gnumach runs with paging on and the run reported none; item 3 (an enabled local APIC), 5 (the IDE command sequences of
@@ -610,3 +610,41 @@ M0's findings the owner must rule on and this document did not mention: the RAM 
 3. **Paging-on string I/O and string MMIO**, only if a real kernel hits the refusal (gnumach has not, so far).
 4. **R7, a read-only root through IDE** with gnumach's own driver: needs Q3 (a copy outside `D:\hurd`, the policy P1) and a path-by-name refusal decision (16.2). First run that exercises command sequences gnumach's driver really sends (the `--ide-compat legacy` question).
 5. **R8, `login:` on serial**, writes to a bounded overlay (P2, not built; Q3, Q6).
+
+### 16.6 Further update at c5a5967: console input, R6b leads, the `D:\hurd` refusal and the question order
+
+From three read-only subagent checks and one string scan of the fetched files. Nothing was built, run or downloaded.
+
+**Console input** (`docs/console-attach-2026-12-20.md`, figures are that document's). `--serial-stdin` types into COM1. A
+Multiboot stub took IRQ4 through the 8259; a Linux guest took it through the I/O APIC (`IR-IO-APIC 4-edge ttyS0`), with no RTC
+attached on that path (`vm/handle.rs`). gnumach was sent input at 12 s and gave no sign of reading any of it; that run does
+not say whether it reads the console when it prompts.
+
+**R6b leads.** Read from the strings of `gnumach` and `ext2fs.static` in `D:\temp\hvworker-hurd-files`, in place. A string shows
+that a message or word exists, not when it is used.
+
+- `gnumach` holds the boot-script word `prompt-task-resume` beside `task-create`.
+- `gnumach` holds `start %s: ` beside `%d multiboot modules`. The R6 console has no `start` line. Whether that message is on the
+  success path is **unconfirmed**.
+- `ext2fs.static` holds the option text `Pause for keystroke before starting bootstrap programs` and the message
+  `Hurd server bootstrap: %s[%s]`.
+
+The cheapest next run is the R6 command line with `$(prompt-task-resume)` in place of `$(task-resume)` (that the two are
+interchangeable is **unconfirmed**). A prompt on COM1 would show that the script reached the resume step; its absence would
+point at script execution. It needs one partition run and no code. After it, in order: a probe module in place of one server
+(no code); an end-of-run dump of guest RAM, including 0xB8000 (a small monitor accessor); a disk (Q3). The repository
+distinguishes none of the explanations for the silence today.
+
+**Refusing a path under `D:\hurd`** (outline only, not built, the owner's call). `path_policy` and `open_judged` in
+`hvworker-vm/src/vm/config.rs` judge the given text before any file access and the open handle's final path after it. A rule
+would apply at both points, ignore case, normalise `/` and `\\?\`, and compare whole components (`D:\hurdle` passes). Placed
+there it covers every input file; an IDE-only rule needs its own wrapper around the disk open. It needs an error variant that
+does not print the path, and tests that touch nothing under `D:\hurd`. It would not catch a hard link or a copy elsewhere, and
+`open_judged` skips the final-path check where that is unsupported.
+
+**Open owner questions, in the order they block the ladder.** Q2 (fetch the Multiboot text; or the `primarysource` restart)
+blocks the R0 verification. Q10 (read `grub.cfg` from a copy) would replace the guessed module strings at R6b. Q12 covers each
+further partition run. Q3 (a disk copy outside `D:\hurd`) blocks R7 and R8, and Q6 (memory, time, vCPUs) R8 and R11: the
+widened envelope of section 9 item 6 was given for test runs, and this document does not read it as an answer for a Hurd boot
+with a disk. Q9, Q8 and LB-Q1 (`legacy-bios.md`: is a BIOS path wanted) come after. L5, L8, L9 and L10 are answered by the
+architecture note (16.3). Q1 is still not recorded.
