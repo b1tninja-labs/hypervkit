@@ -8,7 +8,7 @@ edits in `crates/` while this was written (an IDE IRQ14 pass and a mini-gnumach 
 reflected here and this document says where to look for them. Owner decisions stay with the owner: every "default" below is the safe
 one, not a decision.
 
-**Status: sections 1 to 15 were written at 76797ae; section 16 (at 6db610f) supersedes them where they disagree** (R6 done, the architecture note adopted, three corrections).
+**Status: sections 1 to 15 were written at 76797ae; section 16 (at 6db610f) supersedes them where they disagree** (R6 done, the architecture note adopted, six corrections).
 
 Siblings: `docs/targets/linux.md` and `docs/targets/windows.md` are written in parallel by other sessions. Neither existed when this was
 written; conflicts with them are collected in section 13 and must be re-checked by whoever reads both.
@@ -29,7 +29,7 @@ branch (GRUB `multiboot` branch commit 45f169e, `doc/multiboot.texi`) and gives 
 state `§3.2`, information structure `§3.3`. That is **sibling** evidence: until the collection is served here (the owner restarts
 `primarysource`; `ROADMAP.md` row `hurd.sources.multiboot` is `[open]` and is not a step hvworker can take) the Multiboot constants in
 `hvworker-boot` stay **unconfirmed against the text** in this repository's own records. Multiboot **2** is not in that note and is not
-covered anywhere in this repository (section 4).
+covered anywhere in this repository (section 2.2).
 
 ## 1. The class and what a member needs
 
@@ -43,11 +43,11 @@ Members, in the order they are worth thinking about (only the first has any work
 | Member | Boot protocol | Needs beyond the first | Status |
 |---|---|---|---|
 | Hand-assembled Multiboot ELF32 stubs | Multiboot 1 | none: they are the rehearsal (section 5) | **run**, many |
-| GNU Mach + Hurd servers (gnumach, `ext2fs.static`, `exec.static` as modules) | Multiboot 1, ELF32 | PIT tick, PIC, serial with receive, IDE PIO, CMOS, PCI probe, optional NIC, optional SMP | planned (section 6) |
+| GNU Mach + Hurd servers (gnumach, `ext2fs.static`, `exec.static` as modules) | Multiboot 1, ELF32 | PIT tick, PIC, serial with receive, IDE PIO, CMOS, PCI probe, optional NIC, optional SMP | **R6 banner run done, no disk (section 16)**; the rest planned (section 6) |
 | Other Multiboot 1 ELF32 kernels (OS-dev toys, test kernels, NetBSD/FreeBSD-style loaders with the Multiboot stage) | Multiboot 1 | probably the same small set; per-kernel unknowns | **unconfirmed**; no kernel chosen |
 | Multiboot **2** kernels (modern GRUB-targeted hobby kernels, the 64-bit variants) | Multiboot 2 (tag-based information, a different header and magic) | a second header parser, a tag builder, and for EFI-flavoured tags a firmware story | **not designed** (section 4, owner question L3) |
 | BIOS-booted PC/AT guests (a disk with an MBR and GRUB 2, DOS-era and 2.x-era Linux/BSD from a boot sector) | MBR at 0x7C00 in real mode, then BIOS `INT` services | a BIOS: real-mode services by trap-and-emulate, or a firmware image | **not built**; the Hurd image itself boots this way on real Hyper-V (section 1.2 of the plan) |
-| Flat binaries and raw kernels at a fixed load address (no header) | none; the host picks entry state | a way to say "load this here, enter in this mode" | **not designed** (section 4) |
+| Flat binaries and raw kernels at a fixed load address (no header) | none; the host picks entry state | a way to say "load this here, enter in this mode" | **not designed** (section 2.2 for the header question; a flat binary needs only a load address and an entry mode) |
 
 The boundary: **a legacy guest asks the monitor to be a PC, not to be Hyper-V.** Everything below is an opt-in field behind
 `--multiboot-kernel` or `--legacy-irq`; nothing is on by default (section 9).
@@ -65,7 +65,7 @@ The boundary: **a legacy guest asks the monitor to be a PC, not to be Hyper-V.**
 | CMOS (memory size map, equipment, checksum), 8042 + keyboard replies, port 0x92, 8237 DMA registers and page registers, VGA register stubs, floppy/COM2/LPT absent | `hvworker-chipset` `cmos_map`, `i8042`, `dma`, `vga`, `pcmisc`; `ChipsetHost::with_legacy_pc` | **run** (read-back of the designed values), all **unconfirmed** facts (`docs/legacy-pc-devices-2026-12-20.md`) |
 | Guest reset (8042 `0xFE`, port 0x92 bit 0) | ends the run as `Ending::GuestReset`, exit code 0; no restart | **run** (`docs/guest-reset-real-run-2026-12-20.md`) |
 | 16550 COM1 with receive and IRQ4 | `hvworker-chipset::uart::Uart16550Rx`; input capped at 4096 bytes, overflow counted | model + wiring; **IRQ4 delivery to a guest not shown**; the stubs poll |
-| IDE PIO disk (0x1F0 to 0x1F7, 0x3F6, IRQ14), read-only, `--ide-compat strict|legacy` | `hvworker-virtio::ata::AtaDisk` over `BlockBackend`, attached by the chipset host behind `--legacy-irq` and `--ide-disk` | **run** for IDENTIFY and READ SECTORS by polling with `rep insw` (`docs/multiboot-cli-real-run-2026-12-20.md`); **IRQ14 not shown** (an IDE IRQ14 pass is in progress, section 11); the model's command semantics are **unconfirmed** (`docs/ata-libata-crosscheck-2026-12-20.md`: neither libata source nor the ATA specification was readable) |
+| IDE PIO disk (0x1F0 to 0x1F7, 0x3F6, IRQ14), read-only, `--ide-compat strict|legacy` | `hvworker-virtio::ata::AtaDisk` over `BlockBackend`, attached by the chipset host behind `--legacy-irq` and `--ide-disk` | **run** for IDENTIFY and READ SECTORS by polling with `rep insw` (`docs/multiboot-cli-real-run-2026-12-20.md`); **IRQ14 shown with a stub guest (section 16.1; was "in progress" when written)**; the model's command semantics are **unconfirmed** (`docs/ata-libata-crosscheck-2026-12-20.md`: neither libata source nor the ATA specification was readable) |
 | String port I/O (`rep insw`) and string MMIO (`movs`, `stos`) | `vm::string_io`, `vm::mmio_string` | **run** for 16- and 32-bit code with paging off (`docs/string-mmio-real-run-2026-12-20.md`); 64-bit and paging-on code are refused by design and counted |
 | Wide MMIO decoder, a refusal ends the run and is counted by name | `hvworker-sys::mmio_decode`, `vm::mmio_bridge` | **code** |
 | SMP: MP floating pointer and `PCMP` table, ACPI RSDP/RSDT/XSDT/MADT at 0xE0000 to 0xFFFFF | `hvworker-boot::smp_tables`, placed by `--multiboot-smp-tables` (needs `--cpus` of 2 or more) | **run**: a stub found every table with checksum 0 at 2 and 4 CPUs (`docs/multiboot-smp-tables-real-run-2026-12-20.md`); the MP layout is **unconfirmed (from memory)**, the ACPI half was read from the specification |
@@ -86,7 +86,7 @@ Direct load as the Linux path does: the host is the boot loader. **Built** (`hur
 guest on the measured stubs: `0x24D` with a module (memory, command line, module list, memory map, loader name), `mem_lower` 0x27C KiB,
 `mem_upper` the rest below the 256 MiB or 64 MiB the test used. **Not measured:** a drive/boot-device field, an ELF section header table
 field, a video block (gnumach may want none), any kernel using the a.out kludge (header address fields; the loader is ELF only,
-**code**: unconfirmed whether it refuses or ignores them).
+**code**: unconfirmed whether it refuses or ignores them; **section 16.2: ignored**).
 
 ### 2.2 Multiboot 2
 
@@ -108,7 +108,7 @@ This is the one boundary decision that costs the most and decides whether "GRUB 
 Recommendation for the design (not a decision): **A first, B only as the last rung and only if the owner wants a guest that cannot be
 direct-loaded**; C is out unless the owner changes the download rule. The plan's own verdict is the same (`docs/hurd-plan.md` section
 3.1: "last"). What B would additionally need, listed so it is not underestimated: a real-mode entry (reset state is real mode; the
-register set in `hvworker-sys::reg` needs the full 16/32-bit general registers and flags handling for carry-flag errors), an INT
+register set in `hvworker-sys::reg` (section 16.2: the general registers exist; what is missing is real-mode entry) needs flags handling for carry-flag errors), an INT
 dispatch that does not confuse the exit decoder, a BIOS data area (memory size at 0x413, tick count at 0x46C), and the PIT, PIC and A20
 that real-mode code uses (all of which exist now behind `--legacy-irq`).
 
@@ -118,7 +118,7 @@ that real-mode code uses (all of which exist now behind `--legacy-irq`).
 |---|---|---|
 | 32-bit protected, flat, paging off, IF clear, EAX/EBX set (Multiboot) | the class's main case | **run** |
 | 16-bit real or unreal (boot sector, SIPI target, BIOS-era code) | boot sectors, AP trampolines | APs **run** (the trampoline starts in real mode at the SIPI vector); a real-mode boot processor is **not built**; string MMIO in real and unreal mode **run** |
-| 32-bit protected with paging on (a kernel after its own `mov cr0`) | every real kernel, after entry | string MMIO and string I/O are refused here by design; a refusal ends the run and is counted by name (`RunReport::mmio_refusals`). gnumach turns paging on early, so this is **the** next surface a real kernel will hit (risk 2, section 10) |
+| 32-bit protected with paging on (a kernel after its own `mov cr0`) | every real kernel, after entry (section 16.5: gnumach has not hit the refusal) | string MMIO and string I/O are refused here by design; a refusal ends the run and is counted by name (`RunReport::mmio_refusals`). gnumach turns paging on early, so this is **the** next surface a real kernel will hit (risk 2, section 10) |
 | 64-bit | not legacy | refused for string MMIO; belongs to Linux/Windows targets |
 
 Register facts the entry did **not** read back (ES, FS, GS, LDTR, TR, IDTR, GDTR, CR4, EFER, segment attributes) are **unverified**
@@ -136,13 +136,13 @@ Design choices the class has to hold, each with the owner or evidence gate:
 |---|---|---|---|
 | Interrupt controller | 8259 pair, vectors injected into processor 0 as a pending interruption (`vm::extint`, queue cap 16 with an overflow counter) | I/O APIC route (the model exists; **no delivery in any run**) for an APIC build of the kernel | a guest that enables its local APIC (not run); which build Debian gnumach is is **unconfirmed** |
 | Timer | PIT channel 0 (mode 2 and 3), channel 2 and port 0x61 | local APIC timer (not modelled for legacy), HPET (undiscoverable: no ACPI table) | gnumach's use of the latch for microsecond reads is **unconfirmed** |
-| Clock | CMOS RTC from host wall time; memory map bytes derived from RAM size | none | the guest clock policy for Windows (W15) is **not** applied to the legacy target; the RTC reads host time under `--legacy-irq` (`ROADMAP.md` row `dev.chipset.attach`, **unverified for the host-time claim here**); whether that conflicts with W15's "no time sample unless set" is a cross-target question (section 13) |
+| Clock | CMOS RTC from host wall time; memory map bytes derived from RAM size | none | the guest clock policy for Windows (W15) is **not** applied to the legacy target; the RTC reads host time (section 16.2: for any chipset run, not only `--legacy-irq`) (`ROADMAP.md` row `dev.chipset.attach`, **unverified for the host-time claim here**); whether that conflicts with W15's "no time sample unless set" is a cross-target question (section 13) |
 | Console | COM1 16550 with receive and IRQ4 | VGA text + 8042 keys (not built; the register stubs do not draw, the 8042 never produces a key) | owner question Q9 (serial default) |
 | Disk | IDE PIO at 0x1F0, read-only, `strict` or `legacy` command set | PCI IDE with bus-master DMA, AHCI (no model), floppy (absent) | gnumach's driver choice **unconfirmed**; `--ide-disk` needs `--legacy-irq`; policy P2 (RAM overlay) of the plan is **not built** |
 | NIC | none | NE2000 (smallest, port I/O only), RTL8139, PCnet, DEC 21140 "tulip" (the one the reported Hyper-V boot used; **unconfirmed**) | Q8; needs PCI I/O BAR routing in `PciHost` (today only the configuration ports are routed) |
 | PCI | configuration mechanism 1, empty bus or host bridge | pre-assigned BARs and interrupt-line bytes as a BIOS leaves them | **unconfirmed** whether gnumach needs them |
 | Floppy, parallel, COM2, PS/2 mouse, DMA transfers, VGA drawing | absent by design; DMA registers remember writes | models | only if a kernel's probe stalls |
-| A20 | flag only, never aliases | none possible on a partition | nothing: a kernel that tests the gate by comparing memory always sees "enabled" (**run**) |
+| A20 | flag only, never aliases | none possible on a partition | nothing: a kernel that tests the gate by comparing memory always sees "enabled" (**run**, a stub only) |
 
 ## 5. What the hand-assembled rehearsals prove, and what a real gnumach still has to
 
@@ -158,7 +158,7 @@ repository. They are **not drivers** and they poll where a kernel would wait for
 - A guest reset ends the run cleanly.
 - A stub brought up 1, 3 and 4 application processors through the local APIC, and found the MP and ACPI tables.
 
-**Not proved, and what only a real gnumach (or a faithful mini-gnumach rehearsal) can show:**
+**Not proved, and what only a real gnumach (or a faithful mini-gnumach rehearsal) can show (items 1, 2 and 4 are partly answered by the R6 banner run and the IRQ14 stub run: section 16.1; the same section updates risk 6):**
 1. **That any of the unconfirmed register facts match what a real kernel needs.** The stubs read back what the model was designed to say; a kernel checks it against its own idea of the chip. This is the most important limit.
 2. **Paging-on behaviour.** Every real kernel enables paging within its first instructions; string I/O and string MMIO are refused there, and the wide MMIO decoder has never seen kernel code.
 3. **A guest that programs the local APIC** (an APIC-timer or I/O APIC build, SMP bring-up by the kernel's own code).
@@ -175,7 +175,7 @@ The plan (`docs/hurd-plan.md` section 9, notes 14 to 16) has 12 rungs, and some 
 them in the legacy-target structure with **current status**. "Gate" names what a rung needs that is not code: an owner answer
 (`Qn`, the plan's own numbering), a source, or the owner's word to start a partition. **I assume no Hurd question is answered**: the
 owner's chat on 2026-12-19 gave an order ("Windows first, Hurd second", recorded in `ROADMAP.md`) and on 2026-12-20 approved partition
-runs of the ignored tests (and the widening of the envelope as needed), but neither answers Q1 to Q12 in the plan's terms.
+runs of the ignored tests (and the widening of the envelope as needed), but neither answers Q1 to Q12 in the plan's terms (section 16.1: the R6 document records the owner approving the three Debian ports files, which is Q4 in effect).
 
 | Rung | What | Status at 76797ae | Gate |
 |---|---|---|---|
@@ -187,7 +187,7 @@ runs of the ignored tests (and the widening of the envelope as needed), but neit
 | **R4** | ATA PIO model | **built, run by polling**; IRQ14 run with a stub (section 16); semantics unconfirmed | Q3 for a disk in a real boot (the CLI already has `--ide-disk`, read-only, a path policy refusing network and device paths; whether it refuses a path under `D:\hurd` by name is **unverified**: the plan wanted that and this pass did not read the code for it) |
 | **R4b** | backing: read-only file, bounded RAM overlay (P1, P2) | P1 is what `--ide-disk` is; **P2 overlay not built**; P3 never | Q3 |
 | **R5** | interrupt path: PIC, PIT, a delivery route | **built, run with a stub** (`hurd.pit-delivery` `[ok]`); I/O APIC route and a guest-enabled local APIC not run | none further for processor 0 |
-| **R5b** | serial receive and IRQ4 | **built**; IRQ4 delivery not run (still true, section 16) | in progress is not claimed; see section 11 |
+| **R5b** | serial receive and IRQ4 | **built**; IRQ4 delivery not run (still true, section 16) | IRQ4 still unshown (section 16.1) |
 | **R6** | gnumach banner on serial, no disk | **superseded by section 16: done as a banner-only boot (6db610f)**; was `[open]` (`hurd.boot.banner`) | **Q1**, **Q4** (the three files), **Q12** (partition run), and note the envelope is widened as needed by the owner's 2026-12-20 word |
 | **R7** | root filesystem read-only through the IDE model | `[open]` (`hurd.boot.root`) | Q3, Q4, R6 |
 | **R8** | `login:` on serial, writes to a bounded overlay | `[open]` (`hurd.boot.login`) | Q3 (P2), Q6 (time, RAM) |
@@ -213,7 +213,7 @@ Derived from `docs/layout.md` and the module tree (**code**); the target a crate
 | Piece | Where today | Class |
 |---|---|---|
 | `hvworker-sys` (WHP bindings, run loop, registers, interrupts, decoders, `Entry32`) | one crate | **shared** (the only `unsafe`); the wide decoder, `Entry32`, string I/O context and `final_path` serve legacy but are generic |
-| `hvworker-boot`: bzImage, ACPI, framebuffer | | **Linux-shaped** |
+| `hvworker-boot`: bzImage, framebuffer | | **Linux-shaped** (ACPI and `smp_tables` stay shared at the top of the crate: section 16.3) |
 | `hvworker-boot`: `multiboot`, `elf`, `loader`, `bootinfo`, `smp_tables` | same crate | **legacy-only** by content; sits in a crate named "boot" with Linux code |
 | `hvworker-chipset`: `pic`, `pit`, `uart`, `cmos_map`, `i8042`, `dma`, `vga`, `pcmisc` | one crate | **legacy-only** |
 | `hvworker-chipset`: `ioapic`, `hpet`, `rtc` | same crate | **shared** (Windows plans use them; the legacy path uses the RTC) |
@@ -279,7 +279,7 @@ the status column of section 6. Nothing here assumes their outcome.
 
 ## 12. RFC: organising code per target
 
-**The main proposal of this document is sections 12.6 to 12.10** (layers, dependency rules, the machine profile, the legacy and hyperhurd profile, and a migration path that keeps the Linux golden tests byte-identical); 12.1 to 12.5 are the options it chooses among.
+**The main proposal of this document is sections 12.6 to 12.10 (section 16.3 supersedes 12.10, the profile names and some rules in favour of the architecture note)** (layers, dependency rules, the machine profile, the legacy and hyperhurd profile, and a migration path that keeps the Linux golden tests byte-identical); 12.1 to 12.5 are the options it chooses among.
 
 Offered for the other target sessions and the owner to respond to. **No code moves in phase 1.** The facts that drive it: the workspace
 has **no Cargo features** at all (**code**: no `[features]` table in `Cargo.toml` or any `crates/*/Cargo.toml`); the target is selected at
@@ -328,7 +328,7 @@ See section 13.
 The owner's direction (relayed 2026-12-20) is to make the per-target structure the main deliverable: layers, a first-class machine
 profile, dependency rules and a migration path. Everything here is a **design**; no code moved. Facts it starts from (**code**, read
 from `Cargo.toml` files and the module tree at 76797ae): `hvworker-vm` depends on `-sys`, `-boot`, `-hv`, `-vmbus`, `-netvsc`,
-`-pci`, `-chipset` and `-virtio`; `hvworker-sys` (the only `unsafe`) depends on `-boot`, `-hv` and `-vmbus` (the reason is **not
+`-pci`, `-chipset` and `-virtio`; `hvworker-sys` (the only `unsafe`) depends on `-boot`, `-hv` and `-vmbus` (**wrong: dev-dependencies only, section 16.2**; the reason was **not
 checked** here; a layering rule in 12.7 would forbid it); the target is chosen at run time by `VmConfig` fields (`dialect`,
 `multiboot`, `legacy_irq`, `legacy_pc`, `ide`, `ide_compat`, `com1_input`, `multiboot_smp_tables`, a dozen `windows_*` fields) whose
 legality is spread over `check_multiboot`, `check_multiboot_smp`, `check_legacy` and `check_windows` in `vm/config.rs`, and over the
@@ -352,7 +352,7 @@ A layer is a **dependency level, not a crate**. The split into crates stays as i
 4. **A profile is data.** L3's `MachineProfile` has no behaviour, no `unsafe`, no clock reads and no third-party dependency (the workspace has none; serde is not proposed). "Declarative" here means Rust values and a single `match`-free assembler, not a file format (owner question L8).
 5. **Behaviour switches live in the layer they change.** A flag that alters bytes of a wire format is an enum in the crate that writes the bytes (`IcProfile`, `StorProfile`, as the Windows document's 7.2 says), and L3 only selects the variant. A flag that is really a platform choice (the legacy chipset) is not a field of an L2 type.
 6. **Default means unchanged.** The profile for today's behaviour (`linux-direct`) is the all-default value; no layer may read "which target is this" to decide a default; it reads its own selection.
-7. **Enforcement** (phase 2, not now): a test that parses `cargo metadata --no-deps` and fails on a dependency edge that the layer table forbids, with today's violations listed as a dated allow-list that only shrinks, in the style of the project's mutation-audit and fuzz-coverage documents.
+7. **Enforcement** (section 16.3: the architecture note lands it with M1; was "phase 2, not now"): a test that parses `cargo metadata --no-deps` and fails on a dependency edge that the layer table forbids, with today's violations listed as a dated allow-list that only shrinks, in the style of the project's mutation-audit and fuzz-coverage documents.
 
 ### 12.8 The machine profile (L3)
 
@@ -399,7 +399,7 @@ section 6 and the owner questions say, and every register fact in the models is 
 | **cpu** | 32-bit protected flat entry, paging off, IF clear; default Hyper-V leaves unchanged; `unknown_msr = Fault` | same; 1 vCPU first (Q6); `show_hyperv_leaves` stays default until gnumach is seen to mind |
 | **interrupts** | `Pic8259Inject` into processor 0 | same; a local APIC / I/O APIC build is a later variant |
 | **timers** | PIT channels 0 and 2, RTC with the CMOS map | same |
-| **tables** | none (uniprocessor), or `MpAndAcpi` when `cpus ≥ 2` | none first; `MpAndAcpi` with the SMP rung (R11) |
+| **tables** | none (uniprocessor), or `MpAndAcpi` when `cpus ≥ 2` (**the automatic choice is withdrawn: section 16.3**) | none first; `MpAndAcpi` with the SMP rung (R11) |
 | **pci** | `Empty` (or `HostBridge` once a NIC needs it) | `Empty` first; `HostBridge` with the NIC (Q8) |
 | **pc_misc** | on: CMOS map, 8042 with A20, port 0x92, DMA registers, VGA stubs | on |
 | **reset** | `EndRun` | `EndRun` (a reboot ends the run; L4) |
@@ -465,7 +465,7 @@ conflicts found. Re-read both and replace this section's status when they land.
 
 ## 14. Open owner questions
 
-**Hurd Q1 to Q12 of `docs/hurd-plan.md` section 12, all unanswered here (none is assumed):**
+**Hurd Q1 to Q12 of `docs/hurd-plan.md` section 12, none assumed answered when written (section 16.1: Q4 is in effect answered, Q1 is not recorded):**
 
 | Q | Question | Default |
 |---|---|---|
@@ -537,8 +537,8 @@ this pass re-ran nothing.
 - **IRQ14 is shown with a stub guest** (`--legacy-irq --ide-disk`, PIO reads, nIEN, PIC masks and cascade). Not shown: gnumach's own IDE driver, IRQ15,
   a write interrupt, IRQ4, an enabled local APIC, I/O APIC, HPET, SMP.
 - **Rung status:** R6 is done as a banner-only boot with no disk (section 6's R6 row, "`[open]`", is stale); R5c (IRQ14) done with a stub; R5
-  tick rate fixed; R4 and R5b rows' "IRQ14 not run" is stale; R0, R7 to R11 unchanged. `ROADMAP.md` has no diff since 76797ae, so its rows still
-  say `[open]` for `hurd.boot.banner`: that is a documentation gap for the owner's roadmap pass, not edited here.
+  tick rate fixed; the R4 row's "IRQ14 not run" and the section 1.1 IDE row's "in progress" are stale (the R5b row is about IRQ4, still unshown); R0, R7 to R11 unchanged. `ROADMAP.md` had no diff since 76797ae when the evidence check ran; HEAD 501f80b ("Doc pass 8") has since added roadmap rows and banner evidence on
+  `hurd.boot.banner`, so that gap is closed there (this pass did not diff it).
 - **Section 5 "not proved" items 1, 2 and 4 are partly answered:** gnumach's PCI, RTC, floppy/SCSI/IDE and PIT probes were accepted by the models
   with no unhandled exit; gnumach runs with paging on and the run reported none; item 3 (an enabled local APIC), 5 (the IDE command sequences of
   gnumach's own driver), 6 (module protocol), 7 (MSRs) and 9 (duration of a full boot) stand. Section 10 risks 3 and 6 are partly outdated
@@ -564,7 +564,7 @@ this pass re-ran nothing.
   path lacks is a real-mode entry and flags (carry) logic, not general registers (also noted in `legacy-bios.md`).
 - **Multiboot flag bit 16** (the a.out address fields): parsed, **ignored** by the loader, which uses ELF `PT_LOAD` and the ELF entry
   (`hvworker-boot/src/loader.rs`); the precedence is documented there as not implemented.
-- **Section 1.1 "Siblings" and 12.11's "Linux document did not exist" are stale:** all three target documents and `legacy-bios.md` exist.
+- **The "Siblings" preamble near the top and 12.11's "Linux document did not exist" are stale:** all three target documents and `legacy-bios.md` exist.
 
 ### 16.3 Reconciliation with the architecture note (its decisions D1 to D10 are decided under the owner's delegation, so they win)
 
@@ -597,7 +597,7 @@ M0's findings the owner must rule on and this document did not mention: the RAM 
 | windows.md 8 Q5 | A `GuestDialect::Legacy` | no: legacy is a profile (`multiboot-pc`) with `hyperv: None`, not a dialect |
 | windows.md 8 Q7 | Unknown-MSR policy | legacy keeps the default `Fault` (a counted `#GP`); the R6 run saw none |
 | windows.md 8 Q8 | A two-tier envelope | legacy accepts it: stubs at 64 MiB, a Hurd boot at 256 to 512 MiB and 120 s |
-| windows.md 8 Q10 and L13.5 | Path P: Windows requests, legacy builds; string MMIO design | legacy will build the platform pieces on request; legacy owns the string-I/O and string-MMIO design (paging-on is its next surface) |
+| windows.md 8 Q10 and its section 13 item 5 | Path P: Windows requests, legacy builds; string MMIO design | legacy will build the platform pieces on request; legacy owns the string-I/O and string-MMIO design (paging-on is its next surface) |
 | linux.md 6.4 Q4 | One `FileBackend` and path policy | yes, with the finding above (no refusal by `D:\hurd` name today) |
 | linux.md 6.4 Q5 | Shared `smp_tables` owner and Linux opt-in to the MP half | shared; the MP layout is unconfirmed (from memory), so a Linux opt-in is the owner's call |
 | linux.md 6.4 Q10 | `--guest-clock` | the legacy RTC is host-seeded already (16.2); the owner's W15 policy decides whether that stays |
