@@ -156,6 +156,12 @@ authorises design work and the order below, not a partition run, and it answers 
 **Amended 2026-12-20.** Superseded in part by D7's reversal: a Rust supervisor and command line are now planned for hvworker's
 VMs. hyperward's C# GUI, broker and Python layers are not edited or retired by this effort and remain the tools for Hyper-V VMs.
 
+**Amended again 2026-12-20: reversed by the owner.** Asked whether the replacement should also drop hyperward's C# front ends and
+guest agents, the owner answered "Yes, all Rust" (`windows.md` 7.15). The replacement therefore includes its own graphical front
+end, broker, client library, CLI and viewer in Rust; none of that is designed by this note. Whether hyperward itself is retired for
+Hyper-V VMs or left alone is **not decided**, and nothing here edits it. The reversal starts no partition and authorises no code by
+itself.
+
 ### D9. Repository option K1 (a separate kit workspace) is deferred; no relocation
 
 **Decided.** All code stays in this repository. K1 of `windows.md` 7.12 (a new repository above hvworker for the control plane, agents, CLI
@@ -183,6 +189,10 @@ with the guest-image questions of the Linux and Windows documents.
 
 **Amended 2026-12-20.** D7 is reversed; this decision is unchanged and still open to the owner. Note that hyperward's Windows agent
 is C#, so a replacement free of C# end to end would need a new Windows agent; its Linux agent is C.
+
+**Amended again 2026-12-20: reversed by the owner** ("Yes, all Rust", `windows.md` 7.15). The replacement's guest agents, for
+Windows and Linux, are to be Rust; none exists yet. `windows.md` reads "all Rust" as including a rewrite of the C Linux agent and
+asks to be corrected if that is wrong. No guest binary enters the tree (`AGENTS.md` still holds).
 
 ## 2. The layers (text diagram)
 
@@ -368,7 +378,7 @@ none is fixed by a refactor.
 | `hvworker-netport` and `-netpeer` layer | `windows.md` 7.2: L0 | L2 adapters: `-netport` depends on two L2 crates, `-netpeer` on `-netport` | not a code move |
 | `hvworker-sys` edges | `legacy.md` 12.6: depends on `-boot`, `-hv`, `-vmbus` | dev-dependencies only, per the manifest read on 2026-12-20 | open check in section 4 |
 | Repository | `windows.md` 7.12 recommends K1 | deferred (D9) | no relocation |
-| Guest agent | `windows.md` 7.12 item 4 names a Rust agent as one answer | none now (D10) | none |
+| Guest agent | `windows.md` 7.12 item 4 names a Rust agent as one answer | none when written (D10); reversed, Rust agents (see D10) | none |
 
 **Reading of D1 to confirm.** The instruction was "the guest dialect is a separate slot from the machine profile, not nested". This
 note reads it as: the dialect is a sibling slot of boot, platform, devices and limits (not a field inside any of them), and a built-in
