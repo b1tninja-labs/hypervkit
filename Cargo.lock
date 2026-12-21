@@ -73,6 +73,10 @@ name = "hvworker-pci"
 version = "0.1.0"
 
 [[package]]
+name = "hvworker-proto"
+version = "0.1.0"
+
+[[package]]
 name = "hvworker-sys"
 version = "0.1.0"
 dependencies = [
