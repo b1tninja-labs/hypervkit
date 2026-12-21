@@ -823,3 +823,26 @@ root (R7) is now limited by having an image, not by the monitor, as far as this 
   command (not tried in this run).
 * The driver reports 8063MB, `CHS=16383/16/63`, for a 64 MiB image. Those are the usual capped geometry values; whether the
   model's IDENTIFY data reports them for a small disk on purpose has **not been checked**.
+
+### 16.14 A generated ext2 root mounts; boot stops in the exec handover (2026-12-21, one partition, owner's word in chat)
+
+As 16.13 (same release build, 5efe53a's code, `strict`, `root=device:hd0`), with a 16 MiB ext2 image written by a throwaway
+script in the session scratch directory, not committed: the whole disk, revision 1, 4 KiB blocks, no features, creator
+Hurd, holding empty `lost+found`, `dev`, `etc`, `servers` and one text file. The script's on-disk layout is from memory
+(**unconfirmed**); no file system checker was run on it.
+
+**Observed** on COM1:
+
+    start ext2fs: Hurd server bootstrap: ext2fs[device:hd0] exec
+    ext2fs: ../../libdiskfs/boot-start.c:449: diskfs_execboot_fsys_startup: Unexpected error: No such file or directory.
+
+(The console text runs the two lines together.) The run ended at the deadline with the kernel idle, and the image was
+unchanged.
+
+**Reading.** `ext2fs.static` accepted the superblock, mounted the root and began the server bootstrap, and the `exec` task
+answered it. A lookup in the root then failed. The likely path is `/servers/exec`, the node the exec server is attached to,
+which the image does not have (**unconfirmed**: from memory of the Hurd sources, not read here).
+
+**Next.** Add an empty file `servers/exec` to the image and run again. No monitor change. Further missing paths are to be
+expected after it, up to the point where real Hurd binaries are needed, which is where a disk supplied by the owner (Q3)
+takes over.
