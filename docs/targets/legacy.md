@@ -846,3 +846,24 @@ which the image does not have (**unconfirmed**: from memory of the Hurd sources,
 **Next.** Add an empty file `servers/exec` to the image and run again. No monitor change. Further missing paths are to be
 expected after it, up to the point where real Hurd binaries are needed, which is where a disk supplied by the owner (Q3)
 takes over.
+
+### 16.15 With `/servers/exec`, the boot asks for `/hurd/startup` (2026-12-21, one partition, owner's word in chat)
+
+As 16.14, with one change to the generated image: an empty regular file `servers/exec`.
+
+**Observed** on COM1:
+
+    start ext2fs: Hurd server bootstrap: ext2fs[device:hd0] exec
+    Cannot find startup program `hurd/startup': No such file or directory
+    ext2fs: ../../libdiskfs/boot-start.c:275: diskfs_start_bootstrap: Unexpected error: No such file or directory.
+
+The image was unchanged and the run ended at the deadline with the kernel idle.
+
+**Reading.** The exec handover of 16.14 now succeeds, which confirms that the missing node was `/servers/exec`. The next
+thing wanted is a program. `/hurd/startup` is a real Hurd binary with its own libraries, which a generated image cannot
+supply.
+
+**Where the legacy target stands.** With the command line of 16.11 and a generated disk, gnumach, its IDE driver, `ext2fs`
+and `exec` all run as far as a file system without Hurd programs allows. Going further needs a Hurd root file system: Q3, a
+copy made by the owner outside `D:\hurd`, with its size and write policy, and the decision on refusing a `D:\hurd` path
+(16.6). The disk model is read-only; whether a full boot needs writes is **not known**.
