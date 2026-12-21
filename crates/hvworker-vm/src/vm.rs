@@ -31,6 +31,7 @@ mod platform;
 mod run_loop;
 mod run_report;
 mod schedule;
+mod stop_state;
 pub mod string_io;
 mod synthdev_wiring;
 

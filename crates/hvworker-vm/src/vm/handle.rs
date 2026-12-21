@@ -17,7 +17,8 @@ use crate::devices::SleepRegs;
 use crate::pci_host::PciHost;
 use hvworker_boot::boot::{self, BOOT_CS, BOOT_DS};
 use hvworker_sys::{
-    Capabilities, GuestMemory, HResult, Partition, RegisterValue, hypervisor_present, reg,
+    Capabilities, GuestMemory, HResult, Partition, RegisterValue, TranslateFlags, TranslateResult,
+    hypervisor_present, reg,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -475,6 +476,24 @@ impl Vm {
     #[must_use]
     pub fn report(&self, ending: Ending, elapsed: Duration) -> RunReport {
         self.monitor.report(ending, elapsed)
+    }
+
+    /// Where processor 0 is now: registers, code bytes, stack and frame-pointer chain. `None` unless the VM booted a
+    /// Multiboot kernel, or if the registers cannot be read. Meant for after [`Vm::run`]; it reads and changes nothing.
+    #[must_use]
+    pub fn stop_state_text(&self) -> Option<String> {
+        self.multiboot.as_ref()?;
+        super::stop_state::text(
+            |names| self.partition.get_registers(0, names).ok(),
+            |linear| {
+                let t = self
+                    .partition
+                    .translate_gva(0, linear, TranslateFlags::NONE)
+                    .ok()?;
+                (t.result == TranslateResult::Success).then_some(t.gpa | (linear & 0xfff))
+            },
+            |gpa, len| self.monitor.memory.read(usize::try_from(gpa).ok()?, len),
+        )
     }
 
     /// A handle that feeds the legacy COM1 from another thread during [`Vm::run`] (see [`SerialInput`]).

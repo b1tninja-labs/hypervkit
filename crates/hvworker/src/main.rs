@@ -183,6 +183,12 @@ fn run(options: &RunOptions) -> ExitCode {
             report.summary()
         }
     );
+    // Where a Multiboot kernel was when the run ended; a Linux run has none.
+    if options.verbose {
+        if let Some(text) = vm.stop_state_text() {
+            eprint!("{text}");
+        }
+    }
     // The windows clock line: empty unless one of the two clock flags is set.
     eprint!("{}", hvworker_vm::vm::windows_clock_text(&config));
     eprint!("{}", hvworker_vm::vm::windows_tsc_hz_text(&config));
