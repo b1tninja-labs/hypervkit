@@ -6,8 +6,7 @@
 use std::collections::BTreeSet;
 use std::io::{self, Read};
 use std::net::TcpStream;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -579,12 +578,12 @@ fn a_stalled_reader_that_resumes_reading_is_not_cut() {
 
 struct CountingLink {
     inner: HvSockLink,
-    turns: Arc<AtomicU64>,
+    turns: Arc<Mutex<Vec<Instant>>>,
 }
 
 struct CountingChannel {
     inner: Box<dyn GuestChannel>,
-    turns: Arc<AtomicU64>,
+    turns: Arc<Mutex<Vec<Instant>>>,
 }
 
 impl GuestLink for CountingLink {
@@ -606,9 +605,9 @@ impl GuestChannel for CountingChannel {
     fn shutdown(&mut self) -> io::Result<()> {
         self.inner.shutdown()
     }
-    /// The relay calls this once per loop turn, so it counts the wakeups of the connection's thread.
+    /// The relay calls this once per loop turn, so it records when the connection's thread woke.
     fn state(&self) -> ChannelState {
-        self.turns.fetch_add(1, Ordering::Relaxed);
+        self.turns.lock().unwrap().push(Instant::now());
         self.inner.state()
     }
 }
@@ -617,7 +616,7 @@ impl GuestChannel for CountingChannel {
 fn an_idle_connection_wakes_far_less_than_once_a_millisecond() {
     let l = link_with(small(), 4);
     let peer = l.peer();
-    let turns = Arc::new(AtomicU64::new(0));
+    let turns = Arc::new(Mutex::new(Vec::<Instant>::new()));
     let counting = CountingLink {
         inner: l.clone(),
         turns: turns.clone(),
@@ -625,19 +624,24 @@ fn an_idle_connection_wakes_far_less_than_once_a_millisecond() {
     let r = HvSockRelay::serve(Arc::new(counting), 0, PORT, HvSockRelayConfig::default()).unwrap();
     let _c = client(&r);
     accept_next(&peer);
-    wait_for("the connection thread", || {
-        turns.load(Ordering::Relaxed) > 0
+    // The naps of an idle connection are 1, 2, 4, 8 and then 10 ms, so from the fifth turn on every turn follows a
+    // whole ceiling of sleep. Watch at least twenty such gaps over at least 300 ms, however long a starved thread
+    // needs for them.
+    wait_for("twenty turns at the ceiling", || {
+        let t = turns.lock().unwrap();
+        t.len() >= 25 && t[t.len() - 1] - t[4] >= Duration::from_millis(300)
     });
-    // Let the back-off reach its ceiling (1, 2, 4, 8, 10 ms), then count over 300 ms. At the 10 ms ceiling that is
-    // about 30 turns; a 1 ms poll would make about 300, so 100 separates them with room for a noisy machine.
-    thread::sleep(Duration::from_millis(150));
-    let before = turns.load(Ordering::Relaxed);
-    thread::sleep(Duration::from_millis(300));
-    let n = turns.load(Ordering::Relaxed) - before;
-    assert!(n >= 5, "the counter does not count: {n}");
+    let shortest = turns.lock().unwrap()[4..]
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .min()
+        .unwrap();
+    // A sleep does not end early, so load can lengthen a gap and never shorten one: each gap holds the whole 10 ms
+    // nap, and 8 ms leaves 2 ms for timer slack. A 1 ms poll or a spin only has to be scheduled promptly once in all
+    // those turns to show a shorter gap, which is why every gap is checked and not their average.
     assert!(
-        n < 100,
-        "{n} wakeups in 300 ms: the idle back-off is not working"
+        shortest >= Duration::from_millis(8),
+        "woke again after {shortest:?}: the idle back-off is not working"
     );
     assert_eq!(r.stats().idle_timed_out, 0);
 }
