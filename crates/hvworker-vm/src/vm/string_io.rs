@@ -17,9 +17,12 @@
 //! * `ins` stores the port's value at `Es:rdi + ...`, `outs` loads from `Ds:rsi + ...` (the caller may substitute a
 //!   segment override for `outs` and passes the resulting base). The caller supplies the segment **base** and the
 //!   address width in effect; limits and access rights are not checked here.
-//! * Addresses handed to the memory trait are `base + offset` as given. Whether that is a guest physical address is
-//!   the caller's concern (with paging off it is; with paging on a translation is needed, **unconfirmed** whether the
-//!   Hurd needs it).
+//! * Addresses handed to the memory trait are `base + offset` as given, so for [`run_string_io`] they are whatever
+//!   the trait takes. `answer_string_io` gives it guest-physical memory: with paging off the address is used as is;
+//!   with paging on (`CR0.PG`) it is a linear address (cut to 32 bits outside 64-bit mode) and each 4 KiB page of it
+//!   is translated through the processor's page tables (`WHvTranslateGva`, validating the access and asking for the
+//!   accessed and dirty bits to be set; that WHP sets them is **unconfirmed**). gnumach's IDE driver needs this
+//!   (`docs/targets/legacy.md` 16.12). A page that does not translate ends the run; no page fault is injected.
 //! * An element is refused with [`StringIoStatus::OffsetWrap`] when its offset would pass the top of the address width
 //!   (or below zero with the direction flag set) instead of wrapping silently.
 //! * At most [`MAX_STRING_ELEMENTS`] elements move per call. A larger `rep` count ends in
@@ -29,7 +32,9 @@
 //! * Elements completed before a fault stay completed and the returned registers reflect them.
 
 use super::hypervisor::Hypervisor;
-use hvworker_sys::{HResult, IoPortContext, RegisterValue, SegmentOverride, reg};
+use hvworker_sys::{
+    HResult, IoPortContext, RegisterValue, SegmentOverride, TranslateFlags, TranslateResult, reg,
+};
 
 /// The most elements one call moves. The host's choice, not an observed value: 4096 elements of at most 4 bytes is
 /// 16 KiB per exit. The caller should count each [`StringIoStatus::CapReached`] in the run report.
@@ -345,10 +350,9 @@ const CR0_PG: u64 = 1 << 31;
 /// instruction finished; left alone after a [`StringIoStatus::CapReached`] so the guest re-executes it with the
 /// remaining count, **unconfirmed** against WHP).
 ///
-/// `Ok(Err(_))` is a failed register read or write; `Err(text)` is an exit that cannot be answered (a refused request, a
-/// paging-on guest, an offset wrap, a memory fault) and ends the run. Nothing is written back in that case: the guest
-/// state a fault leaves is not resumed. With paging on (`CR0.PG`) the linear address would need a translation this path
-/// does not do, so it is refused rather than used as a physical address.
+/// `Ok(Err(_))` is a failed register read or write; `Err(text)` is an exit that cannot be answered (a refused request,
+/// an offset wrap, a memory fault or, with paging on, a page that does not translate) and ends the run. Nothing is
+/// written back in that case: the guest state a fault leaves is not resumed.
 ///
 /// # Errors
 /// As above, the `Err` text.
@@ -366,20 +370,35 @@ pub(super) fn answer_string_io(
     let (Some(rflags), Some(cr0)) = (regs.first(), regs.get(1)) else {
         return Err("RFLAGS and CR0 not returned for a string I/O exit".to_string());
     };
-    if cr0.as_u64() & CR0_PG != 0 {
-        return Err(
-            "string I/O with paging on (CR0.PG): linear addresses are not translated".into(),
-        );
-    }
     let req = request_from_context(ctx, rflags.as_u64() & RFLAGS_DF != 0)
         .map_err(|why| why.to_string())?;
-    let out = run_string_io(&req, mem, dev);
+    let mut failed = None;
+    let out = if cr0.as_u64() & CR0_PG == 0 {
+        run_string_io(&req, mem, dev)
+    } else {
+        let access = if req.write {
+            TranslateFlags::VALIDATE_READ
+        } else {
+            TranslateFlags::VALIDATE_WRITE
+        };
+        let mut paged = Paged {
+            hv,
+            vp,
+            flags: access.union(TranslateFlags::SET_PAGE_TABLE_BITS),
+            linear_mask: if ctx.mode_64() { u64::MAX } else { 0xffff_ffff },
+            physical: mem,
+            last: None,
+            failed: &mut failed,
+        };
+        run_string_io(&req, &mut paged, dev)
+    };
     let finished = match out.status {
         StringIoStatus::Complete => true,
         StringIoStatus::CapReached => false,
         stopped => {
+            let why = failed.map_or_else(String::new, |f| format!(" ({f})"));
             return Err(format!(
-                "string I/O on port {:#x} stopped after {} of {} elements: {stopped:?}",
+                "string I/O on port {:#x} stopped after {} of {} elements: {stopped:?}{why}",
                 req.port,
                 out.done,
                 if req.rep { req.rcx } else { 1 },
@@ -402,6 +421,86 @@ pub(super) fn answer_string_io(
         elements: out.done,
         cap_reached: !finished,
     }))
+}
+
+/// Guest memory reached through the processor's page tables: the addresses given to it are linear.
+struct Paged<'a, H: Hypervisor> {
+    hv: &'a H,
+    vp: u32,
+    flags: TranslateFlags,
+    linear_mask: u64,
+    physical: &'a mut dyn StringMemory,
+    /// The last page translated (linear page, physical page), so a `rep` costs one translation per page.
+    last: Option<(u64, u64)>,
+    /// Why the last translation failed, for the text that ends the run.
+    failed: &'a mut Option<String>,
+}
+
+/// The pieces of one element: its physical address and length, the second only when it straddles a page.
+type Pieces = [(u64, usize); 2];
+
+impl<H: Hypervisor> Paged<'_, H> {
+    fn page(&mut self, linear: u64) -> Result<u64, MemFault> {
+        let page = linear & !0xfff;
+        match self.last {
+            Some((from, to)) if from == page => return Ok(to | (linear & 0xfff)),
+            _ => {}
+        }
+        let why = match self.hv.translate_gva(self.vp, linear, self.flags) {
+            Ok(t) if t.result == TranslateResult::Success => {
+                let to = t.gpa & !0xfff;
+                self.last = Some((page, to));
+                return Ok(to | (linear & 0xfff));
+            }
+            Ok(t) => format!("linear {linear:#x} did not translate: {:?}", t.result),
+            Err(e) => format!("translating linear {linear:#x}: {e:?}"),
+        };
+        *self.failed = Some(why);
+        Err(MemFault)
+    }
+
+    /// Translates the whole of `addr..addr + len` (at most 4 bytes) before any of it is used.
+    fn pieces(&mut self, addr: u64, len: usize) -> Result<Pieces, MemFault> {
+        let linear = addr & self.linear_mask;
+        let room = usize::try_from(0x1000 - (linear & 0xfff)).map_err(|_| MemFault)?;
+        let first = len.min(room);
+        let at = self.page(linear)?;
+        let rest = if first < len {
+            let next = linear.wrapping_add(first as u64) & self.linear_mask;
+            (self.page(next)?, len - first)
+        } else {
+            (0, 0)
+        };
+        Ok([(at, first), rest])
+    }
+}
+
+impl<H: Hypervisor> StringMemory for Paged<'_, H> {
+    fn read(&mut self, addr: u64, out: &mut [u8]) -> Result<(), MemFault> {
+        let [(at, first), (next, rest)] = self.pieces(addr, out.len())?;
+        let (head, tail) = out.split_at_mut(first);
+        self.physical.read(at, head)?;
+        if rest > 0 {
+            self.physical.read(next, tail)?;
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, addr: u64, data: &[u8]) -> Result<(), MemFault> {
+        let [(at, first), (next, rest)] = self.pieces(addr, data.len())?;
+        let (head, tail) = data.split_at(first);
+        if rest > 0 {
+            // Both halves must be inside guest memory before either is written.
+            let mut probe = [0u8; 4];
+            self.physical.read(at, &mut probe[..first])?;
+            self.physical.read(next, &mut probe[..rest])?;
+        }
+        self.physical.write(at, head)?;
+        if rest > 0 {
+            self.physical.write(next, tail)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

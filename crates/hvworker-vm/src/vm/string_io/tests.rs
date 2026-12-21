@@ -339,7 +339,8 @@ mod adapter {
     use crate::vm::Ending;
     use crate::vm::monitor::{Monitor, Step};
     use hvworker_sys::{
-        EXIT_IO_PORT, ExitContext, GuestMemory, InterruptControl, Run, SegmentInfo,
+        EXIT_IO_PORT, ExitContext, GuestMemory, InterruptControl, Run, SegmentInfo, TranslateFlags,
+        TranslateResult, Translation,
     };
     use std::sync::{Arc, Mutex};
 
@@ -356,6 +357,9 @@ mod adapter {
         fail_get: bool,
         fail_set: bool,
         gets: Mutex<u32>,
+        /// Linear page number to physical page number; anything else is not present.
+        map: std::collections::BTreeMap<u64, u64>,
+        translations: Mutex<Vec<(u64, TranslateFlags)>>,
         sets: Mutex<Vec<Vec<(u32, u64)>>>,
     }
 
@@ -367,6 +371,8 @@ mod adapter {
                 fail_get: false,
                 fail_set: false,
                 gets: Mutex::new(0),
+                map: std::collections::BTreeMap::new(),
+                translations: Mutex::new(Vec::new()),
                 sets: Mutex::new(Vec::new()),
             }
         }
@@ -422,6 +428,24 @@ mod adapter {
                     _ => RegisterValue::from_u64(0),
                 })
                 .collect())
+        }
+        fn translate_gva(
+            &self,
+            _vp: u32,
+            gva: u64,
+            flags: TranslateFlags,
+        ) -> Result<Translation, HResult> {
+            self.translations.lock().unwrap().push((gva, flags));
+            Ok(match self.map.get(&(gva >> 12)) {
+                Some(page) => Translation {
+                    result: TranslateResult::Success,
+                    gpa: (page << 12) | (gva & 0xfff),
+                },
+                None => Translation {
+                    result: TranslateResult::PageNotPresent,
+                    gpa: 0,
+                },
+            })
         }
         fn request_interrupt(&self, _c: InterruptControl) -> Result<(), HResult> {
             Err(HResult(-1))
@@ -912,17 +936,10 @@ mod adapter {
     }
 
     #[test]
-    fn paging_on_and_register_failures_are_refused_before_any_device_access() {
+    fn register_failures_are_refused_before_any_device_access() {
         let mut mem = Mem::new(0, 0x100);
         let mut dev = Dev::default();
         let c = Ctx::ins(1, 0x1f0, true, 4, 0);
-        let mut hv = Hv::new(false);
-        hv.cr0 |= 1 << 31;
-        assert!(
-            answer(&hv, &c, &mut mem, &mut dev)
-                .unwrap_err()
-                .contains("paging")
-        );
         let mut hv = Hv::new(false);
         hv.fail_get = true;
         assert!(
@@ -1052,5 +1069,134 @@ mod adapter {
             [reg::RAX, reg::RIP]
         );
         assert_eq!(m.bus.uart().output(), b"x");
+    }
+
+    // ---- paging on -------------------------------------------------------------------------------------------------------
+
+    mod paging {
+        use super::*;
+
+        fn paged(map: &[(u64, u64)]) -> Hv {
+            let mut hv = Hv::new(false);
+            hv.cr0 |= 1 << 31;
+            hv.map = map.iter().copied().collect();
+            hv
+        }
+
+        fn read_flags() -> TranslateFlags {
+            TranslateFlags::VALIDATE_READ.union(TranslateFlags::SET_PAGE_TABLE_BITS)
+        }
+
+        fn write_flags() -> TranslateFlags {
+            TranslateFlags::VALIDATE_WRITE.union(TranslateFlags::SET_PAGE_TABLE_BITS)
+        }
+
+        #[test]
+        fn rep_insw_stores_at_the_translated_address_and_translates_once_per_page() {
+            // Linear page 0xc0100 is physical page 2.
+            let hv = paged(&[(0xc0100, 2)]);
+            let mut mem = Paged::with(&[2]);
+            let mut dev = Dev::default();
+            let c = Ctx::ins(2, 0x1f0, true, 4, 0xc010_0010);
+            answer(&hv, &c, &mut mem, &mut dev).unwrap().unwrap();
+            for (i, want) in (1u8..=4).enumerate() {
+                assert_eq!(mem.byte(0x2010 + 2 * i as u64), Some(&want));
+            }
+            assert_eq!(
+                *hv.translations.lock().unwrap(),
+                [(0xc010_0010, write_flags())]
+            );
+            assert!(hv.last().contains(&(reg::RDI, 0xc010_0018)));
+        }
+
+        #[test]
+        fn rep_outsw_loads_from_the_translated_address_for_reading() {
+            let hv = paged(&[(0x10, 3)]);
+            let mut mem = Paged::with(&[3]);
+            mem.write(0x3000, &[0x34, 0x12, 0x78, 0x56]).unwrap();
+            let mut dev = Dev::default();
+            let c = Ctx::outs(2, 0x1f0, true, 2, 0x1_0000);
+            answer(&hv, &c, &mut mem, &mut dev).unwrap().unwrap();
+            assert_eq!(dev.outs, [(0x1f0, 2, 0x1234), (0x1f0, 2, 0x5678)]);
+            assert_eq!(*hv.translations.lock().unwrap(), [(0x1_0000, read_flags())]);
+        }
+
+        #[test]
+        fn an_element_straddling_two_pages_is_split_between_their_frames() {
+            // Consecutive linear pages in frames that are neither adjacent nor in order.
+            let hv = paged(&[(0x10, 7), (0x11, 4)]);
+            let mut mem = Paged::with(&[4, 7]);
+            let mut dev = Dev {
+                next: 0x4433_2210,
+                ..Dev::default()
+            };
+            let c = Ctx::ins(4, 0x1f0, false, 0, 0x1_0ffe);
+            answer(&hv, &c, &mut mem, &mut dev).unwrap().unwrap();
+            assert_eq!(mem.byte(0x7ffe), Some(&0x11));
+            assert_eq!(mem.byte(0x7fff), Some(&0x22));
+            assert_eq!(mem.byte(0x4000), Some(&0x33));
+            assert_eq!(mem.byte(0x4001), Some(&0x44));
+        }
+
+        #[test]
+        fn a_page_that_does_not_translate_ends_the_run_without_a_partial_element() {
+            let hv = paged(&[(0x10, 1)]);
+            let mut mem = Paged::with(&[1]);
+            let mut dev = Dev {
+                next: 0x0100,
+                ..Dev::default()
+            };
+            let c = Ctx::ins(2, 0x1f0, true, 4, 0x1_0ffd);
+            let why = answer(&hv, &c, &mut mem, &mut dev).unwrap_err();
+            assert!(why.contains("PageNotPresent"), "{why}");
+            assert!(why.contains("after 1 of 4"), "{why}");
+            assert_eq!(mem.byte(0x1ffd), Some(&0x01));
+            assert_eq!(mem.byte(0x1fff), Some(&0));
+            assert_eq!(hv.writes(), 0);
+        }
+
+        #[test]
+        fn a_straddling_element_with_its_second_frame_outside_memory_writes_neither_half() {
+            let hv = paged(&[(0x10, 1), (0x11, 9)]);
+            let mut mem = Paged::with(&[1]);
+            let mut dev = Dev {
+                next: 0x0100,
+                ..Dev::default()
+            };
+            let c = Ctx::ins(2, 0x1f0, false, 0, 0x1_0fff);
+            answer(&hv, &c, &mut mem, &mut dev).unwrap_err();
+            assert_eq!(mem.byte(0x1fff), Some(&0));
+        }
+
+        #[test]
+        fn a_translation_outside_guest_memory_ends_the_run() {
+            let hv = paged(&[(0x10, 9)]);
+            let mut mem = Paged::with(&[1]);
+            let mut dev = Dev::default();
+            let c = Ctx::ins(2, 0x1f0, true, 1, 0x1_0000);
+            let why = answer(&hv, &c, &mut mem, &mut dev).unwrap_err();
+            assert!(why.contains("MemoryFault"), "{why}");
+        }
+
+        #[test]
+        fn a_32_bit_linear_address_wraps_at_4_gib() {
+            let hv = paged(&[(0, 1)]);
+            let mut mem = Paged::with(&[1]);
+            let mut dev = Dev::default();
+            let mut c = Ctx::ins(1, 0x1f0, false, 0, 0x20);
+            c.es_base = 0xffff_fff0;
+            answer(&hv, &c, &mut mem, &mut dev).unwrap().unwrap();
+            assert_eq!(mem.byte(0x1010), Some(&1));
+        }
+
+        #[test]
+        fn paging_off_never_translates() {
+            let hv = Hv::new(false);
+            let mut mem = Mem::new(0, 0x100);
+            let mut dev = Dev::default();
+            let c = Ctx::ins(1, 0x1f0, true, 4, 0);
+            answer(&hv, &c, &mut mem, &mut dev).unwrap().unwrap();
+            assert!(hv.translations.lock().unwrap().is_empty());
+        }
     }
 }
