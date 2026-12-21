@@ -697,6 +697,8 @@ it calls next and what can block there. That is static analysis and needs no par
 
 ### 16.9 What `gnumach` does after listing the modules (static reading, 2026-12-20, no partition)
 
+**Superseded in part by 16.10:** nothing is blocked. The reading of the code below stands; its list of possible causes does not.
+
 `gnumach` was imported into the shared Ghidra project as `/hurd/gnumach` and read there; nothing was run. The addresses are
 this build's. Names in brackets are inferred from the strings each function passes to its error calls.
 
@@ -721,3 +723,31 @@ not come.
 **Next.** A blocked kernel thread keeps its return addresses on its stack (assumed, not checked for this build). Saving guest
 RAM at the end of a run and searching it for return addresses into these functions would say which of the three it is. That
 needs a small monitor change and one partition run.
+
+### 16.10 The cause: quoted `$(...)` words are literal text (2026-12-21, one partition, owner's word in chat)
+
+The command line of 16.7 once more (with `$(prompt-task-resume)`), on 1afb0de plus a scratch patch, not committed, that wrote
+the 256 MiB of guest RAM to a file at the end of the run. The console and stop address were as before; the stack read of
+efb9bc1 now works on a partition. 3,588 timer interrupts were deferred (33 and 1,603 in the runs before: it varies, and is
+unexplained).
+
+**Observed in the memory image.** One page holds the boot thread's old stack. It has a return address (`0xc103a62f`) inside the
+loop of `bootstrap_create` that frees the module pages, which runs after the script executor returns. So the executor
+returned; the image was searched for return addresses only, and a stale stack word is evidence that a call happened, not of
+when.
+
+**Read from the parser** (`0xc1047740`). A word that starts with `$(` or `${` is evaluated. Inside any other word the parser
+splits only at `${`, never at `$(`. So in `'$(task-create)'`, `'$(prompt-task-resume)'` and `'$(exec-task=task-create)'` the
+leading quote makes the whole word literal text. `'${host-port}'` and the other brace symbols are still substituted, with the
+quotes kept. The executor (16.9) skips, without a message, any module whose command has no task.
+
+**Conclusion.** No Hurd server was ever started because this project's command line never asked `gnumach` to create a task.
+The quotes came from the unconfirmed recollection of the Debian boot entry (R6 document). It is not a monitor fault, and the
+idle kernel of 16.8 is what follows from having nothing to run. The reading is static: **the run without the quotes has not
+been made.**
+
+One thing does not fit yet: the R6 document reports `missing symbol 'exec-task'` for an earlier spelling, which needs the
+first module to have had a task. Its run 2 may have differed from the command line it prints (**not checked**).
+
+**Next.** The same command line with the quotes removed from the `$(...)` words (and, to keep the values clean, from the
+`${...}` words). One partition run, no code.
