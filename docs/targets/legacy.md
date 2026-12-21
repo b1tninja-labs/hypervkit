@@ -751,3 +751,27 @@ first module to have had a task. Its run 2 may have differed from the command li
 
 **Next.** The same command line with the quotes removed from the `$(...)` words (and, to keep the values clean, from the
 `${...}` words). One partition run, no code.
+
+### 16.11 The Hurd servers run (2026-12-21, one partition, owner's word in chat)
+
+The R6 command line with every single quote removed from the module strings, on a release build of a clean `git archive` copy
+of 0a33cf9: 256 MiB, one CPU, no disk, no network, 60 s, `--legacy-irq --serial-stdin`. The module strings were:
+
+    ext2fs.static=ext2fs --readonly --multiboot-command-line=${kernel-command-line} --host-priv-port=${host-port} --device-master-port=${device-port} --exec-server-task=${exec-task} -T typed ${root} $(task-create) $(task-resume)
+    exec.static=exec $(exec-task=task-create)
+
+**Observed** on COM1, after `2 multiboot modules`:
+
+    task loaded: ext2fs --readonly --multiboot-command-line=root=device:hd0s1 console=com0 --host-priv-port=1 --device-master-port=2 --exec-server-task=3 -T typed device:hd0s1
+    task loaded: exec
+
+    start ext2fs: ext2fs: device:hd0s1: No such device or address
+
+This confirms 16.10. Both boot tasks are created and loaded, `ext2fs.static` is resumed and runs user-mode code far enough to
+open its root device, and its error reaches COM1. It is the expected failure with no disk. The run ended at the deadline with
+the kernel idle at the same address as before (3,559 timer interrupts deferred).
+
+**What this changes.** Gap G4 of the R6 document ("the servers' output is invisible") is closed, and with it rung R6b. The
+command line printed in the R6 document carries the quotes and should not be copied; that document has not been edited here.
+The next rung is R7, a read-only root: it needs Q3 (a disk copy outside `D:\hurd`, who makes it, its size and write policy)
+and the decision on refusing a `D:\hurd` path (16.6).
