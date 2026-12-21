@@ -648,3 +648,27 @@ further partition run. Q3 (a disk copy outside `D:\hurd`) blocks R7 and R8, and 
 widened envelope of section 9 item 6 was given for test runs, and this document does not read it as an answer for a Hurd boot
 with a disk. Q9, Q8 and LB-Q1 (`legacy-bios.md`: is a BIOS path wanted) come after. L5, L8, L9 and L10 are answered by the
 architecture note (16.3). Q1 is still not recorded.
+
+### 16.7 The `prompt-task-resume` run (2026-12-20, one partition, owner's word in chat)
+
+The R6 command line with `$(task-resume)` replaced by `$(prompt-task-resume)` in the `ext2fs.static` module string, plus
+`--serial-stdin`, on a release build of a `git archive` copy of d0e8639 outside the repository: 256 MiB, one CPU, no disk, no
+network, `--timeout-secs 60`. The three files were read in place from `D:\temp\hvworker-hurd-files`. One carriage return was
+written to stdin at 20 s.
+
+**Observed.** The kernel printed both module lines, the first showing the new word, then `2 multiboot modules`, and nothing
+more: no prompt, no `start` line, no `missing symbol` error, no panic. COM1 carried 1,650 bytes (the R6 text was 1,643; the
+word is seven characters longer). COM1's data port was accessed 1,651 times, so there is no sign that the Enter was read. The
+run ended at the deadline after 61,582 exits; 5,048 timer interrupts were injected and 1,603 deferred.
+
+**Reading (unconfirmed).** The script raised no missing-symbol error for the word, unlike the undefined `exec-task` of R6 run 2.
+If gnumach prints its prompt before it resumes the task, the script never reached that step, and the stop is inside gnumach's
+own script execution, before either server runs. That would move the first suspect from the servers and their missing root
+disk to the kernel or the monitor under it. It is not shown: the word may not prompt the way this assumes, and this run does
+not say where the processor was.
+
+The R6 tick-fix run reported 39 deferred ticks; this one reports 1,603, on a later commit and with `--serial-stdin`. Unexplained.
+
+**Next.** Record processor 0's instruction pointer, privilege level and interrupt flag at the end of the run (a small monitor
+change, so outside this documents-only phase) and match the address against `gnumach`'s symbols if the file has them
+(**not checked**).
