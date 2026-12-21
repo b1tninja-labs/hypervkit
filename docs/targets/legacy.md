@@ -694,3 +694,30 @@ boot script reaches the resume step (**unconfirmed**).
 
 **Next.** Read `bootstrap_create` in the file, starting from the references to the `%d multiboot modules` string, to find what
 it calls next and what can block there. That is static analysis and needs no partition.
+
+### 16.9 What `gnumach` does after listing the modules (static reading, 2026-12-20, no partition)
+
+`gnumach` was imported into the shared Ghidra project as `/hurd/gnumach` and read there; nothing was run. The addresses are
+this build's. Names in brackets are inferred from the strings each function passes to its error calls.
+
+- `bootstrap_create` (`0xc103a3a0`) parses one script line per module, prints `%d multiboot modules`, then calls the script
+  executor (`0xc1047cc0`).
+- For each module with a program, the executor resolves the arguments and calls `boot_script_exec_cmd` (`0xc103a950`). That
+  creates a thread in the module's task, sets it to run `user_bootstrap` (`0xc103a2b0`), resumes it, and **sleeps until that
+  thread reports done**.
+- `user_bootstrap` loads the module's program (`0xc1047280`), then prints `task loaded:` with the arguments.
+- Only after every module has done this does the executor run the deferred actions. `0xc103ab80` (the prompting resume)
+  prints `Pausing for %s...` and `Hit <return> to resume bootstrap.`; it and the plain resume (`0xc103ab20`) print
+  `start %s: `.
+
+**What this settles.** None of `task loaded:`, `Pausing` or `start` was printed in the runs of 16.7 and 16.8, and no error
+was. So the stop is **before the first module's program is loaded and announced**. That corrects 16.7's "before either server
+runs" to the earlier and narrower point, and confirms that the prompting word was never reached.
+
+**What can still be the cause (none shown).** The executor blocks while preparing the first task's arguments; the new thread
+never runs; or it blocks inside the program load. With the kernel idle (16.8), some thread is waiting for a wake-up that does
+not come.
+
+**Next.** A blocked kernel thread keeps its return addresses on its stack (assumed, not checked for this build). Saving guest
+RAM at the end of a run and searching it for return addresses into these functions would say which of the three it is. That
+needs a small monitor change and one partition run.
