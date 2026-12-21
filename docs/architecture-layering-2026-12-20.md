@@ -129,6 +129,21 @@ needed by the research use (U-5 of `windows.md` 7.12) whether or not a superviso
 **Reversal.** The owner starts the control-plane work. Then: add the `Control` seam at L0 (commands in, events out, transport unknown
 to `hvworker-vm`), design the serialised profile form (D3), and revisit D2 and D9.
 
+**Amended 2026-12-20: reversed by the owner.** A hyperward replacement is in scope (`windows.md` 7.14 records the question and the
+answer; the owner also told this note's author to record it). The control plane is therefore part of the effort. The reversal
+authorises design work and the order below, not a partition run, and it answers none of O1 to O10. Consequences:
+
+- **L5 is planned, not yet built,** and the `Control` seam is added at L0 (commands in, events out; `hvworker-vm` never learns the
+  transport). O1 to O7 need the owner before any protocol code.
+- **D2** holds for M1 to M3. Its reversal test is met at M4: a trait in a module of `hvworker-vm` cannot be implemented by the crates
+  below it, so M4 extracts one low crate for the L0 traits and the profile.
+- **D3:** a bounded text form of a profile, with a hostile-input test suite, is its own step after M3 and before the protocol sends a
+  profile. A profile does not describe a whole run (kernel, disks, CPUs, RAM and timeout live outside `VmConfig`), so the VM
+  definition is the profile plus those run inputs.
+- **Order:** M1 to M3, then a pure protocol crate against a fake worker, then `serve` against a fake VM, then one real partition with
+  the owner's word, then the supervisor and command line.
+- **Limit:** only Linux and Multiboot guests run today. A replacement cannot manage a Windows guest until that boot path exists.
+
 ### D8. hyperward's C# front ends stay as clients; no replacement is planned
 
 **Decided.** hyperward's C# GUI, broker and Python layers are untouched and are not retired in favour of a Rust CLI by this effort.
@@ -137,6 +152,9 @@ to `hvworker-vm`), design the serialised profile form (D3), and revisit D2 and D
 (That section also says hyperward's code was not re-read; it still was not.)
 
 **Reversal.** The owner decides on a Rust-only front end (it then affects D7 and D9).
+
+**Amended 2026-12-20.** Superseded in part by D7's reversal: a Rust supervisor and command line are now planned for hvworker's
+VMs. hyperward's C# GUI, broker and Python layers are not edited or retired by this effort and remain the tools for Hyper-V VMs.
 
 ### D9. Repository option K1 (a separate kit workspace) is deferred; no relocation
 
@@ -149,6 +167,9 @@ argues for layering inside hvworker first. Dependency direction is already enfor
 **Reversal.** D7 reversed and the supervisor design accepted: then K1 is decided with the owner's answers to O8 and O9, and the move is one
 mechanical commit with a path map.
 
+**Amended 2026-12-20.** D7 is reversed, so this is now due when the supervisor design is accepted, with the answers to O8 and O9.
+Until then no code moves.
+
 ### D10. No Rust guest agent now
 
 **Decided.** No Rust (or other) guest-side agent is started by this effort. hyperward's existing agents stay as they are. No guest binary
@@ -160,13 +181,16 @@ carrier (`hvworker-guestlink`) exists and is not changed.
 **Reversal.** The owner asks for a guest agent; the profile then names it per target (`windows.md` 7.12 item 4) and the decision is made
 with the guest-image questions of the Linux and Windows documents.
 
+**Amended 2026-12-20.** D7 is reversed; this decision is unchanged and still open to the owner. Note that hyperward's Windows agent
+is C#, so a replacement free of C# end to end would need a new Windows agent; its Linux agent is C.
+
 ## 2. The layers (text diagram)
 
 A layer is a dependency level. Crates and modules are assigned to layers; the crate split stays as it is until the check of section 4
 finds a violation worth a move (D2).
 
 ```
- L5  control plane (supervisor, protocol, client)      RESERVED, NOT BUILT (D7)         [O1 to O10 open]
+ L5  control plane (supervisor, protocol, client)      PLANNED, NOT BUILT (D7 amended)  [O1 to O10 open]
  ------------------------------------------------------------------------------------------------
  L4  front end         `hvworker` CLI: parses flags, builds a profile (name + overrides), prints the report, exit codes
         |                                  (calls L3; never reaches into L1 or L2 for a decision)
@@ -200,7 +224,10 @@ Notes on the draw.
 - **Where the three documents differed on layer numbering**, this note takes the Windows and legacy numbering (L0 core, L1 platform,
   L2 guest interface, L3 profile, L4 front end) and puts the control plane at L5. `linux.md` numbered the same things L0 platform
   binding, L1 shared core, L2 platform, L3 guest interface, L4 profile, L5 front end; its L0 and L1 are merged here into L0.
-- **Adapters** (`hvworker-netport`, `hvworker-netpeer`) depend on both `hvworker-virtio` and `hvworker-netvsc` (L2 siblings) today
+- **Adapters** (`hvworker-netport`, `hvworker-netpeer`): **corrected 2026-12-20**, `hvworker-netpeer`'s only normal dependency is
+  `hvworker-netport` (read from its manifest), so the sentence that follows holds for `-netport` at most. `hvworker-guestlink`
+  depends on `hvworker-virtio` and `hvworker-vmbus`, and `hvworker-virtio` on `hvworker-pci`; M1's allow-list must carry these edges.
+  As first written, both adapters depend on both `hvworker-virtio` and `hvworker-netvsc` (L2 siblings) today
   (`linux.md` 7.1, read from manifests 2026-12-20; **unconfirmed here, not re-read**). They are the one allowed sideways pattern:
   an adapter may depend on two L2 crates; nothing depends on an adapter except L3. `windows.md` 7.2 placed them in L0; this note places
   them as L2 adapters because of their dependencies (section 8).
