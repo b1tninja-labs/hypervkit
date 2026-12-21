@@ -22,6 +22,9 @@ use hvworker_vm::vm::multiboot_boot::ide_factory_from_file;
 use hvworker_vm::vm::{MultibootBoot, VmConfig, WindowsDisk};
 use hvworker_vm::{FollowHandle, SystemClock, TerminalFollow};
 
+#[path = "resolved_config/conversion.rs"]
+mod conversion;
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The matrix. Each entry is a name and the arguments after `run`.
 // ---------------------------------------------------------------------------------------------------------------------
