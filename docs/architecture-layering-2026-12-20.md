@@ -206,9 +206,9 @@ finds a violation worth a move (D2).
      virtio: transports and devices          tables: acpi, smp_tables
      legacy PC devices: 16550 receive,       interrupts: PIC injection (extint),
        IDE PIO (ata), later NIC                  I/O APIC; timers: pit, hpet, rtc
-     adapters (netport, netpeer: depend      memory map, ram_limit, pci host bus
-       on two L2 crates; nothing but L3      chipset glue: CMOS map, 8042, 0x92,
-       depends on an adapter)                  DMA, VGA stubs
+     adapters (netport: depends on two       memory map, ram_limit, pci host bus
+       L2 crates; netpeer: on netport;       chipset glue: CMOS map, 8042, 0x92,
+       nothing else depends on them)           DMA, VGA stubs
  -----+----------------------------------------------+---------------------------------------------
  L0  core   WHP bindings and the only `unsafe` (`hvworker-sys`); guest memory; the `Hypervisor` trait; vCPU run loop, exit
             dispatch and scheduling (the monitor); port and MMIO bus mechanism and the wide MMIO decoder; `RunReport` and every
@@ -224,13 +224,13 @@ Notes on the draw.
 - **Where the three documents differed on layer numbering**, this note takes the Windows and legacy numbering (L0 core, L1 platform,
   L2 guest interface, L3 profile, L4 front end) and puts the control plane at L5. `linux.md` numbered the same things L0 platform
   binding, L1 shared core, L2 platform, L3 guest interface, L4 profile, L5 front end; its L0 and L1 are merged here into L0.
-- **Adapters** (`hvworker-netport`, `hvworker-netpeer`): **corrected 2026-12-20**, `hvworker-netpeer`'s only normal dependency is
-  `hvworker-netport` (read from its manifest), so the sentence that follows holds for `-netport` at most. `hvworker-guestlink`
-  depends on `hvworker-virtio` and `hvworker-vmbus`, and `hvworker-virtio` on `hvworker-pci`; M1's allow-list must carry these edges.
-  As first written, both adapters depend on both `hvworker-virtio` and `hvworker-netvsc` (L2 siblings) today
-  (`linux.md` 7.1, read from manifests 2026-12-20; **unconfirmed here, not re-read**). They are the one allowed sideways pattern:
-  an adapter may depend on two L2 crates; nothing depends on an adapter except L3. `windows.md` 7.2 placed them in L0; this note places
-  them as L2 adapters because of their dependencies (section 8).
+- **Adapters** (`hvworker-netport`, `hvworker-netpeer`): `hvworker-netport` depends on `hvworker-netswitch`, `hvworker-virtio` and
+  `hvworker-netvsc` (the last two are L2 siblings), and `hvworker-netpeer`'s only normal dependency is `hvworker-netport` (both
+  manifests read 2026-12-20; `-virtio` is a dev-dependency of `-netpeer`). `-netport` is the adapter that uses the allowed sideways
+  pattern: an adapter may depend on two L2 crates; nothing depends on an adapter except L3 (and `-netpeer`, itself an adapter, on
+  `-netport`). Two other edges need a place on M1's allow-list: `hvworker-guestlink` depends on `hvworker-virtio` and
+  `hvworker-vmbus`, and `hvworker-virtio` on `hvworker-pci` (an L2 crate on an L1 one, against rule 2). `windows.md` 7.2 placed the
+  adapters in L0; this note places them as L2 adapters because of their dependencies (section 8).
 - **`hvworker-vm` is split by module, not by crate** (D2): its monitor part is L0, `platform/*` is L1, `guest_interface/*` is L2,
   `machine` is L3. Until M5 the files are where they are today; the table of section 4 assigns each existing module to a layer so the
   check can run before any file moves.
@@ -365,7 +365,7 @@ none is fixed by a refactor.
 | The `Control` seam (a sixth seam) | `windows.md` 7.12 item 2 adds it | not added (D7) | the L5 slot stays empty |
 | Layer check timing | `windows.md` 7.7 rule 7: with M1; `legacy.md` 12.10: M7 | with M1, an allow-list that only shrinks | follows `windows.md`; M7 tightens |
 | Step order | `windows.md` 7.8 has M4 extracting seams before module moves; `legacy.md` 12.10 has M4 booting from the profile first and M5 moving modules; `linux.md` 7.7 moves modules after the resolver | boot-from-profile, then the two seams, then module moves (M4 then M5) | M4 is split in three commits |
-| `hvworker-netport` and `-netpeer` layer | `windows.md` 7.2: L0 | L2 adapters, because they depend on two L2 crates | not a code move |
+| `hvworker-netport` and `-netpeer` layer | `windows.md` 7.2: L0 | L2 adapters: `-netport` depends on two L2 crates, `-netpeer` on `-netport` | not a code move |
 | `hvworker-sys` edges | `legacy.md` 12.6: depends on `-boot`, `-hv`, `-vmbus` | dev-dependencies only, per the manifest read on 2026-12-20 | open check in section 4 |
 | Repository | `windows.md` 7.12 recommends K1 | deferred (D9) | no relocation |
 | Guest agent | `windows.md` 7.12 item 4 names a Rust agent as one answer | none now (D10) | none |
