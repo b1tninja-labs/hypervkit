@@ -937,3 +937,18 @@ on this ladder. That the CR is what dismissed the notice is inferred from the or
 **Not shown.** No key other than CR has been sent; nothing was installed; the installer's memory notice says 512 MiB counts
 as low. Installing would need a writable disk (the model is read-only) and probably a network card (none under
 `--legacy-irq`): both are design decisions for the owner.
+
+### 16.19 The installer takes keys: past location and keyboard, then a blank screen (2026-12-21, one partition, owner's word in chat)
+
+16.18's command again, with a scratch driver that sends CR when the console looks settled, so every dialog gets its default.
+
+**Observed** (the saved console replayed through a small terminal emulator): "Low memory", then **"Select your location"**
+with the Africa country list, then **"Configure the keyboard"** with `American English` first. After the keyboard dialog the
+installer window shows nothing but the status line until the 120 s deadline (172,261 exits).
+
+**Not known.** Whether it was still loading components or had stopped: the log window was not looked at. The driver's idea of
+"settled" was wrong (the console arrives in small pieces), so its nine CRs went out within a few seconds and some may have
+been consumed by screens that were still drawing.
+
+**Next.** A longer run, one CR per dialog, and a switch to the `log` window (`screen`'s window 4) to read what the installer
+says it is doing. The console printer writes ESC as `.` in the `--follow` stream, which any screen reader must undo.
