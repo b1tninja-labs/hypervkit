@@ -400,7 +400,7 @@ Added 2026-12-20 on the owner's remark that the layering question can only be an
 
 ### 7.13 Check against the code and the merged note (2026-12-20)
 
-`docs/architecture-layering-2026-12-20.md` (f0dc391) now decides layering, profile shape, dependency rules and migration order; **7.2 to 7.11 are kept as the Windows input to it, not as a second plan.** Where 7.12 recommends a control plane, a Rust agent or a repository, note decisions D7 to D10 defer them; the owner's "hyperward equivalent without C#" remark that prompted 7.12 is not mentioned by the note, so whether it reverses D7 to D10 is an open owner question. Three read-only subagent checks were run against the tree (no build, no run); what they found that changes this document or should inform the note's steps (line numbers as reported, **not re-read by me**):
+`docs/architecture-layering-2026-12-20.md` (f0dc391) now decides layering, profile shape, dependency rules and migration order; **7.2 to 7.11 are kept as the Windows input to it, not as a second plan.** Where 7.12 recommends a control plane, a Rust agent or a repository, note decisions D7 to D10 defer them; the owner's "hyperward equivalent without C#" remark that prompted 7.12 is not mentioned by the note, so whether it reverses D7 to D10 was an open owner question (**D7 since answered: see 7.14**). Three read-only subagent checks were run against the tree (no build, no run); what they found that changes this document or should inform the note's steps (line numbers as reported, **not re-read by me**):
 
 - **M0 already exists** (2f0bc51): `crates/hvworker/tests/resolved_config_snapshot.rs`, goldens under `tests/golden/resolved_config/`. Extend it; 7.8's M0 row is done. Gaps: it copies `main.rs`'s private field filling by hand, and its command lines are a chosen set, not every CLI test invocation.
 - **A profile cannot describe a whole run.** Kernel, initrd, command line, CPUs, RAM and timeout live outside `VmConfig`, so `from_vm_config`/`to_vm_config` (7.8 M1) covers configuration only, as the note's section 5 also says.
@@ -409,6 +409,33 @@ Added 2026-12-20 on the owner's remark that the layering question can only be an
 - **Edges the rules must list or allow:** `hvworker-virtio` depends on `hvworker-pci` (guest interface to platform); `hvworker-sys` has upward dev-dependencies on `-boot`, `-hv`, `-vmbus`; `-netport`/`-netpeer` are adapters (note), not L0 (7.2 was wrong there).
 - **The L0 traits have no cycle-free home as drawn.** A trait in a module of `hvworker-vm` (note D2) cannot be implemented by the crates below `hvworker-vm`. `BlockBackend` and `NetBackend` live in `hvworker-virtio`, `virtio`, `boot` and `vmbus` each have a guest-memory trait, and there are two `Clock` traits (`hvworker-vm/src/clock.rs`, `hvworker-chipset/src/clock.rs`). M4 needs either a small low crate or traits kept where they are; D2's own reversal test ("a boundary a module cannot hold") may be met here.
 - **Target names below the profile layer** are wider than rule 3's allow-list: besides the profile enums and `GuestDialect`, `WINDOWS_*` constants and `windows_*` functions in `hvworker-hv` and `-netvsc`, the `multiboot` module in `-boot`, and `windows_*`/`multiboot*` items in `hvworker-vm`.
+
+### 7.14 Owner decision: a hyperward replacement is in scope (2026-12-20)
+
+**Decided by the owner in chat, 2026-12-20:** asked "should a hyperward replacement be in scope now, reversing the note's deferral?", the answer was **"Yes, in scope"**. This reverses decision **D7** of `docs/architecture-layering-2026-12-20.md` (no control plane now). It does **not** by itself decide D8, D9 or D10, start a partition, or answer O1 to O10. It authorises no code in this phase. The architecture note is not this document's to edit; its owner should record the reversal there.
+
+**What the note's own reversal clauses now reopen:**
+
+| Note item | Reversal clause | Consequence now | Proposed (not decided) |
+|---|---|---|---|
+| D7 | the owner starts the control plane: add the `Control` seam at L0, design the serialised profile, revisit D2 and D9 | triggered | do all three, as below |
+| D2 (modules, no new crate) | a second assembly point, such as a supervisor building a `Vm` from a profile | triggered | one low crate for the profile, `validate` and the L0 traits; this also removes the trait cycle of 7.13 |
+| D3 (profile as constants) | a supervisor is built | triggered | a bounded text form of a profile with a hostile-input test suite, its own step |
+| D9 (repository) | D7 reversed and the supervisor design accepted | due once the design is accepted | K1 (7.12): `hypervkit` holds supervisor, client, CLI, agents, viewer |
+| D8 (C# front ends stay) | the owner wants a Rust-only front end | **open** | the remark "free to avoid C#" points to a Rust CLI and supervisor, hyperward left untouched for Hyper-V VMs |
+| D10 (no Rust agent) | the owner asks for a guest agent | **open** | Linux: hyperward's C agent over virtio-vsock needs no rewrite (inferred, never run); Windows: its agent is C#, so "no C#" means a Rust agent |
+
+**Scope of a first usable replacement** (measured against hyperward's operations as a subagent reported them from `OpCatalog.cs`, 53 operations; not re-read by me):
+
+- **First:** define (a profile plus its run inputs: kernel, disks, RAM, CPUs, which 7.13 shows live outside the profile), list, start, stop (graceful and forced), status and events, streaming console, then guest exec.
+- **Later:** pause and resume, disk creation, ISO, networks, screenshot and input.
+- **Not meaningful or far off:** checkpoints and save, Hyper-V export and import, WMI host settings, external-switch binding.
+- **Gaps in hvworker:** no persistent VM object, pause, snapshot, forced stop or streaming console tap (`control-plane-design.md` section 9.4, dated 2026-12-19; `vm/controls.rs` and `handle.rs` had uncommitted edits by another agent when this was written, so re-check).
+- **The hard limit is unchanged:** only Linux and Multiboot guests run today. A replacement can manage those; it cannot manage a Windows guest until the boot path exists (section 1.1).
+
+**Order** (the stages of `control-plane-design.md` section 10, with its hyperward-side stages 4 to 6 replaced if D8 goes Rust-only): (0) owner answers O1 to O7; (1) pure protocol crate and a fake worker, no partition; (2) `serve` mode against a fake VM, with the stop handle and console tap; (3) `serve` on one real partition, owner's word; (4) Rust supervisor and CLI against the fake, one worker process per VM (D6); (5) real run. Layering steps M1 to M3 precede stage 2, because `start` sends a profile.
+
+**O8 and O9 are now the pressing ones:** where the supervisor lives and which side owns the protocol. A replacement suggests both are on the Rust side, in `hypervkit`; that is a proposal.
 
 ## 8. Cross-target questions
 
