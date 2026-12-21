@@ -19,7 +19,7 @@
 //! exists, are completed with `VIRTIO_BLK_S_IOERR`. The specification only says the driver MUST NOT do these
 //! things; choosing `DEVICE_NEEDS_RESET` follows the convention of the other models here (unconfirmed for 5.2).
 
-use crate::device::{Served, VirtioDevice};
+use crate::device::{Budget, Served, VirtioDevice};
 use crate::memory::{GuestMemory, read_checked, write_checked};
 use crate::mmio::{F_EVENT_IDX, F_INDIRECT_DESC};
 use crate::queue::{Buffer, Queue};
@@ -475,7 +475,13 @@ impl<B: BlockBackend> BlkDevice<B> {
 
     fn serve(&mut self, q: &mut Queue, mem: &mut dyn GuestMemory) -> Served {
         let mut out = Served::default();
+        // At most one largest request of data past the first chain that reaches it: a queue of large requests, which
+        // may all name the same memory, is served over several calls.
+        let mut budget = Budget::bytes(q, MAX_REQUEST_BYTES);
         loop {
+            if budget.spent(q, &*mem, &mut out) {
+                break;
+            }
             let chain = match q.pop(&*mem) {
                 Ok(Some(c)) => c,
                 Ok(None) => break,
@@ -493,6 +499,12 @@ impl<B: BlockBackend> BlkDevice<B> {
                 .iter()
                 .skip_while(|b| !b.write)
                 .all(|b| b.write);
+            budget.charge(
+                chain
+                    .readable_len()
+                    .saturating_add(chain.writable_len())
+                    .min(MAX_REQUEST_BYTES),
+            );
             let (outcome, status_seg) = if ordered {
                 self.execute(mem, &r, &w)
             } else {

@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::device::{Served, VirtioDevice};
+use crate::device::{Budget, Served, VirtioDevice};
 use crate::memory::GuestMemory;
 use crate::mmio::{F_EVENT_IDX, F_INDIRECT_DESC};
 use crate::queue::Queue;
@@ -73,6 +73,12 @@ pub mod stat {
     pub const HTLB_PGFAIL: u16 = 9;
 }
 
+/// The most page numbers remembered as inflated: 16 GiB of 4 KiB pages (the host's choice, far above any guest run
+/// here). A page reported past it is counted in [`BalloonDevice::inflate_refused`] and not remembered.
+pub const MAX_INFLATED_PAGES: usize = 1 << 22;
+/// The page-number bytes one call reads before it leaves the rest for the next one.
+const MAX_BYTES_PER_CALL: u64 = 4 << 20;
+
 /// A traditional virtio memory balloon.
 #[derive(Debug)]
 pub struct BalloonDevice {
@@ -82,6 +88,7 @@ pub struct BalloonDevice {
     actual: u32,
     inflated: BTreeSet<u32>,
     unknown_deflates: u64,
+    inflate_refused: u64,
     stats: BTreeMap<u16, u64>,
     stats_updates: u64,
     stats_requested: bool,
@@ -102,6 +109,7 @@ impl BalloonDevice {
             actual: 0,
             inflated: BTreeSet::new(),
             unknown_deflates: 0,
+            inflate_refused: 0,
             stats: BTreeMap::new(),
             stats_updates: 0,
             stats_requested: false,
@@ -151,6 +159,11 @@ impl BalloonDevice {
     /// buffer is still acknowledged, because the specification states no requirement either way: unconfirmed).
     pub fn unknown_deflates(&self) -> u64 {
         self.unknown_deflates
+    }
+
+    /// Inflated page numbers not remembered because [`MAX_INFLATED_PAGES`] already were.
+    pub fn inflate_refused(&self) -> u64 {
+        self.inflate_refused
     }
 
     /// The latest statistics the driver reported, by tag. Unknown tags are kept as sent
@@ -207,13 +220,24 @@ impl BalloonDevice {
 
     fn page_queue(&mut self, inflate: bool, q: &mut Queue, mem: &mut dyn GuestMemory) -> Served {
         let mut out = Served::default();
+        let mut budget = Budget::bytes(q, MAX_BYTES_PER_CALL);
         loop {
+            if budget.spent(q, &*mem, &mut out) {
+                break;
+            }
             match Self::read_pfns(q, mem) {
                 Ok(None) => break,
                 Ok(Some((head, pfns))) => {
+                    budget.charge((pfns.len() * PFN_LEN) as u64);
                     for pfn in pfns {
                         if inflate {
-                            self.inflated.insert(pfn);
+                            if self.inflated.len() < MAX_INFLATED_PAGES
+                                || self.inflated.contains(&pfn)
+                            {
+                                self.inflated.insert(pfn);
+                            } else {
+                                self.inflate_refused = self.inflate_refused.saturating_add(1);
+                            }
                         } else if !self.inflated.remove(&pfn) {
                             self.unknown_deflates += 1;
                         }
@@ -340,6 +364,7 @@ impl VirtioDevice for BalloonDevice {
         self.actual = 0;
         self.inflated.clear();
         self.unknown_deflates = 0;
+        self.inflate_refused = 0;
         self.stats.clear();
         self.stats_updates = 0;
         self.stats_requested = false;

@@ -1,7 +1,7 @@
 //! The entropy device, the simplest virtio device (`virtio:virtio-1.4§5.4`): device ID 4, one queue
 //! (`requestq`, queue 0), no feature bits and no configuration space of its own.
 
-use crate::device::{Served, VirtioDevice};
+use crate::device::{Budget, Served, VirtioDevice};
 use crate::memory::GuestMemory;
 use crate::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, MmioDevice, MmioEvent};
 use crate::queue::Queue;
@@ -43,7 +43,11 @@ impl<S: EntropySource> EntropyDevice<S> {
 
     fn serve<M: GuestMemory + ?Sized>(&mut self, queue: &mut Queue, mem: &mut M) -> Served {
         let mut out = Served::default();
+        let mut budget = Budget::chains(queue);
         loop {
+            if budget.spent(queue, &*mem, &mut out) {
+                break;
+            }
             let chain = match queue.pop(&*mem) {
                 Ok(Some(c)) => c,
                 Ok(None) => break,
@@ -109,6 +113,7 @@ pub struct RngDevice<S> {
     mmio: MmioDevice,
     backend: EntropyDevice<S>,
     queue: Option<Queue>,
+    more_work: bool,
 }
 
 impl<S: EntropySource> RngDevice<S> {
@@ -126,6 +131,7 @@ impl<S: EntropySource> RngDevice<S> {
             ),
             backend: EntropyDevice::new(source, queue_size_max),
             queue: None,
+            more_work: false,
         }
     }
 
@@ -170,18 +176,33 @@ impl<S: EntropySource> RngDevice<S> {
                 queue: 0,
                 ready: false,
             }
-            | MmioEvent::Reset => self.queue = None,
+            | MmioEvent::Reset => {
+                self.queue = None;
+                self.more_work = false;
+            }
             MmioEvent::QueueNotify(0) => self.serve(mem),
             _ => {}
         }
         event
     }
 
+    /// Whether the last pass stopped at its budget (one queue's worth of requests) with requests waiting.
+    pub fn more_work(&self) -> bool {
+        self.more_work
+    }
+
+    /// Serve the queue again without a notification: what a host does while [`RngDevice::more_work`] is set.
+    pub fn pump<M: GuestMemory + ?Sized>(&mut self, mem: &mut M) {
+        self.serve(mem);
+    }
+
     fn serve<M: GuestMemory + ?Sized>(&mut self, mem: &mut M) {
+        self.more_work = false;
         let Some(queue) = self.queue.as_mut() else {
             return;
         };
         let served = self.backend.serve(queue, mem);
+        self.more_work = served.more_work;
         if served.needs_reset {
             self.mmio.set_needs_reset();
         }

@@ -21,6 +21,50 @@ pub struct Served {
     pub more_work: bool,
 }
 
+/// What one `service` call may still do: a queue's worth of chains and, for a device whose chains can be large, a
+/// number of payload bytes. A driver on a second vCPU can refill the ring while the device drains it, so without this
+/// one notification never ends. A device that stops here reports [`Served::more_work`].
+pub(crate) struct Budget {
+    chains: u32,
+    bytes: u64,
+}
+
+impl Budget {
+    /// One queue's worth of chains and no byte limit.
+    pub(crate) fn chains(q: &Queue) -> Self {
+        Self::bytes(q, u64::MAX)
+    }
+
+    /// One queue's worth of chains, and no further chain once `bytes` have been charged.
+    pub(crate) fn bytes(q: &Queue, bytes: u64) -> Self {
+        Self {
+            chains: u32::from(q.layout().size),
+            bytes,
+        }
+    }
+
+    /// Call before each [`Queue::pop`]: true when the call must end here, with `out.more_work` set if the driver
+    /// has chains waiting; otherwise one chain is counted.
+    pub(crate) fn spent<M: GuestMemory + ?Sized>(
+        &mut self,
+        q: &Queue,
+        mem: &M,
+        out: &mut Served,
+    ) -> bool {
+        if self.chains == 0 || self.bytes == 0 {
+            out.more_work |= q.has_avail(mem);
+            return true;
+        }
+        self.chains -= 1;
+        false
+    }
+
+    /// Count `n` payload bytes against the byte limit.
+    pub(crate) fn charge(&mut self, n: u64) {
+        self.bytes = self.bytes.saturating_sub(n);
+    }
+}
+
 /// A virtio device as seen by a transport.
 pub trait VirtioDevice {
     /// Virtio device ID (`virtio:virtio-1.4§5`).

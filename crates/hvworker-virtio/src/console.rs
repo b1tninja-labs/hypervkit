@@ -8,7 +8,7 @@
 
 use std::collections::VecDeque;
 
-use crate::device::{Served, VirtioDevice};
+use crate::device::{Budget, Served, VirtioDevice};
 use crate::memory::GuestMemory;
 use crate::mmio::{F_EVENT_IDX, F_INDIRECT_DESC};
 use crate::queue::Queue;
@@ -36,6 +36,10 @@ pub const MAX_PENDING_INPUT: usize = 1 << 20;
 /// driver error (`needs_reset`) and nothing is allocated for it.
 pub const MAX_TRANSMIT_BYTES: u64 = 1 << 20;
 
+/// The most transmitted bytes kept until [`ConsoleDevice::take_output`]; the rest are counted in
+/// [`ConsoleDevice::output_dropped`], not kept (the host's choice, not an observed value).
+pub const MAX_OUTPUT_BYTES: usize = 16 << 20;
+
 /// A virtio console with one port.
 #[derive(Debug)]
 pub struct ConsoleDevice {
@@ -44,6 +48,7 @@ pub struct ConsoleDevice {
     cols: u16,
     rows: u16,
     output: Vec<u8>,
+    output_dropped: u64,
     input: VecDeque<u8>,
 }
 
@@ -57,6 +62,7 @@ impl ConsoleDevice {
             cols: 0,
             rows: 0,
             output: Vec::new(),
+            output_dropped: 0,
             input: VecDeque::new(),
         }
     }
@@ -109,12 +115,29 @@ impl ConsoleDevice {
         std::mem::take(&mut self.output)
     }
 
+    /// Transmitted bytes not kept because the output already held [`MAX_OUTPUT_BYTES`].
+    pub fn output_dropped(&self) -> u64 {
+        self.output_dropped
+    }
+
+    fn keep(&mut self, data: &[u8]) {
+        let n = data
+            .len()
+            .min(MAX_OUTPUT_BYTES.saturating_sub(self.output.len()));
+        self.output.extend_from_slice(&data[..n]);
+        self.output_dropped = self.output_dropped.saturating_add((data.len() - n) as u64);
+    }
+
     /// Guest to host: every chain must be device-readable only ("The driver MUST NOT put a device-writable
     /// buffer in a transmitq", `virtio:virtio-1.4§5.3.6.1`). The used length is 0: the device wrote nothing
     /// into the chain (`virtio:virtio-1.4§2.7.8.2`).
     fn transmit(&mut self, q: &mut Queue, mem: &mut dyn GuestMemory) -> Served {
         let mut out = Served::default();
+        let mut budget = Budget::bytes(q, MAX_OUTPUT_BYTES as u64);
         loop {
+            if budget.spent(q, &*mem, &mut out) {
+                break;
+            }
             let chain = match q.pop(&*mem) {
                 Ok(Some(c)) => c,
                 Ok(None) => break,
@@ -132,7 +155,8 @@ impl ConsoleDevice {
                 out.needs_reset = true;
                 break;
             };
-            self.output.extend_from_slice(&data);
+            budget.charge(data.len() as u64);
+            self.keep(&data);
             if let Ok(n) = q.push_used(mem, chain.head, 0) {
                 out.notify |= n;
             } else {
@@ -148,7 +172,11 @@ impl ConsoleDevice {
     /// (`virtio:virtio-1.4§5.3.6.1`).
     fn receive(&mut self, q: &mut Queue, mem: &mut dyn GuestMemory) -> Served {
         let mut out = Served::default();
+        let mut budget = Budget::chains(q);
         while !self.input.is_empty() {
+            if budget.spent(q, &*mem, &mut out) {
+                break;
+            }
             let chain = match q.pop(&*mem) {
                 Ok(Some(c)) => c,
                 Ok(None) => break,
@@ -216,7 +244,7 @@ impl VirtioDevice for ConsoleDevice {
     fn config_write(&mut self, offset: usize, data: &[u8]) {
         if self.features & F_EMERG_WRITE != 0 && offset == EMERG_WR_OFFSET {
             if let Some(&b) = data.first() {
-                self.output.push(b);
+                self.keep(&[b]);
             }
         }
     }

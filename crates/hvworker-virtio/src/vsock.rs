@@ -31,7 +31,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use crate::device::{Served, VirtioDevice};
+use crate::device::{Budget, Served, VirtioDevice};
 use crate::memory::GuestMemory;
 use crate::mmio::{F_EVENT_IDX, F_INDIRECT_DESC};
 use crate::queue::Queue;
@@ -374,6 +374,7 @@ pub struct VsockBackend {
     next_port: u32,
     rr: u64,
     misaddressed: u64,
+    requests_dropped: u64,
     unaccepted: HashSet<ConnId>,
 }
 
@@ -398,6 +399,7 @@ impl VsockBackend {
             next_port: EPHEMERAL_BASE,
             rr: 0,
             misaddressed: 0,
+            requests_dropped: 0,
             unaccepted: HashSet::new(),
         })
     }
@@ -416,6 +418,12 @@ impl VsockBackend {
     /// own (unconfirmed policy: the specification does not say what a device does with them).
     pub fn misaddressed(&self) -> u64 {
         self.misaddressed
+    }
+
+    /// Connection requests ignored because [`MAX_PENDING_CTL`] control packets were already waiting for receive
+    /// buffers, so that not even the refusal could be queued.
+    pub fn requests_dropped(&self) -> u64 {
+        self.requests_dropped
     }
 
     /// Start listening on host `port`.
@@ -772,6 +780,12 @@ impl VsockBackend {
     }
 
     fn on_request(&mut self, hdr: &VsockHdr, key: (u32, u32)) {
+        // Each connection a request makes queues packets (the RESPONSE, and an RST when the host closes it), so a
+        // guest that connects without ever posting a receive buffer must stop being answered.
+        if self.ctl.len() >= MAX_PENDING_CTL {
+            self.requests_dropped = self.requests_dropped.saturating_add(1);
+            return;
+        }
         // A request on a tuple that is alive is a duplicate: refuse it and leave the connection alone.
         let refuse = self.tuples.contains_key(&key)
             || self.conns.len() >= MAX_CONNECTIONS
@@ -833,7 +847,16 @@ impl VsockBackend {
 
     /// True when [`Self::next_packet`] has something to emit.
     pub fn has_packet(&self) -> bool {
-        !self.ctl.is_empty() || self.conns.values().any(Conn::wants_to_send)
+        self.ctl.iter().any(|c| !self.stale(c)) || self.conns.values().any(Conn::wants_to_send)
+    }
+
+    /// A queued credit update whose connection has since ended: it is never sent.
+    fn stale(&self, ctl: &Ctl) -> bool {
+        ctl.op == OP_CREDIT_UPDATE
+            && !self
+                .tuples
+                .get(&(ctl.guest_port, ctl.host_port))
+                .is_some_and(|id| self.conns.get(id).is_some_and(Conn::live))
     }
 
     fn host_hdr(&self, guest_port: u32, host_port: u32, ty: u16, op: u16) -> VsockHdr {
@@ -875,12 +898,7 @@ impl VsockBackend {
     /// sends anything on it), and RW with `min(unsent, credit, room, MAX_PAYLOAD)` bytes.
     pub fn next_packet(&mut self, room: usize) -> Option<(VsockHdr, Vec<u8>)> {
         while let Some(ctl) = self.ctl.pop_front() {
-            if ctl.op == OP_CREDIT_UPDATE
-                && !self
-                    .tuples
-                    .get(&(ctl.guest_port, ctl.host_port))
-                    .is_some_and(|id| self.conns.get(id).is_some_and(Conn::live))
-            {
+            if self.stale(&ctl) {
                 continue;
             }
             let mut h = self.host_hdr(ctl.guest_port, ctl.host_port, ctl.ty, ctl.op);
@@ -1004,7 +1022,11 @@ impl VsockDevice {
     /// `virtio:virtio-1.4§5.3.6.1`). The used length is 0 (`virtio:virtio-1.4§2.7.8.2`).
     fn transmit(&mut self, q: &mut Queue, mem: &mut dyn GuestMemory) -> Served {
         let mut out = Served::default();
+        let mut budget = Budget::chains(q);
         loop {
+            if budget.spent(q, &*mem, &mut out) {
+                break;
+            }
             let chain = match q.pop(&*mem) {
                 Ok(Some(c)) => c,
                 Ok(None) => break,
@@ -1054,7 +1076,11 @@ impl VsockDevice {
     /// room for payload sets `needs_reset`. Packets are never split across buffers.
     fn receive(&mut self, q: &mut Queue, mem: &mut dyn GuestMemory) -> Served {
         let mut out = Served::default();
+        let mut budget = Budget::chains(q);
         while self.backend.has_packet() {
+            if budget.spent(q, &*mem, &mut out) {
+                break;
+            }
             let chain = match q.pop(&*mem) {
                 Ok(Some(c)) => c,
                 Ok(None) => break,
