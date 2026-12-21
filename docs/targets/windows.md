@@ -412,7 +412,7 @@ Added 2026-12-20 on the owner's remark that the layering question can only be an
 
 ### 7.14 Owner decision: a hyperward replacement is in scope (2026-12-20)
 
-**Decided by the owner in chat, 2026-12-20:** asked "should a hyperward replacement be in scope now, reversing the note's deferral?", the answer was **"Yes, in scope"**. This reverses decision **D7** of `docs/architecture-layering-2026-12-20.md` (no control plane now). It does **not** by itself decide D8, D9 or D10, start a partition, or answer O1 to O10. It authorises no code in this phase. The architecture note is not this document's to edit; its owner should record the reversal there.
+**Decided by the owner in chat, 2026-12-20:** asked "should a hyperward replacement be in scope now, reversing the note's deferral?", the answer was **"Yes, in scope"**. This reverses decision **D7** of `docs/architecture-layering-2026-12-20.md` (no control plane now). It does **not** by itself decide D8, D9 or D10 (D8 and D10 were then decided: 7.15), start a partition, or answer O1 to O10. It authorises no code in this phase. The architecture note is not this document's to edit; its owner should record the reversal there.
 
 **What the note's own reversal clauses now reopen:**
 
@@ -436,6 +436,16 @@ Added 2026-12-20 on the owner's remark that the layering question can only be an
 **Order** (the stages of `control-plane-design.md` section 10, with its hyperward-side stages 4 to 6 replaced if D8 goes Rust-only): (0) owner answers O1 to O7; (1) pure protocol crate and a fake worker, no partition; (2) `serve` mode against a fake VM, with the stop handle and console tap; (3) `serve` on one real partition, owner's word; (4) Rust supervisor and CLI against the fake, one worker process per VM (D6); (5) real run. Layering steps M1 to M3 precede stage 2, because `start` sends a profile.
 
 **O8 and O9 are now the pressing ones:** where the supervisor lives and which side owns the protocol. A replacement suggests both are on the Rust side, in `hypervkit`; that is a proposal.
+
+### 7.15 Owner decision: the replacement is all Rust (2026-12-20)
+
+**Decided by the owner in chat, 2026-12-20:** asked "should the replacement also drop hyperward's C# front ends and guest agents?", the answer was **"Yes, all Rust"**. Following 7.14, this reverses **D8** (C# front ends stay) and **D10** (no Rust guest agent) of `docs/architecture-layering-2026-12-20.md`. The architecture note's owner should record both.
+
+**What the replacement therefore includes**, all in Rust: the supervisor and broker (policy, audit, approval), the client library, the CLI, a graphical front end, the viewer, and the guest agents for Windows and Linux. The frame format already exists in Rust (`hvworker_guestlink::frame`); `hyperward-rs` has a broker client and CLI whose framing and text cleaning can be reused, though its operation set is tied to the C# catalogue (subagent report, not re-read).
+
+**Not decided, and not to be assumed:** whether hyperward itself is retired for Hyper-V-hosted VMs or simply left alone; the repository (D9, K1 recommended); the GUI toolkit (a dependency decision, with `unsafe` confined as the repository rules require); whether the Linux agent, written in C and needing no change over virtio-vsock (inferred, never run), is rewritten for uniformity (read here as yes, "all Rust"; correct me if not); O1 to O7.
+
+**Rules that carry over:** no guest binary enters any tree; the agents are built for the guest and never linked into the VMM; L0 to L2 never depend on the control plane; a Windows agent cannot be tried until a Windows guest boots.
 
 ## 8. Cross-target questions
 
