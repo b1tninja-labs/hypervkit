@@ -488,7 +488,7 @@ impl Vm {
             |linear| {
                 let t = self
                     .partition
-                    .translate_gva(0, linear, TranslateFlags::NONE)
+                    .translate_gva(0, linear, TranslateFlags::VALIDATE_READ)
                     .ok()?;
                 (t.result == TranslateResult::Success).then_some(t.gpa | (linear & 0xfff))
             },
