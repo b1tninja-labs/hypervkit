@@ -952,3 +952,19 @@ been consumed by screens that were still drawing.
 
 **Next.** A longer run, one CR per dialog, and a switch to the `log` window (`screen`'s window 4) to read what the installer
 says it is doing. The console printer writes ESC as `.` in the `--follow` stream, which any screen reader must undo.
+
+### 16.20 The installer stops in network configuration (2026-12-21, one partition, owner's word in chat)
+
+The installer again for 300 s (the owner approved the longer run), one CR per settled dialog, with `screen`'s log window
+read about once a minute.
+
+**Observed.** Four CRs answered "Low memory", the continent, the country (defaults: Africa, Algeria) and the keyboard.
+`main-menu` then selected `console-setup-udeb`, `ethdetect` and `netcfg`; the last log line is
+`19:48:07 netcfg[3469]: INFO: Starting netcfg v.1.202`. The log, read four more times up to 284 s, showed nothing newer and
+the installer window showed no dialog. 252,655 exits.
+
+**Reading.** 16.19's blank screen is `netcfg`, not a slow load. No network card is emulated under `--legacy-irq`. Why
+`netcfg` neither asks nor gives up with none is **not known**; `ethdetect` returning without a complaint is also unexplained.
+
+**Next.** Either look at what is waiting from the installer's shell window (`ps`), with no code change; or emulate a network
+card gnumach's drivers know, which is new code and an owner decision.
