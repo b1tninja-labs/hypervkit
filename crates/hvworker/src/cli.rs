@@ -101,6 +101,8 @@ pub enum InitrdSource {
     BuiltinKvpDaemon,
     /// `hvworker_vm::initrd_net::net_probe_initrd()`: ARP, DHCP and ICMP echo against the `--net-peer`.
     BuiltinNetProbe,
+    /// `hvworker_vm::initrd_tty::serial_echo_initrd()`: echoes the lines typed into `ttyS0`; needs `--serial-stdin`.
+    BuiltinSerialEcho,
     /// A file.
     Path(PathBuf),
 }
@@ -696,6 +698,7 @@ RUN OPTIONS:
                             initial ramdisk; default none; builtin-hvc-writer needs --console;
                             builtin-kvp-daemon registers with the guest's hv_kvp driver, logs to /dev/kmsg,
                             never answers a request, and implies --kvp; builtin-net-probe: ARP, DHCP, ICMP on eth0 (--net-peer)
+                            also builtin-serial-echo: echoes lines typed into ttyS0 (needs --serial-stdin)
     --cmdline <str>         kernel command line; default is the one of hvworker-vm/tests/linux.rs
     --cpus <N>              virtual processors, {min_cpus} to {max_cpus}; default {cpus}
     --mem-mib <N>           guest memory in MiB, {min_mem} to {max_mem}; default {mem}
@@ -710,8 +713,9 @@ RUN OPTIONS:
     --stdin-console         push lines of stdin to the console (needs --console)
     --serial-stdin          type into the guest's COM1: stdin goes to the serial receiver, a terminal is put in
                             raw mode (restored at the end), a pipe is passed through and its end leaves the guest
-                            running. Ctrl-] then . ends the run; Ctrl-] Ctrl-] sends one Ctrl-]. Needs
-                            --legacy-irq; implies --follow
+                            running. Ctrl-] then . ends the run; Ctrl-] Ctrl-] sends one Ctrl-]. A Linux guest is
+                            given a receiving COM1 on the I/O APIC (its ttyS0); --multiboot-kernel needs
+                            --legacy-irq. Implies --follow
     --timeout-secs <N>      stop the guest after N seconds, 1 to {max_timeout}; default {timeout}
     --cmdline-append <str>  text appended (after a space) to the default command line or to the
                             --console-of-record preset; not with --cmdline
@@ -1064,7 +1068,13 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             other => return usage(format!("unknown option {other}")),
         }
     }
-    check_serial_stdin(serial_stdin, stdin_console, legacy_irq)?;
+    if serial_stdin {
+        check_serial_stdin(
+            stdin_console,
+            mb_kernel.is_some() && !legacy_irq,
+            console_of_record == Some("hvc0"),
+        )?;
+    }
     // The serial output is the other half of the terminal.
     let follow = follow || serial_stdin;
     let (multiboot, ide_disk) = parse_multiboot(
@@ -1106,9 +1116,13 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         Some("builtin-hvc-writer") => InitrdSource::BuiltinHvcWriter,
         Some("builtin-kvp-daemon") => InitrdSource::BuiltinKvpDaemon,
         Some("builtin-net-probe") => InitrdSource::BuiltinNetProbe,
+        Some("builtin-serial-echo") => InitrdSource::BuiltinSerialEcho,
         Some("") => return usage("--initrd is empty"),
         Some(path) => InitrdSource::Path(PathBuf::from(path)),
     };
+    if initrd == InitrdSource::BuiltinSerialEcho && !serial_stdin {
+        return usage("--initrd builtin-serial-echo reads ttyS0 and needs --serial-stdin");
+    }
     if initrd == InitrdSource::BuiltinHvcWriter && !console {
         return usage("--initrd builtin-hvc-writer writes to the console and needs --console");
     }
@@ -1431,21 +1445,22 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     Ok(options)
 }
 
-/// What `--serial-stdin` needs: the legacy COM1 (the only serial port with a receiver), and standard input to itself.
+/// What `--serial-stdin` needs: a COM1 that receives, and standard input to itself. A Linux guest gets one for the flag
+/// alone; a Multiboot guest's is the legacy one of `--legacy-irq`.
 fn check_serial_stdin(
-    serial_stdin: bool,
     stdin_console: bool,
-    legacy_irq: bool,
+    multiboot_without_legacy_irq: bool,
+    ttys0_removed: bool,
 ) -> Result<(), UsageError> {
-    if !serial_stdin {
-        return Ok(());
-    }
     if stdin_console {
         return usage("--serial-stdin and --stdin-console both read standard input; give one");
     }
-    if !legacy_irq {
+    if multiboot_without_legacy_irq {
+        return usage("--serial-stdin with --multiboot-kernel needs --legacy-irq");
+    }
+    if ttys0_removed {
         return usage(
-            "--serial-stdin needs --legacy-irq (only the legacy COM1 receives; for a Linux guest use --console --stdin-console)",
+            "--serial-stdin types into ttyS0, which --console-of-record hvc0 removes; use --stdin-console there",
         );
     }
     Ok(())

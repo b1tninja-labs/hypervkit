@@ -119,3 +119,54 @@ debugger was tried; whether this build has one that reads COM1 is **unconfirmed*
    enough?
 4. A manual check in a real Windows Terminal and a real conhost window (the raw mode, Ctrl-Z, arrow keys, the restore after
    Ctrl-Break and window close) has not been done.
+
+## 6. Linux: typing into ttyS0 (2026-12-20, owner request)
+
+`--serial-stdin` now works without `--multiboot-kernel` too. It answers question 3 of section 5 and replaces, for a run with
+the flag, the statement of sections 0 and 2.A that a Linux guest has no serial input and that the flag needs `--legacy-irq`.
+Without the flag a Linux run is what it was: the Linux goldens and the resolved-configuration goldens are unchanged.
+
+### 6.1 What Linux did with ttyS0 before (measured)
+
+WSL2 kernel 6.6.87.2, one processor, 256 MiB, the probe `/init` of `hvworker_vm::initrd_tty`:
+
+| guest was given | 8250 driver said | opening `/dev/ttyS0` | writing to it from user space |
+|---|---|---|---|
+| nothing new (`ACPI: Using PIC for interrupt routing`, no 8259 answers) | `ttyS0 ... (irq = 4 ...) is a 16450` | succeeded | `-EIO` |
+| an I/O APIC only (`VmConfig::chipset`) | the same | succeeded | `-EIO` |
+| an I/O APIC and the receiving 16550 | `(irq = 4 ...) is a 16550A` | succeeded | no interrupt ever reached pin 4, no line was read |
+| the same and a `PNP0501` device in the DSDT | `00:00: ttyS0 at I/O 0x3f8 (irq = 24 ...) is a 16550A` | succeeded | worked, both directions |
+
+The kernel's own console on ttyS0 is polled and works in every row. So the guest learns its interrupts from ACPI (the MADT
+names the I/O APIC), there is no 8259 for it, and the ISA IRQ 4 of the driver's built-in table leads nowhere: only a device
+in the DSDT maps it. That the `-EIO` is the tty layer's answer to a port whose start-up failed for want of the interrupt is
+**unconfirmed (from memory)**; the table is what was seen. No polling fallback carried user-space data.
+
+### 6.2 What the flag does
+
+`Vm::boot_linux_with_serial_input`: the MADT gets the I/O APIC, the DSDT `Device(COM1)` (`PNP0501`, ports 0x3F8 to 0x3FF,
+IRQ 4), and ports 0x3F8 to 0x3FF belong to `Uart16550Rx`, whose interrupt line drives I/O APIC input 4. The RTC is **not**
+attached (ports 0x70 and 0x71 stay the stub that reads zero), so the guest is not handed the host's time. `no_timer_check`
+was not needed. Unlike a run without the flag, the guest sees an I/O APIC, so its interrupt numbering differs. The CLI
+refuses the flag with `--console-of-record hvc0`, whose command line removes the 8250 ports. A `--cmdline` or `--initrd` of
+your own is taken as it is.
+
+### 6.3 The command
+
+The guest needs a program that reads ttyS0. `builtin-serial-echo` is a small one (no shell): it echoes each line back as
+`hvw-tty: got <line>`; `exit` prints `/proc/interrupts` and `/proc/tty/driver/serial` and powers off. From the repository:
+
+    cargo run --release -p hvworker -- run --kernel wsl --initrd builtin-serial-echo --serial-stdin --timeout-secs 3600
+
+Wait for `hvw-tty: ready`, type, press Enter. `Ctrl-]` then `.` ends the run. Your own initramfs with a shell on
+`/dev/console` or `/dev/ttyS0` works the same way (`--initrd <file>`); no such initramfs was tried (**unconfirmed**).
+
+Type after the program says it is ready. The driver's start-up clears the receive FIFO and reads it once, so bytes that
+arrive earlier (a pipe that is written at once) can lose some of their beginning, as on a real 16550.
+
+### 6.4 Observed on the real partition
+
+`serial_stdin_lines_reach_a_linux_guest_through_ttys0` in `crates/hvworker/tests/serial_stdin_real.rs` (ignored): the built
+binary with stdin a pipe. Two lines (one of 120 characters) were echoed by the guest's tty and answered by the program,
+`/proc/interrupts` showed `IR-IO-APIC 4-edge ttyS0`, `/proc/tty/driver/serial` showed a `16550A`, nothing was dropped and
+the guest powered itself off. The raw mode on a real console window is still untried (section 5, question 4).

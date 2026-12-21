@@ -45,6 +45,7 @@ pub(super) fn chipset_tables(cpus: u8) -> hvworker_boot::acpi::Chipset {
         },
         overrides: Vec::new(),
         rtc_irq: Some(crate::chipset_host::RTC_PIN),
+        com1: false,
     }
 }
 

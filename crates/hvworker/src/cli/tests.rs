@@ -2039,7 +2039,7 @@ fn the_host_shaped_flag_is_refused_without_the_windows_dialect_and_when_repeated
 // ---- ic_host_shaped: end ----
 
 #[test]
-fn serial_stdin_needs_the_legacy_com1_and_implies_follow() {
+fn serial_stdin_is_accepted_for_multiboot_with_legacy_irq_and_for_linux_and_implies_follow() {
     let o = run(&["--multiboot-kernel", "m", "--legacy-irq", "--serial-stdin"]).unwrap();
     assert!(o.serial_stdin && o.follow && !o.stdin_console);
     let o = run(&[
@@ -2056,20 +2056,37 @@ fn serial_stdin_needs_the_legacy_com1_and_implies_follow() {
     );
     let o = run(&["--multiboot-kernel", "m", "--legacy-irq"]).unwrap();
     assert!(!o.serial_stdin && !o.follow);
+    let o = run(&["--kernel", "k", "--serial-stdin"]).unwrap();
+    assert!(o.serial_stdin && o.follow && !o.legacy_irq);
+    // Linux's monitor configuration is not touched: the receiving COM1 is asked for at boot.
+    let c = device_config(&o);
+    assert!(!c.chipset && !c.legacy_irq && c.com1_input.is_empty());
+    let o = run(&[
+        "--kernel",
+        "k",
+        "--serial-stdin",
+        "--initrd",
+        "builtin-serial-echo",
+    ])
+    .unwrap();
+    assert_eq!(o.initrd, InitrdSource::BuiltinSerialEcho);
 }
 
 #[test]
 fn serial_stdin_is_refused_where_nothing_would_receive_or_stdin_is_taken() {
-    for args in [
-        &["--kernel", "k", "--serial-stdin"][..],
-        &["--multiboot-kernel", "m", "--serial-stdin"],
-    ] {
-        let message = err(args);
-        assert!(
-            message.contains("--serial-stdin needs --legacy-irq"),
-            "{message}"
-        );
-    }
+    let message = err(&["--multiboot-kernel", "m", "--serial-stdin"]);
+    assert!(message.contains("needs --legacy-irq"), "{message}");
+    let message = err(&[
+        "--kernel",
+        "k",
+        "--console",
+        "--console-of-record",
+        "hvc0",
+        "--serial-stdin",
+    ]);
+    assert!(message.contains("removes"), "{message}");
+    let message = err(&["--kernel", "k", "--initrd", "builtin-serial-echo"]);
+    assert!(message.contains("needs --serial-stdin"), "{message}");
     let message = err(&[
         "--kernel",
         "k",

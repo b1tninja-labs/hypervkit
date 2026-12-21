@@ -4,6 +4,9 @@
 //! test writes into the child's stdin only after `READY`: enabling the FIFO clears what the receiver already held, as on a
 //! real 16550.
 //!
+//! One more test boots the host's WSL2 Linux kernel (read in place, never copied or changed) with the built-in
+//! `builtin-serial-echo` initramfs and types into its `ttyS0`; that guest has 256 MiB.
+//!
 //! `#[ignore]`: the test creates a hypervisor partition (owner approved 2026-12-20). Run with
 //! `scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter serial_stdin`. 64 MiB, one processor, at most 20 s per
 //! guest; no network, no disk, no existing VM.
@@ -145,20 +148,28 @@ impl Guest {
         let dir = Scratch::new(tag);
         let kernel_path = dir.0.join("k.elf");
         std::fs::write(&kernel_path, kernel()).unwrap();
+        let seconds = seconds.to_string();
+        let path = kernel_path.to_string_lossy().into_owned();
+        let args = [
+            "--multiboot-kernel",
+            &path,
+            "--legacy-irq",
+            "--serial-stdin",
+            "--mem-mib",
+            "64",
+            "--timeout-secs",
+            &seconds,
+            "--verbose",
+        ];
+        Self::spawn(dir, &args)
+    }
+
+    /// `hvworker run` with `args`, its stderr in `dir`.
+    fn spawn(dir: Scratch, args: &[&str]) -> Self {
         let err = dir.0.join("err.txt");
         let mut child = Command::new(BIN)
-            .args([
-                "run",
-                "--multiboot-kernel",
-                kernel_path.to_str().unwrap(),
-                "--legacy-irq",
-                "--serial-stdin",
-                "--mem-mib",
-                "64",
-                "--timeout-secs",
-                &seconds.to_string(),
-                "--verbose",
-            ])
+            .arg("run")
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(std::fs::File::create(&err).unwrap())
@@ -320,5 +331,55 @@ fn serial_stdin_end_of_file_stops_reading_and_leaves_the_guest_running() {
     assert!(
         seconds >= 5.5,
         "the guest was not ended by the end of input: {seconds}"
+    );
+}
+
+#[test]
+#[ignore = "needs a partition and the host's WSL2 kernel: owner approved 2026-12-20"]
+fn serial_stdin_lines_reach_a_linux_guest_through_ttys0() {
+    let mut guest = Guest::spawn(
+        Scratch::new("linux"),
+        &[
+            "--kernel",
+            "wsl",
+            "--initrd",
+            "builtin-serial-echo",
+            "--serial-stdin",
+            "--mem-mib",
+            "256",
+            "--timeout-secs",
+            "40",
+            "--verbose",
+        ],
+    );
+    // Written by the program once the port is open, so the driver's start-up can no longer clear what is typed.
+    guest.wait_for("hvw-tty: ttyS0 open, waiting for a line");
+    guest.send(b"hello from the host terminal\r");
+    guest.wait_for("hvw-tty: got hello from the host terminal");
+    // Past the 16-byte FIFO: a longer line, then one more.
+    let long = "0123456789".repeat(12);
+    guest.send(long.as_bytes());
+    guest.send(b"\r");
+    guest.wait_for(&format!("hvw-tty: got {long}"));
+    guest.send(b"exit\r");
+    let (code, out, err, _) = guest.finish();
+    assert_eq!(code, Some(0), "{err}");
+    // The tty's own echo, then the program's answer.
+    assert!(
+        out.contains("hello from the host terminal\r\nhvw-tty: got "),
+        "no echo"
+    );
+    assert!(
+        out.contains("IO-APIC") && out.contains("ttyS0"),
+        "/proc/interrupts is missing"
+    );
+    assert!(
+        out.contains("uart:16550A port:000003F8"),
+        "/proc/tty/driver/serial is missing"
+    );
+    assert!(err.contains("ended: guest powered off"), "{err}");
+    assert!(
+        !err.contains("serial input:"),
+        "nothing may be dropped: {err}"
     );
 }

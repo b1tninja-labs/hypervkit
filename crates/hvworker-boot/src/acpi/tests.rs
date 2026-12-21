@@ -647,6 +647,7 @@ fn chipset() -> Chipset {
             flags: 0,
         }],
         rtc_irq: None,
+        com1: false,
     }
 }
 
@@ -782,4 +783,31 @@ fn the_rtc_device_is_declared_with_its_ports_and_interrupt() {
     }
     // The I/O APIC alone leaves the DSDT as it was.
     assert_eq!(dsdt_aml(&plain), dsdt_aml(&build(BASE, 1)));
+}
+
+#[test]
+fn com1_adds_a_pnp0501_device_and_nothing_else() {
+    let dsdt = |chipset: &Chipset| {
+        let tables = build_with_chipset(BASE, 1, None, None, Some(chipset)).unwrap();
+        tables.bytes
+    };
+    let without = chipset();
+    let with = Chipset {
+        com1: true,
+        ..chipset()
+    };
+    // _HID PNP0501, IO(0x3F8, 8 ports), IRQNoFlags(){4}, End Tag.
+    let needles: [&[u8]; 3] = [
+        b"COM1\x08_HID\x0c\x41\xd0\x05\x01",
+        &[0x47, 0x01, 0xf8, 0x03, 0xf8, 0x03, 0x01, 0x08],
+        &[0x22, 0x10, 0x00, 0x79, 0x00],
+    ];
+    let (with, without) = (dsdt(&with), dsdt(&without));
+    for needle in needles {
+        assert!(
+            with.windows(needle.len()).any(|w| w == needle),
+            "{needle:x?}"
+        );
+        assert!(!without.windows(needle.len()).any(|w| w == needle));
+    }
 }

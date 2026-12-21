@@ -115,6 +115,9 @@ pub const IDE_IRQ: u8 = 14;
 /// The ISA lines of the legacy devices.
 const PIT_IRQ: u8 = 0;
 
+/// The I/O APIC input the receiving COM1 drives (ISA interrupt 4, identity mapped).
+pub const COM1_PIN: u8 = Uart16550Rx::IRQ;
+
 /// The disk behind the legacy IDE channel: any [`BlockBackend`] that can move between threads, behind one type so that
 /// [`ChipsetHost`] needs no type parameter.
 pub struct IdeBackend(Box<dyn BlockBackend + Send>);
@@ -240,6 +243,23 @@ pub struct ChipsetReport {
     pub log: Vec<String>,
     /// The legacy devices' counters; `None` unless [`ChipsetHost::with_legacy`] attached them.
     pub legacy: Option<LegacyReport>,
+    /// The receiving COM1's counters; `None` unless [`ChipsetHost::with_com1_receiver`] attached it.
+    pub com1: Option<Com1Report>,
+}
+
+/// What the receiving COM1 on the I/O APIC did (see [`ChipsetHost::with_com1_receiver`]); all of them saturate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Com1Report {
+    /// Port accesses served.
+    pub uart_accesses: u32,
+    /// Times the interrupt line to pin 4 went up.
+    pub irq_edges: u32,
+    /// Bytes the guest transmitted.
+    pub tx_total: u64,
+    /// Input bytes the host queued.
+    pub input_accepted: u64,
+    /// Input bytes refused because the queue was at `Uart16550Rx::INPUT_CAP`.
+    pub input_dropped: u64,
 }
 
 /// What the legacy interrupt devices did (see the module documentation).
@@ -347,6 +367,17 @@ pub struct ChipsetHost {
     last_sync: Duration,
     stats: ChipsetReport,
     legacy: Option<Box<Legacy>>,
+    com1: Option<Box<Com1>>,
+    /// The RTC's ports are left to the port bus (see [`ChipsetHost::without_rtc`]).
+    no_rtc: bool,
+}
+
+/// The receiving COM1 on the I/O APIC (see [`ChipsetHost::with_com1_receiver`]).
+struct Com1 {
+    uart: Uart16550Rx,
+    /// The level pin 4 was last driven to.
+    line: bool,
+    counts: Com1Report,
 }
 
 /// The opt-in legacy devices.
@@ -427,6 +458,8 @@ impl ChipsetHost {
             last_sync: Duration::ZERO,
             stats: ChipsetReport::default(),
             legacy: None,
+            com1: None,
+            no_rtc: false,
             clock,
         }
     }
@@ -580,24 +613,61 @@ impl ChipsetHost {
     }
 
     /// Queues console input for the guest to read on COM1; returns how many bytes were accepted (all of them unless the
-    /// queue is full, 0 when no legacy devices are attached). The interrupt follows at the next [`ChipsetHost::sync`].
+    /// queue is full, 0 when no receiving COM1 is attached, neither the legacy one nor
+    /// [`ChipsetHost::with_com1_receiver`]'s). The interrupt follows at the next [`ChipsetHost::sync`].
     pub fn push_com1_input(&mut self, bytes: &[u8]) -> usize {
-        self.legacy
-            .as_mut()
-            .map_or(0, |l| l.uart.push_input_slice(bytes))
+        self.com1_uart()
+            .map_or(0, |uart| uart.push_input_slice(bytes))
     }
 
-    /// Bytes waiting in COM1's host-side receive queue (0 without legacy devices).
+    fn com1_uart(&mut self) -> Option<&mut Uart16550Rx> {
+        match (self.legacy.as_mut(), self.com1.as_mut()) {
+            (Some(l), _) => Some(&mut l.uart),
+            (None, Some(c)) => Some(&mut c.uart),
+            (None, None) => None,
+        }
+    }
+
+    /// Bytes waiting in COM1's host-side receive queue (0 without a receiving COM1).
     #[must_use]
     pub fn com1_queued_input(&self) -> usize {
-        self.legacy.as_ref().map_or(0, |l| l.uart.queued_input())
+        let legacy = self.legacy.as_ref().map(|l| &l.uart);
+        legacy
+            .or_else(|| self.com1.as_ref().map(|c| &c.uart))
+            .map_or(0, Uart16550Rx::queued_input)
     }
 
     /// Whether `port` is the chipset's on this host: the RTC's, and the legacy devices' when attached (the IDE ports only
     /// with a disk). Without [`ChipsetHost::with_legacy`] this is [`ChipsetHost::claims_port`].
     #[must_use]
     pub fn claims_port_here(&self, port: u16) -> bool {
-        Self::claims_port(port) || self.legacy.as_ref().is_some_and(|l| l.claims(port))
+        (Self::claims_port(port) && !self.no_rtc)
+            || self.legacy.as_ref().is_some_and(|l| l.claims(port))
+            || (self.com1.is_some() && Uart16550Rx::claims(port))
+    }
+
+    /// Adds a receive-capable 16550 at COM1 (ports 0x3F8 to 0x3FF) whose interrupt line drives I/O APIC input 4
+    /// ([`COM1_PIN`]), for a guest that uses the I/O APIC and has no 8259 (the Linux boot path). The bytes the guest
+    /// transmits still reach the serial device of the port bus, as with [`ChipsetHost::with_legacy`]. Do not use it
+    /// together with [`ChipsetHost::with_legacy`], which has its own COM1 on the 8259: the call then does nothing.
+    #[must_use]
+    pub fn with_com1_receiver(mut self) -> Self {
+        if self.legacy.is_none() {
+            self.com1 = Some(Box::new(Com1 {
+                uart: Uart16550Rx::new(),
+                line: false,
+                counts: Com1Report::default(),
+            }));
+        }
+        self
+    }
+
+    /// Leaves ports 0x70 and 0x71 to the port bus, whose CMOS stub reads zero: a guest given this chipset for its serial
+    /// interrupt is not also handed the host's time.
+    #[must_use]
+    pub fn without_rtc(mut self) -> Self {
+        self.no_rtc = true;
+        self
     }
 
     /// The monitor's entry for a port exit the chipset owns ([`ChipsetHost::claims_port_here`]): counts the access on `bus`
@@ -622,6 +692,12 @@ impl ChipsetHost {
     /// Gives the serial device of `bus` the COM1 bytes transmitted since the last call, in order, and counts what it kept
     /// and what it refused (see the module documentation). Nothing without the legacy devices.
     fn merge_com1(&mut self, bus: &mut PortBus) {
+        if let Some(com1) = self.com1.as_mut() {
+            // Drained after every write, so this holds at most the byte that write sent.
+            for byte in com1.uart.take_output() {
+                bus.write_sized(Uart16550::BASE, 1, u32::from(byte));
+            }
+        }
         let Some(l) = self.legacy.as_mut() else {
             return;
         };
@@ -763,6 +839,9 @@ impl ChipsetHost {
         if self.legacy.as_ref().is_some_and(|l| l.claims(port)) {
             return self.legacy_port_io(port, access, rax);
         }
+        if self.com1.is_some() && Uart16550Rx::claims(port) {
+            return self.com1_port_io(port, access, rax);
+        }
         if access.size != 1 {
             return self.refuse_port(port, access, rax);
         }
@@ -773,6 +852,44 @@ impl ChipsetHost {
         } else {
             let value = self.rtc.read(port).map_or(access.mask(), u32::from);
             merge_read(rax, value, access)
+        }
+    }
+
+    /// An access to the receiving COM1: bytes only, any other width is refused.
+    fn com1_port_io(&mut self, port: u16, access: IoAccess, rax: u64) -> u64 {
+        if access.size != 1 {
+            return self.refuse_port(port, access, rax);
+        }
+        let Some(com1) = self.com1.as_mut() else {
+            return rax;
+        };
+        com1.counts.uart_accesses = com1.counts.uart_accesses.saturating_add(1);
+        if access.write {
+            com1.uart.io_write(port, rax.to_le_bytes()[0]);
+            rax
+        } else {
+            let value = com1.uart.io_read(port).map_or(access.mask(), u32::from);
+            merge_read(rax, value, access)
+        }
+    }
+
+    /// Drives I/O APIC input 4 to the level of the receiving COM1's interrupt line.
+    fn sync_com1(&mut self) {
+        let Some(com1) = self.com1.as_mut() else {
+            return;
+        };
+        let level = com1.uart.irq_level();
+        if level == com1.line {
+            return;
+        }
+        com1.line = level;
+        if level {
+            com1.counts.irq_edges = com1.counts.irq_edges.saturating_add(1);
+            if let Some(delivery) = self.ioapic.assert_irq(COM1_PIN) {
+                self.queue(delivery);
+            }
+        } else {
+            self.ioapic.deassert_irq(COM1_PIN);
         }
     }
 
@@ -947,6 +1064,7 @@ impl ChipsetHost {
             }
         }
         self.held = wanted;
+        self.sync_com1();
         // Whatever else is deliverable now: an edge latched while its pin was masked and since unmasked, or a level pin
         // whose line is still high after an EOI. Bounded: each call either delivers one pin or returns `None`.
         for _ in 0..=PINS {
@@ -1081,6 +1199,13 @@ impl ChipsetHost {
                 counts.reset_requests
             ));
         }
+        report.com1 = self.com1.as_ref().map(|c| {
+            let mut r = c.counts;
+            r.tx_total = c.uart.tx_total();
+            r.input_accepted = c.uart.input_accepted();
+            r.input_dropped = c.uart.input_dropped();
+            r
+        });
         report.legacy = self.legacy.as_ref().map(|l| {
             let mut r = l.counts.clone();
             r.irq0_vector = l.pic.vector_for_irq(PIT_IRQ);

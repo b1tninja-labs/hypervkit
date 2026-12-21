@@ -15,6 +15,7 @@ use hvworker_vm::initrd::{
 };
 use hvworker_vm::{
     Ending, FollowHandle, FrameSource, ProbeSpec, SystemClock, TerminalFollow, Vm, VmConfig,
+    VmError,
 };
 
 fn main() -> ExitCode {
@@ -148,18 +149,7 @@ fn run(options: &RunOptions) -> ExitCode {
             Err(error) => return usage_failure(&cli::UsageError(format!("--ide-disk: {error}"))),
         }
     }
-    let booted = if config.multiboot.is_some() {
-        Vm::boot_multiboot_with_config(options.cpus, &config)
-    } else {
-        Vm::boot_linux_with_config(
-            &kernel,
-            &initrd,
-            &options.cmdline,
-            cli::mem_bytes(options),
-            options.cpus,
-            &config,
-        )
-    };
+    let booted = boot(options, &kernel, &initrd, &config);
     let mut vm = match booted {
         Ok(vm) => vm,
         Err(error) => {
@@ -206,6 +196,31 @@ fn run(options: &RunOptions) -> ExitCode {
         println!("guest reset");
     }
     ExitCode::from(cli::exit_code(&report.ending))
+}
+
+/// Boots what the options name: the Multiboot kernel of `config`, or Linux, with a receiving COM1 for `--serial-stdin`.
+fn boot(
+    options: &RunOptions,
+    kernel: &[u8],
+    initrd: &[u8],
+    config: &VmConfig,
+) -> Result<Vm, VmError> {
+    if config.multiboot.is_some() {
+        return Vm::boot_multiboot_with_config(options.cpus, config);
+    }
+    let boot_linux = if options.serial_stdin {
+        Vm::boot_linux_with_serial_input
+    } else {
+        Vm::boot_linux_with_config
+    };
+    boot_linux(
+        kernel,
+        initrd,
+        &options.cmdline,
+        cli::mem_bytes(options),
+        options.cpus,
+        config,
+    )
 }
 
 /// `--serial-stdin`: puts a console in raw mode and starts the thread that carries standard input to COM1. The returned
@@ -291,6 +306,7 @@ fn read_linux_inputs(options: &RunOptions) -> Result<(Vec<u8>, Vec<u8>), ExitCod
         InitrdSource::BuiltinSleeper => sleeper_initrd(),
         InitrdSource::BuiltinHvcWriter => hvc_writer_initrd(cli::HVC_WRITER_MESSAGE),
         InitrdSource::BuiltinNetProbe => hvworker_vm::initrd_net::net_probe_initrd(),
+        InitrdSource::BuiltinSerialEcho => hvworker_vm::initrd_tty::serial_echo_initrd(),
         InitrdSource::BuiltinKvpDaemon => {
             kvp_daemon_initrd_for(options.kvp_daemon_seconds.unwrap_or(KVP_DAEMON_SECONDS))
         }

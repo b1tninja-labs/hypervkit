@@ -1273,3 +1273,137 @@ mod ide_compat {
     }
 }
 // ---- ide_compat: end ----
+
+mod com1 {
+    use super::*;
+    use crate::bus::PortBus;
+    use std::sync::Arc;
+
+    /// A chipset with the receiving COM1 and pin 4 routed to vector 0x31, edge, and the bus it merges output into.
+    fn com1() -> (ChipsetHost, PortBus) {
+        let (h, clock) = host();
+        let mut h = h.with_com1_receiver().without_rtc();
+        route(&mut h, COM1_PIN, 0x31, false);
+        (h, PortBus::new(clock as Arc<dyn Clock>))
+    }
+
+    fn out(h: &mut ChipsetHost, bus: &mut PortBus, port: u16, value: u8) {
+        h.serve_port(bus, port, WRITE1, u64::from(value));
+    }
+
+    fn inp(h: &mut ChipsetHost, bus: &mut PortBus, port: u16) -> u8 {
+        h.serve_port(bus, port, READ1, 0).to_le_bytes()[0]
+    }
+
+    /// DTR, RTS and OUT2, then the receive interrupt on.
+    fn open(h: &mut ChipsetHost, bus: &mut PortBus) {
+        out(h, bus, 0x3fc, 0x0b);
+        out(h, bus, 0x3f9, 0x01);
+    }
+
+    fn vectors(h: &mut ChipsetHost) -> Vec<u32> {
+        h.sync().iter().map(|c| c.vector).collect()
+    }
+
+    #[test]
+    fn only_com1_is_claimed_and_the_rtc_can_be_left_to_the_bus() {
+        let (h, _) = com1();
+        assert!(h.claims_port_here(0x3f8) && h.claims_port_here(0x3ff));
+        assert!(!h.claims_port_here(0x3f7) && !h.claims_port_here(0x400));
+        assert!(!h.claims_port_here(0x70) && !h.claims_port_here(0x71));
+        assert!(!h.claims_port_here(0x20) && !h.claims_port_here(0x40));
+        let (with_rtc, _) = host();
+        let with_rtc = with_rtc.with_com1_receiver();
+        assert!(with_rtc.claims_port_here(0x70) && with_rtc.claims_port_here(0x3f8));
+        let (plain, _) = host();
+        assert!(!plain.claims_port_here(0x3f8) && plain.claims_port_here(0x70));
+    }
+
+    #[test]
+    fn without_the_receiver_nothing_takes_input_and_the_report_has_no_com1() {
+        let (mut h, _) = host();
+        assert_eq!(h.push_com1_input(b"x"), 0);
+        assert_eq!(h.com1_queued_input(), 0);
+        assert_eq!(h.report().com1, None);
+    }
+
+    #[test]
+    fn the_legacy_com1_wins_over_the_receiver() {
+        let (h, _) = host();
+        let h = h.with_legacy(None, &[]).with_com1_receiver();
+        assert_eq!(h.report().com1, None);
+        assert!(h.report().legacy.is_some());
+    }
+
+    #[test]
+    fn a_pushed_byte_raises_pin_4_once_and_is_read_from_the_receiver() {
+        let (mut h, mut bus) = com1();
+        open(&mut h, &mut bus);
+        assert!(vectors(&mut h).is_empty());
+        assert_eq!(h.push_com1_input(b"hi"), 2);
+        assert_eq!(h.com1_queued_input(), 1, "the FIFO is off");
+        assert_eq!(vectors(&mut h), [0x31]);
+        assert!(vectors(&mut h).is_empty(), "an edge pin fires once");
+        assert_eq!(inp(&mut h, &mut bus, 0x3fd) & 1, 1);
+        assert_eq!(inp(&mut h, &mut bus, 0x3f8), b'h');
+        assert_eq!(inp(&mut h, &mut bus, 0x3f8), b'i');
+        assert_eq!(inp(&mut h, &mut bus, 0x3fd) & 1, 0);
+        assert!(vectors(&mut h).is_empty());
+        // The line fell, so the next byte is a new edge.
+        h.push_com1_input(b"!");
+        assert_eq!(vectors(&mut h), [0x31]);
+        let report = h.report().com1.unwrap();
+        assert_eq!(
+            (
+                report.irq_edges,
+                report.input_accepted,
+                report.input_dropped
+            ),
+            (2, 3, 0)
+        );
+    }
+
+    #[test]
+    fn no_interrupt_without_out2_or_the_enable_bit() {
+        let (mut h, mut bus) = com1();
+        out(&mut h, &mut bus, 0x3f9, 0x01);
+        h.push_com1_input(b"a");
+        assert!(vectors(&mut h).is_empty(), "OUT2 is clear");
+        out(&mut h, &mut bus, 0x3f9, 0x00);
+        out(&mut h, &mut bus, 0x3fc, 0x0b);
+        assert!(vectors(&mut h).is_empty(), "the receive interrupt is off");
+        out(&mut h, &mut bus, 0x3f9, 0x01);
+        assert_eq!(vectors(&mut h), [0x31]);
+    }
+
+    #[test]
+    fn the_transmitter_empty_interrupt_follows_each_byte_and_the_output_reaches_the_bus() {
+        let (mut h, mut bus) = com1();
+        out(&mut h, &mut bus, 0x3fc, 0x0b);
+        out(&mut h, &mut bus, 0x3f9, 0x02);
+        assert_eq!(vectors(&mut h), [0x31]);
+        assert_eq!(inp(&mut h, &mut bus, 0x3fa), 0x02);
+        assert!(vectors(&mut h).is_empty());
+        out(&mut h, &mut bus, 0x3f8, b'o');
+        assert_eq!(vectors(&mut h), [0x31]);
+        inp(&mut h, &mut bus, 0x3fa);
+        vectors(&mut h);
+        out(&mut h, &mut bus, 0x3f8, b'k');
+        assert_eq!(bus.uart().output(), b"ok");
+        assert_eq!(h.report().com1.unwrap().tx_total, 2);
+    }
+
+    #[test]
+    fn wide_accesses_are_refused_and_input_past_the_queue_is_counted() {
+        let (mut h, mut bus) = com1();
+        let wide = IoAccess {
+            write: true,
+            size: 2,
+        };
+        h.serve_port(&mut bus, 0x3f8, wide, u64::from(b'w'));
+        assert!(bus.uart().output().is_empty());
+        assert_eq!(h.report().refused, 1);
+        assert_eq!(h.push_com1_input(&vec![b'x'; 5000]), 4097);
+        assert_eq!(h.report().com1.unwrap().input_dropped, 903);
+    }
+}

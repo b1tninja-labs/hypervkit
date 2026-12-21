@@ -286,6 +286,7 @@ fn devices(rng: &mut Rng) -> (Option<PciBridge>, Option<PowerManagement>, Option
             })
             .collect(),
         rtc_irq: rng.chance(2).then(|| rng.below(18) as u8),
+        com1: false,
     });
     (pci, pm, chipset)
 }

@@ -20,6 +20,7 @@ pub mod follow;
 pub mod hypercall;
 pub mod initrd;
 pub mod initrd_net;
+pub mod initrd_tty;
 pub mod msr;
 pub mod multiboot_entry;
 pub mod pci_host;

@@ -103,11 +103,10 @@ impl RunReport {
             self.msr.total(),
             self.pm1a_powered_off
         );
-        let serial_dropped = self
-            .chipset
-            .as_ref()
-            .and_then(|c| c.legacy.as_ref())
-            .map_or(0, |l| l.com1_input_dropped);
+        let serial_dropped = self.chipset.as_ref().map_or(0, |c| {
+            let legacy = c.legacy.as_ref().map_or(0, |l| l.com1_input_dropped);
+            legacy.saturating_add(c.com1.map_or(0, |r| r.input_dropped))
+        });
         if serial_dropped > 0 {
             let _ = writeln!(
                 out,

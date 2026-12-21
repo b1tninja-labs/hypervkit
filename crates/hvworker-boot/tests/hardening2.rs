@@ -672,6 +672,7 @@ fn chipset(rng: &mut Rng) -> Chipset {
             1 => Some(rng.byte()),
             _ => Some(rng.below(16) as u8),
         },
+        com1: false,
     }
 }
 
@@ -868,6 +869,7 @@ fn every_cpu_count_with_and_without_chipset_is_well_formed() {
             })
             .collect(),
         rtc_irq: Some(15),
+        com1: false,
     };
     for cpus in 0..=255u8 {
         for chip in [None, Some(&c)] {
@@ -899,6 +901,7 @@ fn the_override_list_is_capped_at_sixteen_and_a_duplicate_or_reserved_flag_is_re
             })
             .collect(),
         rtc_irq: None,
+        com1: false,
     };
     for n in 0..=MAX_SOURCE_OVERRIDES {
         assert!(

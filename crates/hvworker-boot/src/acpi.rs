@@ -125,6 +125,12 @@ pub struct Chipset {
     /// to bind its RTC driver to and an interrupt resource that maps through the I/O APIC. The IRQ descriptor is §6.4.2.1
     /// (small item 0x22, a 16-bit mask, no information byte: edge, active high, exclusive). Values above 15 are refused.
     pub rtc_irq: Option<u8>,
+    /// When set, the DSDT also declares `Device(COM1)` with `_HID` `PNP0501` (a 16550A-compatible serial port) and a
+    /// `_CRS` of the I/O ports 0x3F8 to 0x3FF and IRQ 4 (the same small descriptor as the RTC's: edge, active high,
+    /// exclusive), so that a guest with no 8259 learns that the serial interrupt goes through the I/O APIC. The `PNP0501`
+    /// identifier is **unconfirmed (from memory)**; a Linux 6.6 guest bound its serial driver to it (see
+    /// `docs/console-attach-2026-12-20.md`).
+    pub com1: bool,
 }
 
 /// Why a [`Chipset`] was refused.
@@ -544,15 +550,29 @@ fn rtc_device(irq: u8) -> Vec<u8> {
     device(*b"RTC_", &body)
 }
 
+/// `Device(COM1)`: `_HID` `PNP0501` (EISAID `41 D0 05 01`), `_CRS` = `IO(Decode16, 0x3F8, 0x3F8, 1, 8)` and
+/// `IRQNoFlags(){4}`, End Tag.
+fn com1_device() -> Vec<u8> {
+    let mut r = vec![0x47, 0x01, 0xF8, 0x03, 0xF8, 0x03, 0x01, 0x08];
+    r.push(0x22);
+    r.extend((1u16 << 4).to_le_bytes());
+    r.extend([0x79, 0x00]);
+    let mut body = name_eisa(*b"_HID", [0x41, 0xD0, 0x05, 0x01]);
+    body.extend(name_crs(&r));
+    device(*b"COM1", &body)
+}
+
 fn dsdt(
     pci: Option<&PciBridge>,
     pm: Option<&PowerManagement>,
     chipset: Option<&Chipset>,
 ) -> Vec<u8> {
     let rtc = chipset.and_then(|c| c.rtc_irq);
-    let mut devices = vec![vmbus_device(pci.is_none() && rtc.is_none())];
+    let com1 = chipset.is_some_and(|c| c.com1);
+    let mut devices = vec![vmbus_device(pci.is_none() && rtc.is_none() && !com1)];
     devices.extend(pci.map(pci_device));
     devices.extend(rtc.map(rtc_device));
+    devices.extend(com1.then(com1_device));
     let mut aml = scope_sb(&devices);
     if let Some(pm) = pm {
         aml.extend(name_s5(pm.slp_typ_s5));

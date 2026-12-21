@@ -110,6 +110,7 @@ impl Vm {
             cpus,
             clock,
             &VmConfig::default(),
+            false,
         )
     }
 
@@ -135,6 +136,43 @@ impl Vm {
             cpus,
             Arc::new(SystemClock::new()),
             config,
+            false,
+        )
+    }
+
+    /// As [`Vm::boot_linux_with_config`], with a COM1 the guest can **receive** on: [`Vm::serial_input`] then feeds its
+    /// `ttyS0`. The guest is told about an I/O APIC (MADT) and about COM1 on IRQ 4 (a `PNP0501` device in the DSDT), and
+    /// the receive and transmit interrupts go to I/O APIC input 4. Without this call a Linux guest's COM1 only transmits
+    /// and its kernel cannot use `ttyS0` from user space (measured, `docs/console-attach-2026-12-20.md`). With
+    /// [`VmConfig::chipset`] the HPET and RTC are attached as usual; without it only the I/O APIC and COM1 are, so the
+    /// guest is not handed the host's time.
+    ///
+    /// # Errors
+    ///
+    /// As [`Vm::boot_linux_with_config`], and [`VmError::Pci`] for a configuration with `legacy_irq` or `multiboot`, which
+    /// have their own COM1.
+    pub fn boot_linux_with_serial_input(
+        kernel: &[u8],
+        initrd: &[u8],
+        cmdline: &str,
+        ram: u64,
+        cpus: u8,
+        config: &VmConfig,
+    ) -> Result<Self, VmError> {
+        if config.legacy_irq || config.multiboot.is_some() {
+            return Err(VmError::Pci(
+                "serial input for a Linux guest excludes legacy_irq and multiboot".to_owned(),
+            ));
+        }
+        Self::boot_linux_configured(
+            kernel,
+            initrd,
+            cmdline,
+            ram,
+            cpus,
+            Arc::new(SystemClock::new()),
+            config,
+            true,
         )
     }
 
@@ -160,6 +198,7 @@ impl Vm {
             cpus,
             Arc::new(SystemClock::new()),
             config,
+            false,
         )
     }
 
@@ -169,7 +208,7 @@ impl Vm {
         self.multiboot.as_ref()
     }
 
-    #[allow(clippy::too_many_lines)] // one partition property per step
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // one partition property per step
     fn boot_linux_configured(
         kernel: &[u8],
         initrd: &[u8],
@@ -178,6 +217,7 @@ impl Vm {
         cpus: u8,
         clock: Arc<dyn Clock>,
         config: &VmConfig,
+        com1_receiver: bool,
     ) -> Result<Self, VmError> {
         if cpus == 0 || cpus > MAX_CPUS {
             return Err(VmError::InvalidProcessorCount(cpus));
@@ -219,7 +259,14 @@ impl Vm {
         } else {
             None
         };
-        let madt_chipset = config.chipset.then(|| chipset_tables(cpus));
+        let madt_chipset = (config.chipset || com1_receiver).then(|| {
+            let mut tables = chipset_tables(cpus);
+            tables.com1 = com1_receiver;
+            if !config.chipset {
+                tables.rtc_irq = None;
+            }
+            tables
+        });
         let plan = match config.multiboot {
             Some(_) => None,
             None => Some(
@@ -346,8 +393,14 @@ impl Vm {
                 .map_err(platform("WHvSetVirtualProcessorRegisters"))?;
         }
 
-        let chipset = config.chipset.then(|| {
-            let host = ChipsetHost::new(clock.clone(), wall_seconds());
+        let chipset = (config.chipset || com1_receiver).then(|| {
+            let mut host = ChipsetHost::new(clock.clone(), wall_seconds());
+            if com1_receiver {
+                host = host.with_com1_receiver();
+                if !config.chipset {
+                    host = host.without_rtc();
+                }
+            }
             if config.legacy_irq {
                 // The 8259's vectors go to processor 0 as external interrupts (`vm::extint`): a guest on the 8259 normally
                 // never enables its local APIC, which drops a fixed request.
