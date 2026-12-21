@@ -968,3 +968,20 @@ the installer window showed no dialog. 252,655 exits.
 
 **Next.** Either look at what is waiting from the installer's shell window (`ps`), with no code change; or emulate a network
 card gnumach's drivers know, which is new code and an owner decision.
+
+### 16.21 The installer's shell works; the first question about `netcfg` is unanswered (2026-12-21, one partition, owner's word in chat)
+
+The same boot and answers as 16.20 (four CRs, 512 MiB, no disk, no network, 300 s), then, 100 s after the last answer, the
+driver switched to `screen`'s window 2 (a shell) and typed commands.
+
+**Observed.** The shell is BusyBox v1.37.0 (Debian 1:1.37.0-6) `ash`; it takes keys and prints. `ps -ax` was refused
+(`invalid option -- 'a'`, usage `ps`), so no process list was read. `tail -n 15 /var/log/syslog` ended, at 21:03 on the
+status clock, with `21:02:06 main-menu[3261]: INFO: Menu item 'netcfg' selected` and `21:02:06 netcfg[3469]: INFO: Starting
+netcfg v.1.202`: nothing from `netcfg` in the 57 s after it started, and the earlier lines show the answers recorded
+(country `DZ`, locale `C`). The run ended at its deadline (exit 0).
+
+**Reading.** Confirms 16.20 by a second route: the log has nothing after `netcfg` starts. Still **not known** what it waits
+on.
+
+**Next.** One more run with plain `ps` (no options) in window 2, and perhaps `cat /proc/net/dev`-style checks if that
+exists on Hurd; no code change. Otherwise the network-card question (new code, owner's decision).
