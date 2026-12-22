@@ -1506,3 +1506,7 @@ The report line: `legacy nic: config reads 11 writes 2 (bar 0 command 2) io 256 
 ### 16.39 The card line shows the command register (2026-12-21)
 
 The `legacy nic:` line now starts with the card's command register as it stands at the end of the run (`command 0x0007`: I/O, memory and bus-master enabled, as the host sets it at boot), so a run shows whether the guest left the card enabled or disabled it. The existing test pins the prefix; gates on a `git archive HEAD` copy plus the two changed files: fmt and clippy `-D warnings` exit 0, `hvworker-vm` 871 passed, 0 failed. No run was made with it; 16.38's two command writes are still unexplained until one is.
+
+### 16.40 Third run with `--legacy-nic ne2000`, with the command register (2026-12-21)
+
+One partition run with the owner's word ("Run ne2000", in chat), release build of d7f872f, the arguments of 16.36 (1024 MiB, one processor, 420 s, three Enters). Deadline, exit 0, 215,021 exits, the installer at `netcfg` as before. The card line: `command 0x0007, config reads 11 writes 2 (bar 0 command 2) io 256 mmio 0 refused claims 0 tx 0 rx 0 irq low`, the switch 0 frames. **Identical counters to 16.38**, so that run is repeatable, and the command register ends as the host set it: the two guest command writes left I/O, memory and bus master enabled (the probe that wrote them restored the value, or wrote 0x0007). The card is enumerated and enabled, never driven; why `netdde` does not bind is still not shown. The e1000 was not run.
