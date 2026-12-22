@@ -36,7 +36,7 @@ pub const LOWEST_CHIPSET_MMIO: u64 = 0xFEC0_0000;
 /// 4 GiB, which would put RAM under those windows (the e820 map would claim memory the monitor answers as MMIO).
 #[must_use]
 pub fn ram_limit(config: &VmConfig) -> u64 {
-    if config.pci_devices().any() || config.extras.any() {
+    if config.pci_devices().any() || config.extras.any() || config.legacy_nic.is_some() {
         crate::pci_host::MEM32_BASE
     } else {
         LOWEST_CHIPSET_MMIO
@@ -217,6 +217,10 @@ pub struct VmConfig {
     /// processors ([`VmConfig::check_multiboot_smp`]). The local APIC is at 0xFEE00000 and the I/O APIC at the chipset's base.
     /// **Unverified**: whether a kernel finds its processors through them is settled only by a partition run.
     pub multiboot_smp_tables: bool,
+    /// A network card on a legacy PCI bus ([`crate::legacy_pci`], `docs/targets/legacy.md` 16.32): an NE2000 or an e1000 with its
+    /// interrupt on IRQ 11 of the 8259 pair. `None` by default, and then no run changes. **Needs [`VmConfig::legacy_pc`]**
+    /// ([`VmConfig::check_legacy`]). **Unverified**: no guest has run against either card.
+    pub legacy_nic: Option<crate::legacy_pci::LegacyNic>,
     // ---- multiboot: end ----
     // ---- hypercall_profile: begin (own block) ----
     /// The hypercall dispatcher's profile ([`HypercallProfile`]). [`HypercallProfile::LinuxObserved`] by default.
@@ -827,6 +831,11 @@ impl VmConfig {
         }
         if self.legacy_pc && self.multiboot.is_none() {
             return Err("legacy_pc needs multiboot".to_owned());
+        }
+        if self.legacy_nic.is_some() && !self.legacy_pc {
+            return Err(
+                "legacy_nic needs legacy_pc (--legacy-irq and a Multiboot kernel)".to_owned(),
+            );
         }
         if self.ide.is_some() && !self.legacy_irq {
             return Err(

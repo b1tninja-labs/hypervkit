@@ -484,3 +484,102 @@ mod datapath {
         assert_eq!(pci.counters().rx_frames, 1);
     }
 }
+
+// ---- the configuration field (16.32 step 6) ------------------------------------------------------------------------------
+
+mod config {
+    use super::*;
+    use crate::vm::{MultibootBoot, VmConfig, ram_limit};
+
+    fn nic() -> LegacyNic {
+        LegacyNic {
+            kind: LegacyNicKind::Ne2000,
+            mac: MAC,
+            link: None,
+        }
+    }
+
+    fn legacy_config() -> VmConfig {
+        VmConfig {
+            chipset: true,
+            legacy_irq: true,
+            legacy_pc: true,
+            multiboot: Some(MultibootBoot {
+                kernel: Arc::from(vec![1u8; 3]),
+                modules: Vec::new(),
+                cmdline: String::new(),
+                ram_mib: 64,
+            }),
+            ..VmConfig::default()
+        }
+    }
+
+    #[test]
+    fn the_default_has_no_card_and_changes_nothing() {
+        let c = VmConfig::default();
+        assert!(c.legacy_nic.is_none());
+        assert_eq!(c.check_legacy(), Ok(()));
+        assert_eq!(ram_limit(&c), crate::vm::LOWEST_CHIPSET_MMIO);
+    }
+
+    #[test]
+    fn a_card_needs_the_legacy_pc_devices() {
+        let bare = VmConfig {
+            legacy_nic: Some(nic()),
+            ..VmConfig::default()
+        };
+        assert!(
+            bare.check_legacy()
+                .unwrap_err()
+                .contains("legacy_nic needs legacy_pc")
+        );
+        let legacy_irq_only = VmConfig {
+            chipset: true,
+            legacy_irq: true,
+            legacy_nic: Some(nic()),
+            ..VmConfig::default()
+        };
+        assert!(legacy_irq_only.check_legacy().is_err());
+        let full = VmConfig {
+            legacy_nic: Some(nic()),
+            ..legacy_config()
+        };
+        assert_eq!(full.check_legacy(), Ok(()));
+        // The placeholder kernel has no Multiboot header, so the check fails, but not for PCI devices.
+        let why = full.check_multiboot().unwrap_err();
+        assert!(
+            !why.contains("PCI"),
+            "the card is not a virtio PCI device: {why}"
+        );
+    }
+
+    #[test]
+    fn a_card_keeps_ram_below_the_register_window() {
+        let c = VmConfig {
+            legacy_nic: Some(nic()),
+            ..legacy_config()
+        };
+        assert_eq!(ram_limit(&c), crate::pci_host::MEM32_BASE);
+    }
+
+    #[test]
+    fn the_card_is_built_with_its_link() {
+        struct Nobody;
+        impl LegacyLink for Nobody {
+            fn send(&mut self, _: &[u8]) -> bool {
+                true
+            }
+            fn take(&mut self) -> Option<Vec<u8>> {
+                None
+            }
+        }
+        let with = LegacyNic {
+            link: Some(LegacyLinkFactory::new(|| Box::new(Nobody))),
+            ..nic()
+        };
+        let mut card = with.build().unwrap();
+        card.pump(&mut VecMemory::new(16));
+        assert_eq!(card.counters().tx_dropped, 0);
+        assert_eq!(format!("{:?}", with.link.unwrap()), "LegacyLinkFactory");
+    }
+}

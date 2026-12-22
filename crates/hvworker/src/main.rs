@@ -105,6 +105,15 @@ fn multiboot_boot(
     Ok(boot)
 }
 
+/// The in-process switch for `--net-switch`; a legacy card has its own MAC, which the peer must not share.
+fn build_sim(options: &RunOptions) -> Result<netsim::NetSim, String> {
+    if options.legacy_nic.is_some() {
+        netsim::build_with_guest_mac(options.net_peer.as_ref(), hvworker_vm::legacy_pci::CARD_MAC)
+    } else {
+        netsim::build(options.net_peer.as_ref())
+    }
+}
+
 fn run(options: &RunOptions) -> ExitCode {
     let (kernel, initrd) = if options.multiboot.is_some() {
         (Vec::new(), Vec::new())
@@ -120,7 +129,7 @@ fn run(options: &RunOptions) -> ExitCode {
         }
     }
     let sim = if options.net_switch {
-        match netsim::build(options.net_peer.as_ref()) {
+        match build_sim(options) {
             Ok(sim) => Some(sim),
             Err(error) => return usage_failure(&cli::UsageError(error)),
         }
@@ -337,8 +346,16 @@ fn read_linux_inputs(options: &RunOptions) -> Result<(Vec<u8>, Vec<u8>), ExitCod
 
 /// The monitor's configuration for `options`, with the switch's backend and pump when `--net-switch` built one.
 fn vm_config(options: &RunOptions, sim: Option<&netsim::NetSim>) -> VmConfig {
+    let mut legacy_nic = cli::device_config(options).legacy_nic;
+    if let (Some(nic), Some(sim)) = (legacy_nic.as_mut(), sim) {
+        nic.link = Some(sim.legacy_link());
+    }
     VmConfig {
-        net_backend: sim.map(|s| s.backend.clone()),
+        // With a legacy card the switch connects the card, not a virtio device.
+        net_backend: sim
+            .filter(|_| legacy_nic.is_none())
+            .map(|s| s.backend.clone()),
+        legacy_nic,
         net_pump: sim.map(|s| s.pump.clone()),
         shutdown: options.shutdown,
         shutdown_after: options.shutdown_after_secs.map(Duration::from_secs),

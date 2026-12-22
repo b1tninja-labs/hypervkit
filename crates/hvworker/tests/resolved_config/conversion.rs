@@ -42,7 +42,7 @@ fn desugar(options: &RunOptions) -> MachineProfile {
 
     let devices = &mut profile.devices;
     devices.console = options.console;
-    devices.net = options.net || options.net_switch;
+    devices.net = (options.net || options.net_switch) && options.legacy_nic.is_none();
     devices.balloon = options.balloon;
     devices.balloon_target_pages = options.balloon_target_pages;
     devices.framebuffer = options.framebuffer;
@@ -64,6 +64,7 @@ fn inputs(config: &VmConfig) -> RunInputs {
         windows_disk: config.windows_disk.clone(),
         ide: config.ide.clone(),
         multiboot: config.multiboot.clone(),
+        legacy_nic: config.legacy_nic.clone(),
         ..RunInputs::default()
     }
 }

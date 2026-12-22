@@ -1,4 +1,4 @@
-# Resolved configuration of 134 command lines (hvworker run). Generated; see docs/targets/migration-m0-2026-12-20.md.
+# Resolved configuration of 138 command lines (hvworker run). Generated; see docs/targets/migration-m0-2026-12-20.md.
 
 === linux-default
 args: run --kernel kernel
@@ -114,6 +114,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -243,6 +244,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -376,6 +378,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -507,6 +510,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -638,6 +642,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -776,6 +781,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -907,6 +913,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -1038,6 +1045,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -1171,6 +1179,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -1302,6 +1311,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -1435,6 +1445,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -1571,6 +1582,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -1706,6 +1718,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -1837,6 +1850,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -1992,6 +2006,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -2123,6 +2138,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -2254,6 +2270,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -2395,6 +2412,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -2531,6 +2549,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -2672,6 +2691,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -2808,6 +2828,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -2969,6 +2990,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -3100,6 +3122,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -3231,6 +3254,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -3362,6 +3386,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -3503,6 +3528,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -3644,6 +3670,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -3780,6 +3807,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -3911,6 +3939,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -4046,6 +4075,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -4187,6 +4217,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -4328,6 +4359,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -4473,6 +4505,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -4621,6 +4654,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -4774,6 +4808,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -4955,6 +4990,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -5086,6 +5122,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -5217,6 +5254,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -5353,6 +5391,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -5484,6 +5523,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -5622,6 +5662,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -5755,6 +5796,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -5896,6 +5938,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -6031,6 +6074,7 @@ config: VmConfig {
     ),
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -6162,6 +6206,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -6297,6 +6342,7 @@ config: VmConfig {
     ),
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -6432,6 +6478,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -6567,6 +6614,7 @@ config: VmConfig {
     tsc_hz: None,
     multiboot: None,
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -6744,6 +6792,7 @@ config: VmConfig {
         },
     ),
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -6886,6 +6935,7 @@ config: VmConfig {
         },
     ),
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -7037,6 +7087,7 @@ config: VmConfig {
         },
     ),
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -7179,6 +7230,7 @@ config: VmConfig {
         },
     ),
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -7321,6 +7373,7 @@ config: VmConfig {
         },
     ),
     multiboot_smp_tables: true,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -7463,6 +7516,7 @@ config: VmConfig {
         },
     ),
     multiboot_smp_tables: true,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -7620,6 +7674,7 @@ config: VmConfig {
         },
     ),
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -7762,6 +7817,7 @@ config: VmConfig {
         },
     ),
     multiboot_smp_tables: true,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -7778,6 +7834,330 @@ checks:
   check_multiboot_smp(2): ok
   check_legacy: ok
   check_windows: ok
+
+=== mb-legacy-nic-ne2000
+args: run --multiboot-kernel kernel --legacy-irq --legacy-nic ne2000
+parse: ok
+options: RunOptions {
+    kernel: Multiboot,
+    initrd: None,
+    cmdline: "",
+    cpus: 1,
+    mem_mib: 256,
+    console: false,
+    timeout_secs: 60,
+    stdin_console: false,
+    serial_stdin: false,
+    net: false,
+    balloon: false,
+    balloon_target_pages: None,
+    shutdown: false,
+    shutdown_after_secs: None,
+    kvp: false,
+    kvp_daemon_seconds: None,
+    probes: [],
+    follow: false,
+    timestamps: false,
+    verbose: false,
+    console_of_record: None,
+    framebuffer: None,
+    fb_snapshot: None,
+    fb_every_secs: None,
+    gpu: None,
+    net_switch: false,
+    net_peer: None,
+    unknown_msr: Fault,
+    guest_dialect: Linux,
+    ic_engine: false,
+    ic_host_shaped: false,
+    windows_disk: None,
+    netvsc_trailing_pad: None,
+    windows_frequency_msrs: false,
+    windows_reference_tsc: false,
+    tsc_hz: None,
+    multiboot: Some(
+        MultibootOptions {
+            kernel: <path>,
+            modules: [],
+            cmdline: "",
+        },
+    ),
+    legacy_irq: true,
+    multiboot_smp_tables: false,
+    ide_disk: None,
+    ide_compat: Strict,
+    legacy_nic: Some(
+        Ne2000,
+    ),
+}
+config: VmConfig {
+    console: false,
+    console_input: [],
+    console_reply: [],
+    net: false,
+    balloon: false,
+    balloon_target_pages: None,
+    offer_profile: LinuxObserved,
+    offer_rdv: false,
+    disabled_services: [],
+    dialect: Linux,
+    shutdown: false,
+    shutdown_after: None,
+    kvp: false,
+    kvp_probe: false,
+    chipset: true,
+    legacy_irq: true,
+    legacy_pc: true,
+    com1_input: [],
+    ide: None,
+    ide_compat: Strict,
+    probe: [],
+    follow: None,
+    framebuffer: None,
+    extras: PciExtras {
+        gpu: None,
+        net_mac: None,
+    },
+    net_backend: None,
+    net_pump: None,
+    unknown_msr: Fault,
+    ic_engine: false,
+    ic_engine_config: EngineConfig {
+        profile: WindowsShaped,
+        heartbeat_interval_ms: 2000,
+        heartbeat_miss_limit: 5,
+        timesync_interval_ms: 30000,
+        allow_clock_step: false,
+        kvp_harvest_interval_ms: 60000,
+        kvp_reply_timeout_ms: 5000,
+        shutdown_timeout_ms: 60000,
+        max_events: 256,
+        max_pending_kvp: 16,
+        host_policy: HostPolicy {
+            heartbeat_backoff: false,
+            timesync_first_sample_syncs: false,
+            timesync_below4_samples: false,
+            kvp_push: false,
+            kvp_op_timeouts: false,
+            shutdown_host_shape: false,
+            strict_receive: false,
+            txn_from_one: false,
+            immediate_negotiation: false,
+        },
+    },
+    guest_clock: None,
+    windows_disk: None,
+    windows_netvsc: false,
+    netvsc_trailing_pad: 0,
+    netvsc_initial_link: None,
+    windows_display: false,
+    windows_frequency_msrs: false,
+    windows_reference_tsc: false,
+    tsc_hz: None,
+    multiboot: Some(
+        MultibootBoot {
+            kernel_bytes: 12,
+            modules: 0,
+            cmdline_bytes: 0,
+            ram_mib: 256,
+        },
+    ),
+    multiboot_smp_tables: false,
+    legacy_nic: Some(
+        LegacyNic {
+            kind: Ne2000,
+            mac: [2, 0, 0, 0, 0, 1],
+            link: None,
+        },
+    ),
+    hypercall_profile: LinuxObserved,
+}
+derived:
+  ram_limit_mib: 3072
+  mem_bytes: 268435456
+  offer_profile: LinuxObserved
+  hypercall_profile: LinuxObserved
+  ic_profile: LinuxObserved
+  ic_engine_enabled: false
+  pci_devices: PciDevices { console: false, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None }
+  extras_any: false
+checks:
+  check_multiboot: ok
+  check_multiboot_smp(1): ok
+  check_legacy: ok
+  check_windows: ok
+
+=== mb-legacy-nic-e1000-switch-peer
+args: run --multiboot-kernel kernel --legacy-irq --legacy-nic e1000 --net-switch --net-peer 10.0.2.2
+parse: ok
+options: RunOptions {
+    kernel: Multiboot,
+    initrd: None,
+    cmdline: "",
+    cpus: 1,
+    mem_mib: 256,
+    console: false,
+    timeout_secs: 60,
+    stdin_console: false,
+    serial_stdin: false,
+    net: false,
+    balloon: false,
+    balloon_target_pages: None,
+    shutdown: false,
+    shutdown_after_secs: None,
+    kvp: false,
+    kvp_daemon_seconds: None,
+    probes: [],
+    follow: false,
+    timestamps: false,
+    verbose: false,
+    console_of_record: None,
+    framebuffer: None,
+    fb_snapshot: None,
+    fb_every_secs: None,
+    gpu: None,
+    net_switch: true,
+    net_peer: Some(
+        PeerOption {
+            ip: [10, 0, 2, 2],
+            dhcp: Some(
+                (
+                    15,
+                    4,
+                ),
+            ),
+        },
+    ),
+    unknown_msr: Fault,
+    guest_dialect: Linux,
+    ic_engine: false,
+    ic_host_shaped: false,
+    windows_disk: None,
+    netvsc_trailing_pad: None,
+    windows_frequency_msrs: false,
+    windows_reference_tsc: false,
+    tsc_hz: None,
+    multiboot: Some(
+        MultibootOptions {
+            kernel: <path>,
+            modules: [],
+            cmdline: "",
+        },
+    ),
+    legacy_irq: true,
+    multiboot_smp_tables: false,
+    ide_disk: None,
+    ide_compat: Strict,
+    legacy_nic: Some(
+        E1000,
+    ),
+}
+config: VmConfig {
+    console: false,
+    console_input: [],
+    console_reply: [],
+    net: false,
+    balloon: false,
+    balloon_target_pages: None,
+    offer_profile: LinuxObserved,
+    offer_rdv: false,
+    disabled_services: [],
+    dialect: Linux,
+    shutdown: false,
+    shutdown_after: None,
+    kvp: false,
+    kvp_probe: false,
+    chipset: true,
+    legacy_irq: true,
+    legacy_pc: true,
+    com1_input: [],
+    ide: None,
+    ide_compat: Strict,
+    probe: [],
+    follow: None,
+    framebuffer: None,
+    extras: PciExtras {
+        gpu: None,
+        net_mac: None,
+    },
+    net_backend: None,
+    net_pump: None,
+    unknown_msr: Fault,
+    ic_engine: false,
+    ic_engine_config: EngineConfig {
+        profile: WindowsShaped,
+        heartbeat_interval_ms: 2000,
+        heartbeat_miss_limit: 5,
+        timesync_interval_ms: 30000,
+        allow_clock_step: false,
+        kvp_harvest_interval_ms: 60000,
+        kvp_reply_timeout_ms: 5000,
+        shutdown_timeout_ms: 60000,
+        max_events: 256,
+        max_pending_kvp: 16,
+        host_policy: HostPolicy {
+            heartbeat_backoff: false,
+            timesync_first_sample_syncs: false,
+            timesync_below4_samples: false,
+            kvp_push: false,
+            kvp_op_timeouts: false,
+            shutdown_host_shape: false,
+            strict_receive: false,
+            txn_from_one: false,
+            immediate_negotiation: false,
+        },
+    },
+    guest_clock: None,
+    windows_disk: None,
+    windows_netvsc: false,
+    netvsc_trailing_pad: 0,
+    netvsc_initial_link: None,
+    windows_display: false,
+    windows_frequency_msrs: false,
+    windows_reference_tsc: false,
+    tsc_hz: None,
+    multiboot: Some(
+        MultibootBoot {
+            kernel_bytes: 12,
+            modules: 0,
+            cmdline_bytes: 0,
+            ram_mib: 256,
+        },
+    ),
+    multiboot_smp_tables: false,
+    legacy_nic: Some(
+        LegacyNic {
+            kind: E1000,
+            mac: [2, 0, 0, 0, 0, 1],
+            link: None,
+        },
+    ),
+    hypercall_profile: LinuxObserved,
+}
+derived:
+  ram_limit_mib: 3072
+  mem_bytes: 268435456
+  offer_profile: LinuxObserved
+  hypercall_profile: LinuxObserved
+  ic_profile: LinuxObserved
+  ic_engine_enabled: false
+  pci_devices: PciDevices { console: false, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None }
+  extras_any: false
+checks:
+  check_multiboot: ok
+  check_multiboot_smp(1): ok
+  check_legacy: ok
+  check_windows: ok
+
+=== mb-legacy-nic-without-legacy-irq
+args: run --multiboot-kernel kernel --legacy-nic e1000
+parse: usage error
+message: --legacy-nic needs --legacy-irq (its interrupt goes through the 8259)
+
+=== mb-switch-without-a-card
+args: run --multiboot-kernel kernel --legacy-irq --net-switch
+parse: usage error
+message: --net-switch cannot be combined with --multiboot-kernel: it is a Linux, PCI, framebuffer, VMBus or Windows option, and a Multiboot guest is given none of those
 
 === mb-legacy-ide-strict
 args: run --multiboot-kernel kernel --legacy-irq --ide-disk disk.img
@@ -7908,6 +8288,7 @@ config: VmConfig {
         },
     ),
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -8054,6 +8435,7 @@ config: VmConfig {
         },
     ),
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -8200,6 +8582,7 @@ config: VmConfig {
         },
     ),
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -8355,6 +8738,7 @@ config: VmConfig {
         },
     ),
     multiboot_smp_tables: true,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -8577,6 +8961,7 @@ config: VmConfig {
         },
     ),
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:
@@ -8804,6 +9189,7 @@ config: VmConfig {
         },
     ),
     multiboot_smp_tables: false,
+    legacy_nic: None,
     hypercall_profile: LinuxObserved,
 }
 derived:

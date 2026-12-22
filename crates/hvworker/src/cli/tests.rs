@@ -2144,3 +2144,148 @@ fn terminal_control_is_auto_by_default_and_needs_serial_stdin() {
     );
     assert!(help_text().contains("--terminal-control <auto|on|off>"));
 }
+
+// ---- legacy_nic: begin ----
+const MB_NIC: &[&str] = &["--multiboot-kernel", "k", "--legacy-irq"];
+
+fn with(base: &[&'static str], more: &[&'static str]) -> Vec<&'static str> {
+    base.iter().chain(more).copied().collect()
+}
+
+#[test]
+fn there_is_no_legacy_card_unless_asked_for() {
+    let o = run(MB_NIC).unwrap();
+    assert_eq!(o.legacy_nic, None);
+    assert!(device_config(&o).legacy_nic.is_none());
+    assert!(
+        !format!("{o:?}").contains("legacy_nic"),
+        "the transcript of a run without it is as before"
+    );
+}
+
+#[test]
+fn each_card_reaches_the_configuration_with_the_fixed_mac_and_no_virtio_device() {
+    for (value, kind) in [
+        ("ne2000", LegacyNicKind::Ne2000),
+        ("e1000", LegacyNicKind::E1000),
+    ] {
+        let o = run(&with(MB_NIC, &["--legacy-nic", value, "--net-switch"])).unwrap();
+        assert_eq!(o.legacy_nic, Some(kind));
+        let c = device_config(&o);
+        let nic = c.legacy_nic.unwrap();
+        assert_eq!(
+            (nic.kind, nic.mac),
+            (kind, hvworker_vm::legacy_pci::CARD_MAC)
+        );
+        assert!(nic.link.is_none(), "main attaches the switch's link");
+        assert!(
+            !c.net,
+            "--net-switch connects the card, not a virtio device"
+        );
+        assert_eq!(
+            ram_limit_mib(&o),
+            3072,
+            "RAM stays below the register window"
+        );
+    }
+    assert!(
+        format!(
+            "{:?}",
+            run(&with(MB_NIC, &["--legacy-nic", "e1000"])).unwrap()
+        )
+        .contains("legacy_nic: Some(E1000)")
+    );
+}
+
+#[test]
+fn the_card_flag_is_refused_without_what_it_needs_and_with_a_bad_value() {
+    let table: &[(&[&str], &str)] = &[
+        (
+            &["--legacy-nic", "e1000"],
+            "--legacy-nic needs --multiboot-kernel and --legacy-irq",
+        ),
+        (
+            &["--multiboot-kernel", "k", "--legacy-nic", "e1000"],
+            "--legacy-nic needs --legacy-irq",
+        ),
+        (
+            &[
+                "--multiboot-kernel",
+                "k",
+                "--legacy-irq",
+                "--legacy-nic",
+                "rtl8139",
+            ],
+            "is not a card (accepted values: ne2000, e1000)",
+        ),
+        (
+            &[
+                "--multiboot-kernel",
+                "k",
+                "--legacy-irq",
+                "--legacy-nic",
+                "e1000",
+                "--legacy-nic",
+                "ne2000",
+            ],
+            "--legacy-nic given twice",
+        ),
+        (
+            &["--multiboot-kernel", "k", "--legacy-irq", "--legacy-nic"],
+            "--legacy-nic needs a value",
+        ),
+    ];
+    for (args, want) in table {
+        assert!(err(args).contains(want), "{args:?}: {}", err(args));
+    }
+}
+
+#[test]
+fn the_switch_flags_are_allowed_beside_a_multiboot_kernel_only_with_a_card() {
+    // Without a card they are Linux/PCI options, refused as before.
+    for flag in ["--net-switch", "--net"] {
+        let e = err(&with(MB_NIC, &[flag]));
+        assert!(
+            e.contains(&format!(
+                "{flag} cannot be combined with --multiboot-kernel"
+            )),
+            "{e}"
+        );
+    }
+    // With one, the switch, a peer and DHCP are accepted; a virtio `--net` still is not.
+    let o = run(&with(
+        MB_NIC,
+        &[
+            "--legacy-nic",
+            "ne2000",
+            "--net-switch",
+            "--net-peer",
+            "10.0.2.2",
+            "--net-dhcp",
+            "20:4",
+        ],
+    ))
+    .unwrap();
+    assert!(o.net_switch && o.net_peer.is_some());
+    let e = err(&with(MB_NIC, &["--legacy-nic", "ne2000", "--net"]));
+    assert!(
+        e.contains("--net cannot be combined with --multiboot-kernel"),
+        "{e}"
+    );
+    // The peer still needs the switch.
+    assert_eq!(
+        err(&with(
+            MB_NIC,
+            &["--legacy-nic", "ne2000", "--net-peer", "10.0.2.2"]
+        )),
+        "--net-peer needs --net-switch"
+    );
+}
+
+#[test]
+fn the_help_text_describes_the_card_flag() {
+    let help = help_text();
+    assert!(help.contains("    --legacy-nic <ne2000|e1000>"), "{help}");
+    assert!(help.contains("**Unverified**"));
+}
+// ---- legacy_nic: end ----

@@ -416,8 +416,14 @@ impl Vm {
                     )
                     .with_extint_delivery();
                 // The legacy PC devices are the Multiboot guest's (`VmConfig::legacy_pc`), never a Linux guest's.
-                if config.legacy_pc {
+                let host = if config.legacy_pc {
                     host.with_legacy_pc(ram)
+                } else {
+                    host
+                };
+                // A legacy network card's interrupt is a level input of the 8259 pair (`VmConfig::legacy_nic`).
+                if config.legacy_nic.is_some() {
+                    host.with_nic_irq(crate::legacy_pci::CARD_IRQ)
                 } else {
                     host
                 }
@@ -433,6 +439,12 @@ impl Vm {
             S5_SLP_TYP,
         ));
         monitor.set_pci(pci);
+        if let Some(nic) = &config.legacy_nic {
+            let card = nic
+                .build()
+                .map_err(|e| VmError::Pci(format!("legacy network card: {e}")))?;
+            monitor.bus.set_legacy_pci(card);
+        }
         monitor.configure_services(config);
         let fb = config
             .framebuffer

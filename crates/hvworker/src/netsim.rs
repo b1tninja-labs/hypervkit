@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use hvworker_netpeer::{DhcpConfig, Peer, PeerConfig};
 use hvworker_netport::{SwitchBackend, SwitchHandle, SwitchPort};
+use hvworker_vm::legacy_pci::{LegacyLink, LegacyLinkFactory};
 use hvworker_vm::{NetBackendFactory, NetPump};
 
 /// The MAC of the peer (locally administered, unicast; the guest's is `hvworker_vm::pci_host::NET_MAC`, ending in 1).
@@ -121,7 +122,29 @@ pub fn build_with_guest_mac(
     })
 }
 
+/// The legacy card's end of the guest's port: its transmitted frames go to the switch, and what the switch queued for the
+/// guest is what the card receives.
+struct SwitchLink(SwitchPort);
+
+impl LegacyLink for SwitchLink {
+    fn send(&mut self, frame: &[u8]) -> bool {
+        // The refusal is counted on the port and in the switch.
+        self.0.send(frame).is_ok()
+    }
+
+    fn take(&mut self) -> Option<Vec<u8>> {
+        self.0.take()
+    }
+}
+
 impl NetSim {
+    /// The factory of the legacy card's link: a clone of the guest's port, as the virtio backend uses.
+    #[must_use]
+    pub fn legacy_link(&self) -> LegacyLinkFactory {
+        let port = self.guest_port.clone();
+        LegacyLinkFactory::new(move || Box::new(SwitchLink(port.clone())))
+    }
+
     /// The switch and peer counters as report lines. The short form has a line only for what is non-zero; the long form has
     /// every counter.
     #[must_use]
@@ -219,6 +242,38 @@ mod tests {
         assert_eq!(&reply[12..14], [0x08, 0x06]);
         assert_eq!(&reply[20..22], [0, 2], "operation: reply");
         assert!(sim.summary(false).contains("arp 1"));
+    }
+
+    #[test]
+    fn the_legacy_cards_link_exchanges_an_arp_with_the_peer() {
+        use hvworker_vm::legacy_pci::{CARD_MAC, LegacyLink};
+        let sim = build_with_guest_mac(Some(&option()), CARD_MAC).unwrap();
+        // The factory makes links on the guest's port; the monitor's pump hook runs the switch and the peer.
+        let card = {
+            let f = sim.legacy_link();
+            // `make` is private to the crate that owns the factory; the card builds it, so build a card.
+            let nic = hvworker_vm::legacy_pci::LegacyNic {
+                kind: hvworker_vm::legacy_pci::LegacyNicKind::Ne2000,
+                mac: CARD_MAC,
+                link: Some(f),
+            };
+            nic.build().unwrap()
+        };
+        // A card with a link: a frame on the card's own transmit path would need a guest; the link itself is exercised
+        // through a second view of the same port.
+        assert_eq!(card.counters().tx_dropped, 0);
+        let mut view = super::SwitchLink(sim.guest_port.clone());
+        assert!(view.send(&arp_request(CARD_MAC, [10, 0, 2, 15], PEER_IP)));
+        sim.pump.call(1000);
+        let reply = view.take().expect("the peer's ARP reply reaches the link");
+        assert_eq!(&reply[..6], CARD_MAC);
+        assert_eq!(&reply[6..12], PEER_MAC);
+        assert!(view.take().is_none());
+    }
+
+    #[test]
+    fn the_peer_refuses_the_cards_mac_when_it_is_the_peers_own() {
+        assert!(build_with_guest_mac(Some(&option()), PEER_MAC).is_err());
     }
 
     #[test]

@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use crate::netsim::{DEFAULT_POOL, PeerOption};
 use hvworker_vm::UnknownMsrPolicy;
 use hvworker_vm::fb::{FbConfig, MAX_SNAPSHOT_FILES};
+use hvworker_vm::legacy_pci::{CARD_MAC, LegacyNic, LegacyNicKind};
 use hvworker_vm::pci_host::{
     GPU_MAX_HEIGHT, GPU_MAX_WIDTH, GPU_MIN_DIMENSION, GpuConfig, PciExtras,
 };
@@ -262,6 +263,7 @@ impl fmt::Debug for RunOptions {
             multiboot_smp_tables,
             ide_disk,
             ide_compat,
+            legacy_nic,
         } = self;
         let mut shown = f.debug_struct("RunOptions");
         shown
@@ -307,6 +309,9 @@ impl fmt::Debug for RunOptions {
             .field("ide_disk", &ide_disk.as_ref().map(|_| Hidden))
             .field("ide_compat", ide_compat);
         // Printed only when given, so that the transcripts of runs without the flag are what they were.
+        if legacy_nic.is_some() {
+            shown.field("legacy_nic", legacy_nic);
+        }
         if *terminal_control != TerminalControl::Auto {
             shown.field("terminal_control", terminal_control);
         }
@@ -418,6 +423,10 @@ pub struct RunOptions {
     /// The ATA compatibility level of the IDE disk (`--ide-compat`); [`AtaCompat::Strict`] unless `legacy` is given; needs
     /// `--ide-disk`.
     pub ide_compat: AtaCompat,
+    /// A network card on the legacy PCI bus (`--legacy-nic <ne2000|e1000>`); needs `--multiboot-kernel` and `--legacy-irq`. With it
+    /// `--net-switch`, `--net-peer` and `--net-dhcp` are allowed beside a Multiboot kernel and connect the card, not a virtio device.
+    /// `None` unless given.
+    pub legacy_nic: Option<LegacyNicKind>,
 }
 
 /// A parsed command line.
@@ -641,7 +650,8 @@ pub fn ram_limit_mib(options: &RunOptions) -> u64 {
 pub fn device_config(options: &RunOptions) -> VmConfig {
     VmConfig {
         console: options.console,
-        net: options.net || options.net_switch,
+        // With a legacy card the switch connects the card; there is no virtio device.
+        net: (options.net || options.net_switch) && options.legacy_nic.is_none(),
         balloon: options.balloon,
         balloon_target_pages: options.balloon_target_pages,
         extras: PciExtras {
@@ -661,6 +671,11 @@ pub fn device_config(options: &RunOptions) -> VmConfig {
         legacy_pc: options.legacy_irq && options.multiboot.is_some(),
         multiboot_smp_tables: options.multiboot_smp_tables,
         ide_compat: options.ide_compat,
+        legacy_nic: options.legacy_nic.map(|kind| LegacyNic {
+            kind,
+            mac: CARD_MAC,
+            link: None,
+        }),
         ..VmConfig::default()
     }
     .with_ic_host_shaped(options.ic_host_shaped)
@@ -836,6 +851,11 @@ RUN OPTIONS:
     --ide-disk <path>       a read-only ATA PIO disk at the legacy primary IDE ports; the file is opened read-only, must
                             be a regular file of a whole number of 512-byte sectors, is never written, and its path is
                             not printed. Needs --legacy-irq
+    --legacy-nic <ne2000|e1000>
+                            put a network card on a legacy PCI bus: an NE2000 (RealTek RTL-8029) or an Intel e1000, with its
+                            interrupt on IRQ 11. **Unverified**: no guest has run against either. With it --net-switch,
+                            --net-peer and --net-dhcp are allowed beside --multiboot-kernel and connect the card. Needs
+                            --multiboot-kernel and --legacy-irq
     --ide-compat <strict|legacy>
                             how many ATA commands the --ide-disk answers beyond the core set: strict (default) aborts
                             every other command; legacy also completes an older driver's probe commands (RECALIBRATE,
@@ -957,6 +977,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let mut mb_cmdline = None;
     let mut ide_disk = None;
     let mut ide_compat = None;
+    let mut legacy_nic = None;
     let mut terminal_control = None;
     let mut legacy_irq = false;
     let mut multiboot_smp_tables = false;
@@ -1034,6 +1055,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             | "--multiboot-cmdline"
             | "--ide-disk"
             | "--ide-compat"
+            | "--legacy-nic"
             | "--terminal-control" => {
                 let Some(value) = it.next() else {
                     return usage(format!("{flag} needs a value"));
@@ -1064,6 +1086,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--multiboot-cmdline" => mb_cmdline.replace(value).is_some(),
                     "--ide-disk" => ide_disk.replace(value).is_some(),
                     "--ide-compat" => ide_compat.replace(value).is_some(),
+                    "--legacy-nic" => legacy_nic.replace(value).is_some(),
                     "--terminal-control" => terminal_control.replace(value).is_some(),
                     _ => timeout_secs.replace(value).is_some(),
                 };
@@ -1115,8 +1138,10 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             modules: &mb_modules,
             legacy_irq,
             ide_disk,
+            legacy_nic: legacy_nic.is_some(),
         },
     )?;
+    let legacy_nic = parse_legacy_nic(legacy_nic, multiboot.is_some(), legacy_irq)?;
     let ide_compat = parse_ide_compat(ide_compat, ide_disk.is_some())?;
     if multiboot_smp_tables && multiboot.is_none() {
         return usage("--multiboot-smp-tables needs --multiboot-kernel");
@@ -1465,6 +1490,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         multiboot_smp_tables,
         ide_disk,
         ide_compat,
+        legacy_nic,
     };
     let limit = ram_limit_mib(&options);
     if options.mem_mib > limit {
@@ -1533,6 +1559,30 @@ pub fn terminal_control_applies(options: &RunOptions, vt_console: bool) -> bool 
         }
 }
 
+/// The `--legacy-nic` value: `ne2000` or `e1000`, and only with a Multiboot kernel and `--legacy-irq`.
+fn parse_legacy_nic(
+    value: Option<&str>,
+    multiboot: bool,
+    legacy_irq: bool,
+) -> Result<Option<LegacyNicKind>, UsageError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if !multiboot {
+        return usage("--legacy-nic needs --multiboot-kernel and --legacy-irq");
+    }
+    if !legacy_irq {
+        return usage("--legacy-nic needs --legacy-irq (its interrupt goes through the 8259)");
+    }
+    match value {
+        "ne2000" => Ok(Some(LegacyNicKind::Ne2000)),
+        "e1000" => Ok(Some(LegacyNicKind::E1000)),
+        other => usage(format!(
+            "--legacy-nic: {other:?} is not a card (accepted values: ne2000, e1000)"
+        )),
+    }
+}
+
 /// The `--ide-compat` value: `strict` (the default) or `legacy`, and only with `--ide-disk`.
 fn parse_ide_compat(value: Option<&str>, has_disk: bool) -> Result<AtaCompat, UsageError> {
     let Some(value) = value else {
@@ -1559,6 +1609,8 @@ struct MultibootFlags<'a> {
     modules: &'a [&'a str],
     legacy_irq: bool,
     ide_disk: Option<&'a str>,
+    /// `--legacy-nic` was given: the switch flags are then allowed.
+    legacy_nic: bool,
 }
 
 /// The flags a Multiboot guest has no use for: Linux boot inputs, PCI devices (it is given no ACPI tables), the Linux
@@ -1665,7 +1717,12 @@ fn parse_multiboot(
     if kernel.is_empty() {
         return usage("--multiboot-kernel is empty");
     }
-    if let Some(flag) = REFUSED_WITH_MULTIBOOT.iter().find(|f| seen.contains(*f)) {
+    // A legacy card is what the switch flags connect, so they are not Linux/PCI options then.
+    let switch_flags = ["--net-switch", "--net-peer", "--net-dhcp"];
+    if let Some(flag) = REFUSED_WITH_MULTIBOOT
+        .iter()
+        .find(|f| seen.contains(*f) && !(flags.legacy_nic && switch_flags.contains(*f)))
+    {
         return usage(format!(
             "{flag} cannot be combined with --multiboot-kernel: it is a Linux, PCI, framebuffer, VMBus or Windows option, and a Multiboot guest is given none of those"
         ));

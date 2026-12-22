@@ -662,6 +662,42 @@ const LEGACY: &[Case] = &[
         ],
     ),
     (
+        "mb-legacy-nic-ne2000",
+        &[
+            "--multiboot-kernel",
+            "kernel",
+            "--legacy-irq",
+            "--legacy-nic",
+            "ne2000",
+        ],
+    ),
+    (
+        "mb-legacy-nic-e1000-switch-peer",
+        &[
+            "--multiboot-kernel",
+            "kernel",
+            "--legacy-irq",
+            "--legacy-nic",
+            "e1000",
+            "--net-switch",
+            "--net-peer",
+            "10.0.2.2",
+        ],
+    ),
+    (
+        "mb-legacy-nic-without-legacy-irq",
+        &["--multiboot-kernel", "kernel", "--legacy-nic", "e1000"],
+    ),
+    (
+        "mb-switch-without-a-card",
+        &[
+            "--multiboot-kernel",
+            "kernel",
+            "--legacy-irq",
+            "--net-switch",
+        ],
+    ),
+    (
         "mb-legacy-ide-strict",
         &[
             "--multiboot-kernel",

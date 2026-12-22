@@ -4,6 +4,7 @@
 use super::{Boot, Devices, HyperV, Limits, MachineProfile, Platform, ProfileName};
 use crate::chipset_host::IdeFactory;
 use crate::follow::FollowHandle;
+use crate::legacy_pci::LegacyNic;
 use crate::vm::{
     GuestClock, MultibootBoot, NetBackendFactory, NetPump, ProbeSpec, VmConfig, WindowsDisk,
 };
@@ -38,6 +39,8 @@ pub struct RunInputs {
     pub ide: Option<IdeFactory>,
     /// `VmConfig::multiboot`: the kernel, modules and command line. Goes with [`Boot::MultibootDirect`] and no other.
     pub multiboot: Option<MultibootBoot>,
+    /// `VmConfig::legacy_nic`: the card, with the factory of its link.
+    pub legacy_nic: Option<LegacyNic>,
 }
 
 /// Why a profile and its inputs make no `VmConfig`. This is not validation: the rules between fields stay in the `check_*`
@@ -140,6 +143,7 @@ impl MachineProfile {
             windows_disk,
             ide,
             multiboot,
+            legacy_nic,
         } = inputs;
         Ok(VmConfig {
             console,
@@ -182,6 +186,7 @@ impl MachineProfile {
             tsc_hz,
             multiboot,
             multiboot_smp_tables,
+            legacy_nic,
             hypercall_profile,
         })
     }
@@ -235,6 +240,7 @@ impl MachineProfile {
             tsc_hz,
             multiboot,
             multiboot_smp_tables,
+            legacy_nic,
             hypercall_profile,
         } = config.clone();
         let multiboot_boot = multiboot.is_some();
@@ -299,6 +305,7 @@ impl MachineProfile {
             windows_disk,
             ide,
             multiboot,
+            legacy_nic,
         };
         (profile, inputs)
     }

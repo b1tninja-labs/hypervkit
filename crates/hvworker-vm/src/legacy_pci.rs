@@ -17,6 +17,7 @@ use crate::bus::IoAccess;
 use crate::pci_host::{FIRST_DEVICE_SLOT, HOST_BRIDGE_SLOT, MEM32_BASE, PciHost};
 use hvworker_nic_legacy::{GuestMemory as NicMemory, VecMemory, e1000::E1000, ne2k::Ne2k};
 use hvworker_pci::{Function, PciBus, PciError, Space};
+use std::sync::Arc;
 
 /// Vendor and device id of the host bridge, as in [`crate::empty_pci`].
 const BRIDGE_VENDOR: u16 = 0x1B36;
@@ -30,6 +31,8 @@ pub const NE2K_IO_BASE: u16 = 0xC000;
 pub const E1000_MEM_BASE: u64 = MEM32_BASE;
 /// Where the host places the e1000's I/O BAR (32 bytes). The host's choice.
 pub const E1000_IO_BASE: u16 = 0xC100;
+/// The MAC address of the card on the command line (locally administered, unicast; the net peer's ends in 2). The host's choice.
+pub const CARD_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x01];
 /// The PC interrupt line written to the card's interrupt-line register (IRQ 11). The host's choice.
 pub const CARD_IRQ: u8 = 11;
 /// A BAR below this port is never claimed (the legacy devices live there); the host's choice.
@@ -67,6 +70,55 @@ impl NicMemory for LegacyMem<'_> {
 
     fn write(&mut self, gpa: u64, buf: &[u8]) -> bool {
         usize::try_from(gpa).is_ok_and(|at| self.0.write(at, buf))
+    }
+}
+
+/// Makes the card's link when the [`crate::Vm`] is created: a factory rather than the link so that the configuration stays
+/// `Clone`, as [`crate::vm::NetBackendFactory`] does for the virtio device.
+#[derive(Clone)]
+pub struct LegacyLinkFactory(Arc<dyn Fn() -> Box<dyn LegacyLink> + Send + Sync>);
+
+impl LegacyLinkFactory {
+    /// A factory from a closure that makes a fresh link each time.
+    pub fn new(make: impl Fn() -> Box<dyn LegacyLink> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(make))
+    }
+
+    fn make(&self) -> Box<dyn LegacyLink> {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for LegacyLinkFactory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LegacyLinkFactory")
+    }
+}
+
+/// A network card for a legacy (Multiboot) run: [`crate::vm::VmConfig::legacy_nic`]. `None` by default; with it set the run
+/// has the PCI bus of [`LegacyPci`] and nothing else about it changes.
+#[derive(Clone, Debug)]
+pub struct LegacyNic {
+    /// Which card.
+    pub kind: LegacyNicKind,
+    /// Its MAC address.
+    pub mac: [u8; 6],
+    /// Where its frames go; without one a transmitted frame is dropped and counted.
+    pub link: Option<LegacyLinkFactory>,
+}
+
+impl LegacyNic {
+    /// The PCI bus for this card, link attached.
+    ///
+    /// # Errors
+    ///
+    /// The card's PCI function does not build (not expected: the models build their own constants).
+    pub fn build(&self) -> Result<LegacyPci, PciError> {
+        let mut pci = LegacyPci::new(self.kind, self.mac)?;
+        if let Some(link) = &self.link {
+            pci.attach_link(link.make());
+        }
+        Ok(pci)
     }
 }
 

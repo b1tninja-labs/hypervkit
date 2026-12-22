@@ -1,6 +1,7 @@
 use super::*;
 use crate::chipset_host::{IdeBackend, IdeFactory};
 use crate::follow::{FollowHandle, TerminalFollow};
+use crate::legacy_pci::{LegacyNic, LegacyNicKind};
 use crate::vm::{
     GuestClock, MultibootBoot, NetBackendFactory, NetPump, ProbeSpec, VmConfig, WindowsDisk,
 };
@@ -78,6 +79,11 @@ fn everything() -> VmConfig {
         tsc_hz: Some(1_000_000_000),
         multiboot: Some(request()),
         multiboot_smp_tables: true,
+        legacy_nic: Some(LegacyNic {
+            kind: LegacyNicKind::E1000,
+            mac: [9; 6],
+            link: None,
+        }),
         hypercall_profile: HypercallProfile::WindowsShaped,
     }
 }
