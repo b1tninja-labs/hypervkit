@@ -3,5 +3,20 @@
 version = 4
 
 [[package]]
+name = "hvkit-broker"
+version = "0.1.0"
+dependencies = [
+ "hvkit-proto",
+ "hvkit-supervisor",
+]
+
+[[package]]
 name = "hvkit-proto"
 version = "0.1.0"
+
+[[package]]
+name = "hvkit-supervisor"
+version = "0.1.0"
+dependencies = [
+ "hvkit-proto",
+]
