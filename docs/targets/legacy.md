@@ -1079,3 +1079,57 @@ combine; which PCI devices `pci-arbiter` sees in this run was not looked at.
 **Next, an owner decision.** To give `netcfg` something to find, emulate one function that `netdde` already has a driver
 for. The cheapest candidates from the list are an NE2000 PCI (`ne2k-pci`, programmed I/O, small register set) or an Intel
 `e1000` (the best-known, much larger); both are new code in a model crate and are not started.
+
+### 16.26 Plan: an NE2000 PCI card for the legacy target (2026-12-21, a plan only: no code, no run)
+
+The owner chose NE2000 (Q8 of `docs/hurd-plan.md`, section 8; ROADMAP row `hurd.nic`). This section fits that row to what 16.25
+found and to what the tree has; it does not replace `docs/hurd-plan.md` section 8 or `docs/ethernet-nic-plan.md`.
+
+**What the tree already has.** The frame side: `hvworker-netport::SwitchPort`, the in-process switch (`hvworker-netswitch`) and
+the protocol peer (`hvworker-netpeer`: ARP, ICMP echo, DHCP), used by virtio-net today with no host network.
+A pure PCI model (`hvworker-pci`: `PciBus`, `Function`/`FunctionBuilder`, BARs, `BarHandler`) and `PciHost`, which answers the
+configuration ports and BAR memory for virtio functions. What it lacks, as ROADMAP `hurd.nic` already says, is **I/O BAR
+routing** (only the configuration ports are routed), and `--multiboot-kernel` refuses every PCI option
+(`cli.rs`, the combination check), so a Multiboot guest today sees an empty bus or no bus (which of the two the legacy path
+installs was not checked here).
+
+**What 16.25 adds.** `netdde` reaches PCI through `libpciaccess` and `ddekit_pci`, and has `ne2k-pci` among its drivers. The
+register set and the PCI id of the card it matches are **not read from a source**: the catalogue has no DP8390 or RTL8029
+document (`nicdocs` was not served; `docs/hurd-plan.md` says the same). Two ways to a source, either needing the owner's word:
+read the driver's own code in the extracted `netdde` with Ghidra (static, no run), or a datasheet the owner supplies. Until
+then every register, the PCI id (`10ec:8029` is from memory) and the 16 KiB on-card buffer layout stay **unconfirmed**.
+
+**Steps, each ending in tests that run without a partition.**
+
+0. *(Optional, needs a run: one partition, the installer's shell.)* `lspci` and `ls /servers/bus` in window 2, to see whether
+   `pci-arbiter` ran and what the guest finds on the bus today. It decides whether the stall in 16.22 to 16.24 is "no card
+   found, then waits" or earlier. No code change.
+1. *Source the card.* Read `ne2k-pci` and the 8390 core in `netdde` (strings are in 16.25; decompilation would be new) to list
+   the PCI ids it probes, the registers it touches in order, the remote-DMA protocol and the receive-ring page arithmetic;
+   record each with its address in the binary and mark what was only inferred.
+2. *The model, pure.* A new crate (name for the owner: `hvworker-nic-ne2k`, no `unsafe`, no dependency but `hvworker-pci` for
+   the function builder): the 8390 register pages 0 to 2, the 16 KiB buffer, remote DMA through the data port, the receive
+   ring, transmit to a bounded frame queue, a PROM with the MAC. Every length a guest gives (transmit byte count, remote DMA
+   count, ring boundary pages) is checked against the buffer before any copy, with a counter for each refusal (AGENTS.md: a
+   new cap needs a counter and a test that fails first). Tests: reset and PROM read, a frame out, a frame in, a
+   wrap-around, and a hostile-guest file in the style of `hvworker-virtio/tests/fuzz_ata.rs`.
+3. *PCI wiring.* The function with BAR 0 as an I/O range, I/O BAR routing in `PciHost` (the part ROADMAP names), and the
+   interrupt line and pin set so the guest's `pci_dev->irq` is a pin the 8259 pair already delivers (the PIC path of
+   `vm::extint` exists; which line a Hurd driver reads from configuration space, and who would write it with no firmware, is
+   **unknown** and is the first thing to settle in step 1).
+4. *The join.* The model owns one `SwitchPort` (`send` for transmit, `take` for receive) and the peer answers ARP and ICMP in
+   memory, checked by a test with no guest: ARP request in, reply out through the model.
+5. *The command line.* One opt-in flag, off by default, with `--legacy-irq` and `--multiboot-kernel` required (a usage error
+   otherwise), written so that the Linux path and every existing golden stay unchanged; `resolved_config_snapshot` goldens
+   change with any new `VmConfig` field, so they are regenerated in the same commit and the diff is read.
+6. *One run.* The 512 MiB installer boot of 16.20 with the card, no host network (the in-process peer only), 300 s, read in
+   window 4 and window 2 as before; then a second look at whether `netcfg` asks for an interface or gives up. Needs the owner's
+   word in chat.
+
+**Cost and risk, said plainly.** Steps 1 to 5 are code (a few hundred lines for the model, less for the wiring) and may be
+done in this session once the owner says so; step 1 comes first because the whole plan stands on the card's real behaviour,
+which nothing here has read. If the driver's probe needs something the legacy path does not give (a PCI bus that
+`pci-arbiter` can enumerate, a card interrupt the guest can route), the card alone will not end the stall.
+
+**Not decided.** The crate name and flag spelling; whether to give the card a fixed MAC (the virtio-net `NET_MAC` is
+`02:00:...`); whether the peer's DHCP should hand out an address on this port. All are the owner's.
