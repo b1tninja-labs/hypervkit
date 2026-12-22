@@ -272,8 +272,10 @@ impl LegacyPci {
     #[must_use]
     pub fn report_line(&self) -> String {
         let c = &self.counters;
+        // The card's command register as it stands (bit 0 I/O enable, bit 1 memory enable, bit 2 bus master).
+        let command = self.bus.config_read(0, CARD_SLOT, 0, 4, 2) & 0xffff;
         format!(
-            "legacy nic: config reads {} writes {} (bar {} command {}) io {} mmio {} refused claims {} tx {} (dropped {}) rx {} (dropped {}) pump budget hits {} irq {}",
+            "legacy nic: command {command:#06x}, config reads {} writes {} (bar {} command {}) io {} mmio {} refused claims {} tx {} (dropped {}) rx {} (dropped {}) pump budget hits {} irq {}",
             c.card_config_reads,
             c.card_config_writes,
             c.card_bar_writes,

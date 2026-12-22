@@ -625,7 +625,7 @@ mod card_counters {
         cfg_read(&mut bus, u32::from(CARD_SLOT), 0);
         let line = bus.legacy_pci().unwrap().report_line();
         assert!(
-            line.starts_with("legacy nic: config reads 1 writes 0 (bar 0 command 0) io 0 mmio 0 refused claims 0 tx 0"),
+            line.starts_with("legacy nic: command 0x0007, config reads 1 writes 0 (bar 0 command 0) io 0 mmio 0 refused claims 0 tx 0"),
             "{line}"
         );
         assert!(line.ends_with("irq low"), "{line}");
