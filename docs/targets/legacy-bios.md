@@ -11,7 +11,7 @@ profile, `BootPath`) and 14 (questions L2, Q7) it refines for one boot method. I
 
 **Status at 2026-12-20 (later pass).** `legacy.md` section 16 (cedd0f3 and later) now records R6 done as a banner-only boot (6db610f, `docs/hurd-r6-gnumach-boot-2026-12-20.md`, `legacy.md` 16.1), IRQ14 shown with a stub (`docs/ide-irq-real-run-2026-12-20.md`) and the architecture note's decisions; all of that was checked by opening `legacy.md` section 16 for this pass. 16.2 records the register-count correction. 16.3 adopts the architecture note's profile names (`linux`, `multiboot-pc`, `windows-hyperv`, `windows-pc`; `hurd-i386` is a preset of `multiboot-pc`) and its decisions D1 to D10, including D2 (no new crate), which withdraws the `hvworker-bios` crate idea for now. 16.3 and 16.4 accept `BiosBootSector` only as a **future** variant name (the note lists `LinuxDirect`, `MultibootDirect` and `Firmware`) and say a BIOS "hello" golden belongs to the step that builds this path. This document's own profile and crate wording below is a proposal subordinate to those. Rung names here are `BS0` to `BS8` and question names `LB-Q1` to `LB-Q12`, so they do not clash with the Windows boot note's `B1` to `B10` rungs and `B-Q1` to `B-Q11` questions.
 
-**Status, 2026-12-21.** `legacy.md` has since gained 16.6 to 16.19 (HEAD 3a3b01b). On the **direct** path the Hurd servers run (16.11), gnumach's IDE driver and `ext2fs` read a generated disk (16.13), and the Debian GNU/Hurd installer from `mini.iso` reaches its dialogs on the serial console (16.18, 16.19). 16.18 and 16.19 were read for this note; 16.6 to 16.17 only by heading and excerpt. Where this document says what the Hurd servers do is not visible, that is out of date. None of it uses a BIOS.
+**Status, 2026-12-21.** `legacy.md` has since gained 16.6 to 16.36 (HEAD 2bc70db). On the **direct** path the Hurd servers run (16.11), gnumach's IDE driver and `ext2fs` read a generated disk (16.13), and the Debian GNU/Hurd installer from `mini.iso` reaches its dialogs on the serial console (16.18, 16.19). 16.18 and 16.19 were read for this note; 16.6 to 16.17 only by heading and excerpt. 16.20 to 16.36 record the installer stalling at `netcfg` (netdde), a legacy NIC model behind `--legacy-nic` (`LegacyPci`, opt-in) and its first run, in which no frame reached the switch (16.36), read by a reviewer pass only. None of it uses a BIOS, and without a working NIC the direct path still stops at `netcfg`, so no BIOS is needed for that either.
 
 ## 0. How to read the claims
 
@@ -50,7 +50,7 @@ A PC boot has two handoffs, and the project has built only the second.
 *firmware*: it places a sector at 0x7C00 and starts the vCPU in real mode, then answers INT calls. The boot code's own stages (GRUB's
 boot.img, its core image, GRUB's reading of `/boot/grub`) are the **guest's** code and run unmodified; GRUB then performs the second
 handoff to gnumach itself (the Hyper-V Generation 1 boot of the image is **[reported]**, `hurd-plan` section 1.1, and the GRUB chain is inference, **unconfirmed**). In the direct-Multiboot path the host does both jobs and none of the
-guest's boot code runs. The two are different work and different risk (section 9).
+guest's boot code runs. The two are different work and different risk (sections 9 and 10).
 
 A third shape sits between them: a **host stage 1** (section 6.1), where the host plays the firmware *and* the first part of GRUB.
 It is a hybrid, not a separate seam.
@@ -126,8 +126,8 @@ The memory size at 0x413 must agree with INT 12h, CMOS registers 0x15/0x16 and t
 ### 3.3 INT stubs: `out <port>, al; iret` and the port exit (proposed design)
 
 Each vector points to a short sequence the host writes into the ROM area, in the shape the Hurd plan already described
-(`docs/hurd-plan.md` section 3.1): `out <port>, al` then `iret` (or `iret` after a far return fix, depending on whether the
-service returns flags). The port number identifies the vector, one port per INT number or one port plus the INT number in `AL`.
+(`docs/hurd-plan.md` section 3.1): `out <port>, al` then `iret` (the stub is `out imm8,al; iret` per 3.3; whether the service
+returns flags is the proposal there). The port number identifies the vector, one port per INT number or one port plus the INT number in `AL`.
 When the exit arrives, the monitor knows the vector from the port, reads the guest registers, does the service, writes the registers
 back, and resumes at the `iret`. Proposed design rules (each from memory, **unconfirmed**, and a proposal until a run settles it):
 
@@ -142,7 +142,7 @@ back, and resumes at the `iret`. Proposed design rules (each from memory, **unco
   boot code that hooks `INT 13h` and chains) is the guest's business, not the host's: the host always completes in one exit.
 - **Interrupts during a service.** The service runs on the host while the vCPU is stopped at the `out`; there is no real-mode
   interrupt window inside it. The 8259 tick (3.6) is therefore delivered between guest instructions only, which is why a service must never wait.
-- **Proposal: default stubs for every vector.** Every vector gets a harmless stub: CPU exceptions 00h to 07h, NMI 02h, 05h and 1Bh `iret`; every unclaimed hardware vector (08h to 0Fh, 70h to 77h) sends EOI (the slave first, `out 0xA0,0x20`, then `out 0x20,0x20`) and `iret`, since a stub that forgets EOI wedges the PIC (spurious IRQ7 and IRQ15 are the risk). The pointers INT 1Eh (diskette parameter table, which DOS and Linux boot sectors read), 1Dh, 1Fh, 43h (video and font tables) and 41h/46h (fixed-disk tables) must point at valid data (unconfirmed).
+- **Proposal: default stubs for every vector (from memory, unconfirmed).** Every vector gets a harmless stub: CPU exceptions 00h to 07h, NMI 02h, 05h and 1Bh `iret`; every unclaimed hardware vector (08h to 0Fh, 70h to 77h) sends EOI (the slave first, `out 0xA0,0x20`, then `out 0x20,0x20`) and `iret`, since a stub that forgets EOI wedges the PIC (spurious IRQ7 and IRQ15 are the risk). The pointers INT 1Eh (diskette parameter table, which DOS and Linux boot sectors read), 1Dh, 1Fh, 43h (video and font tables) and 41h/46h (fixed-disk tables) must point at valid data (unconfirmed).
 
 ### 3.4 The service list: what each stage needs (unconfirmed)
 
@@ -215,7 +215,7 @@ set. A BIOS-boot path adds:
 - a **BIOS-style PIC and PIT initialisation** done by the host at boot (writes through the existing port bus, so the models see them):
   the base values are a data choice and a test pins them;
 - **proposal:** an `INT 08h` handler that is **real guest code in the ROM area** (a few bytes: preserve registers, `inc` the BDA tick with the 0x1800B0 midnight roll, `int 1Ch`, `out 0x20, 0x20`) rather than a trap: a trap on every tick doubles the exit count and the tick counter must advance without a service call (3.2). The default IRQ stubs of 3.3 send EOI for the rest. Port 0x61 bit 4 (the refresh toggle, used by real-mode code as a delay timer) and bit 5 (channel 2 output) must also read plausibly (unconfirmed);
-- **the timer rate and the BDA tick scale (proposal).** The BDA tick counts INT 08h arrivals, so it is 18.2 Hz time only if the PIT delivers at 18.2 Hz. The BIOS-style init above programs divisor 0 (65536), so inside the BIOS phase the tick is 18.2 Hz and the BDA scale is right; once GRUB or a kernel reprograms the PIT (a kernel may choose 100 Hz), the BDA tick follows it, as on a real BIOS. The 1 ms system timer period the project holds for a run with the legacy devices is a host timer granularity, so that a halted guest gets ticks at the *rate the guest programmed*; it does not set that rate, and whether it delivers 18.2 Hz correctly is **unconfirmed** (BS4 measures it). So the two defaults agree: the BIOS-path default is 18.2 Hz by the BIOS-style init, and LB-Q10 asks only whether to change it. What has been measured (`b84a057`, `docs/pit-rate-2026-12-20.md`, per `legacy.md` 16.1: stub kernels then measured 99 to 100 Hz for a 100 Hz programme, and gnumach still got only 65 to 70 Hz until the interrupt-window fix of `6db610f`, after which it got about 95 Hz (`docs/hurd-r6-gnumach-boot-2026-12-20.md`); a delivery rate, not a BIOS tick). A BIOS tick of 18.2 Hz (divisor 0 = 65536, 1,193,182 / 65,536 = 18.2065 Hz) is a **different PIT divisor**; whether this path uses it or 100 Hz is LB-Q10, with 18.2 Hz as the proposed default, and the `tick_hz` sketch below agrees.
+- **the timer rate and the BDA tick scale (proposal).** The BDA tick counts INT 08h arrivals, so it is 18.2 Hz time only if the PIT delivers at 18.2 Hz. The BIOS-style init above programs divisor 0 (65536), so inside the BIOS phase the tick is 18.2 Hz and the BDA scale is right; once GRUB or a kernel reprograms the PIT (a kernel may choose 100 Hz), the BDA tick follows it, as on a real BIOS. The 1 ms system timer period the project holds for a run with the legacy devices is a host timer granularity, so that a halted guest gets ticks at the *rate the guest programmed*; it does not set that rate, and whether it delivers 18.2 Hz correctly is **unconfirmed** (BS4 measures it). So the two defaults agree: the BIOS-path default is 18.2 Hz by the BIOS-style init, and LB-Q10 asks only whether to change it. What has been measured (`b84a057`, `docs/pit-rate-2026-12-20.md`, per `legacy.md` 16.1: stub kernels then measured 99 to 100 Hz for a 100 Hz programme, and gnumach still got only 65 to 70 Hz until the interrupt-window fix of `6db610f`, after which it got about 95 Hz (`docs/hurd-r6-gnumach-boot-2026-12-20.md`); a delivery rate, not a BIOS tick). A BIOS tick of 18.2 Hz (divisor 0 = 65536, 1,193,182 / 65,536 = 18.2065 Hz, from memory, **unconfirmed**) is a **different PIT divisor**; whether this path uses it or 100 Hz is LB-Q10, with 18.2 Hz as the proposed default, and the `tick_hz` sketch below agrees.
 
 Whether GRUB 2 needs any hardware tick before it enables its own timer is **unconfirmed**; the usual use is a menu timeout counted from
 the BDA tick or by its own TSC calibration against PIT channel 2 (the channel 2 model and port 0x61 exist; `legacy.md` section 4 lists them as design choices and records channel 0 ticks as run, and `docs/hurd-rehearsal-real-run-2026-12-20.md` records the channel 2 one-shot's OUT going high through port 0x61, **run** with a stub kernel).
@@ -288,7 +288,7 @@ or 1 MiB address space (the legacy 0xF0000 to 0xFFFFF window and its alias just 
 real mode, and a platform contract the firmware expects: the 8259, 8254, 8042, CMOS, VGA at least as stubs (**exist**, with the
 unconfirmed facts); `fw_cfg`-style host-to-firmware data if the build is the QEMU-shaped one (**not built**); the option ROM area; a
 PCI bus the firmware enumerates (`PciHost` routes only the configuration ports and no I/O BAR, so a firmware that assigns I/O BARs
-for IDE or VGA gets nothing, **code**: `legacy.md` section 4); SMBIOS and ACPI tables the firmware may generate or expect; and a boot
+for IDE or VGA gets nothing, **code**: `legacy.md` section 4; only the opt-in `LegacyPci` (2b33e9c, one NIC, host-placed BARs, `legacy.md` 16.33) routes I/O BARs, and no firmware bus enumeration exists); SMBIOS and ACPI tables the firmware may generate or expect; and a boot
 disk it finds through its own ATA driver (the IDE PIO model, **run** for two commands only), or a legacy IDE PCI function.
 
 **Why it is blocked, and for what the tree could hold.**
@@ -365,7 +365,7 @@ decision.
 
 A third first-seam standard (description from memory, **unconfirmed**): the firmware's network ROM obtains an address by DHCP, TFTPs a boot program to 0x7C00 or higher, and
 exposes the PXE/UNDI API (an INT 1Ah-based or far-call interface; **unconfirmed**) for the loaded code. For hvworker it would need
-a legacy NIC (`hurd.nic`, `[open]`), the DHCP and TFTP services the project's own `hvworker-netpeer` (ARP, ICMP, DHCP only) does not
+a legacy NIC (`hurd.nic`, `[open]`; a model exists and is wired opt-in as `--legacy-nic`, 58d225f, but no frame has crossed the switch, `legacy.md` 16.36), the DHCP and TFTP services the project's own `hvworker-netpeer` (ARP, ICMP, DHCP only) does not
 have, and the PXE API. The project's sibling kits (`pxekit`, `tftpkit`, `dhcpkit`) exist as other sessions' work; **this pass did not
 read them** and takes nothing from them. Not designed here; listed so a reader knows it is a first-seam choice and not a variant of this
 one.
@@ -401,7 +401,7 @@ BootPath::BiosBootSector {
   names; default: no new flag until the owner names it) that takes the disk path from the existing `--ide-disk` rather than a
   second path; **combination rules** stated once in the profile validator (the architecture note's M2 `validate`; `legacy.md` 16.3): `BiosBootSector` requires the legacy platform set that `multiboot-pc` uses (PIC/PIT/CMOS/8042/A20), a disk, no Hyper-V surface *requested* (as today, the leaves are still shown), and refuses
   `--multiboot-kernel`, the Linux kernel flags, PCI devices, framebuffer, VMBus and every Windows option, **exactly** as
-  `--multiboot-kernel` does. **The current gates forbid this** (**code**): `legacy_pc` without `multiboot` is refused, `--legacy-irq` needs `--multiboot-kernel`, and `--ide-disk` needs `--legacy-irq`, so a BIOS path must widen those checks and the `legacy_pc` derivation; and it must keep `--serial-stdin` on the legacy COM1, since without `--multiboot-kernel` that flag now takes the Linux path (`c5a5967`).
+  `--multiboot-kernel` does. **The current gates forbid this** (**code**): `legacy_pc` without `multiboot` is refused, `--legacy-irq` needs `--multiboot-kernel`, `--ide-disk` needs `--legacy-irq`, and `legacy_nic` needs `legacy_pc` (`config.rs`), so a BIOS path must widen those checks and the `legacy_pc` derivation; and it must keep `--serial-stdin` on the legacy COM1, since without `--multiboot-kernel` that flag now takes the Linux path (`c5a5967`).
 - **It must not push into Linux or Windows paths:** no new default; no new port claim outside the path; no changed counter or report line
   unless non-zero; no change to `check_multiboot`'s semantics (the combination is a *different* boot path with its own check); no
   use of the BIOS layer by the Windows firmware path (`windows.md`'s F-routes bring a UEFI firmware, which is believed not to call
@@ -409,7 +409,7 @@ BootPath::BiosBootSector {
   The existing pins are the model: `linux_golden.rs` and `linux_golden_cli.rs` (Linux transcripts byte-identical; named in `legacy.md` section 8 and `AGENTS.md`), the Multiboot determinism and Windows model tests (`multiboot_real`, `windows_guest_model.rs`; names taken from `AGENTS.md`, not opened here). The BIOS path has no pin of its own yet.
 - **Path P (Windows plain PC)** shares this platform: if a Windows legacy-boot were ever wanted (no UEFI, an MBR, `bootmgr`),
   it would use the *same* `BiosBootSector` path, so the service set would grow (Windows' own boot code calls far more of INT 13h/15h
-  than GRUB does, **unconfirmed**) and an E820 map the host builds from the same map UEFI-style memory maps use. `windows.md` says (**reported**, `windows.md` line 27)
+  than GRUB does, **unconfirmed**) and an E820 map built as in 3.4 (not from a UEFI memory map, which is a different structure). `windows.md` says (**reported**, `windows.md` line 27)
   Windows 11 is generation 2 only (UEFI) and a BIOS path "is the thing not to build"; this document keeps that and records that the
   platform would be shared if the owner ever decided otherwise.
 
@@ -460,7 +460,7 @@ here is scheduled; the order of work between this method and the other Hurd rung
 | 12 | Scope creep to a full BIOS and from there to firmware (Option C) | `legacy.md` section 2.3 | service set grows only by evidence from a log; option C is a separate decision |
 | 13 | A BIOS path for one guest hides platform facts a Multiboot kernel will need (E820 differs from Multiboot's map; the BIOS programs vector bases) | 3.7 | record both views and compare in BS6 |
 | 14 | Concurrent agents in the tree (HEAD once failed to compile) | `AGENTS.md` | gate on `git archive`; stage named files |
-| 15 | The profile and `BootPath` proposals are the architecture note's and not yet built (M0 landed as a snapshot oracle, `2f0bc51`; the note's order M1 to M7 is in `legacy.md` 16.3); `BiosBootSector` is only an accepted future variant name | `legacy.md` 16.3, 16.4 | do not add `BiosBootSector` before the note's M1/M2 and the owner's say-so; until then it is a design name |
+| 15 | The profile and `BootPath` proposals are the architecture note's and not yet built (M0 landed as a snapshot oracle, `2f0bc51`, and M1 as the machine profile in pure data, `07442b3`, whose enum is `machine::Boot` = `LinuxDirect | MultibootDirect | Firmware` with no BIOS variant; the note's order M1 to M7 is in `legacy.md` 16.3); `BiosBootSector` is only an accepted future variant name | `legacy.md` 16.3, 16.4 | do not add `BiosBootSector` before the note's M1/M2 and the owner's say-so; until then it is a design name |
 
 ## 11. Sources status (summary)
 
@@ -483,31 +483,31 @@ Further sources a reader would need (named from memory, not found in the served 
 
 | Q | Question | Default |
 |---|---|---|
-| **LB-Q1** | Is the BIOS boot-sector method wanted at all, or is direct Multiboot enough for the Hurd and the legacy class? (restates `legacy.md` L2/Q7) | not wanted yet; direct Multiboot first |
+| **LB-Q1** | Is the BIOS boot-sector method wanted at all, or is direct Multiboot enough for the Hurd and the legacy class? (restates `legacy.md` L2/Q7) | not wanted yet; direct Multiboot first (this ordering is itself the decision; `legacy.md` 16.18 shows the installer running on the direct path, which weakens the case for BIOS) |
 | **LB-Q2** | Option **B** (minimal trap-and-emulate in Rust) if wanted: accept the ladder of section 9, ten-plus partition runs asking for the owner's word each? | no runs without the word |
 | **LB-Q3** | Option **C**: is a firmware image ever acceptable, and may the tree hold a **build recipe document** (no blob, no download, owner builds outside the tree)? | no blob; no recipe |
-| **LB-Q4** | Names for the CLI spelling (`--bios-boot`?) and whether the disk is the existing `--ide-disk` or a separate option; and the machine-profile `BootPath::BiosBootSector` name (L9 covers `--machine`) | no new flag; reuse `--ide-disk` when built |
+| **LB-Q4** | Names for the CLI spelling (`--bios-boot`?) and whether the disk is the existing `--ide-disk` or a separate option (the `--machine` spelling is decided by architecture D3, and the `BiosBootSector` variant name is accepted as a future name, `legacy.md` 16.3) | no new flag; reuse `--ide-disk` when built |
 | **LB-Q5** | Is the host-side stage-1 hybrid (6.1) worth considering if BS3 shows boot.img is the only obstacle? | no |
 | **LB-Q6** | CD (El Torito/ATAPI) and PXE (6.3, 6.4) as first-seam standards: out of scope or separate targets? | out of scope |
 | **LB-Q7** | May a **disk copy** be placed outside `D:\hurd` for BS0, BS3 and later, and who makes it (restates hurd-plan Q3)? | no disk |
 | **LB-Q8** | May BS0's offline scan read the **copy's** first 1 MiB (the owner's earlier allowance covered the original, once)? | no, until the copy exists |
-| **LB-Q9** | Keyboard: may a host-injected scancode path exist for INT 16h, or is the console serial only (restates hurd-plan Q9)? | serial only (typed input via the existing `--serial-stdin`); no key injection |
-| **LB-Q10** | Tick rate for this path: BIOS-style 18.2 Hz (default, set by the BIOS-path init) or 100 Hz (a rate stub kernels programmed and measured, `b84a057`)? | BIOS-style 18.2 Hz by the BIOS-path PIT init; the 1 ms timer hold is unchanged |
+| **LB-Q9** | Keyboard: may a host-injected scancode path exist for INT 16h, or is the console serial only (restates hurd-plan Q9)? | serial only (typed input via the existing `--serial-stdin`); no key injection (`legacy.md` Q9 already defaults to serial; withdrawn unless the owner raises it) |
+| **LB-Q10** | Tick rate for this path: BIOS-style 18.2 Hz (default, set by the BIOS-path init) or 100 Hz (a rate stub kernels programmed and measured, `b84a057`)? 18.2 Hz is what BIOS init would program (a technical fact); the question is only whether 100 Hz may be an override, which would add a profile `tick_hz` field | BIOS-style 18.2 Hz by the BIOS-path PIT init; the 1 ms timer hold is unchanged |
 | **LB-Q11** | Failure endings: map `INT 18h`/`19h` to existing `GuestReset`-style endings, or add named ones with exit codes (L4)? | existing endings |
-| **LB-Q12** | A fixed **per-run BIOS call budget** and sector cap (3.10): accept host's-choice numbers (127 sectors per call; a budget over the timeout)? | yes, as host's choice, documented |
+| **LB-Q12** | A fixed **per-run BIOS call budget** and sector cap (3.10): host's-choice numbers (127 sectors per call; a budget over the timeout), which `AGENTS.md` leaves to the host, so this is not a question: the design adopts them with a `RunReport` counter and a test that fails first |
 
 ## 13. Cross-target questions
 
 Questions this document would put to the sibling target documents, not edits to them:
 
-1. **To `legacy.md`** (answered by its 16.2 to 16.4, kept for the record): the rename `BiosTrap` to `BiosBootSector` is accepted as a future variant name, and the register-count correction is recorded. Still open there: the section 1.1 row "Real-mode entry for a boot sector" could point here.
-2. **To `windows.md`:** do Windows' F-routes want a *legacy-mode* (CSM or BIOS) boot at all? Its answer (its text: "Deliberately not proposed: a BIOS for Windows", near `windows.md` line 163) is read here as a no (a reading, not a decision). Does it want the firmware reset-vector start (`win.fw.reset-spike`) and this
+1. **To `legacy.md`** (answered by its 16.2 to 16.4, kept for the record; mark answered): the rename `BiosTrap` to `BiosBootSector` is accepted as a future variant name, and the register-count correction is recorded. Still open there: the section 1.1 row "Real-mode entry for a boot sector" could point here.
+2. **To `windows.md`:** do Windows' F-routes want a *legacy-mode* (CSM or BIOS) boot at all? Its answer (its text: "Deliberately not proposed: a BIOS for Windows", in `windows.md`, the firmware section; line numbers drift) is read here as a no (a reading, not a decision). Does it want the firmware reset-vector start (`win.fw.reset-spike`) and this
    document's real-mode entry builder to be **one** piece of work, since both need "start processor 0 in real mode at an address with
    given registers"? Proposal (the owner's call): one pure `RealEntry` builder, owned by L1 platform. (`legacy.md` 16.4 answers the Windows firmware-ownership question with "legacy owns nothing here: its BIOS path is `legacy-bios.md`".)
-3. **To `windows.md`, firmware ownership (item 7 of its open-questions list near line 358; the second list, near line 470, has firmware as item 1):** a BIOS service layer (this document) and the loader of a guest firmware (its F-B, `hvworker-fw`)
-   both take over part of what a machine's firmware does. Should they share code at all? Proposal (the owner's call): no new crate (decision D2); two modules in existing crates, sharing at most the real-mode entry and the memory-layout table, not the service code.
+3. **To `windows.md`, firmware ownership (its open-questions lists, item 7 of the first and item 1 of the second; cited by list, not line):** a BIOS service layer (this document) and the loader of a guest firmware (its F-B, `hvworker-fw`)
+   both take over part of what a machine's firmware does. Should they share code at all? Proposal (decision D2 already rules out a new crate, so only the sharing is open): two modules in existing crates, sharing at most the real-mode entry and the memory-layout table, not the service code.
 4. **To `windows.md`, ATAPI:** El Torito and any Windows ISO boot need ATAPI. Is the ATAPI model of its `win.disk.ahci` row one the
-   legacy IDE could also use, so that one crate serves both? (`legacy.md` section 13 item 6, marked stale there; `legacy.md` 16.4 says AHCI is Windows' and has no legacy consumer, and decision D2 argues against a new storage crate without a second consumer.)
+   legacy IDE could also use, so that one crate serves both? (answered in part: `legacy.md` section 13 item 6, marked stale there; `legacy.md` 16.4 says AHCI is Windows' and has no legacy consumer, and decision D2 argues against a new storage crate without a second consumer.)
 5. **To `linux.md`:** nothing is pushed into the Linux path; the only shared surface is `RunReport` (new lines print only when non-zero)
    and the unclaimed-port rule. Does Linux's UEFI stage ("Linux through UEFI") want the E820-style map builder, or does UEFI's own memory
    map make that irrelevant? (It is a different structure.) **Answered:** `linux.md` says its plan has no UEFI stage and Linux boots by direct protocol, so nothing is asked of the map builder unless the Linux target adopts an EFI-stub row.
@@ -517,7 +517,7 @@ Questions this document would put to the sibling target documents, not edits to 
 ## 14. What was read, and how
 
 Documents read in full or in relevant part: `AGENTS.md` (workspace and project, from the session context); `docs/targets/legacy.md` sections 1 to 15 in
-full and, in a later pass, **section 16 (16.1 to 16.5) opened and read in full**; `docs/hurd-plan.md` sections 0 to 3 (the first 140 lines) including 1.2 and 3.1 to 3.4; `docs/targets/windows.md` by grep of its
+full and, in a later pass, **section 16 (16.1 to 16.5) opened and read in full**, and in this pass 16.6, 16.18 and 16.19 (16.20 to 16.36 by a reviewer's report only); `docs/hurd-plan.md` sections 0 to 3 (the first 140 lines) including 1.2 and 3.1 to 3.4; `docs/targets/windows.md` by grep of its
 firmware, Path P and boot sections (not read in full); `docs/legacy-pc-devices-2026-12-20.md` in full; `docs/smp-startup-2026-12-20.md`
 (opening 40 lines). **Not read:** `README.md` and `docs/layout.md` in this pass (their statements are taken from `AGENTS.md` and `legacy.md`),
 `docs/multiboot-*.md` beyond the first lines of `multiboot-real-run-2026-12-20.md` and by grep (the results of `ap-start-real-run`, `string-mmio-real-run` and `multiboot-cli-real-run` are used here as `legacy.md` records them, then checked by a reviewer pass), `docs/windows-boot-prerequisites.md`, the
