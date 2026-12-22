@@ -18,7 +18,8 @@ seven defaults". **Decided 2026-12-21 (owner in chat, "answer O8 to O10 with the
 | Tag | Meaning |
 |---|---|
 | **read** | read in full or in the stated part on 2026-12-21: `AGENTS.md` (hvworker), `docs/targets/windows.md` 7.12 to 7.15 and 8 and 9, `docs/architecture-layering-2026-12-20.md`, `docs/control-plane-design.md`, `docs/vsock-hyperward.md` (first 200 lines), `D:\code\hyperward\src\HyperWard.Core\OpCatalog.cs`, `D:\code\hyperward\docs\architecture.md`, `D:\code\hyperward-rs\PLAN.md` |
-| **not read** | no code of hvworker or hyperward was opened by this pass, only the documents above. So no request or reply field of hyperward's protocol beyond `OpCatalog` (`ProtocolVersion` 1, the 53 rows, `Tier`, `NamesVm`, `ExpectState`, `Streams`), no policy file format, no `docs/policy.md`, no `PowerAction` value list. Statements about hvworker's code are quoted from the documents (some dated 2026-12-19) and **must be re-checked** before any step starts: `vm/controls.rs`, `handle.rs` and the monitor were being edited by other agents |
+| **not read** | no code of hvworker or hyperward was opened by this pass, only the documents above. So the first version of this document had no request or reply field of hyperward's protocol beyond `OpCatalog`. **Corrected 2026-12-21** from three read-only checks made by another session (a subagent report of `OpCatalog.cs`, `docs/policy.md`, `Models.cs` and `BrokerClient`/`BrokerTransport.cs`; of `crates/hvworker-vm/src/vm/`; and of `hyperward-rs` and `hvworker-guestlink`); those facts are now marked **checked** and carry the reporter's file and line references, which I did not re-open. Statements about hvworker's code are otherwise quoted from the documents and **must be re-checked** before any step starts: the working tree is edited by other agents |
+| **checked** | reported by the 2026-12-21 read-only checks above (source named; line numbers are from the working tree of that day and may have moved) |
 | **unconfirmed** | from memory or inference; nothing read. Collected in section 13 |
 
 Figures quoted from documents keep their dates; none was re-measured. Every new bound below is "the host's choice, with a
@@ -47,22 +48,23 @@ replacement), **later** (meaningful, blocked or not needed first), **never** (no
 hvworker; revisit only on a stated trigger). Tier is hyperward's (`read`, `operate`, `provision`, `guest-exec`, `destructive`);
 hypervkit keeps the five tiers as independent grants and adds the grants of section 8.
 
-Counts: **19 first, 26 later, 8 never = 53** (counted from the table below; the classification is a proposal for the owner).
+Counts: **21 first, 26 later, 6 never = 53** (counted from the tables below; the classification is a proposal for the owner). Revised 2026-12-21 after the checks: the 8 `guest_*` operations stay in the first set but are **blocked on stage H9** (they need the Rust agent over virtio-vsock, never run), so the first set that can exist after H7 is 13 operations; `attach_vm_disk` and `detach_vm_disk` are definition edits and move to first (folded into `modify_vm`); `export_vm` and `import_vm` move to later, because section 2.3 itself wants a definition bundle. The earlier count was 19, 26 and 8; the total of 53, each operation once and the tiers were confirmed correct.
 
 ### 2.1 First
 
 | Operation | Tier | What it becomes in hypervkit |
 |---|---|---|
 | `whoami`, `capabilities`, `audit_tail` | none, none, read | the broker's own; `capabilities` returns the one operation table (section 5.3) with `backend: "hvworker"` |
-| `list_vms` | read | the stored definitions, each with its live state (`Off`, `Starting`, `Running`, `Paused` later, `Stopping`, `Failed`) and its worker's id; VM ids are UUIDs minted by the supervisor (hyperward ids are `Guid`) |
-| `vm_power` | operate | actions `start` (also needs the `launch` grant, O1), `stop` (graceful: the shutdown IC request, then a bounded wait, O5: 30 s default, then the caller chooses), `reset` is **not** offered (no mechanism). `expect_state` kept. Forced stop is its own operation below, because tier is per operation |
+| `list_vms` | read | the stored definitions, each with its live state (hyperward's `VmInfo` is `Id`, `Name`, `State`, `Generation`, `MemoryAssignedMb`, `UptimeSeconds`, **checked**; hypervkit's states and their mapping to `expect_state` are in 5.3) and its worker's id; VM ids are UUIDs minted by the supervisor (hyperward ids are `Guid`) |
+| `vm_power` | operate | hyperward's `PowerAction` wire names are `start`, `shutdown`, `turn_off`, `save`, `pause`, `resume`, `reset` (case, hyphen and underscore ignored; **checked**). Mapping: `start` (also needs the `launch` grant, O1) and `shutdown` (graceful: the shutdown IC request, then a bounded wait, O5: 30 s default, then the caller chooses) are first; `turn_off` is a forced stop and is **refused here** in favour of `vm_kill` (destructive, O3), because tier is per operation; `pause` and `resume` are later (7.4) and `NOT_IMPLEMENTED` until then; `save` and `reset` are `NOT_IMPLEMENTED` (no snapshot, no reset mechanism). `expect_state` kept. Forced stop is its own operation below, because tier is per operation |
 | `subscribe` | read | streams state, ending and counter events on the same connection after one reply (kept, `Streams`) |
 | `get_vm_settings` | read | the stored definition (profile plus run inputs, 5.4), not a WMI object |
 | `create_vm` | provision | **writes a definition**; starts nothing and needs no `launch` |
 | `modify_vm` | provision | edits a definition, only in state `Off` (`expect_state: Off`); a field that needs a feature that does not exist is refused `NOT_IMPLEMENTED`, as hyperward does for its own gaps |
 | `list_vm_disks` | read | disks named by the definition |
-| `delete_vm` | destructive | deletes the definition. **Never deletes a disk file** (default; Q10) |
-| `guest_open`, `guest_hello`, `guest_start`, `guest_read`, `guest_write`, `guest_resize`, `guest_kill`, `guest_close` | guest-exec on open, start and write; none on the rest, as hyperward | the same eight operations, same ownership rule (a session belongs to the caller that opened it), over the frame protocol to a Rust agent (10). Carrier: virtio-vsock for Linux (`docs/vsock-hyperward.md`, **never run**); hvsock for Windows (cannot run) |
+| `attach_vm_disk`, `detach_vm_disk` | provision | definition edits, only in state `Off`, the same mechanism as `modify_vm` (moved here from later, 2026-12-21). Read-only is the default; a writable disk needs the owner's word; hyperward itself refuses `read_only` as unimplemented |
+| `delete_vm` | destructive | deletes the definition. **Requires `name` on the wire, the exact current name (ordinal comparison; the library parameter is `confirmName`), as confirmation** (hyperward's rule, **checked**; the first version omitted it). **Never deletes a disk file** (default; Q10) |
+| `guest_open`, `guest_hello`, `guest_start`, `guest_read`, `guest_write`, `guest_resize`, `guest_kill`, `guest_close` (**first, blocked on H9**) | guest-exec on open, start and write; none on the rest, as hyperward | the same eight operations (shapes in 5.3), same ownership rule (a session belongs to the caller that opened it), over the frame protocol to a Rust agent (10). Carrier: virtio-vsock for Linux (`docs/vsock-hyperward.md`, **never run**); hvsock for Windows (cannot run) |
 
 New first-set operations with no hyperward analogue (each is a row in the table of 5.3, status `written` until a real run):
 `vm_kill` (destructive, O3), `console_attach`, `console_detach` (a `console` grant, O10), `console_write` (guest-exec),
@@ -77,8 +79,8 @@ and starts nothing).
 | `type_text`, `press_keys`, `press_ctrl_alt_del`, `type_scancodes`, `move_mouse`, `click_mouse`, `scroll_mouse` | need a keyboard and pointer device; `VmConfig::windows_display` (synthetic video, HID, keyboard) has no flag and no run, and nothing models one for Linux | an input device with a run recorded; until then serial input is `console_write` |
 | `get_guest_info` | hyperward reads it through Hyper-V IC data; hvworker has a KVP store and a guest daemon initrd, and whether a live host-side query exists is **unconfirmed** | live KVP query or the agent's own report |
 | `copy_file_to_guest` | hyperward uses the file-copy integration service; that service is not offered (W5, default no) | replaced by agent file operations, not by the IC service |
+| `export_vm`, `import_vm` | no Hyper-V export format; the operation is a **definition bundle** (definition plus references, no disk contents by default), which has no hvworker mechanism designed | an owner request for definition bundles (Q10) |
 | `create_vhd` | image creation; today disks are existing regular files of whole 512-byte sectors, the Windows disk is never written | a write policy for images (W12, Q10) |
-| `attach_vm_disk`, `detach_vm_disk` | definition edits; the first usable form creates the definition with its disks | read-only default; a writable disk needs the owner's word |
 | `list_vm_dvd_drives`, `add_vm_dvd_drive`, `insert_vm_dvd`, `eject_vm_dvd`, `remove_vm_dvd_drive` | an optical drive needs ATAPI (B-Q4), not built | ATAPI model |
 | `list_vswitches`, `create_vswitch`, `delete_vswitch` | hvworker's switch is **in one process**; a switch across two workers needs a switch process or a supervisor-owned switch, not designed | a design of cross-worker networking (section 14) |
 | `list_vm_nics`, `add_vm_nic`, `connect_vm_nic`, `remove_vm_nic` | follow the switch | same |
@@ -89,7 +91,6 @@ and starts nothing).
 |---|---|---|
 | `list_checkpoints`, `create_checkpoint`, `apply_checkpoint`, `delete_checkpoint` | no snapshot or save in hvworker (`control-plane-design.md` section 2); refused `NOT_IMPLEMENTED` | the worker can save and restore state |
 | `get_host_settings`, `set_host_settings` | Hyper-V host settings (WMI); hypervkit's own settings are a file and `capabilities` | never as named; a hypervkit settings op is a new row |
-| `export_vm`, `import_vm` | Hyper-V export format. A definition bundle is a different, later operation | an owner request for definition bundles |
 
 ### 2.4 What parity does not cover
 
@@ -131,14 +132,14 @@ Everything left of the worker is new. The worker is hvworker's VMM with a new ad
   reason, or hold for approval): no I/O, so a table test can cover tier by operation by state (9, H3).
 - **Hostile input:** every line from a client is hostile (a same-machine process of another account is the threat model of the
   pipe); every byte from a guest or a worker is hostile too. Guest-originated text reaching a client (console bytes, KVP values,
-  agent output) is marked as untrusted data and cleaned by the client library, as hyperward does (**read**: `hyperward-client`'s
-  "untrusted-text cleaning"; the code is **not read** and its reuse is a question for H1).
+  agent output) is marked as untrusted data and cleaned by the client library, as hyperward does (**checked**: `hyperward-rs` `text.rs`, 68 lines, depends on `unicode-general-category`; reuse of the pattern or the file is a question for H1).
 
 ### 3.2 Client library, CLI
 
 - **`hvkit-client`:** an async-free or minimal-runtime client of the broker protocol (5.3); typed requests and replies, reconnect
   rules, event stream, text cleaning. A runtime dependency decision (a tokio-like runtime or blocking threads) is Q5; hyperward-rs
-  used tokio (**read**, its `PLAN.md`). The default here is blocking `std` I/O with one reader thread per connection, because the
+  used tokio (**read**, its `PLAN.md`; **checked**: the crate set is tokio, serde, serde_json, clap and unicode-general-category, about 2.1k lines, edition 2024, written for hyperward's C# broker protocol v1). **Reusing `hyperward-rs` as it stands would overturn the Q5 default** (blocking `std` I/O, the bounded hand-written parser F1, no dependency): its serde parsing is unbounded in depth, member count and duplicate keys, and its `request.rs` (350 lines) is hand-written per command because it deliberately has no argument schemas (its D4, row `conf.argschema`), so it is a pattern, not reusable code.
+  **Reusable regardless (checked):** the untrusted-text cleaner `text.rs`; the line reader's cancel-safe newline search and the pipe-open retry in `wire.rs`; the conformance-test pattern (every operation is a command or call-only); the exit-code mapping; and `protocol.rs`'s `OpInfo` (`op`, `tier`, `names_vm`, `status`, `unimplemented`, `expect_state`, `streams`), which is the compatibility option of 5.3. The argument-schema half of the `OPS` table is new work. The default here is blocking `std` I/O with one reader thread per connection, because the
   client has few connections and the repository's habit is few dependencies; the cost is no `async` for embedders.
 - **`hvkit-cli`, binary `hvkit`:** commands for the first set (`list`, `define`, `show`, `start`, `stop`, `kill`, `status`,
   `events`, `console`, `exec`), plus `hvkit call <op> [json]` for any operation (as hyperward-rs does, **read**). Argument schemas are
@@ -260,9 +261,36 @@ channel 4  input       reserved
 
 ### 5.3 P1: clients and the broker, and the one operation table
 
-- **Format:** JSON lines over a named pipe, request cap 64 KiB (O5), requests carry `id`, replies echo it, events carry none,
-  unknown members refused, `protocol_version` separate from every other version number: the shape hyperward's broker uses (**read**
-  at the level of `architecture.md` and `OpCatalog`; **not read** at the field level).
+- **Format:** JSON lines over a named pipe, unknown members refused, `protocol_version` separate from every other version number.
+  **Request cap: 64 KiB measured in bytes (O5).** Unit note: hyperward counts 64 K UTF-16 code units (C# `MaxRequestChars`) and its
+  Rust client's reply cap is 64 MiB (**checked**); hypervkit states bytes, so a request that fits hyperward's limit can exceed ours.
+- **hyperward's real wire shapes (checked 2026-12-21, from `docs/policy.md`, `Models.cs`, `BrokerTransport.cs`).** The admin pipe
+  takes `{"op":"approve"|"deny","id"}`; a second read found `id` read only there and did **not** positively confirm that the main pipe
+  has no request `id` (treated as: it sends none). Request `{"op", "vm"?, "action"?, "name"?, ...}` is a **subset**: the main pipe also reads
+  `request`, `checkpoint` and `expect_state`; reply `{"ok":true,
+  "result":...}` or `{"ok":false,"code":N,"error":"..."}`; a held request adds `approval_id` and `summary` with code 11.
+  `ErrorCode`: Ok 0, InvalidArgument 1, NotFound 2, PolicyDenied 3, AccessDenied 4, BackendFailure 5, NotImplemented 6, Timeout 7,
+  Disconnected 8, InvalidState 9, AlreadyExists 10, ApprovalRequired 11 (and `Internal` 99, which this document does not adopt). `create_vm` body: `Name`, `Generation` (2), `MemoryMb`
+  (2048), `ProcessorCount` (2), optional `SecureBoot`, `SecureBootTemplate`, `Tpm`; unknown members refused. `VmPatch`: `MemoryMb`,
+  `Processors`, `SecureBoot`, `SecureBootTemplate`, `EnhancedSessionTransport`, `Tpm`, `NetworkBootProtocol`, `BootOrder`. Guest
+  operations: `guest_open(vm, timeout_ms)` returns a session; `guest_start(session, argv, cwd?, pty{cols,rows}?)` a channel;
+  `guest_read(session, channel, timeout_ms)`; `guest_write` takes base64 data in chunks; `guest_resize(cols, rows)`. `subscribe`:
+  the first reply carries `poll_ms`, `queue` and a `vms` snapshot, then `{"event":"vm",...}` lines, then
+  `{"event":"closed","reason"}`. The earlier text of this section ("requests carry `id`, replies echo it") is **not what hyperward's main pipe does, as far as read**.
+- **Deliberate deviation: an optional request `id`**, echoed in the reply when present and ignored when absent, so a client that
+  pipelines requests can match replies, while a hyperward client that sends none works unchanged. Without it, replies are matched
+  by order on a connection, as hyperward does. **Error codes are hyperward's numbers** (above); new hypervkit failures reuse the
+  nearest code and add a text, and no number is added without a table row.
+- **State mapping for `expect_state`.** hyperward accepts `Running`, `Off`, `Saved`, `Paused`, `Transitioning`. hypervkit's finer
+  states map: `Starting` and `Stopping` collapse to `Transitioning`; `Failed` maps to `Off` (and the detail is in `status`); `Saved`
+  has no meaning here (no snapshot) and is refused `INVALID_ARGUMENT`. `expect_state` is accepted by an operation exactly when
+  `OPS` says so, as hyperward's catalogue does.
+- **Policy file (checked, `docs/policy.md`).** Top-level `audit_file`, `approval_ttl_seconds`, `max_subscriptions_per_caller`,
+  `copy_paths`, `vhdkit_cli`; `callers:[{sid, tiers, vms, limits, paths, switches, approval, trust_existing_disks}]`; several
+  matching entries **intersect**; an entry with no `tiers` means `read` only (no literal "default tier" line was found); the audit is JSONL with a `started` record written first, and the
+  operation is **refused with `BACKEND_FAILURE` if that record cannot be written**. hypervkit keeps these rules (the last matches the audit-failure test
+  of H3) and adds the `launch` and `console` grants of section 8; the fields tied to Hyper-V (`switches`, `copy_paths`,
+  `vhdkit_cli`, `trust_existing_disks`) are dropped or renamed.
 - **One table.** A single `OPS` table in `hvkit-proto` is the source of truth, as `OpCatalog.All` is for hyperward: `op`, `tier`
   (plus the extra grant, section 8), `names_vm`, `status` (`verified`, `written`, `not_implemented`), `unimplemented` features,
   `expect_state`, `streams`, **and an argument schema** (names, types, bounds) so the CLI, the validator and the documentation are
@@ -270,7 +298,7 @@ channel 4  input       reserved
   becomes `verified` only after a real-host record (the hyperward rule, kept).
 - **Compatibility option (Q3):** keep the operation names, the envelope and the `expect_state` and `streams` semantics for the
   operations that mean the same thing (`list_vms`, `vm_power`, `subscribe`, `get_vm_settings`, `guest_*`, `capabilities`, `whoami`,
-  `audit_tail`), so hyperward's Python binding, MCP server and hyperward-rs's `hyperward-client` could talk to either broker. The
+  `audit_tail`; field shapes now checked above), so hyperward's Python binding, MCP server and hyperward-rs's `hyperward-client` could talk to either broker. The
   cost is that hyperward's request shapes constrain ours, and they were not read here. Default: **compatible envelope and shared
   names, own protocol version number, and an explicit `backend` field in `capabilities`**; reconsidered when the shapes are read.
 - **Console and display are not on P1.** A viewer opens its own pipe connection and issues `console_attach`; after the reply the
@@ -317,6 +345,8 @@ oracle pass unedited.
 
 ### 7.1 The `Control` seam (the sixth seam, L0)
 
+(Status checked 2026-12-21: no such trait exists; see 7.2.)
+
 A trait defined at L0 (a cold seam: trait objects allowed, D4), implemented by the embedder, never knowing the transport:
 
 - **Commands in:** `Stop{Graceful{wait}|Force}`, `Pause`, `Resume`, `ConsoleInput(bytes)`, `BalloonTarget(pages)`, `QueryStats`,
@@ -332,12 +362,18 @@ A trait defined at L0 (a cold seam: trait objects allowed, D4), implemented by t
 
 ### 7.2 Forced stop, and a run with no deadline
 
-- `Vm::run` blocks and ends only on deadline, power-off, halt or failure (`control-plane-design.md` 1.1, **read**, dated
-  2026-12-19). A **stop handle** that makes `run` return with a new named `Ending` (working name `Ending::Stopped`; `exit_code`
-  and the report line are extended conditionally, nothing printed for a run that never stops this way) and releases the partition
-  through `Drop`. How the vCPU threads are made to return from a running vCPU (the WHP cancel-run call) is **unconfirmed here**; the
-  monitor is said to have an internal "cancels" counter for its own stops.
-- A run without `--timeout-secs`: `serve` has no deadline by nature; O5 chose **no maximum lifetime** and a graceful-stop wait of
+- **Checked 2026-12-21: forced stop is partly present.** `SerialInput::stop_run()` (`vm/controls.rs:73`) sends
+  `Finished(Ending::HostStopped)` (`run_report.rs:44`; `exit_code` maps it to `EXIT_OK`, `cli.rs:1822`), and the run loop cancels
+  every vCPU (`run_loop.rs:139-144`, `hvworker-sys/src/run.rs:631` and `:677`), so the cancel path exists. The ending is named
+  **`HostStopped`**, not `Stopped` as the first version said. What is missing: it is tied to the legacy-IRQ COM1 path, and there is
+  no graceful-with-wait variant (the supervisor must compose "shutdown IC request, bounded wait, then `HostStopped`"). The work is
+  to expose the existing stop through the `Control` seam for every run, not to invent a new ending. `Vm::run` otherwise ends on
+  deadline, power-off, halt or failure.
+- **Checked: there is no `Control` trait.** `controls.rs` has four separate handles, `ShutdownControl` (:13), `ConsoleInput` (:30),
+  `SerialInput` (:56) and `BalloonControl` (:90), each sending `Request::Wake(WakeReason::Input)`; there is no stop, pause or
+  resume command, no query and no event out. `hvworker-proto/src/worker.rs` has its own worker state machine (`enum State` :146 with `Idle`, `Stopping` and `Stopped` :155, and a separate `enum Ending` :85, verified by a second read) that is **not connected to `hvworker-vm`**: its relation to `hvkit-proto` (reuse it, or leave it and mirror it) is
+  to be read before H1 starts. The seam of 7.1 is therefore a **new trait that unifies those four handles**.
+- **A run with no deadline is a true gap (checked):** `Vm::run` takes a `Duration` (`handle.rs:567`), the CLI default is 60 s and the range 1 to 86400 (`cli.rs:47-55`), and `Duration::MAX` overflow is untested; the first change is a run with an optional deadline and a test for the overflow. A run without `--timeout-secs`: `serve` has no deadline by nature; O5 chose **no maximum lifetime** and a graceful-stop wait of
   30 s, so a worker without a supervisor stops only through O4's EOF rule. A caller-supplied `max_lifetime` stays optional (the relay
   already has an opt-in one, `HvSockRelayConfig::max_lifetime`).
 
@@ -352,10 +388,10 @@ trigger that has now fired.
 
 | Item | Exists (per documents) | Missing | Unconfirmed |
 |---|---|---|---|
-| Pause and resume | none found | a way to stop scheduling vCPUs and to hold the clocks sensibly (a guest whose time keeps moving while paused sees a jump on resume; W15 forbids handing it host time) | whether WHP has a partition-level suspend usable here; a monitor-level pause (hold the exit replies, cancel running vCPUs) is the only option read about |
-| Streaming console | serial and virtio console bytes go to `RunReport` after `run` | a tap on the UART and virtio-console output paths with a bounded ring and a `console_dropped` counter; replay on attach with `dropped_before` | where exactly in the monitor |
-| Console input | `ConsoleInput::push` | nothing | none |
-| Stats snapshot | `Vm::report(ending, elapsed)` is `pub` but `run` holds `&mut self` | a snapshot taken at wake, without ending the run | whether it can be done without a lock on the hot path |
+| Pause and resume | **none (checked: true gap)** | a way to stop scheduling vCPUs and to hold the clocks sensibly (a guest whose time keeps moving while paused sees a jump on resume; W15 forbids handing it host time) | whether WHP has a partition-level suspend usable here; a monitor-level pause (hold the exit replies, cancel running vCPUs) is the only option read about |
+| Streaming console | **partly present (checked):** `ConsoleFollow` (`follow.rs:35`, pumped at `run_loop.rs:148`, set through `VmConfig::follow`, used by `--follow`); bytes otherwise reach `RunReport` after `run` | it is **synchronous and a slow sink slows the guest**; it needs a bounded ring, a `console_dropped` counter and replay on attach with `dropped_before`, and the sink must be a queue the writer thread drains | whether the tap can sit behind the existing `ConsoleFollow` call site |
+| Console input | `ConsoleInput::push` (:37) and `SerialInput::push` (:65) (checked) | nothing | none |
+| Stats snapshot | **true gap (checked):** `Vm::report` (`handle.rs:489`) cannot be called mid-run because `run` holds `&mut self`; live KVP and probe data exist only in `RunReport` after the run | a snapshot taken at wake, without ending the run | whether it can be done without a lock on the hot path |
 | Live KVP and probe report | codec and daemon initrd; `probe_report_text(&RunReport)` | live queries | whether the store is reachable during a run |
 | Snapshot and save | none | later; `never` in section 2.3 | whether WHP state save is usable |
 
@@ -459,7 +495,7 @@ initrd, a read-only second disk, or the agent itself carried over the channel; a
 ### 10.2 The frame protocol
 
 `u32 length | u8 type | u32 channel | payload`, payload at most 1 MiB, `Hello {agent, version, os}` from the agent, versions 1 and 2
-(**read**, `architecture.md` and `vsock-hyperward.md` 1.1). It exists in Rust as `hvworker_guestlink::frame`. The agent must not
+(**read**, `architecture.md` and `vsock-hyperward.md` 1.1). It exists in Rust as `hvworker_guestlink::frame`; **checked:** that file matches the frame layout (length is 5 plus payload, payload cap 1 MiB, `FrameReader` `MAX_BUFFERED` 2 x (9 + 1 MiB), std only) but has **no `Hello` or version handling**, so "versions 1 and 2" comes from hyperward's documents only and the agent crate owns the hello. That crate depends on `hvworker-virtio` and `hvworker-vmbus`, which confirms option (a) below. The agent must not
 depend on `hvworker-guestlink`, which pulls `hvworker-virtio` and `hvworker-vmbus` into a guest binary. Options: (a) a tiny
 `hvkit-frame` crate in hypervkit with its own tests and a conformance test against the host codec's vectors (**recommended**: no
 hvworker change); (b) hvworker extracts `frame` into a dependency-free crate that both use (a change to hvworker's layout, no
@@ -554,9 +590,7 @@ the approval to push, and the partition-run approvals.
 
 ## 13. Unconfirmed and not read
 
-- Everything about hyperward beyond `OpCatalog.cs`, `architecture.md` and the claims of other documents: request and reply fields,
-  `PowerAction` values, the policy config format, `docs/policy.md`, `GuestSessionTable`, `JobObject`/`ConfinedChild` reuse,
-  `hyperward-client`'s text cleaning.
+- hyperward beyond what the 2026-12-21 checks reported: `GuestSessionTable`, `JobObject`/`ConfinedChild` reuse. The request and reply fields, `PowerAction` values and policy file are now **checked** (5.3) and are no longer unconfirmed; the reporter's line references were not re-opened by me.
 - Everything about hvworker's code beyond the documents: whether `vm/controls.rs`, `handle.rs` and the monitor still match the dates
   quoted; where a console tap attaches; whether `Vm::report` can run during `run`; whether the WHP cancel-run call is wrapped.
 - Whether WHP supports partition suspend; whether Windows reclaims a partition of a terminated process; which rights WHP needs.
@@ -582,8 +616,8 @@ the approval to push, and the partition-run approvals.
 5. **Version skew** between hypervkit and hvworker while M1 to M4 land under other agents' edits: the plan orders hvworker's steps
    first and depends on the low crate, not on `hvworker-vm`'s internals.
 6. **A console stream exposed too early** (risk 7 of the control-plane note): the `console` tier is a precondition (O10).
-7. **Scope drift:** "all Rust" can read as "rewrite everything now". This document ranks 19 of 53 operations as the first usable
-   replacement; the rest wait for devices that do not exist.
+7. **Scope drift:** "all Rust" can read as "rewrite everything now". This document ranks 21 of 53 operations as first (13 of them
+   usable after H7, the 8 `guest_*` after H9); the rest wait for devices that do not exist.
 8. **A Windows guest is the reason hyperward matters,** and none boots. The Windows agent, enhanced console and Windows IC policy
    rows are design until it does; the replacement is, honestly, a Linux and Multiboot manager for the time being.
 
