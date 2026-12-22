@@ -1,6 +1,6 @@
 //! A scripted Windows guest model driven against the public pieces the monitor is made of.
 //!
-//! **What this is.** `Monitor` and its `Hypervisor` seam are private to `hvmkit-vm`, so the monitor itself cannot be
+//! **What this is.** `Monitor` and its `Hypervisor` seam are private to `hvmkit-monitor`, so the monitor itself cannot be
 //! driven from an integration test. This file therefore composes, from public items only, what the monitor composes: the
 //! real [`Host`] (version ceiling, offers, GPADLs, OPEN, probe polling), real [`IcChannel`]s under the real
 //! [`EngineHost`], the real Windows-shaped storage responder over a [`ReadOnlyDisk`], and the real Windows-shaped netvsc
@@ -41,15 +41,15 @@ use hvmkit_hv::ic::engine::{EngineConfig, GuestState, ShutdownOutcome};
 use hvmkit_hv::ic::{self, IcHeader, IcProfile, IcVersion};
 use hvmkit_netvsc::{NETWORK_CLASS, NetvscLink, NetvscStats};
 use hvmkit_virtio::blk::{BlkError, BlockBackend, ReadOnlyMemBackend};
-use hvmkit_vm::services::{
+use hvmkit_monitor::services::{
     EngineHost, HEARTBEAT_CLASS, IcChannel, IcKind, IcResults, KVP_CLASS, SHUTDOWN_CLASS,
     TIMESYNC_CLASS, pipe_packet,
 };
-use hvmkit_vm::storvsc::disk;
-use hvmkit_vm::storvsc::{
+use hvmkit_monitor::storvsc::disk;
+use hvmkit_monitor::storvsc::{
     MAX_PACKET_LEN, SCSI_CLASS, STATUS_REVISION_MISMATCH, StorvscResponder, StorvscStats, op,
 };
-use hvmkit_vm::vm::{
+use hvmkit_monitor::vm::{
     GuestDialect, HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE,
     TIMESYNC_INSTANCE, VmConfig, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, WindowsDisk,
 };
@@ -1603,7 +1603,7 @@ impl Rig {
         assert_eq!(stats.replies_deferred, 0, "channel {relid}");
     }
 
-    fn engine_report(&self) -> hvmkit_vm::vm::EngineReport {
+    fn engine_report(&self) -> hvmkit_monitor::vm::EngineReport {
         self.engine.as_ref().expect("the engine ran").report()
     }
 
@@ -1976,7 +1976,7 @@ fn under_the_default_dialect_no_windows_channel_is_offered_and_the_bytes_are_the
     );
 }
 
-/// `(length, FNV-1a)` of the Linux transcript. Measured 2026-12-20 on a `git archive` copy of 9aa07b6 with this file (`cargo test -p hvmkit-vm --test windows_guest_model`).
+/// `(length, FNV-1a)` of the Linux transcript. Measured 2026-12-20 on a `git archive` copy of 9aa07b6 with this file (`cargo test -p hvmkit-monitor --test windows_guest_model`).
 const LINUX_GOLDEN: (usize, u64) = (904, 5_790_994_745_403_663_559);
 
 #[test]

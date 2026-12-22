@@ -2,7 +2,7 @@
 
 Written 2026-12-19. A research note. Nothing here was run: no partition, no VM, no Hyper-V script, no download. It compares three
 ways to attach `hvmkit-virtio` devices to the Linux guest that already boots (`crates/hvmkit-sys/tests/linux.rs`, the
-`hvmkit-vm` runner), recommends one, and leaves the owner decisions open (section 8).
+`hvmkit-monitor` runner), recommends one, and leaves the owner decisions open (section 8).
 
 ## 0. How to read the claims
 
@@ -27,7 +27,7 @@ catalogue either.
 **The guest today** `[repo]`: `crates/hvmkit-boot/src/acpi.rs` builds RSDP, XSDT, FADT, MADT and a DSDT. The FADT sets
 `HW_REDUCED_ACPI`; the MADT has flags 0 and one Processor Local APIC entry per CPU and **no I/O APIC entry**; the DSDT holds only
 `\_SB_.VMBS` (`_HID "VMBus"`, `_UID 0`, empty `_CRS`). `docs/linux-guest-plan.md` records that the kernel prints
-`No IOAPIC entries present` and `PCI: Fatal: No config space access function found`. `PortBus` (`hvmkit-vm/src/bus.rs`) answers
+`No IOAPIC entries present` and `PCI: Fatal: No config space access function found`. `PortBus` (`hvmkit-monitor/src/bus.rs`) answers
 only 0x3F8, 0x42/0x43/0x61 and 0x70/0x71; any other port reads as all ones and drops writes, so 0xCF8/0xCFC are unanswered.
 `Vm::run_loop` handles three exits (I/O port, hypercall, halt); anything else, including a memory-access exit, ends the run as
 `Ending::Unhandled`. `hvmkit-sys` has no `WHvRequestInterrupt`; its only injection paths are `post_synic_message` and
@@ -324,7 +324,7 @@ spec says a device MUST (`virtio:virtio-1.4§6.2`, cited by `mmio.rs` and not re
 a decoder-free enumeration probe; not worth a second register model.
 
 **C5. Skip virtio for the first devices.** The guest already has built-in VMBus drivers (`HYPERV_STORAGE`, `HYPERV_NET`,
-`HYPERV_VSOCKETS` `[cfg]`) and `hvmkit-vmbus`/`hvmkit-vm` already offer channels, exchange rings and signal events
+`HYPERV_VSOCKETS` `[cfg]`) and `hvmkit-vmbus`/`hvmkit-monitor` already offer channels, exchange rings and signal events
 (`docs/linux-guest-plan.md`). Virtio is worth its transport cost only for devices where the VMBus device model is the larger job;
 that is an owner call (O1).
 
@@ -384,7 +384,7 @@ that is an owner call (O1).
 ## 9. What was read, and how
 
 - `AGENTS.md`, `PLAN.md`, `ROADMAP.md` (rows `src.virtio`, `guest.linux`), `docs/linux-guest-plan.md`, `docs/sources.md`,
-  `crates/hvmkit-boot/src/acpi.rs`, `crates/hvmkit-virtio/src/*` (heads and public surface), `crates/hvmkit-vm/src/bus.rs`
+  `crates/hvmkit-boot/src/acpi.rs`, `crates/hvmkit-virtio/src/*` (heads and public surface), `crates/hvmkit-monitor/src/bus.rs`
   and `vm.rs` (the run loop), `crates/hvmkit-sys` (the list of exported calls), and the first lines of the untracked
   `crates/hvmkit-pci/src/lib.rs`.
 - `virtio_read` of `virtio:virtio-1.4§4.1.1`, `§4.1.2`, `§4.1.3`, `§4.1.4`, `§4.1.4.2`, `§4.1.4.4`, `§4.1.4.10`, `§4.1.5`, `§4.2`,

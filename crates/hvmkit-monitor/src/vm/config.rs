@@ -694,7 +694,7 @@ impl fmt::Debug for NetBackendFactory {
 }
 
 /// The hook that drives what a network backend is attached to, from the monitor's own thread and on its existing wake
-/// cadence (no thread is started for it). `hvmkit-vm` cannot depend on the switch crate, so the caller closes over its own
+/// cadence (no thread is started for it). `hvmkit-monitor` cannot depend on the switch crate, so the caller closes over its own
 /// `SwitchHandle` and peer and does the work in the closure: typically `handle.pump(secs, budget)`, `peer.poll(secs)`,
 /// `handle.pump(secs, budget)`.
 ///

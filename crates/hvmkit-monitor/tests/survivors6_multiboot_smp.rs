@@ -6,7 +6,7 @@
 use hvmkit_boot::elf::GuestMemory;
 use hvmkit_boot::multiboot::{HEADER_MAGIC, checksum_for};
 use hvmkit_boot::smp_tables;
-use hvmkit_vm::vm::multiboot_boot::{
+use hvmkit_monitor::vm::multiboot_boot::{
     MultibootBoot, MultibootBootError, SMP_TABLES_BASE, SMP_TABLES_LIMIT, prepare_with_smp,
     smp_plan,
 };

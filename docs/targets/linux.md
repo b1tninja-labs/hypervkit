@@ -3,7 +3,7 @@
 > Layering, the machine profile, dependency rules and the migration order are decided in `docs/architecture-layering-2026-12-20.md`; this document keeps its per-target content and defers those subjects to that note.
 
 Written 2026-12-20 against HEAD 76797ae (the working tree held other agents' uncommitted edits to `hvmkit-hv/src/ic/engine.rs`,
-`hvmkit-vm/src/vm/{config,handle,multiboot_boot}.rs` and `hvmkit/src/cli.rs`; they were not read as part of the design and nothing
+`hvmkit-monitor/src/vm/{config,handle,multiboot_boot}.rs` and `hvmkit/src/cli.rs`; they were not read as part of the design and nothing
 here depends on them, except where a line says so). This is **phase 1: a design and organisation document.** No source file was changed,
 no partition was started, nothing was downloaded, `D:\hurd` was not touched. One of three target documents: `docs/targets/windows.md` and
 `docs/targets/legacy.md` belong to sibling sessions and this file edits neither.
@@ -26,19 +26,19 @@ of the table is therefore "what that kernel configuration asks for", not "what L
 |---|---|---|---|
 | **Boot protocol** | 64-bit entry of a bzImage (boot protocol 0x20f, `pref_address` 0x1000000, `loadflags` 0x01), `boot_params` zero page, e820, command line, initramfs fields | `hvmkit-boot::boot::plan` / `plan_with_pci` / `plan_with_framebuffer`: the whole memory image, GDT, identity page tables and the 64-bit entry state; loader fields `type_of_loader` 0xFF, `ramdisk_image`, `ramdisk_size`, `cmd_line_ptr`, `acpi_rsdp_addr`, e820. Layouts from the kernel.org boot protocol files (`docs/sources.md` S12) | `crates/hvmkit-boot/src/boot*`, `setup.rs` |
 | **ACPI (mandatory for this kernel)** | `CONFIG_ACPI=y`, `CONFIG_OF` unset, `CONFIG_X86_MPPARSE` unset: processors, the VMBus device, the I/O APIC and the RTC are found **only** through ACPI tables **[kernel]** | RSDP rev 2, XSDT, FADT rev 6 hardware-reduced (sleep control register at port 0x608, `\_S5_`), MADT (local APICs, optional I/O APIC), DSDT with `Device(VMBS)`, optional PCI host bridge, MCFG, `PNP0B00` RTC | `hvmkit-boot::acpi` |
-| **Hyper-V interface** | CPUID `0x40000000..` (`Hv#1`), hypercall page, SynIC, `HvPostMessage` (0x5C), `HvSignalEvent` (0x5D); privilege flags 0x47f, hints 0x228 seen | partition properties (xApic emulation, synthetic feature mask, exits 0x422), `hvmkit-hv` constants, `hvmkit-vm::hypercall` (profile `LinuxObserved`: 0x5C and 0x5D served, everything else `0x0002`) | `ROADMAP` `guest.linux`, `feas.synic`; `docs/enlightenment-matrix.md` |
-| **VMBus** | version 5.3 `INITIATE_CONTACT`, offers, GPADLs, ring open, signalling | `hvmkit-vmbus::Host` (version ceiling, GPADL and channel caps, `OPEN_REFUSED` rules), offers in `hvmkit-vm::vm::offers` (`OfferProfile::LinuxObserved`) | `vmbus.host`, `docs/vmbus-observed.md` |
+| **Hyper-V interface** | CPUID `0x40000000..` (`Hv#1`), hypercall page, SynIC, `HvPostMessage` (0x5C), `HvSignalEvent` (0x5D); privilege flags 0x47f, hints 0x228 seen | partition properties (xApic emulation, synthetic feature mask, exits 0x422), `hvmkit-hv` constants, `hvmkit-monitor::hypercall` (profile `LinuxObserved`: 0x5C and 0x5D served, everything else `0x0002`) | `ROADMAP` `guest.linux`, `feas.synic`; `docs/enlightenment-matrix.md` |
+| **VMBus** | version 5.3 `INITIATE_CONTACT`, offers, GPADLs, ring open, signalling | `hvmkit-vmbus::Host` (version ceiling, GPADL and channel caps, `OPEN_REFUSED` rules), offers in `hvmkit-monitor::vm::offers` (`OfferProfile::LinuxObserved`) | `vmbus.host`, `docs/vmbus-observed.md` |
 | **hv_utils** (heartbeat, time sync, shutdown, KVP) | negotiate, answer heartbeat, time sync, graceful shutdown, KVP through a userspace daemon | `hvmkit-hv::ic` codecs (`IcProfile::LinuxObserved`), the monitor's IC channels, optional periodic engine | `ic.*` rows |
 | **hv_storvsc** | a 16-target scan: INQUIRY then REPORT LUNS on every path/target | `StorProfile::LinuxObserved`: handshake and an **absent target** for every LUN. **No disk is ever shown.** Library only under the Linux dialect: the tests install it as a probe channel, and `hvmkit run` offers no such channel | `vmbus.storvsc.stage2` |
 | **hv_netvsc** | NVSP init, receive/send buffers, RNDIS control, frame path | `hvmkit-netvsc` (`NetProfile::LinuxObserved`): handshake, RNDIS control, bounded frame path with a `FrameSink`. **No console line names a net device**; the test init brought up `eth0` and sent frames through it (`docs/vmbus-storage-plan.md`, netvsc stages 2 and 3). The guest's own view (MAC, MTU, link) was not read back; no peer behind it. Library only under the Linux dialect, like `hv_storvsc` | `dev.netvsc`, `vmbus.netvsc.stage3` |
 | **hv_balloon** | offered by the kernel as a driver | **Not offered.** virtio-balloon is attached instead and records pages; it does not reclaim host memory | `dev.balloon`, `arch.balloon.reclaim`, AR question 8 |
 | **virtio fallback** (D6) | `virtio_pci` / `virtio_mmio` (`CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES` unset, so MMIO needs ACPI or DT; PCI is used) | `hvmkit-pci` (config mech 1, ECAM, MSI-X) and `hvmkit-virtio`: console, net, balloon, GPU (2D), block, vsock, entropy models; console, net, balloon and GPU are attached | `dev.virtio.attach`, `dev.net`, `dev.gpu.model` |
-| **Console** | `ttyS0` 16550 at 0x3F8 (earlycon + console), or `hvc0` through virtio-console (`8250.nr_uarts=0 console=hvc0` avoids the irq 4 clash) | `hvmkit-vm::devices` UART, `--console-of-record hvc0` | `dev.irqclash` |
+| **Console** | `ttyS0` 16550 at 0x3F8 (earlycon + console), or `hvc0` through virtio-console (`8250.nr_uarts=0 console=hvc0` avoids the irq 4 clash) | `hvmkit-monitor::devices` UART, `--console-of-record hvc0` | `dev.irqclash` |
 | **Clocks** | TSC calibration; with no PIT tick and no frequency MSRs the guest hangs, so the default command line carries `tsc_early_khz=3000000 lpj=12000000` | the Hyper-V MSR clocksource and enlightened xAPIC work; **frequency MSRs and the reference TSC page are not offered under the Linux dialect.** A pure model (`hvmkit-hv::reftime`) exists, unwired | `hv.freqmsr`, `docs/enlightenment-matrix.md` G2 to G4 |
 | **SMP** | INIT/SIPI to application processors, topology | 1 to 8 vCPUs accepted, each on its own host thread; the hypervisor's APIC handled INIT/SIPI; topology CPUID overrides give `Max logical packages: 1` | `sys.smp`, `smp.apicid` |
 | **Memory** | RAM below `ram_limit` (0xC000_0000 with PCI, else 0xFEC0_0000) | `GuestMemory` over `VirtualAlloc`, `--mem-mib` from 64 MiB up to the RAM limit (4076 MiB, or 3072 MiB with a PCI device; the parser's outer bound of 16384 is never reachable), 256 MiB in every run | `dev.memory`, `vm.config` |
 | **Power off / reset** | ACPI S5 write to port 0x608 | `Ending::GuestPoweredOff`; the shutdown IC drives it | `ic.shutdown.s5` |
-| **MSRs the platform does not serve** | AMD MSRs `0xC0010140`, `0xC001001F`, `0xC0010015` and others probed by `early_init_amd` on this AMD host | `hvmkit-vm::msr` table; `--unknown-msr fault` (default) or `read-zero-write-ignore` | `vm.msr`, `docs/enlightenment-matrix.md` section 5 |
+| **MSRs the platform does not serve** | AMD MSRs `0xC0010140`, `0xC001001F`, `0xC0010015` and others probed by `early_init_amd` on this AMD host | `hvmkit-monitor::msr` table; `--unknown-msr fault` (default) or `read-zero-write-ignore` | `vm.msr`, `docs/enlightenment-matrix.md` section 5 |
 
 **ACPI-less operation.** The question in the brief has a flat answer for the only kernel seen: it cannot run without ACPI, because MP
 parsing and device tree are both compiled out **[kernel]**. A Linux with `CONFIG_X86_MPPARSE` could find processors through MP tables, and
@@ -50,7 +50,7 @@ kernel is on this host, and getting one needs a build or a download (owner's wor
 
 Every "[run]" is one partition, 256 MiB (unless noted), at most 2 vCPUs, at most 60 s, no disk, no external network, the WSL kernel
 read-only, with the owner's word in chat (`AGENTS.md`). The most recent whole-set run of the ignored tests is
-`docs/partition-run-2026-12-20.md` at 60b6a15: **30 of 33 passed**; all 28 tests of `hvmkit-vm/linux`, `hvmkit-sys/*` and
+`docs/partition-run-2026-12-20.md` at 60b6a15: **30 of 33 passed**; all 28 tests of `hvmkit-monitor/linux`, `hvmkit-sys/*` and
 `hvmkit/real_net_probe` passed, and the three failures are the `two_guests_*` tests (second partition's `WHvMapGpaRange` 0xc0370008). That
 run is also the evidence that the Linux default still boots with every Windows and legacy path off. After 60b6a15, one recorded run
 repeated two Linux tests: `the_host_kernel_boots_and_answers_the_integration_components` and `ioapic_and_hpet_are_seen_by_the_guest`
@@ -71,7 +71,7 @@ at 60b6a15, and no Linux run is recorded for later trees.
 | Synthetic SCSI: handshake and 16-target absent scan | **[run]** 2 runs | `vmbus.storvsc.stage1/2` |
 | Synthetic network: init, RNDIS control, a frame injected and completed with status 1 | **[run]** (`netvsc_linux.rs`); no netdev named on the console | `dev.netvsc` `[part]`, `vmbus.netvsc.stage1-3` |
 | virtio-block, vsock models | **[test]** only: no file backend, not attached to any guest | `dev.block`, `dev.vsock`, `dev.blk.file` `[open]`, `dev.vsock.attach` `[open]` |
-| Linux default byte-identity | **[test]** 13 tests in `hvmkit-vm/tests/linux_golden.rs` and 3 in `hvmkit/tests/linux_golden_cli.rs`. **The golden bytes are the code's behaviour at b180968, not bytes recaptured from a Linux guest**, and no mutation check was recorded for them | `test.golden.linux` `[part]` |
+| Linux default byte-identity | **[test]** 13 tests in `hvmkit-monitor/tests/linux_golden.rs` and 3 in `hvmkit/tests/linux_golden_cli.rs`. **The golden bytes are the code's behaviour at b180968, not bytes recaptured from a Linux guest**, and no mutation check was recorded for them | `test.golden.linux` `[part]` |
 | Hardening and fuzz | **[test]** bounds audit, six mutation rounds, two fuzz rounds, three security reviews, whose subject is mostly the guest-facing parsers Linux exercises | `audit.*`, `test.mutation.*`, `test.fuzz*` |
 
 What a Linux guest has **never** been shown, and so what is unproven: a root filesystem; a present SCSI LUN; a frame delivered to a `hv_netvsc` interface that guest user space was seen to read;
@@ -90,7 +90,7 @@ These are mostly enforced by tests, not only by prose (6 and 7 are rules). A cha
 2. **The profile pattern.** One enum per layer (`OfferProfile`, `IcProfile`, `StorProfile`, `NetProfile`, `HypercallProfile`, `AtaCompat`),
    with `LinuxObserved` (or `Strict`) the default and the observed bytes; `GuestDialect::{offer,ic,stor,net}_profile()` is the one place
    that maps a dialect to those four (the hypercall profile is mapped by `effective_hypercall_profile`; `AtaCompat` is not dialect-mapped). A new behaviour is a new enum arm or a new default-off field, never an edit of an existing arm.
-3. **`linux_golden.rs` transcripts byte-identical.** `crates/hvmkit-vm/tests/linux_golden.rs` pins: the VMBus handshake and offers, the
+3. **`linux_golden.rs` transcripts byte-identical.** `crates/hvmkit-monitor/tests/linux_golden.rs` pins: the VMBus handshake and offers, the
    heartbeat, time-sync, shutdown and KVP exchanges, storvsc absent-target and handshake-only answers, netvsc init and RNDIS answers,
    default port routing (and that nothing but the RTC claims a chipset port without the legacy devices), the run-report text without the
    new sections, `the_default_configuration_has_every_windows_and_legacy_knob_off` and
@@ -103,7 +103,7 @@ These are mostly enforced by tests, not only by prose (6 and 7 are rules). A cha
 5. **Within the workspace, unsafe lives in `hvmkit-sys` only** and refused ring page frame numbers, caps and saturating counters apply to every guest-driven
    number (`AGENTS.md`). Nothing Linux-specific may relax them.
 6. **No partition without the owner's word, one partition per process.** Two partitions in one process fails (`sys.twoparts`).
-7. **No binary in the tree.** The kernel is read in place; any initramfs a Linux test needs is a builder in code (`hvmkit-vm::initrd`,
+7. **No binary in the tree.** The kernel is read in place; any initramfs a Linux test needs is a builder in code (`hvmkit-monitor::initrd`,
    `initrd_net`; `stub_asm` builds Multiboot kernels) or a path the user supplies. This is why "boot to a shell" is blocked (section 5, E1).
 
 Known weaknesses of the protection, to be fixed rather than relied on: the goldens prove non-drift only; the last Linux run is two feature
@@ -140,7 +140,7 @@ Grouped by what they block. `G` ids are new in this document; ROADMAP rows are e
 - **L-G7 Host-side limits.** The balloon does not reclaim; two partitions in one process fail to map (`sys.twoparts`) and whether two processes work is untried; the unknown-MSR policy is open; the loopback relay
   has no access control (security finding F2, owner question).
 - **L-G8 Machine shape.** No `VmbusOnly` boot (a Gen2-like Linux with no PCI bridge); `vm.profile` is `[open]`: no profile field, parse rule or test exists.
-- **L-G9 Coverage of defaults.** Only two Linux tests were re-run after 60b6a15 (on `f44aa74` plus 19 files), while 20+ commits changed shared code (`hvmkit-vm`, `-hv`,
+- **L-G9 Coverage of defaults.** Only two Linux tests were re-run after 60b6a15 (on `f44aa74` plus 19 files), while 20+ commits changed shared code (`hvmkit-monitor`, `-hv`,
   `-vmbus`, `-sys`).
 
 ## 5. Prioritised enhancements (proposed ROADMAP rows)
@@ -184,7 +184,7 @@ Further rows, lower priority, listed so they are not lost:
 | Crate / module | Why shared |
 |---|---|
 | `hvmkit-sys` (WHP, the only `unsafe`, exits, MSR action list, interrupts, decoders, clock-frequency properties) | every target runs a partition through it; the wide MMIO decoder is **the one decoder** (`AGENTS.md`: no fallback) |
-| `hvmkit-vm`: `vm::{monitor, run_loop, exits, handle, hypervisor, schedule, run_report, controls, logs}`, `bus`, `devices`, `clock`, `follow`, `report`, `msr`, `fb`, `pci_host`, `empty_pci`, `services` | the monitor and its bookkeeping; the report is a golden for Linux and is read by all |
+| `hvmkit-monitor`: `vm::{monitor, run_loop, exits, handle, hypervisor, schedule, run_report, controls, logs}`, `bus`, `devices`, `clock`, `follow`, `report`, `msr`, `fb`, `pci_host`, `empty_pci`, `services` | the monitor and its bookkeeping; the report is a golden for Linux and is read by all |
 | `hvmkit-hv`: `cpuid`, `msr`, `synic`, `hypercall` constants, `reftime`, `ic` (codecs and engine; the `LinuxObserved` arm is Linux's) | Hyper-V constants, the integration-component codecs and the clock model |
 | `hvmkit-vmbus` (`Host`, rings, GPADLs, `probe`, `ProbeMemory`) | one VMBus host serves Linux and Windows; its caps and `OPEN_REFUSED` rules are for all |
 | `hvmkit-boot`: `acpi` (the builder, with PM, PCI, MCFG, I/O APIC, RTC), `smp_tables`, `setup`/`boot` (bzImage) vs `multiboot`/`loader`/`bootinfo`/`elf` | the **bzImage half is Linux's; the Multiboot half is the legacy target's**; `acpi` is shared (Linux requires it; the legacy MP/ACPI path writes the same tables) |
@@ -197,10 +197,10 @@ Further rows, lower priority, listed so they are not lost:
 ### 6.2 Linux-specific (the Linux target owns these)
 
 - `hvmkit-boot::{setup, boot}` (bzImage header, `boot_params`, e820, `screen_info`/`FbConfig`) and the hand-built initramfs builders
-  (`hvmkit-vm::initrd`, `initrd_net`).
+  (`hvmkit-monitor::initrd`, `initrd_net`).
 - The `LinuxObserved` arms of every profile enum and `linux_golden.rs` / `linux_golden_cli.rs`.
 - The default command lines (`DEFAULT_CMDLINE`, `CMDLINE_HVC0_RECORD`) and the `--console-of-record` logic.
-- `hvmkit-vm/tests/{linux,kvp_linux,probe_linux,storvsc_linux,netvsc_linux}.rs`, `hvmkit/tests/real_net_probe.rs`, and the KVP daemon
+- `hvmkit-monitor/tests/{linux,kvp_linux,probe_linux,storvsc_linux,netvsc_linux}.rs`, `hvmkit/tests/real_net_probe.rs`, and the KVP daemon
   initramfs.
 - Everything that exists to serve `hv_utils`, `hv_storvsc`, `hv_netvsc`, virtio-pci drivers in a Linux guest: the observed IC bytes, the
   16-target absent scan, the netvsc RNDIS answers.
@@ -291,7 +291,7 @@ layer its machine and platform configurations on purpose, instead of letting eac
 
 ### 7.1 What is wrong today, measured
 
-- `VmConfig` is one flat struct of about 40 public fields (`crates/hvmkit-vm/src/vm/config.rs`, 988 lines). Target identity is spread
+- `VmConfig` is one flat struct of about 40 public fields (`crates/hvmkit-monitor/src/vm/config.rs`, 988 lines). Target identity is spread
   over `dialect: GuestDialect`, `multiboot: Option<_>`, `legacy_irq`, `legacy_pc`, `ide`, `chipset`, `windows_*` and `extras`.
 - "What does this run turn on" is answered by reading validation code: `check_multiboot`, `check_multiboot_smp`, `check_legacy`,
   `check_windows` and the `effective_*_profile` methods, all in `config.rs`. Target-specific branching is concentrated, not everywhere: a
@@ -300,11 +300,11 @@ layer its machine and platform configurations on purpose, instead of letting eac
   what makes a clean migration possible.
 - The dependency graph is already layered in practice (read from the manifests, 2026-12-20): leaf model crates (`-sys`, `-hv`, `-vmbus`,
   `-boot`, `-pci`, `-chipset`, `-netswitch`) depend on nothing in the workspace; `-virtio` depends on `-pci`; `-netvsc` on `-vmbus`;
-  `-netport` on `-netswitch`, `-virtio`, `-netvsc`; `-netpeer` on `-netport`; `-guestlink` on `-virtio` and `-vmbus`; and `hvmkit-vm` is the
+  `-netport` on `-netswitch`, `-virtio`, `-netvsc`; `-netpeer` on `-netport`; `-guestlink` on `-virtio` and `-vmbus`; and `hvmkit-monitor` is the
   one assembly point (it depends on `-sys`, `-boot`, `-hv`, `-vmbus`, `-netvsc`, `-pci`, `-chipset`, `-virtio`). `hvmkit` (CLI) depends on
   `-sys`, `-vm`, `-netport`, `-netpeer`. No leaf has a normal dependency upward (`hvmkit-sys` has dev-dependencies on `-boot`, `-hv`
   and `-vmbus`). The RFC keeps that and names it.
-- What is **not** layered: inside `hvmkit-vm`, the monitor, the target glue and the device wiring share modules (`chipset_host.rs`, 1130
+- What is **not** layered: inside `hvmkit-monitor`, the monitor, the target glue and the device wiring share modules (`chipset_host.rs`, 1130
   lines, holds Linux-observed devices and legacy PC devices; `pci_host.rs` mixes the bus with console/net/balloon/GPU wiring). Profile
   enums live in four different crates (`IcProfile` in `-hv`, `NetProfile` in `-netvsc`, `AtaCompat` in `-virtio`, `StorProfile`,
   `HypercallProfile`, `OfferProfile`, `GuestDialect` in `-vm`).
@@ -318,7 +318,7 @@ input only. Each layer is a set of modules or crates with one reason to change; 
 | Layer | Contents today (where it lives) | Reason to change |
 |---|---|---|
 | **L0 Platform binding** | `hvmkit-sys`: WHP partition, vCPU, run loop and exits, interrupt injection, MSR action list, decoders, `final_path` | the host OS API |
-| **L1 Shared core** | `hvmkit-vm`: guest memory, `Hypervisor` trait, vCPU threads and the exit dispatcher (`vm::{monitor, run_loop, exits, handle, schedule, hypervisor}`), port bus (`bus`), MMIO bridge and wide decoder (`mmio_bridge`), the 16550 transmit and console plumbing (`devices`, `follow`), `RunReport` and every cap and counter; **backend traits** `BlockBackend` (`-virtio::blk`), `NetBackend`, `FrameSink`; **backends** (to be built): the one read-only `FileBackend`, the in-process switch (`-netswitch`, `-netport`, `-netpeer`) | the monitor's mechanics; almost never |
+| **L1 Shared core** | `hvmkit-monitor`: guest memory, `Hypervisor` trait, vCPU threads and the exit dispatcher (`vm::{monitor, run_loop, exits, handle, schedule, hypervisor}`), port bus (`bus`), MMIO bridge and wide decoder (`mmio_bridge`), the 16550 transmit and console plumbing (`devices`, `follow`), `RunReport` and every cap and counter; **backend traits** `BlockBackend` (`-virtio::blk`), `NetBackend`, `FrameSink`; **backends** (to be built): the one read-only `FileBackend`, the in-process switch (`-netswitch`, `-netport`, `-netpeer`) | the monitor's mechanics; almost never |
 | **L2 Platform layer** (what a PC-like machine is made of, independent of guest OS) | **boot**: `hvmkit-boot::{setup, boot}` (bzImage), `{multiboot, elf, loader, bootinfo}` (Multiboot), later firmware; **tables**: `acpi`, `smp_tables`, (SMBIOS, none); **interrupt controllers**: local APIC (WHP), `hvmkit-chipset::{ioapic, pic}`, `vm::extint` (PIC injection); **timers**: `pit`, `hpet`, `hvmkit-hv::reftime`, STIMER (unbuilt); **clock and power**: `rtc`, `cmos_map`, `pcmisc`, PM/reset; **bus**: `hvmkit-pci` | which machine we pretend to be |
 | **L3 Guest-interface layer** (how the guest talks to the host) | **Hyper-V**: CPUID/MSR/hypercall surface (`hvmkit-hv`, `vm::{hypercall, clock_mask, msr}`), `hvmkit-vmbus`, IC (`hvmkit-hv::ic` and the engine), `storvsc`, `hvmkit-netvsc`, `synthdev`, `hvmkit-guestlink`'s hvsock side. **virtio**: `hvmkit-virtio` transport and devices, `PciHost`. **Legacy PC devices**: `ata`, `uart::Uart16550Rx`, `i8042`, `dma`, `vga`, string I/O | what the guest's drivers expect |
 | **L4 Machine profile** (new) | a declarative value that **selects** one implementation per slot of L2 and L3 and a device list; presets `linux()`, `windows()`, `hurd()`; the validation that today is `check_*` | what a "target" is |
@@ -337,7 +337,7 @@ A `MachineProfile` is **data**: a struct of enums and small structs, no behaviou
 function. It replaces the flat booleans, which stay as CLI spellings.
 
 ```rust
-// hvmkit-vm::machine  (a module first; a crate only if a second consumer needs it)
+// hvmkit-monitor::machine  (a module first; a crate only if a second consumer needs it)
 pub struct MachineProfile {
     pub name: &'static str,                 // "linux", "windows", "hurd": for reports and docs only
     pub boot: BootSpec,                     // BzImage{..} | Multiboot{..} | Firmware{..}
@@ -397,20 +397,20 @@ Moves are of paths and ownership, **not of behaviour**, and are ordered by risk 
 
 | Item | From | To | Why |
 |---|---|---|---|
-| `GuestDialect`, `OfferProfile`, `HypercallProfile`, `StorProfile` | `hvmkit-vm` (config, offers, hypercall, storvsc) | `hvmkit-vm::machine::interface` (re-exported at the old paths) | the interface slot is one thing |
+| `GuestDialect`, `OfferProfile`, `HypercallProfile`, `StorProfile` | `hvmkit-monitor` (config, offers, hypercall, storvsc) | `hvmkit-monitor::machine::interface` (re-exported at the old paths) | the interface slot is one thing |
 | `IcProfile`, `NetProfile`, `AtaCompat` | their crates | **stay**; `machine` imports them | a profile is a statement about a wire format, kept with the wire format (Windows 7.2) |
 | `VmConfig` flat fields | `vm/config.rs` | `MachineProfile` as input; `VmConfig` stays as the resolved low-level form the monitor consumes | layering note, M4 |
 | `check_*`, `effective_*` | `VmConfig` methods | `MachineProfile::resolve` | one validation point |
 | target decisions in `cli.rs` (20 text matches) | CLI parse | preset choice + `with(..)` overrides | one place names a target |
 | `chipset_host.rs` (1130 lines) | one file | `platform/{ioapic_host, rtc_host, pit_host, pic_host, legacy_pc}.rs`; the dispatcher `chipset_host` keeps its port-routing role | L2 vs L3, and so Linux does not read legacy files |
 | `pci_host.rs` | bus + device wiring | bus (L2, `platform/pci_host.rs`), device attach (L3, `guest_iface/virtio_attach.rs`) | the bus is the platform, the devices are the interface |
-| `vm::multiboot_boot`, `multiboot_entry`, `extint`, `mmio_string`, `string_io` | `hvmkit-vm` | `platform/boot_multiboot.rs`, `platform/extint.rs`, `guest_iface/legacy_pc/` | target ownership visible in the path |
+| `vm::multiboot_boot`, `multiboot_entry`, `extint`, `mmio_string`, `string_io` | `hvmkit-monitor` | `platform/boot_multiboot.rs`, `platform/extint.rs`, `guest_iface/legacy_pc/` | target ownership visible in the path |
 | `hvmkit-boot` | flat | `::linux` and `::multiboot` submodules, `acpi` and `smp_tables` top-level shared with named variants | Linux, Windows and legacy all need a table builder |
 | ATA PIO model | `hvmkit-virtio::ata` | stays until a second consumer (legacy, Windows AHCI) wants a `hvmkit-storage` crate | not yet |
 | profile of devices | booleans | `DeviceSpec` list | adding a device is adding a variant, not a field |
-| tests | `hvmkit-vm/tests/*.rs` flat | stay where they are (the layering note moves no tests) | golden pins unedited; Cargo would not discover subdirectory files without a `main.rs` each |
+| tests | `hvmkit-monitor/tests/*.rs` flat | stay where they are (the layering note moves no tests) | golden pins unedited; Cargo would not discover subdirectory files without a `main.rs` each |
 
-`hvmkit-vm` keeps its name and stays the assembly crate; new top-level modules `platform`, `guest_iface`, `machine` are directories inside it.
+`hvmkit-monitor` keeps its name and stays the assembly crate; new top-level modules `platform`, `guest_iface`, `machine` are directories inside it.
 Extracting `platform` or `guest_iface` into their own crates is **not** proposed: the cost (circular `Vm` references, the report) buys nothing
 while there is one assembly point (the organisation review reached the same view for other splits).
 
@@ -418,7 +418,7 @@ while there is one assembly point (the organisation review reached the same view
 
 The layering note's rules replace these; the layer check is a test landing at M1 (note section 4). The list below is the Linux input.
 
-1. **Downward only:** L5 → L4 → L3 and L2 → L1 → L0. A leaf model crate never depends on `hvmkit-vm` or on a crate in a higher layer.
+1. **Downward only:** L5 → L4 → L3 and L2 → L1 → L0. A leaf model crate never depends on `hvmkit-monitor` or on a crate in a higher layer.
 2. **No sideways edges inside L3:** `hv/vmbus/ic`, `virtio`, and `legacy PC devices` do not depend on one another. They meet only at L1 traits
    (`GuestMemory`, `BlockBackend`, `NetBackend`, `FrameSink`, `ProbeResponder`, `Clock`) and at the L4 profile. (Two sideways edges exist
    today: `hvmkit-netport` on `-virtio` and `-netvsc`, and `hvmkit-guestlink` on `-virtio` and `-vmbus`. Both are adapters and would

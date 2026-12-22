@@ -18,7 +18,7 @@ seven defaults". **Decided 2026-12-21 (owner in chat, "answer O8 to O10 with the
 | Tag | Meaning |
 |---|---|
 | **read** | read in full or in the stated part on 2026-12-21: `AGENTS.md` (hvmkit), `docs/targets/windows.md` 7.12 to 7.15 and 8 and 9, `docs/architecture-layering-2026-12-20.md`, `docs/control-plane-design.md`, `docs/vsock-hyperward.md` (first 200 lines), `D:\code\hyperward\src\HyperWard.Core\OpCatalog.cs`, `D:\code\hyperward\docs\architecture.md`, `D:\code\hyperward-rs\PLAN.md` |
-| **not read** | no code of hvmkit or hyperward was opened by this pass, only the documents above. So the first version of this document had no request or reply field of hyperward's protocol beyond `OpCatalog`. **Corrected 2026-12-21** from three read-only checks made by another session (a subagent report of `OpCatalog.cs`, `docs/policy.md`, `Models.cs` and `BrokerClient`/`BrokerTransport.cs`; of `crates/hvmkit-vm/src/vm/`; and of `hyperward-rs` and `hvmkit-guestlink`); those facts are now marked **checked** and carry the reporter's file and line references, which I did not re-open. Statements about hvmkit's code are otherwise quoted from the documents and **must be re-checked** before any step starts: the working tree is edited by other agents |
+| **not read** | no code of hvmkit or hyperward was opened by this pass, only the documents above. So the first version of this document had no request or reply field of hyperward's protocol beyond `OpCatalog`. **Corrected 2026-12-21** from three read-only checks made by another session (a subagent report of `OpCatalog.cs`, `docs/policy.md`, `Models.cs` and `BrokerClient`/`BrokerTransport.cs`; of `crates/hvmkit-monitor/src/vm/`; and of `hyperward-rs` and `hvmkit-guestlink`); those facts are now marked **checked** and carry the reporter's file and line references, which I did not re-open. Statements about hvmkit's code are otherwise quoted from the documents and **must be re-checked** before any step starts: the working tree is edited by other agents |
 | **checked** | reported by the 2026-12-21 read-only checks above (source named; line numbers are from the working tree of that day and may have moved) |
 | **unconfirmed** | from memory or inference; nothing read. Collected in section 13 |
 
@@ -108,7 +108,7 @@ because a DLL that starts partitions under the caller's rights is the weakness `
  hvkit-gui  (later)             --+-- client pipe ---->  hvkit-supervisor: definition store, worker table, spawn, supervise, events
  hvkit-viewer (console, display)--/    JSON lines             |   one child per VM, job object, restricted token (O2)
  other Rust programs (library) -/                           |  worker pipe = child's stdin/stdout, framed (5.2)
-                                                       hvkit-worker  (binary: hvmkit-vm + a `Control` adapter)  one partition each
+                                                       hvkit-worker  (binary: hvmkit-monitor + a `Control` adapter)  one partition each
                                                               |  vsock / hvsock relay (hvmkit-guestlink)
                                                        guest:  hvkit-agent-linux, hvkit-agent-windows   (separate artefacts)
 ```
@@ -200,7 +200,7 @@ the note's section 5 says live outside `VmConfig`).
 
 - **Where the type and parser live.** In the low crate that M4 extracts for the profile and the L0 traits (D2 reversal, met at M4),
   so that the worker and the supervisor parse one definition with one parser, and the supervisor can validate a definition on a
-  machine with no WHP (L3 is pure, rule 4). The supervisor must not depend on `hvmkit-vm`, which holds the monitor and, through
+  machine with no WHP (L3 is pure, rule 4). The supervisor must not depend on `hvmkit-monitor`, which holds the monitor and, through
   `hvmkit-sys`, the WHP bindings. This is the strongest argument for the low crate and for K1 over K2 (section 6). Until M4 the
   supervisor cannot be built against a stable profile type, so the plan orders it so (9).
 - **What it contains.** The slots of the note's section 5 (name, boot, platform, interface, devices, limits) plus the run inputs. A
@@ -327,7 +327,7 @@ section sharpens K1 against what sections 5 and 7 found.
 | K3. several repositories by layer | `machine`, `control`, `agents`, targets | hard boundaries | skew multiplied; AGENTS.md multiplied; premature |
 
 **Refinement of K1 (new in this document).** The worker binary `hvkit-worker` lives in **hypervkit**, not in hvmkit: it is
-`hvmkit-vm` plus the stdio adapter for the `Control` seam. That keeps every control-plane byte out of hvmkit (L0 to L2 never
+`hvmkit-monitor` plus the stdio adapter for the `Control` seam. That keeps every control-plane byte out of hvmkit (L0 to L2 never
 depend on L5 holds as a repository fact) and leaves `hvmkit run` byte-for-byte what it is. The price is that `cli::parse`'s
 validation and the file-opening steps now in `main.rs` must be reachable as library calls (the gap M3 already names); hypervkit
 must not reimplement a second copy of the validation rules (the M0 note records that the CLI holds the rules a second time
@@ -374,16 +374,16 @@ A trait defined at L0 (a cold seam: trait objects allowed, D4), implemented by t
   deadline, power-off, halt or failure.
 - **Checked: there is no `Control` trait.** `controls.rs` has four separate handles, `ShutdownControl` (:13), `ConsoleInput` (:30),
   `SerialInput` (:56) and `BalloonControl` (:90), each sending `Request::Wake(WakeReason::Input)`; there is no stop, pause or
-  resume command, no query and no event out. `hvmkit-proto/src/worker.rs` has its own worker state machine (`enum State` :146 with `Idle`, `Stopping` and `Stopped` :155, and a separate `enum Ending` :85, verified by a second read) that is **not connected to `hvmkit-vm`**: its relation to `hvkit-proto` (reuse it, or leave it and mirror it) is
+  resume command, no query and no event out. `hvmkit-proto/src/worker.rs` has its own worker state machine (`enum State` :146 with `Idle`, `Stopping` and `Stopped` :155, and a separate `enum Ending` :85, verified by a second read) that is **not connected to `hvmkit-monitor`**: its relation to `hvkit-proto` (reuse it, or leave it and mirror it) is
   to be read before H1 starts. The seam of 7.1 is therefore a **new trait that unifies those four handles**.
 - **A run with no deadline is a true gap (checked):** `Vm::run` takes a `Duration` (`handle.rs:567`), the CLI default is 60 s and the range 1 to 86400 (`cli.rs:47-55`), and `Duration::MAX` overflow is untested; the first change is a run with an optional deadline and a test for the overflow. A run without `--timeout-secs`: `serve` has no deadline by nature; O5 chose **no maximum lifetime** and a graceful-stop wait of
   30 s, so a worker without a supervisor stops only through O4's EOF rule. A caller-supplied `max_lifetime` stays optional (the relay
   already has an opt-in one, `HvSockRelayConfig::max_lifetime`).
 
-### 7.3 The profile crate below `hvmkit-vm` (M4's low crate)
+### 7.3 The profile crate below `hvmkit-monitor` (M4's low crate)
 
 For 5.1 and for the trait cycle of `windows.md` 7.13: one low crate holding the profile type, `validate`, the desugaring, the text
-form and the L0 traits. **hypervkit depends on it; so does `hvmkit-vm`.** `hvmkit-vm` keeps its modules for the platform and
+form and the L0 traits. **hypervkit depends on it; so does `hvmkit-monitor`.** `hvmkit-monitor` keeps its modules for the platform and
 the interface. This is the one structural change K1 needs. D2's reversal clause says to extract a crate when a second assembly point appears, so the *trigger* has fired; **but the extraction is not settled by the layering note**: it leaves the low crate unresolved against its own rule 4 (L3 is pure, no dependency) and rule 5 (enums that write bytes stay with the wire format, so the profile cannot own `IcProfile`, `NetProfile` and the others and must name them). A low crate that holds the profile and names those enums needs either to depend on the crates that own them or to hold their spec types; which, is **not decided by this document or by the layering note**.
 
 ### 7.4 Pause, resume, streaming console, stats snapshot
@@ -494,7 +494,7 @@ My reading (the labels C1 to C4 were not in the text I read; I take them to be t
 
 1. **Supervisor and CLI (H5, H6) before the first real partition (H7). Decided by the owner, 2026-12-21; the H7a alternative was not chosen.** The layering note (C3 before C4) and the control-plane stages 1 to 4 put the real partition first. Reason for the reversal: a real partition run needs the owner's word each time; running `serve` alone and later the supervisor costs two runs and the first proves less. With H1 to H6 green against a fake worker, one run exercises worker, supervisor and CLI together. Cost: a fault at H7 may be in any of three components. The rejected alternative was an H7a (`hvkit-worker` driven by a minimal harness, one run) before H5 and H6, which would have realigned with the layering note at the cost of one more word. The decision authorises no partition run: H7 still needs the owner's word in chat, in that session.
 2. **The worker binary lives in hypervkit (`hvkit-worker`), not as `serve` in hvmkit** (6). The control-plane note and the layering note put `serve` in hvmkit. Reason: L0 to L2 never depend on L5 holds as a repository fact. Cost: `hvmkit`'s CLI parsing and file-opening steps must be library calls first (M3).
-3. **M3b is merged with H2, after M4a.** The layering note puts the text form after M3 and before M4 (as a profile inside `hvmkit-vm`). Here it sits in the low crate, so the parser is written once. If the layering note's order is kept, the parser is written in `hvmkit-vm::machine` and moves with the module at M4 as a mechanical move.
+3. **M3b is merged with H2, after M4a.** The layering note puts the text form after M3 and before M4 (as a profile inside `hvmkit-monitor`). Here it sits in the low crate, so the parser is written once. If the layering note's order is kept, the parser is written in `hvmkit-monitor::machine` and moves with the module at M4 as a mechanical move.
 4. **M4's other steps are not scheduled here:** boot-from-the-profile, the `GuestInterface` seam and the `Platform` seam (three commits), and M5 to M7, are hvmkit's own schedule. H4 needs only the `Control` seam (7.1), not those seams; H7 needs M1 to M3 and M4a only.
 5. **The L0 `Command` and `Event` types arrive with the seam (H4), not at H1.** H1 defines wire messages in `hvkit-proto`; the layering note's C2 needs M4's seam, and so does this document, at H4.
 
@@ -643,7 +643,7 @@ the approval to push, and the partition-run approvals.
 4. **Cross-worker networking is undesigned** (the switch is in one process): sections 2.2 and 2.3 list the switch and NIC
    operations as later for this reason. A design is needed before they move.
 5. **Version skew** between hypervkit and hvmkit while M1 to M4 land under other agents' edits: the plan orders hvmkit's steps
-   first and depends on the low crate, not on `hvmkit-vm`'s internals.
+   first and depends on the low crate, not on `hvmkit-monitor`'s internals.
 6. **A console stream exposed too early** (risk 7 of the control-plane note): the `console` tier is a precondition (O10).
 7. **Scope drift:** "all Rust" can read as "rewrite everything now". This document ranks 21 of 53 operations as first (13 of them
    usable after H7, the 8 `guest_*` after H9); the rest wait for devices that do not exist.

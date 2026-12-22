@@ -23,13 +23,13 @@ Ranked by (benefit of fixing) / (risk and effort). "Effort" is one agent, one si
 | # | Finding | Evidence | Fix | Effort |
 |---|---|---|---|---|
 | 1 | One virtio-pci test "driver" (`World`, `Handler`, `Caps`, `put_desc`, `kick`, `setup_queue`) is copied into 6 test files in `hvmkit-virtio` and once more into `hvmkit-netport`; about 3 000 lines, roughly 2 600 of them redundant | `hvmkit-virtio/tests/{net,blk,balloon,vsock,gpu,pci}_driver.rs` lines 1-450 differ from `net_driver.rs` by 6 to 32 diff lines; `hvmkit-netport/tests/common/driver.rs:1` says "Copied from"; 92 diff lines | `tests/common/virtio_driver.rs` inside virtio first, then a `hvmkit-testkit` dev crate | S: 0.5 day, then M: 1 day |
-| 2 | `hvmkit-netport` (and through it the "pure" `hvmkit-netpeer`) depends on the whole monitor crate `hvmkit-vm`, hence on `hvmkit-sys` (WHP, the only `unsafe`), for four netvsc types | `hvmkit-netport/Cargo.toml:13`; `src/lib.rs:31` imports only `FrameSink, InjectRefused, MAX_INJECT_QUEUE, NetvscLink`; `hvmkit-netpeer/Cargo.toml:11` | Move `netvsc.rs` into its own crate; netport depends on that | M: 1 day |
-| 3 | `netvsc.rs` is 3 594 lines: 1 543 production plus 2 051 of tests, one `impl NetvscResponder` of about 770 lines; seven responsibilities in one file | `hvmkit-vm/src/netvsc.rs:114-1543` (consts, `rndis`, `nvsp`, stats, link, sinks, responder), tests from `:1544` | `netvsc/` directory by responsibility (target below) | M: 1 day |
-| 4 | `hvmkit-vm` is 35 % of all `src` (17 179 of 49 388 lines) and mixes the monitor, three device-model families, two VMBus probe responders, initramfs builders, a framebuffer writer, the report formatter and an MSR table | `hvmkit-vm/src/lib.rs:12-28` lists 17 modules; line counts in section 1.3 | Extract `netvsc` (finding 2); leave the rest; split `vm.rs` internally (finding 5); do not split further yet | covered by 2 and 5 |
-| 5 | `vm.rs` is 2 668 lines: errors, `RunReport` (34 public fields), controls, a 1 090-line `impl Monitor`, `VmConfig`, three factory newtypes, `Vm`, tests | `hvmkit-vm/src/vm.rs:135-340` (types), `:886-1976` (`impl Monitor`), `:2035-2121` (factories), `:2490` tests, `:2668` `mod monitor_tests;` (1 821 more lines) | `vm/` module directory: `config.rs`, `error.rs`, `report_types.rs`, `monitor.rs`, `handle.rs`, `tests/` | M: 1 day |
+| 2 | `hvmkit-netport` (and through it the "pure" `hvmkit-netpeer`) depends on the whole monitor crate `hvmkit-monitor`, hence on `hvmkit-sys` (WHP, the only `unsafe`), for four netvsc types | `hvmkit-netport/Cargo.toml:13`; `src/lib.rs:31` imports only `FrameSink, InjectRefused, MAX_INJECT_QUEUE, NetvscLink`; `hvmkit-netpeer/Cargo.toml:11` | Move `netvsc.rs` into its own crate; netport depends on that | M: 1 day |
+| 3 | `netvsc.rs` is 3 594 lines: 1 543 production plus 2 051 of tests, one `impl NetvscResponder` of about 770 lines; seven responsibilities in one file | `hvmkit-monitor/src/netvsc.rs:114-1543` (consts, `rndis`, `nvsp`, stats, link, sinks, responder), tests from `:1544` | `netvsc/` directory by responsibility (target below) | M: 1 day |
+| 4 | `hvmkit-monitor` is 35 % of all `src` (17 179 of 49 388 lines) and mixes the monitor, three device-model families, two VMBus probe responders, initramfs builders, a framebuffer writer, the report formatter and an MSR table | `hvmkit-monitor/src/lib.rs:12-28` lists 17 modules; line counts in section 1.3 | Extract `netvsc` (finding 2); leave the rest; split `vm.rs` internally (finding 5); do not split further yet | covered by 2 and 5 |
+| 5 | `vm.rs` is 2 668 lines: errors, `RunReport` (34 public fields), controls, a 1 090-line `impl Monitor`, `VmConfig`, three factory newtypes, `Vm`, tests | `hvmkit-monitor/src/vm.rs:135-340` (types), `:886-1976` (`impl Monitor`), `:2035-2121` (factories), `:2490` tests, `:2668` `mod monitor_tests;` (1 821 more lines) | `vm/` module directory: `config.rs`, `error.rs`, `report_types.rs`, `monitor.rs`, `handle.rs`, `tests/` | M: 1 day |
 | 6 | Most files over 1 500 lines are over because of inline tests: of the 8 such files 6 are test files or have a test tail above 40 % of the file. Moving the tail to a sibling file cuts `cli.rs` 2 028 to 997, `pci_host.rs` 1 852 to 874, `ic.rs` 1 652 to 1 138, `acpi.rs` 1 572 to 315 | per-file `#[cfg(test)]` line in section 1.2 | `#[cfg(test)] mod tests;` plus `tests.rs`; pure renames | S per file, 0.5 day for all |
 | 7 | `hvmkit-hv::ic` holds five protocols as inline `pub mod` blocks in one 1 652-line file (`kvp` alone is 511 lines) | `hvmkit-hv/src/ic.rs:259` negotiate, `:329` heartbeat, `:366` kvp, `:877` shutdown, `:1019` guest_service | `ic/` directory, one file per inline module; paths unchanged | S: 0.5 day |
-| 8 | Constants with several homes: the guest address map (MMIO bases, MSI address, window sizes) is written out separately in the monitor, tests and chipset; frame limits exist three times with two different values | `hvmkit-vm/src/vm.rs:111` `LOWEST_CHIPSET_MMIO = 0xFEC0_0000` vs `hvmkit-chipset/src/ioapic.rs:21` `MMIO_BASE = 0xFEC0_0000`; `BAR_BASE = 0x1_8000_0000` in 7 files; `0xFEE0_0000` in 19 places; `MAX_FRAME` at `hvmkit-netswitch/src/lib.rs:18` (9014), `hvmkit-vm/src/netvsc.rs:163` (9014), `hvmkit-virtio/src/net.rs:48` (65 589) | Derive, do not copy: `LOWEST_CHIPSET_MMIO = ioapic::MMIO_BASE`; one `memmap` module for the PCI windows and the MSI address; document why virtio differs | S: 0.5 day |
+| 8 | Constants with several homes: the guest address map (MMIO bases, MSI address, window sizes) is written out separately in the monitor, tests and chipset; frame limits exist three times with two different values | `hvmkit-monitor/src/vm.rs:111` `LOWEST_CHIPSET_MMIO = 0xFEC0_0000` vs `hvmkit-chipset/src/ioapic.rs:21` `MMIO_BASE = 0xFEC0_0000`; `BAR_BASE = 0x1_8000_0000` in 7 files; `0xFEE0_0000` in 19 places; `MAX_FRAME` at `hvmkit-netswitch/src/lib.rs:18` (9014), `hvmkit-monitor/src/netvsc.rs:163` (9014), `hvmkit-virtio/src/net.rs:48` (65 589) | Derive, do not copy: `LOWEST_CHIPSET_MMIO = ioapic::MMIO_BASE`; one `memmap` module for the PCI windows and the MSI address; document why virtio differs | S: 0.5 day |
 | 9 | Public surface wider than needed (heuristic): of 1 637 `pub` item names, 905 appear in no other crate and 519 appear in no other crate nor in the crate's own `tests/` | section 1.6 | Make `pub(crate)` module by module; only after the splits | L: 2 days, low value now |
 | 10 | Error and counter conventions differ: 13 of 25 error types have no `Display` or `Error` impl; two different `PciError`; two different `PumpReport`; counter suffix/prefix order differs (`outbox_dropped` vs `dropped_length`) | section 1.7 | Write a convention (below), apply to new code; rename only with a compatibility alias | M: 1 day, optional |
 | 11 | `docs/layout.md` is accurate in substance but one table row is 3 523 characters; the `hvmkit` row lists 2 dependencies, `Cargo.toml` has 4; `linux-guest-plan.md` is not indexed there | `docs/layout.md:31`, `crates/hvmkit/Cargo.toml:15-18`, `docs/layout.md` (no mention of `linux-guest-plan.md`) | Split the table into a short table plus per-crate notes; index docs by kind | S: 0.5 day |
@@ -43,7 +43,7 @@ Normal dependencies from the `Cargo.toml` of each crate (working tree; all 13 ma
 
 ```
 hvmkit (bin+lib) -> sys, vm, netport, netpeer           hvmkit/Cargo.toml:15-18
-hvmkit-vm        -> sys, boot, hv, vmbus, pci, chipset, virtio
+hvmkit-monitor        -> sys, boot, hv, vmbus, pci, chipset, virtio
 hvmkit-netpeer   -> netport                              (dev: netswitch, pci, virtio)
 hvmkit-netport   -> netswitch, virtio, vm                (dev: pci, sys)   hvmkit-netport/Cargo.toml:11-17
 hvmkit-guestlink -> virtio
@@ -59,14 +59,14 @@ Violations of "Dependencies point downwards" (`docs/layout.md:9`) and of the pur
 
 1. `netport -> vm` (`hvmkit-netport/Cargo.toml:13`). The only reason is four netvsc items, plus the doc links at
    `hvmkit-netport/src/lib.rs:7,14`. `netvsc.rs` itself needs nothing of the monitor except
-   `ProbeResponderFactory` and `ProbeSpec` (`hvmkit-vm/src/netvsc.rs:111`, used at `:825-864` in four constructor
+   `ProbeResponderFactory` and `ProbeSpec` (`hvmkit-monitor/src/netvsc.rs:111`, used at `:825-864` in four constructor
    helpers). Those two types are plain data over `hvmkit_vmbus::probe::ProbeResponder`
-   (`hvmkit-vm/src/vm.rs:2092-2139`); they belong in `hvmkit-vmbus::probe`. `hvmkit-vm/src/storvsc.rs` has the same single
+   (`hvmkit-monitor/src/vm.rs:2092-2139`); they belong in `hvmkit-vmbus::probe`. `hvmkit-monitor/src/storvsc.rs` has the same single
    import (`use crate::vm::{ProbeResponderFactory, ProbeSpec}`).
 2. Consequence: `hvmkit-netpeer` is described as "pure" (`docs/layout.md:25`: no socket, thread, clock) but its normal
    dependency chain is `netpeer -> netport -> vm -> sys`. Anyone linking the peer links the WHP bindings. The net crates
-   "need" `hvmkit-vm` only because netvsc lives in it (answer to the question asked).
-3. `hvmkit-vm/src/initrd.rs` reaches into the PCI host for a constant (`crate::pci_host::NET_MAC`, `initrd.rs`
+   "need" `hvmkit-monitor` only because netvsc lives in it (answer to the question asked).
+3. `hvmkit-monitor/src/initrd.rs` reaches into the PCI host for a constant (`crate::pci_host::NET_MAC`, `initrd.rs`
    `NET_PROBE_SRC`), tying a test-guest builder to a device model.
 4. No cycles. `hvmkit-sys` is the only crate where `unsafe` is allowed (`docs/layout.md:11`); nothing found contradicts it.
 5. Netvsc is the right crate boundary candidate: a netvsc crate would depend only on `hvmkit-vmbus` after the move
@@ -78,12 +78,12 @@ Files at or over 1 000 lines are 20. Those at or over 1 500 are 8. "Test tail" i
 
 | Lines | File | Test tail from | Production lines |
 |---|---|---|---|
-| 3 594 | `hvmkit-vm/src/netvsc.rs` | 1 544 | 1 543 |
-| 2 668 | `hvmkit-vm/src/vm.rs` | 2 490 | 2 489 (+1 821 in `vm/monitor_tests.rs`) |
+| 3 594 | `hvmkit-monitor/src/netvsc.rs` | 1 544 | 1 543 |
+| 2 668 | `hvmkit-monitor/src/vm.rs` | 2 490 | 2 489 (+1 821 in `vm/monitor_tests.rs`) |
 | 2 028 | `hvmkit/src/cli.rs` | 997 | 996 |
 | 1 879 | `hvmkit-virtio/tests/gpu_driver.rs` | tests/ | n/a |
-| 1 852 | `hvmkit-vm/src/pci_host.rs` | 874 | 873 |
-| 1 821 | `hvmkit-vm/src/vm/monitor_tests.rs` | file is tests | n/a |
+| 1 852 | `hvmkit-monitor/src/pci_host.rs` | 874 | 873 |
+| 1 821 | `hvmkit-monitor/src/vm/monitor_tests.rs` | file is tests | n/a |
 | 1 652 | `hvmkit-hv/src/ic.rs` | 1 138 | 1 137 |
 | 1 572 | `hvmkit-boot/src/acpi.rs` | 315 | 314 (so 1 258 lines of tests) |
 | 1 457 | `hvmkit-virtio/src/gpu.rs` | 1 208 | 1 207 |
@@ -96,7 +96,7 @@ Files at or over 1 000 lines are 20. Those at or over 1 500 are 8. "Test tail" i
 | 1 165 | `hvmkit-chipset/src/hpet.rs` | 537 | 536 |
 | 1 160 | `hvmkit-virtio/src/queue.rs` | 255 | 254 |
 | 1 143 | `hvmkit-pci/tests/hardening2.rs` | tests/ | n/a |
-| 1 134 | `hvmkit-vm/src/storvsc.rs` | 512 | 511 |
+| 1 134 | `hvmkit-monitor/src/storvsc.rs` | 512 | 511 |
 | 1 056 | `hvmkit-netpeer/src/tests.rs` | file is tests | n/a |
 
 Reading: only `vm.rs` (2 489) and `cli.rs` (996, a parser) and `probe.rs` (1 210, no inline tests) carry real production
@@ -108,7 +108,7 @@ netport 638 / 1 550 / 110.
 
 ### 1.3 Crates that are too big or mixed
 
-`hvmkit-vm` (`hvmkit-vm/src/lib.rs:12-28`, 17 modules):
+`hvmkit-monitor` (`hvmkit-monitor/src/lib.rs:12-28`, 17 modules):
 
 | Module | Lines | What it holds | Name says it? |
 |---|---|---|---|
@@ -157,8 +157,8 @@ Counts are `grep` over all `.rs` files in the working tree; "definitions" means 
 - **Ethernet frame builders in tests**: `hvmkit-netport/tests/common/mod.rs:13` (`eth`), `driver.rs:462` (`frame`),
   `tests/review_fixes.rs:19`, `hvmkit-netpeer/tests/peer_virtio.rs:32`, `hvmkit-netpeer/src/tests.rs:116-152`,
   `hvmkit-netswitch/src/tests.rs:13`, `hvmkit-virtio/tests/net_driver.rs:457`, `hvmkit/src/netsim.rs:177`: 8 variants.
-- **Guest-memory adapters**: `Mem<'a>(&mut GuestMemory)` in `hvmkit-sys/tests/linux.rs:559` and `hvmkit-vm/src/vm.rs:522`
-  (both `impl PageMemory`); `VirtioMem` at `hvmkit-vm/src/pci_host.rs:182`; test-only `GuestMemory` impls `Spy` in
+- **Guest-memory adapters**: `Mem<'a>(&mut GuestMemory)` in `hvmkit-sys/tests/linux.rs:559` and `hvmkit-monitor/src/vm.rs:522`
+  (both `impl PageMemory`); `VirtioMem` at `hvmkit-monitor/src/pci_host.rs:182`; test-only `GuestMemory` impls `Spy` in
   `virtio/src/memory.rs:96` and `queue.rs:1042`, `Holey`/`LateHole` in `gpu.rs:1352,1416`.
 - **Test "Guest" fixture structs** named `Guest` in three `tests/common` modules (vmbus `common/mod.rs:16`, guestlink `:50`,
   netport `common/mod.rs:25`): same name, different content; confusing but not duplicated code.
@@ -167,10 +167,10 @@ Counts are `grep` over all `.rs` files in the working tree; "definitions" means 
 
 | Constant | Where | Note |
 |---|---|---|
-| I/O APIC page `0xFEC0_0000` | `hvmkit-chipset/src/ioapic.rs:21` and `hvmkit-vm/src/vm.rs:111` (13 occurrences of the literal) | `LOWEST_CHIPSET_MMIO` can be defined as `ioapic::MMIO_BASE` |
+| I/O APIC page `0xFEC0_0000` | `hvmkit-chipset/src/ioapic.rs:21` and `hvmkit-monitor/src/vm.rs:111` (13 occurrences of the literal) | `LOWEST_CHIPSET_MMIO` can be defined as `ioapic::MMIO_BASE` |
 | local APIC / MSI address `0xFEE0_0000` | 19 occurrences: `hvmkit-sys/src/interrupt.rs` x3, `hvmkit-pci/tests/enumerate.rs` x4, all 6 virtio drivers, `hvmkit-netport/tests/common/driver.rs:24`, `vm.rs`, `pci_host.rs`, `chipset_host.rs`, `monitor_tests.rs` | no named constant in any production crate |
 | virtio BAR base `0x1_8000_0000` | `BAR_BASE` in 7 test files (`net_driver.rs:17`, `driver.rs:22`, ...), 9 literals | goes with finding 1 |
-| PCI windows `MEM32_BASE 0xC000_0000`, `MEM64_BASE 0x40_0000_0000` | `hvmkit-vm/src/pci_host.rs:41-47`; `0xC000_0000` 18 times | the boot crate also describes windows (`hvmkit_boot::acpi::PciWindows`), so the window values have two owners in principle |
+| PCI windows `MEM32_BASE 0xC000_0000`, `MEM64_BASE 0x40_0000_0000` | `hvmkit-monitor/src/pci_host.rs:41-47`; `0xC000_0000` 18 times | the boot crate also describes windows (`hvmkit_boot::acpi::PciWindows`), so the window values have two owners in principle |
 | Ethernet limits | `MIN_FRAME` 14 in netswitch `:16`, netvsc `:161`, virtio-net `:45`; `MAX_FRAME` 9014 in netswitch `:18` and netvsc `:163`, 65 589 in virtio-net `:48` | `docs/layout.md:23` marks 65 589 as an owner decision; the two 9014 values are meant to agree and nothing asserts it |
 | NIC MAC | `netvsc.rs:144` (`02:48:57:..`), `virtio/tests/net_driver.rs:453`, `driver.rs:458` | test values, harmless |
 | Caps | 160 `const [A-Z_]*(FRAME|PORTS|QUEUE|CAP|MAX)...` in `src/` | the cap list is spread over `AGENTS.md`, `docs/layout.md` and code; no single table in code |
@@ -186,7 +186,7 @@ through a `pub` module are counted as public.
 | Crate | `pub` names | Not named in any other crate | ...and not in own `tests/` |
 |---|---|---|---|
 | hvmkit-virtio | 381 | 209 | 84 |
-| hvmkit-vm | 334 | 205 | 179 |
+| hvmkit-monitor | 334 | 205 | 179 |
 | hvmkit-hv | 192 | 137 | 56 |
 | hvmkit-sys | 157 | 77 | 41 |
 | hvmkit-vmbus | 134 | 62 | 34 |
@@ -200,8 +200,8 @@ through a `pub` module are counted as public.
 | hvmkit-netpeer | 24 | 12 | 12 |
 | total | 1 637 | 905 | 519 |
 
-Reading: `hvmkit-vm` is the outlier (179 of 334 names are used nowhere outside its own `src/`); `hvmkit`'s 43 are
-binary-internal (`cli`, `main`), so `pub` there is cosmetic. `hvmkit-vm` items that other crates do use are few:
+Reading: `hvmkit-monitor` is the outlier (179 of 334 names are used nowhere outside its own `src/`); `hvmkit`'s 43 are
+binary-internal (`cli`, `main`), so `pub` there is cosmetic. `hvmkit-monitor` items that other crates do use are few:
 `netvsc::*` and `pci_host::{FIRST_DEVICE_SLOT, MEM64_BASE, PciExtras, PciHost}` (`hvmkit-netport/tests/pci_switch.rs:8-10`).
 
 ### 1.7 Error types and counter naming
@@ -210,7 +210,7 @@ Error types (25 `pub enum/struct *Error` found by grep): 12 with `Display` and `
 (`hvmkit-boot/src/acpi.rs:132` `ChipsetError`, `:322` `PciError`, `:703` `BuildError`; `hvmkit-boot/src/boot.rs:45`
 `BootError`; `hvmkit-boot/src/setup.rs` `SetupError`; `hvmkit-hv/src/synic.rs` `DeliverError`;
 `hvmkit-netpeer/src/lib.rs` `ConfigError`; `hvmkit-netswitch/src/lib.rs` `PinError`, `SwitchError`, `SendError`;
-`hvmkit-sys/src/mmio.rs` `DecodeError`; `hvmkit-virtio/src/blk.rs` `BlkError`; `hvmkit-vm/src/netvsc.rs`
+`hvmkit-sys/src/mmio.rs` `DecodeError`; `hvmkit-virtio/src/blk.rs` `BlkError`; `hvmkit-monitor/src/netvsc.rs`
 `DataError`). Two crates define a `PciError` (`hvmkit-boot/src/acpi.rs:322`, `hvmkit-pci/src/function.rs:185`); the
 first is a table-builder error, the second a function-model error. No `thiserror`/`anyhow` anywhere (no dependency
 outside the workspace), so each impl is hand written. Consequence: `BootError` and `VmError` chains cannot print their
@@ -228,14 +228,14 @@ naming is load-bearing for review, and it has no written rule.
 ### 1.8 Test layout
 
 - 57 `src` files have inline `#[cfg(test)]`; 3 use a sibling file (`hvmkit-netpeer/src/tests.rs`,
-  `hvmkit-netswitch/src/tests.rs`, `hvmkit-vm/src/vm/monitor_tests.rs`); 52 files in `crates/*/tests/`.
+  `hvmkit-netswitch/src/tests.rs`, `hvmkit-monitor/src/vm/monitor_tests.rs`); 52 files in `crates/*/tests/`.
 - `docs/layout.md:6-7` says unit tests are beside the code and integration tests in `tests/`: true; the third pattern
   (`tests.rs` sibling) is not mentioned.
 - Names by round: `hardening.rs` x7 (boot, chipset, hv, pci, sys, virtio, vmbus), `hardening2.rs` x3 (boot, hv, pci;
   1 335, 1 295, 1 143 lines), and, in the working tree only, untracked `gaps.rs` in boot, chipset and hv. These say when a
   file was written, not what it covers. Content of `hvmkit-boot/tests/hardening2.rs:1-5` is "power-management, chipset
   and PCI window builders with random parameters": that is a subject (`acpi_builders_random.rs`).
-- Ignored tests: 53 `#[ignore]` attributes (grep) across `hvmkit-sys/tests` and 5 files in `hvmkit-vm/tests`;
+- Ignored tests: 53 `#[ignore]` attributes (grep) across `hvmkit-sys/tests` and 5 files in `hvmkit-monitor/tests`;
   `scripts/run-guest-tests.ps1` scans only two of those locations (stated in `AGENTS.md`, not re-measured here).
 - `tests/common/mod.rs` exists in three crates (vmbus, guestlink, netport) with unrelated content.
 
@@ -252,11 +252,11 @@ naming is load-bearing for review, and it has no written rule.
   plan (for example `ethernet-nic-plan.md` sections 10 to 13 are results), so a plan is also a log.
 - Index accuracy (`docs/layout.md`): 21 of 22 files are referenced from `layout.md`, `README.md`, `ROADMAP.md` or
   `AGENTS.md` (script check at 164926c); `linux-guest-plan.md` appears only in `ROADMAP.md`. `layout.md` is 17 957 characters
-  on 37 lines, 7 lines over 1 000 characters, longest 3 523 (`docs/layout.md:31`, the `hvmkit-vm` row); it is a changelog
+  on 37 lines, 7 lines over 1 000 characters, longest 3 523 (`docs/layout.md:31`, the `hvmkit-monitor` row); it is a changelog
   inside table cells. Stale: the `hvmkit` row lists `-vm`, `-sys` while `crates/hvmkit/Cargo.toml:15-18` has also
   `hvmkit-netport` and `hvmkit-netpeer`; the test totals are stated for 66a3610, not HEAD.
-- Rules in `docs/layout.md:4-9` vs reality: "keep `lib.rs` to module declarations and re-exports" holds (`hvmkit-vm/src/lib.rs`
-  is 42 lines of `pub mod`/`pub use`); "lints in the manifest" holds except `hvmkit-vm/src/lib.rs:10-11` (`#![allow]`).
+- Rules in `docs/layout.md:4-9` vs reality: "keep `lib.rs` to module declarations and re-exports" holds (`hvmkit-monitor/src/lib.rs`
+  is 42 lines of `pub mod`/`pub use`); "lints in the manifest" holds except `hvmkit-monitor/src/lib.rs:10-11` (`#![allow]`).
 
 ### 1.10 Scripts layout
 
@@ -269,7 +269,7 @@ gates only). Not measured: whether `gate.ps1` is run in any CI (no CI files in t
 
 ### 2.1 Files to split
 
-`hvmkit-vm/src/netvsc.rs` becomes `netvsc/` (or, after step 6, the `hvmkit-netvsc` crate `src/`):
+`hvmkit-monitor/src/netvsc.rs` becomes `netvsc/` (or, after step 6, the `hvmkit-netvsc` crate `src/`):
 
 ```
 netvsc/mod.rs        docs, `NETWORK_CLASS`, constants, re-exports          now :1-181
@@ -284,7 +284,7 @@ netvsc/tests/*.rs    one file per area of the 57 tests                    now :1
 
 `responder.rs` keeps the one `impl`; a further split of `handle_other` (`:967`, 160 lines) is a later, behavioral step.
 
-`hvmkit-vm/src/vm.rs` becomes `vm/`: `config.rs` (`VmConfig`, `ProbeSpec`, three factories, `ram_limit`, now `:100-135`,
+`hvmkit-monitor/src/vm.rs` becomes `vm/`: `config.rs` (`VmConfig`, `ProbeSpec`, three factories, `ram_limit`, now `:100-135`,
 `:1976-2155`), `error.rs` (`VmError`, `Ending`, `:135-216`), `report_types.rs` (`RunReport`, `WakeCounts`,
 `ChannelSummary`, `probe_report_text`, `:217-520`; `report.rs` keeps formatting), `monitor.rs` (`Monitor`, 1 090-line impl,
 `:679-1976`; split exits from housekeeping if wanted: `handle_exit` `:1264`, `service` `:1101`), `handle.rs` (`Vm`, controls,
@@ -293,11 +293,11 @@ netvsc/tests/*.rs    one file per area of the 57 tests                    now :1
 `hvmkit-hv/src/ic.rs` becomes `ic/mod.rs` (header, version, `IcError`, `write_packet`, `parse_packet`; now `:1-258`),
 `ic/negotiate.rs`, `heartbeat.rs`, `kvp.rs`, `shutdown.rs`, `guest_service.rs`, `ic/tests.rs`.
 
-Test extraction only (`#[cfg(test)] mod tests;`): `hvmkit/src/cli.rs` (tail `:997`), `hvmkit-vm/src/pci_host.rs` (`:874`),
+Test extraction only (`#[cfg(test)] mod tests;`): `hvmkit/src/cli.rs` (tail `:997`), `hvmkit-monitor/src/pci_host.rs` (`:874`),
 `hvmkit-boot/src/acpi.rs` (`:315`), `hvmkit-virtio/src/{gpu,vsock}.rs`, `hvmkit-chipset/src/hpet.rs`,
-`hvmkit-vm/src/storvsc.rs`, `hvmkit-hv/src/ic.rs`.
+`hvmkit-monitor/src/storvsc.rs`, `hvmkit-hv/src/ic.rs`.
 
-`hvmkit-vm/src/pci_host.rs` later: `pci_host/{mod,devices,extras,report}.rs`; `devices.rs` renamed `legacy_io.rs`
+`hvmkit-monitor/src/pci_host.rs` later: `pci_host/{mod,devices,extras,report}.rs`; `devices.rs` renamed `legacy_io.rs`
 (with a `pub use` alias for one release); `services.rs` renamed `ic_channels.rs`. Renames of public modules are API
 changes for `hvmkit` and `hvmkit-netport` (grep before).
 
@@ -305,21 +305,21 @@ changes for `hvmkit` and `hvmkit-netport` (grep before).
 
 Change:
 
-1. Move `ProbeResponderFactory` and `ProbeSpec` (`vm.rs:2092-2139`) to `hvmkit-vmbus::probe`; `hvmkit_vm::vm` re-exports them.
+1. Move `ProbeResponderFactory` and `ProbeSpec` (`vm.rs:2092-2139`) to `hvmkit-vmbus::probe`; `hvmkit_monitor::vm` re-exports them.
    They are plain data over `ProbeResponder`; `vm.rs` is the only thing in `vm` that touches them besides netvsc and storvsc.
-2. New crate `hvmkit-netvsc` (deps: `hvmkit-vmbus` only), holding the netvsc module. `hvmkit-vm` depends on it and
-   `pub use hvmkit_netvsc as netvsc;` in `lib.rs` keeps every `hvmkit_vm::netvsc::...` path working.
-   `hvmkit-netport` then depends on `hvmkit-netvsc` instead of `hvmkit-vm`; `hvmkit-vm` stays a dev-dependency of
+2. New crate `hvmkit-netvsc` (deps: `hvmkit-vmbus` only), holding the netvsc module. `hvmkit-monitor` depends on it and
+   `pub use hvmkit_netvsc as netvsc;` in `lib.rs` keeps every `hvmkit_monitor::netvsc::...` path working.
+   `hvmkit-netport` then depends on `hvmkit-netvsc` instead of `hvmkit-monitor`; `hvmkit-monitor` stays a dev-dependency of
    netport for `tests/pci_switch.rs` (no cycle: `vm` does not depend on `netport`). Result: `netpeer -> netport -> {netswitch,
    virtio, netvsc -> vmbus}`; no WHP in the net stack. Justification: finding 2, measurable by `cargo tree -p hvmkit-netpeer`.
 3. Optionally the same for `storvsc.rs` (1 134 lines) as `hvmkit-storvsc`; **not recommended now**: nothing outside the
-   monitor needs it, and the extraction would only reduce `hvmkit-vm`.
+   monitor needs it, and the extraction would only reduce `hvmkit-monitor`.
 
 Would not be worth moving:
 
 - `hvmkit-hv` into two crates (constants vs IC codec): same dependents (`vm`, `sys` dev), no layering gain, would break the
   `docs/sources.md` structure.
-- `pci_host.rs`, `chipset_host.rs`, `devices.rs` out of `hvmkit-vm`: they use the monitor's `IoAccess`/`PortBus`
+- `pci_host.rs`, `chipset_host.rs`, `devices.rs` out of `hvmkit-monitor`: they use the monitor's `IoAccess`/`PortBus`
   (`pci_host.rs:48` imports `crate::bus`), and the devices have one consumer.
 - `fb.rs`, `msr.rs`, `follow.rs`, `empty_pci.rs` as crates: 87 to 439 lines each; a crate costs a manifest, a lint table and
   documentation entries.
@@ -368,14 +368,14 @@ this directory.
 | 2 | `hvmkit-hv/src/ic.rs` to `ic/`: one file per inline `pub mod` plus `mod.rs` and `tests.rs` | same; public paths `hvmkit_hv::ic::kvp::...` unchanged | 0.5 day | low |
 | 3 | Dedupe virtio test driver inside `hvmkit-virtio`: create `tests/common/mod.rs` with `World`/`Handler`/`Caps`, make the 6 files `mod common;` (cargo treats `tests/common/mod.rs` as not a test) | test count unchanged; `git diff --stat` shows about 2 000 lines deleted and about 450 added | 0.5 day | medium: five files differ by up to 32 lines; keep per-device constants local |
 | 4 | `netvsc.rs` to `netvsc/` by responsibility (2.1), tests in `netvsc/tests/` | test count unchanged; `git diff --stat -M` shows renames | 1 day | medium: one `impl NetvscResponder` of 800 lines must stay in one file; other agents editing `netvsc.rs` conflict |
-| 5 | Move `ProbeResponderFactory` and `ProbeSpec` to `hvmkit-vmbus::probe`; re-export from `hvmkit_vm::vm` | all tests unchanged; no downstream `use` edited | 0.25 day | low |
-| 6 | New crate `hvmkit-netvsc` from `netvsc/`; `hvmkit-vm` re-exports `netvsc`; `hvmkit-netport` switches to it (`vm` becomes a dev-dep) | tests unchanged; `cargo tree -p hvmkit-netpeer` no longer lists `hvmkit-sys`; `git diff --stat -M` shows moves | 1 day | medium: manifest, lint table, `docs/layout.md` crate row, the `unsafe` claim in `docs/layout.md:11` stays true |
+| 5 | Move `ProbeResponderFactory` and `ProbeSpec` to `hvmkit-vmbus::probe`; re-export from `hvmkit_monitor::vm` | all tests unchanged; no downstream `use` edited | 0.25 day | low |
+| 6 | New crate `hvmkit-netvsc` from `netvsc/`; `hvmkit-monitor` re-exports `netvsc`; `hvmkit-netport` switches to it (`vm` becomes a dev-dep) | tests unchanged; `cargo tree -p hvmkit-netpeer` no longer lists `hvmkit-sys`; `git diff --stat -M` shows moves | 1 day | medium: manifest, lint table, `docs/layout.md` crate row, the `unsafe` claim in `docs/layout.md:11` stays true |
 | 7 | `vm.rs` to `vm/` (config, error, report types, monitor, handle) | tests unchanged; `pub use` list in `lib.rs:30-34` unchanged | 1 day | high of the code steps: largest private surface (`Monitor` fields); do after 6 so that nobody edits a moving netvsc |
 | 8 | Constants: `LOWEST_CHIPSET_MMIO = ioapic::MMIO_BASE`; named MSI address and BAR base in one module; test asserting the two 9014 values agree | tests + 1 new test | 0.5 day | low |
 | 9 | `hvmkit-testkit` crate (2.4); replace the 7 driver copies and frame builders | tests unchanged | 1 day | medium (dev-dependency cycle) |
 | 10 | Rename test files by subject (`hardening2`, `gaps`) and legacy modules (`devices`, `services`) with aliases | tests unchanged (names of test binaries change) | 0.5 day | medium: scripts and docs cite test file names (`scripts/`, `AGENTS.md` cites `tests/linux.rs`, `kvp_linux.rs`, ...): grep first |
 | 11 | `docs/layout.md`: split the row table, correct the `hvmkit` deps, index `linux-guest-plan.md`, add the conventions of 2.3; optionally group `docs/` into `plans/`, `notes/`, `measured/` (breaks every cross-link: only with a link checker) | `cargo doc` is unaffected; grep for old paths | 0.5 day | low; docs the owner says are not ours to edit (`smp-plan`, `virtio-transport-plan`, `vmbus-observed`) must not be moved from here |
-| 12 | `pub` to `pub(crate)` sweep, crate by crate, starting with `hvmkit-vm` | build fails where wrong; tests unchanged | 2 days | low-value, high-churn; optional |
+| 12 | `pub` to `pub(crate)` sweep, crate by crate, starting with `hvmkit-monitor` | build fails where wrong; tests unchanged | 2 days | low-value, high-churn; optional |
 
 Estimated total for steps 1 to 11: about 7.5 days of one agent. The first three steps are the cheapest and independent of
 each other.
@@ -389,7 +389,7 @@ each other.
   with no content changes, so `git log --follow` and `git diff -M` stay useful.
 - **Test visibility**: moving a test tail to `tests.rs` as a child module keeps access to private items; moving tests to
   `tests/` would not. Use child modules.
-- **Doc links**: intra-doc links such as `[`hvmkit_vm::netvsc::NetvscLink::inject_frame`]`
+- **Doc links**: intra-doc links such as `[`hvmkit_monitor::netvsc::NetvscLink::inject_frame`]`
   (`hvmkit-netport/src/lib.rs:7`) must still resolve after step 6; `cargo doc --no-deps` with `-D warnings` catches it.
 - **Re-exports hide breakage**: `pub use hvmkit_netvsc as netvsc;` keeps old paths, so a green build says nothing about
   downstream use of removed paths; steps that rename public modules (10) need a grep over all 13 crates.
@@ -411,20 +411,20 @@ since 164926c and what did not. Nothing in the audit's figures was edited.
 - 1234 `#[test]` attributes (`grep -rn '#\[test\]' crates --include=*.rs | wc -l`), the same number as `cargo test --workspace
   -- --list` lists (1234), of which 37 are ignored (`-- --list --ignored`) and 1197 passed in `cargo test --workspace
   --no-fail-fast` with 0 failed. At 164926c the audit counted 1164 attributes.
-- `hvmkit-vm/src` is 18 139 of the 50 690 `src` lines (35.8 %; finding 4 measured 17 179 of 49 388).
+- `hvmkit-monitor/src` is 18 139 of the 50 690 `src` lines (35.8 %; finding 4 measured 17 179 of 49 388).
 
 ### Findings, one by one
 
 | # | State at 1687349 | Evidence |
 |---|---|---|
 | 1 | **Done in `hvmkit-virtio` only.** 287d584 moved the shared driver into `tests/common/mod.rs` (462 lines); `balloon_driver.rs`, `blk_driver.rs`, `gpu_driver.rs`, `net_driver.rs`, `pci_driver.rs` and `vsock_driver.rs` include it with `#[path = "common/mod.rs"]` (not `mod common;` as step 3 planned: a module named `common` collides with `hvmkit_virtio::pci::common`). `rng_driver.rs` (343 lines) was not changed. `hvmkit-netport/tests/common/driver.rs` (485 lines) is still a copy ("Copied from `hvmkit-virtio/tests/net_driver.rs`"), and there is no `hvmkit-testkit` crate | `grep -ln 'common/mod.rs' crates/hvmkit-virtio/tests/*.rs`; `head crates/hvmkit-netport/tests/common/driver.rs`; `ls crates` |
-| 2 | Not done: `hvmkit-netport/Cargo.toml` still depends on `hvmkit-vm` | `crates/hvmkit-netport/Cargo.toml` |
-| 3 | Not done: `hvmkit-vm/src/netvsc.rs` is still one file, 3 594 lines, tests from `:1544`; there is no `netvsc/` directory | `wc -l`, `grep -n '#\[cfg(test)\]'` |
+| 2 | Not done: `hvmkit-netport/Cargo.toml` still depends on `hvmkit-monitor` | `crates/hvmkit-netport/Cargo.toml` |
+| 3 | Not done: `hvmkit-monitor/src/netvsc.rs` is still one file, 3 594 lines, tests from `:1544`; there is no `netvsc/` directory | `wc -l`, `grep -n '#\[cfg(test)\]'` |
 | 4 | Not done beyond what 2 and 5 cover | see 2, 5 |
 | 5 | Not done: `vm.rs` is 2 672 lines (2 668 in the audit) with `vm/monitor_tests.rs` 1 821 lines; no `vm/` split | `wc -l` |
 | 6 | **Done for three of the ten files, and `netpeer`/`netswitch` already had `src/tests.rs`.** `cli.rs` 1 012 lines with `cli/tests.rs` 1 017 (23cf669; the audit predicted 997), `pci_host.rs` 875 with `pci_host/tests.rs` 976 (1687349; predicted 874), `acpi.rs` 802 with `acpi/tests.rs` 785 (9b61e88). The audit's prediction for `acpi.rs` (315) was wrong: its first `#[cfg(test)]` at `:315` was on a test-only helper function (`vmbus_aml`), and the test module began at `:781` of the 1 572-line file; the measured `acpi.rs` is 802, not 315. **Not done:** `gpu.rs` (1 527 lines, tests from `:1208`), `vsock.rs` (1 331, `:1171`), `hpet.rs` (1 165, `:537`), `storvsc.rs` (1 134, `:512`), `netvsc.rs` (3 594, `:1544`) and `vm.rs` (2 672, tests at `:860` and `:1793`) | `wc -l`, `grep -n '#\[cfg(test)\]'`, `git show 164926c:crates/hvmkit-boot/src/acpi.rs` |
 | 7 | **Done** (2148df1): `hvmkit-hv/src/ic.rs` is gone; `ic/mod.rs` 278 lines, `negotiate.rs` 66, `heartbeat.rs` 33, `kvp.rs` 495, `shutdown.rs` 137, `guest_service.rs` 116 and `tests.rs` 511 (1 636 lines in all against 1 652). The `pub mod` names are the same (`hvmkit_hv::ic::kvp` and the others); `hvmkit-hv` still lists 46 unit tests | `wc -l crates/hvmkit-hv/src/ic/*.rs`; `grep -n 'mod ' crates/hvmkit-hv/src/ic/mod.rs` |
-| 8 | Not done: `LOWEST_CHIPSET_MMIO` is still the literal `0xFEC0_0000` at `hvmkit-vm/src/vm.rs:111` beside `ioapic::MMIO_BASE` at `hvmkit-chipset/src/ioapic.rs:21`. The rest of the finding (BAR base, MSI address, the three frame limits) was not re-measured | `grep -n` |
+| 8 | Not done: `LOWEST_CHIPSET_MMIO` is still the literal `0xFEC0_0000` at `hvmkit-monitor/src/vm.rs:111` beside `ioapic::MMIO_BASE` at `hvmkit-chipset/src/ioapic.rs:21`. The rest of the finding (BAR base, MSI address, the three frame limits) was not re-measured | `grep -n` |
 | 9 | Not re-measured | none |
 
 ### Steps of the migration plan
@@ -432,14 +432,14 @@ since 164926c and what did not. Nothing in the audit's figures was edited.
 Done: step 2 (`ic/`, 2148df1), step 3 for `hvmkit-virtio` (287d584), and the first step for `acpi.rs`, `cli.rs`, `pci_host.rs` and `ic.rs`
 (9b61e88, 23cf669, 1687349 and as part of 2148df1). Not done: step 1 for `gpu.rs`, `vsock.rs`, `hpet.rs`, `storvsc.rs`, `netvsc.rs` and `vm.rs`, and
 steps 4 to 10 and 12 (no `netvsc/`, no `hvmkit-netvsc` or `hvmkit-testkit` crate, `ProbeSpec` and `ProbeResponderFactory` still in
-`hvmkit-vm/src/vm.rs`, test files still named `hardening2` and `gaps`). Step 11 is partly done: `docs/layout.md` now lists the
+`hvmkit-monitor/src/vm.rs`, test files still named `hardening2` and `gaps`). Step 11 is partly done: `docs/layout.md` now lists the
 dependencies of `hvmkit` (`-vm`, `-sys`, `-netport`, `-netpeer`) and the test-file moves; its row table was not split. Step 0's baseline was
 not recorded by the commits above as far as this file can tell (not verified).
 
 ### What else changed that the audit's figures did not know about
 
 - f76a9bf wired `--gpu`, `--net-switch`, `--net-peer` and `--net-dhcp` into `VmConfig`, the monitor and the program, adding
-  `crates/hvmkit/src/netsim.rs` (270 lines); 48c7c0e added `crates/hvmkit-vm/src/initrd_net.rs` (956 lines),
+  `crates/hvmkit/src/netsim.rs` (270 lines); 48c7c0e added `crates/hvmkit-monitor/src/initrd_net.rs` (956 lines),
   `crates/hvmkit/tests/device_combinations.rs` (924 lines) and `crates/hvmkit/tests/real_net_probe.rs` (69 lines, ignored). The
   `hvmkit` crate now depends on `hvmkit-netport` and `hvmkit-netpeer`, which the audit's table of dependencies did not have.
 - MSRV 1.85 was made true by 48c7c0e (`docs/quickstart.md`, "Build configuration"); `cargo +1.85 check --workspace --all-targets`
@@ -461,8 +461,8 @@ driver tests of `hvmkit-virtio` and `hvmkit-netport` (and `hvmkit-netpeer`'s `pe
 Finding 2 (`netport -> vm -> sys`) is fixed. Measured on a `git archive` copy of 45b61ee with the files below overlaid, into a scratch target
 directory outside the repository; nothing was committed or pushed and no partition was started.
 
-**What netvsc needed from `hvmkit-vm`.** Only two items, both outside the old `netvsc/` directory: `ProbeResponderFactory` and `ProbeSpec`
-(`crates/hvmkit-vm/src/vm/config.rs`), used by `NetvscResponder::factory`, `factory_with_shared_stats` and `probe_spec` (`responder.rs`) and by
+**What netvsc needed from `hvmkit-monitor`.** Only two items, both outside the old `netvsc/` directory: `ProbeResponderFactory` and `ProbeSpec`
+(`crates/hvmkit-monitor/src/vm/config.rs`), used by `NetvscResponder::factory`, `factory_with_shared_stats` and `probe_spec` (`responder.rs`) and by
 one unit test. Every other import was `hvmkit_vmbus` (`ProbeResponder`, `Packet`, `Reply`, `ProbeMemory`, `PageMemory`, `SparseMemory`, `Host`,
 `message`), and `std`. Both types depend only on `hvmkit_vmbus::probe::ProbeResponder`, so the layering needed no redesign: they moved down to
 `hvmkit-vmbus`, the crate that owns the trait they wrap.
@@ -471,15 +471,15 @@ one unit test. Every other import was `hvmkit_vmbus` (`ProbeResponder`, `Packet`
 
 - `crates/hvmkit-vmbus/src/probe_spec.rs` (new): `ProbeResponderFactory` and `ProbeSpec`, text unchanged except that the factory's tuple field,
   which the monitor read as `(factory.0)()`, is private behind a new `ProbeResponderFactory::make(&self)`; the monitor calls `factory.make()`.
-  Re-exported at the `hvmkit-vmbus` crate root, and from `hvmkit-vm/src/vm/config.rs` by `pub use`, so `hvmkit_vm::{ProbeSpec,
-  ProbeResponderFactory}` and `hvmkit_vm::vm::...` are the same paths as before.
-- `crates/hvmkit-vm/src/netvsc/` became the crate `crates/hvmkit-netvsc` (`git mv`: `mod.rs` is `lib.rs`; the other nine files keep their
+  Re-exported at the `hvmkit-vmbus` crate root, and from `hvmkit-monitor/src/vm/config.rs` by `pub use`, so `hvmkit_monitor::{ProbeSpec,
+  ProbeResponderFactory}` and `hvmkit_monitor::vm::...` are the same paths as before.
+- `crates/hvmkit-monitor/src/netvsc/` became the crate `crates/hvmkit-netvsc` (`git mv`: `mod.rs` is `lib.rs`; the other nine files keep their
   names): `data`, `link`, `messages`, `nvsp`, `responder`, `rndis`, `sink`, `stats`, `tests`. Its only dependency is `hvmkit-vmbus`; the two
-  `use crate::vm::...` lines now read `use hvmkit_vmbus::probe_spec::...`. The two crate attributes that `hvmkit-vm` carried
+  `use crate::vm::...` lines now read `use hvmkit_vmbus::probe_spec::...`. The two crate attributes that `hvmkit-monitor` carried
   (`clippy::doc_markdown` allowed, `assert_is_empty` allowed under `cfg(test)`) were copied to its `lib.rs`.
-- `hvmkit-vm` depends on `hvmkit-netvsc` and has `pub use hvmkit_netvsc as netvsc;`, so `hvmkit_vm::netvsc::...` compiles everywhere it did,
-  including `crates/hvmkit-vm/tests/netvsc_linux.rs` and the netport tests, which were not touched. `hvmkit-netport` depends on `hvmkit-netvsc`
-  instead of `hvmkit-vm` (`src/lib.rs` and its doc links say `hvmkit_netvsc`); `hvmkit-vm` stays as a dev-dependency of `hvmkit-netport`
+- `hvmkit-monitor` depends on `hvmkit-netvsc` and has `pub use hvmkit_netvsc as netvsc;`, so `hvmkit_monitor::netvsc::...` compiles everywhere it did,
+  including `crates/hvmkit-monitor/tests/netvsc_linux.rs` and the netport tests, which were not touched. `hvmkit-netport` depends on `hvmkit-netvsc`
+  instead of `hvmkit-monitor` (`src/lib.rs` and its doc links say `hvmkit_netvsc`); `hvmkit-monitor` stays as a dev-dependency of `hvmkit-netport`
   for `tests/pci_switch.rs`, which uses `PciHost`.
 
 **`cargo tree -p hvmkit-netpeer -e normal`** (`mig6-tree-before.txt` and `mig6-tree-after.txt` in the session scratchpad):
@@ -487,12 +487,12 @@ one unit test. Every other import was `hvmkit_vmbus` (`ProbeResponder`, `Packet`
     before: netpeer -> netport -> { netswitch, virtio -> pci, vm -> { boot, chipset, hv, pci, sys, virtio, vmbus } }
     after:  netpeer -> netport -> { netswitch, netvsc -> vmbus, virtio -> pci }
 
-`hvmkit-vm` and `hvmkit-sys` are no longer in the tree of the protocol peer; `hvmkit-netpeer` and `hvmkit-netport` link no WHP binding.
+`hvmkit-monitor` and `hvmkit-sys` are no longer in the tree of the protocol peer; `hvmkit-netpeer` and `hvmkit-netport` link no WHP binding.
 
 **The test list is unchanged.** `cargo test --workspace -- --list` on the 45b61ee copy and again after the move: 1321 tests each; keyed by binary,
 the multiset of names is equal once the `netvsc::` module prefix that the moved unit tests lose is stripped, and the only per-binary count that
-moved is `hvmkit_vm` unit 322 to 265 and `hvmkit_netvsc` unit 0 to 57. `cargo test --workspace -- --ignored --list`: 42 tests before and after,
-names and per-binary counts identical (the 21 of `hvmkit-vm` are all in `tests/`, none moved). `cargo test --workspace`: 1279 passed, 0 failed,
+moved is `hvmkit_monitor` unit 322 to 265 and `hvmkit_netvsc` unit 0 to 57. `cargo test --workspace -- --ignored --list`: 42 tests before and after,
+names and per-binary counts identical (the 21 of `hvmkit-monitor` are all in `tests/`, none moved). `cargo test --workspace`: 1279 passed, 0 failed,
 42 ignored; no ignored test was run.
 
 **Gates** (the same copy): `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS='-D warnings' cargo doc
@@ -504,6 +504,6 @@ its two dependents' edges (9 lines).
 
 **Steps of the plan.** Step 4 (the `netvsc/` directory) was done by 7ff9191 and step 7 (`vm.rs` to `vm/`) by 45b61ee. Step 5 is done here with
 one deviation: the two types are in a new module `hvmkit_vmbus::probe_spec` (re-exported at the crate root) instead of `probe.rs`, which is
-already large; the re-exports keep every old path. Step 6 is done here (`hvmkit-vm` is a dev-dependency of `hvmkit-netport`, as the plan
+already large; the re-exports keep every old path. Step 6 is done here (`hvmkit-monitor` is a dev-dependency of `hvmkit-netport`, as the plan
 said). Not touched here: step 8 (constants), step 10 (test file names) and step 12, and the owner decision on `MAX_FRAME`; step 1 for `gpu.rs`,
 `vsock.rs` and `hpet.rs` was not re-checked (`hpet/tests.rs` exists now). The crate count is 15 (`docs/layout.md`, re-measured the same day).

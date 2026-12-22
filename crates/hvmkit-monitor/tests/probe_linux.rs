@@ -2,15 +2,15 @@
 //! prints what the guest writes to it (stage S0 of `docs/vmbus-storage-plan.md`).
 //!
 //! `#[ignore]`: creates a hypervisor partition and runs a real kernel for up to a minute. Run on purpose, with the
-//! owner's word (PLAN.md D3): `cargo test -p hvmkit-vm --test probe_linux -- --ignored --nocapture`.
+//! owner's word (PLAN.md D3): `cargo test -p hvmkit-monitor --test probe_linux -- --ignored --nocapture`.
 //!
 //! The class GUID `ba6163d9-04a1-4d29-b605-72e2ffb1dc7f` was typed from `docs/vmbus-storage-plan.md` section 2 (bytes
 //! found in the kernel image, role inferred and not observed). If the guest never opens the channel, this test still
 //! passes: that is the result, and it says the GUID is not the class. The test asserts only what the run observed
 //! (that it did not end badly) and never the content of a packet.
 
-use hvmkit_vm::initrd::sleeper_initrd;
-use hvmkit_vm::{Ending, ProbeSpec, Vm, VmConfig, probe_report_text};
+use hvmkit_monitor::initrd::sleeper_initrd;
+use hvmkit_monitor::{Ending, ProbeSpec, Vm, VmConfig, probe_report_text};
 use hvmkit_vmbus::probe::ProbeEvent;
 use std::time::Duration;
 

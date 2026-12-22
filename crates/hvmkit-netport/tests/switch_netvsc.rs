@@ -2,7 +2,7 @@
 //! the responder exposes: the guest's frames reach `FrameSink::on_frame` (what the responder calls for each
 //! frame it read from a send section) and frames for the guest are read back from the `NetvscLink` inject queue
 //! (what the responder wraps in a RNDIS packet and publishes). Both seams are tested against the responder
-//! itself in `hvmkit-vm`; this file tests the wiring.
+//! itself in `hvmkit-monitor`; this file tests the wiring.
 
 #![allow(clippy::cast_possible_truncation, clippy::many_single_char_names)]
 
@@ -10,7 +10,7 @@ mod common;
 
 use common::{BCAST, Guest, eth};
 use hvmkit_netport::{NetvscPort, Pump, SwitchHandle};
-use hvmkit_vm::netvsc::{
+use hvmkit_monitor::netvsc::{
     FrameSink, MAX_INJECT_FRAME, MAX_INJECT_QUEUE, NetvscLink, NetvscResponder,
 };
 

@@ -108,13 +108,13 @@ write".
 
 - A new crate `crates/hvmkit-guestlink`, std only, **no `unsafe`** (workspace lint), depending on `hvmkit-virtio` for
   `VsockBackend`, `ConnId`, `ConnState` and `VsockError` and on nothing else in the workspace. Dependency direction
-  `docs/layout.md`: `hvmkit-vm` would depend on it, never the reverse. Adding a crate and its dependency edge is an owner
+  `docs/layout.md`: `hvmkit-monitor` would depend on it, never the reverse. Adding a crate and its dependency edge is an owner
   decision (O3) and a dependency needs a reason in the commit message (`AGENTS.md`).
 - It owns two things and no VM state: (a) the **trait** and the message types below, and (b) the **relay**: one std thread per
   accepted local connection, bridging a byte stream (a `TcpStream` on `127.0.0.1`, later a named pipe) to the monitor. The pure
   trait/queue logic is unit-testable with no partition, exactly like `vsock.rs` is today.
-- `hvmkit-vm` owns the one thing that must stay in the monitor: calling the backend. A `Kind::Vsock(VirtioPciDevice<VsockDevice>)`
-  arm next to `Console`, `Net` and `Balloon` in `crates/hvmkit-vm/src/pci_host.rs:122-126`, and a `PciDevices.vsock:
+- `hvmkit-monitor` owns the one thing that must stay in the monitor: calling the backend. A `Kind::Vsock(VirtioPciDevice<VsockDevice>)`
+  arm next to `Console`, `Net` and `Balloon` in `crates/hvmkit-monitor/src/pci_host.rs:122-126`, and a `PciDevices.vsock:
   Option<u64>` (guest CID) beside `console`, `net`, `balloon` (:54-70) `[hw]`. This is the same wiring the net and balloon commit
   (`c2fc2c4`) used.
 
@@ -144,7 +144,7 @@ pub trait GuestLink: Send + Sync {
 `GuestChannel` is the in-process consumer's view (a test can drive it directly, as the `vsock.rs` tests drive the backend).
 Both traits are only message-passing proxies: the real `VsockBackend` is never shared. Because `hvmkit_sys::GuestMemory` is not
 `Send` and the crates forbid `unsafe`, the monitor is the **single owner** of the backend, and everything else talks to it
-through a request channel `[hw: crates/hvmkit-vm/src/vm.rs:3-10]`. The proxies follow that rule.
+through a request channel `[hw: crates/hvmkit-monitor/src/vm.rs:3-10]`. The proxies follow that rule.
 
 ### 2.4 Threading model with the monitor loop
 
@@ -304,7 +304,7 @@ the module files are not in the 2.7 MB `initrd.img` of that directory (not exami
 
 ### 4.3 Getting the agent into an initramfs
 
-`hvmkit-vm` builds initramfs images in memory (`crates/hvmkit-vm/src/initrd.rs`: `sleeper_initrd`, `hvc_writer_initrd`,
+`hvmkit-monitor` builds initramfs images in memory (`crates/hvmkit-monitor/src/initrd.rs`: `sleeper_initrd`, `hvc_writer_initrd`,
 `net_sender_initrd`; a hand-assembled ELF as `/init`, no libc). That is enough for a probe that opens a vsock socket by raw
 `syscall`, but the real agent is 893 lines of C using `fork`, `poll`, `posix_openpt`, `execve` and `snprintf`.
 
@@ -338,7 +338,7 @@ Plan (nothing run; **[owner]** where marked):
    other side wired to a *Rust-implemented scripted agent* that answers `Hello` and one `Start`/`Exit` (or hyperward's loopback
    agent bytes recorded once). It proves the byte pipe is transparent to `Frame.ReadAsync` and the hello timeout path. Requires
    running `dotnet test --filter` in hyperward (no VM; host-neutral) and is within the "no host change" rules.
-3. **Boot test, owner's word needed**: an `#[ignore]` partition test in `crates/hvmkit-vm/tests` boots the K1 initramfs with a
+3. **Boot test, owner's word needed**: an `#[ignore]` partition test in `crates/hvmkit-monitor/tests` boots the K1 initramfs with a
    vsock device, waits for the console line `HYPERWARD-AGENT-READY`, opens a link to port 5000 and reads the hello. Success
    criterion: the first frame is `Hello` with `agent` `hyperward-agent-linux`, `version` 2 and `os` containing `Linux`
    `[hyp: hyperward-agent.c:233]`, and `RunReport` shows the vsock device reached `DRIVER_OK` (the `PciHost` log already reports
@@ -386,7 +386,7 @@ the build choices above.
 | O2 | Whether and how the proof may use the host's `modules.vhd` (read-only mount, a user-space reader, or neither) | owner |
 | O3 | A new crate `hvmkit-guestlink` and its one dependency edge on `hvmkit-virtio` | owner (`docs/layout.md`, `AGENTS.md` dependency rule) |
 | O4 | The trait names and whether `GuestChannel` is the public surface or an implementation detail | owner |
-| O5 | A dedicated `WakeReason::Link` versus reusing `Input` | owner of `hvmkit-vm` |
+| O5 | A dedicated `WakeReason::Link` versus reusing `Input` | owner of `hvmkit-monitor` |
 | O6 | Named-pipe ACLs from Rust: a dependency, or `unsafe` in `hvmkit-sys` (the only crate allowed to have it) | owner |
 | O7 | Installing packages in the `archlinux` WSL distro, or any download (kernel source, a distribution kernel, a static BusyBox) | owner; **no network access or download is assumed anywhere in this plan** |
 | O8 | Starting any partition for steps 3 and 4 (`AGENTS.md`, `PLAN.md` D3) | owner, in chat, per session |

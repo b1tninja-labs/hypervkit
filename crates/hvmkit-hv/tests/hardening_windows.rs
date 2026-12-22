@@ -5,7 +5,7 @@
 //! Every Windows claim here is **confirmed by decompile** of the guest's `icsvc.dll` (the findings section is named in each
 //! test), **not observed**: no Windows guest has run against this codec. The small `guest_*` functions below are models of
 //! the decompiled guest checks, written from the findings, and exist so a test can ask "would the guest take this".
-//! Item 9 of section 10 (per-type instance GUIDs) belongs to the offers module of `hvmkit-vm` and is not tested here.
+//! Item 9 of section 10 (per-type instance GUIDs) belongs to the offers module of `hvmkit-monitor` and is not tested here.
 #![allow(clippy::doc_markdown, clippy::missing_panics_doc)]
 
 use hvmkit_hv::ic::timesync::{

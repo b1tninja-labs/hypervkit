@@ -16,13 +16,13 @@ use hvmkit::cli::{self, Command, RunOptions};
 use hvmkit::netsim;
 use hvmkit_boot::boot::{self, BootPlan};
 use hvmkit_netport::SwitchBackend;
-use hvmkit_vm::bus::{IoAccess, PortBus};
-use hvmkit_vm::pci_host::{
+use hvmkit_monitor::bus::{IoAccess, PortBus};
+use hvmkit_monitor::pci_host::{
     FIRST_DEVICE_SLOT, HOST_BRIDGE_SLOT, MEM32_BASE, MEM32_LEN, MEM64_BASE, MEM64_LEN, PciDevices,
     PciHost,
 };
-use hvmkit_vm::vm::{LOWEST_CHIPSET_MMIO, ram_limit};
-use hvmkit_vm::{PciExtras, SystemClock};
+use hvmkit_monitor::vm::{LOWEST_CHIPSET_MMIO, ram_limit};
+use hvmkit_monitor::{PciExtras, SystemClock};
 
 /// One optional switch of the command line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -526,7 +526,7 @@ fn build_and_check(on: &[Atom]) -> Built {
         .net_switch
         .then(|| netsim::build(options.net_peer.as_ref()).expect("the switch builds"));
     let backend = sim.as_ref().map(|s| {
-        Box::new(SwitchBackend::new(s.guest_port.clone())) as hvmkit_vm::pci_host::BoxedNetBackend
+        Box::new(SwitchBackend::new(s.guest_port.clone())) as hvmkit_monitor::pci_host::BoxedNetBackend
     });
     let mut host = PciHost::with_extras(&devices, &extras, backend)
         .unwrap_or_else(|e| panic!("{label}: the PCI host is refused: {e}"));

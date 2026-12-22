@@ -72,7 +72,7 @@ Why `ttyS0` wins: its `request_irq(4, ... IRQF_SHARED)` runs when the tty is fir
 
 ## 3. Harmless, or can it break the serial console?
 
-**The uart model never interrupts** `[repo]` `hvmkit-vm/src/devices.rs`: `Uart16550` collects transmitted bytes, "nothing is
+**The uart model never interrupts** `[repo]` `hvmkit-monitor/src/devices.rs`: `Uart16550` collects transmitted bytes, "nothing is
 ever received, no interrupt is ever raised"; IIR reads 0x01 (none pending), LSR reads 0x60 (transmitter empty), IER and MCR
 are plain stored bytes. And there is no I/O APIC and no 8259 model to carry a line anyway, so even a UART that wanted to
 interrupt has no path to a vCPU. So IRQ 4 is never asserted, whoever owns the number.
@@ -89,7 +89,7 @@ Consequences:
 - **The port number the UART claims is only a label.** Interrupt-driven transmit on `/dev/ttyS0` from user space would depend on
   THRE interrupts that never come; the 8250 driver has a test at startup and a polling fallback for a port with no working
   interrupt (`UART_BUG_THRE`, the backup timer) `[mem]`. **Not exercised here**: the test `/init` writes only to
-  `/dev/hvc0` (`hvmkit-vm/src/initrd.rs`, `[repo]`). A guest that writes to `/dev/ttyS0` or `/dev/console` after boot is
+  `/dev/hvc0` (`hvmkit-monitor/src/initrd.rs`, `[repo]`). A guest that writes to `/dev/ttyS0` or `/dev/console` after boot is
   untested.
 - **Real risk, order dependent.** If a virtio vector is allocated number 4 and requested **before** `ttyS0` is opened, the later
   `ttyS0` startup (`request_irq` with `IRQF_SHARED` against a non-shared owner) fails, and opening `/dev/ttyS0` or
@@ -174,7 +174,7 @@ Pass criteria for A: all three DRIVER_OK lines present, console text present, no
 
 ## 7. Run A, observed (2026-12-19)
 
-Test `console_of_record_is_hvc0_without_irq_clash` (`crates/hvmkit-vm/tests/linux.rs`), 1 vCPU, 256 MiB, console + net +
+Test `console_of_record_is_hvc0_without_irq_clash` (`crates/hvmkit-monitor/tests/linux.rs`), 1 vCPU, 256 MiB, console + net +
 balloon, no disk, run once alone (log in the scratchpad, `c2.log`; an earlier run `c1.log` failed only on a test assertion
 that was wrong, see below). Command line, exactly as section 5's run A:
 `earlycon=uart8250,io,0x3f8,115200 keep_bootcon console=ttyS0 console=hvc0 8250.nr_uarts=0 panic=-1 nokaslr

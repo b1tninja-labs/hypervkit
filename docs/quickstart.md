@@ -62,7 +62,7 @@ word in chat (`AGENTS.md`). The program's `run` path has not been exercised on a
 |---|---|---|
 | `--kernel <path\|wsl>` | bzImage to boot. **Required**, never implicit. | `wsl` = `C:\Program Files\WSL\tools\kernel` |
 | `--initrd <path\|builtin-sleeper\|builtin-hvc-writer\|builtin-kvp-daemon>` | initial ramdisk | default none (an empty initrd) |
-| `--cmdline <str>` | kernel command line | default is the one of `hvmkit-vm/tests/linux.rs` (`DEFAULT_CMDLINE`) |
+| `--cmdline <str>` | kernel command line | default is the one of `hvmkit-monitor/tests/linux.rs` (`DEFAULT_CMDLINE`) |
 | `--cpus <N>` | virtual processors | 1 to 8, default 1 |
 | `--mem-mib <N>` | guest memory in MiB | 64 to 16384, default 256; since f3c4f8d `Vm::boot_linux_with_config` refuses a size that would put RAM over the device windows (`VmError::RamOverlapsMmio`): above 3072 MiB (`0xC000_0000`) when a PCI device is configured, above 4076 MiB (`0xFEC0_0000`) otherwise. The argument parser itself still accepts up to 16384 **(not verified: that the program turns this into a boot error and exit code 3 was read from the code path, not run)** |
 | `--console` | attach the virtio console; its output is printed to stdout after the run | off |
@@ -82,7 +82,7 @@ word in chat (`AGENTS.md`). The program's `run` path has not been exercised on a
 | `--kvp-daemon-seconds <N>` | the built-in KVP daemon powers the guest off after N seconds | 1 to 50, default 12 (the initrd's own); needs `--initrd builtin-kvp-daemon` |
 | `--probe <class-guid>[,<instance-guid>][:<name>]` | offer a silent VMBus channel of any device class; what the guest wrote is printed after the run (a `--- probe ---` section on stdout). GUIDs are 8-4-4-4-12 hex; the instance defaults to a fixed pattern, the name to `probeN` | repeatable, at most 4; name of letters, digits, `_`, `.` and `-`, at most 32 bytes; no two probes with the same instance or name; since 29c1d00 the instance may not equal that of a service the run offers (heartbeat `11..11` and time sync `22..22` always; shutdown `33..33` with `--shutdown` or `--shutdown-after`; KVP `44..44` with `--kvp` or the built-in daemon initrd) |
 
-**`--probe` offers a silent channel only.** The storvsc and netvsc responders (`hvmkit_vm::storvsc`, `hvmkit_vm::netvsc`, which
+**`--probe` offers a silent channel only.** The storvsc and netvsc responders (`hvmkit_monitor::storvsc`, `hvmkit_monitor::netvsc`, which
 answer the init handshake of the guest's SCSI and network drivers and, since f45322f, an absent SCSI target and the RNDIS control sequence; they give it no disk and no NIC) are **library-only**: they are
 installed through `ProbeSpec` (`storvsc::probe_spec`, `netvsc::probe_spec`) in `VmConfig::probe`, and no `hvmkit run` flag selects
 one. Also since 29c1d00, `--kvp-daemon-seconds` plus 10 (`KVP_DAEMON_MARGIN_SECS`, for the guest to boot) must not exceed `--timeout-secs`.
@@ -120,7 +120,7 @@ and the guest's serial text on stdout (with `--follow` one line saying how many 
 report on **standard error**, and last the line `guest powered off` on stdout when the run ended as `Ending::GuestPoweredOff`.
 Stdout and stderr are therefore separate streams; redirect them separately.
 
-The report has two forms (`crates/hvmkit-vm/src/report.rs`). **The default** (`RunReport::summary`) is about ten lines: `ended:`
+The report has two forms (`crates/hvmkit-monitor/src/report.rs`). **The default** (`RunReport::summary`) is about ten lines: `ended:`
 (outcome, exits, elapsed), `exits per vp` with the wake-up counts, `channels:` (how many VMBus channels opened, and relid, stage
 and age of each), `counters:` (port accesses, hypercalls, MSR accesses answered, whether the PM1a power-off write was seen), an
 `msr:` line for each MSR table entry that was used and an `msr faults` line when the guest touched an MSR outside the table
@@ -131,7 +131,7 @@ tables, every `vmbus:` line (the hex dumps of the integration-component exchange
 `console:` line and the chipset detail. Neither form contains the serial text. `RunReport::print` and `diagnostics()` (used by the
 ignored partition tests) still print everything, serial text included.
 
-`Ending` (`crates/hvmkit-vm/src/vm.rs`) says how the run ended:
+`Ending` (`crates/hvmkit-monitor/src/vm.rs`) says how the run ended:
 
 | Variant | Meaning | Exit |
 |---|---|---|
@@ -166,7 +166,7 @@ forms above instead):
   operations refused ...` line after the records when any of the memory, drop, deferral or back-pressure counters is non-zero. A
   silent `--probe` leaves all of them at zero; they move only with a responder (library use).
 - `chipset`: what the I/O APIC, HPET and RTC did, `None` unless `VmConfig::chipset` was set.
-- `msr` (a `MsrReport`): per table entry of `hvmkit_vm::msr::RULES` the reads and writes answered, `faulted` (accesses to an MSR
+- `msr` (a `MsrReport`): per table entry of `hvmkit_monitor::msr::RULES` the reads and writes answered, `faulted` (accesses to an MSR
   outside the table, answered with `#GP`) and `faulted_first` (the first 16, MSR number and direction).
 - Bounds and what they dropped (29c1d00, all counted, none silent): `vmbus_log_dropped` (VMBus and IC log lines past
   `MAX_VMBUS_LOG_LINES` = 2000), `post_refusals` (refused `WHvPostVirtualProcessorSynicMessage` calls, of which the first 8 are
@@ -188,12 +188,12 @@ forms above instead):
 ## Ignored partition tests
 
 Tests that create a partition are marked `#[ignore]`, so `cargo test` and the gate skip them. They live in
-`crates/hvmkit-vm/tests/linux.rs` (11), `crates/hvmkit-vm/tests/kvp_linux.rs` (2), `crates/hvmkit-vm/tests/probe_linux.rs` (3),
-`crates/hvmkit-vm/tests/storvsc_linux.rs` (2), `crates/hvmkit-vm/tests/netvsc_linux.rs` (1) and
-`crates/hvmkit-sys/tests/*.rs` (15): 19 ignored tests in `hvmkit-vm` and 15 in `hvmkit-sys` (34), from `cargo test -p <crate> -- --ignored --list`
-on 2026-12-19 at f3c4f8d. `scripts\run-guest-tests.ps1 -List` prints only 26 of them (11 + 15 from the script's file list; `-List` itself was last run at 7567e11): the script scans `hvmkit-vm/tests/linux.rs` and
+`crates/hvmkit-monitor/tests/linux.rs` (11), `crates/hvmkit-monitor/tests/kvp_linux.rs` (2), `crates/hvmkit-monitor/tests/probe_linux.rs` (3),
+`crates/hvmkit-monitor/tests/storvsc_linux.rs` (2), `crates/hvmkit-monitor/tests/netvsc_linux.rs` (1) and
+`crates/hvmkit-sys/tests/*.rs` (15): 19 ignored tests in `hvmkit-monitor` and 15 in `hvmkit-sys` (34), from `cargo test -p <crate> -- --ignored --list`
+on 2026-12-19 at f3c4f8d. `scripts\run-guest-tests.ps1 -List` prints only 26 of them (11 + 15 from the script's file list; `-List` itself was last run at 7567e11): the script scans `hvmkit-monitor/tests/linux.rs` and
 `hvmkit-sys/tests/*.rs` and **does not list or run the tests of `kvp_linux.rs`, `probe_linux.rs`, `storvsc_linux.rs` and `netvsc_linux.rs`**; those are run by hand with
-`cargo test -p hvmkit-vm --test kvp_linux -- --ignored` (or `--test probe_linux`, `--test storvsc_linux`, `--test netvsc_linux`). **Do not run any of them without the owner's word in chat in this session** (`AGENTS.md`).
+`cargo test -p hvmkit-monitor --test kvp_linux -- --ignored` (or `--test probe_linux`, `--test storvsc_linux`, `--test netvsc_linux`). **Do not run any of them without the owner's word in chat in this session** (`AGENTS.md`).
 
 The approved envelope: **one partition at a time, at most 2 vCPUs, 256 MiB, 60 s, no disk, no network.** The limits live in the tests;
 the script has no parameter for them.
@@ -234,7 +234,7 @@ From `docs/layout.md` (dependencies point downwards; `unsafe` is allowed only in
   access control.
 - `hvmkit-sys`: the WHP bindings (partition, VPs, run loop and exits, SynIC, interrupts, topology CPUID, XSAVE, dirty pages); the only
   crate with `unsafe`.
-- `hvmkit-vm`: the monitor: port-I/O device models, hypercall decoder, integration-component channels, clock, initramfs builders, PCI
+- `hvmkit-monitor`: the monitor: port-I/O device models, hypercall decoder, integration-component channels, clock, initramfs builders, PCI
   host, `VmConfig` and the event-driven `Vm` runner on 1 to 8 vCPUs; the library-only probe responders `storvsc` (init handshake, and an
   absent SCSI target) and `netvsc` (NVSP init and the RNDIS control sequence).
 
@@ -341,7 +341,7 @@ above that is refused at parse time with the limit named, the same `ram_limit` t
   peer to the switch (address 1 to 223 in the first octet, 1 to 254 in the last; MAC `02:00:00:00:00:02`); it needs `--net-switch`.
   Without `--net-dhcp` the peer serves four addresses from `.15` of its /24 (`10.0.2.2` serves `10.0.2.15` to `.18`);
   `--net-dhcp <first>:<size>` picks another pool (size 1 to 16) and `--net-dhcp off` serves none. A peer inside its own pool is refused.
-- The switch needs no thread: the monitor calls a hook (`hvmkit_vm::NetPump`) once per servicing pass and once per memory exit, and
+- The switch needs no thread: the monitor calls a hook (`hvmkit_monitor::NetPump`) once per servicing pass and once per memory exit, and
   while a hook is installed it wakes at least every 50 ms. The hook gets milliseconds and passes seconds to the switch (its ageing is
   300 ticks, so milliseconds would age a MAC out after 300 ms).
 

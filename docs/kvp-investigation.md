@@ -221,7 +221,7 @@ All of them need one partition each and the owner's word in chat before each run
 
 ### E1 (top): a registering daemon in the initramfs
 
-- **Change:** in `crates/hvmkit-vm/src/initrd.rs`, add an initramfs whose `/init` is a static, no-libc ELF generated like
+- **Change:** in `crates/hvmkit-monitor/src/initrd.rs`, add an initramfs whose `/init` is a static, no-libc ELF generated like
   `shutdown_helper_code`, doing, in order: `mount("devtmpfs", "/dev", "devtmpfs", 0, 0)` (create `/dev` in the cpio first);
   `open("/dev/vmbus/hv_kvp", O_RDWR)`; `write(fd, buf, 0x1d08)` where `buf` is zero except `buf[0] = 100`; `read(fd, buf,
   0x1d08)`; then `read` in a loop and sleep. The buffer should be in a writable segment with a larger memory size than file
@@ -277,7 +277,7 @@ All of them need one partition each and the owner's word in chat before each run
 ### E5: order of the offers
 
 - **Change:** offer the data-exchange class before the shutdown class (the offer table in
-  `crates/hvmkit-vm/src/services.rs`).
+  `crates/hvmkit-monitor/src/services.rs`).
 - **Confirms/refutes:** section 2.1 predicts no change: the gating is the driver's state, not the offer order or the relid.
   A change of outcome would mean an ordering effect that the disassembly does not show.
 - **Cost:** a one-line change and one 15 s run. **Risk:** low. Low expected value; useful only as a control.
@@ -306,8 +306,8 @@ function entry `0xffffffff81d787a0`. The instructions quoted in section 2 are at
 
 ## 8. Outcome of E1 and E2 (run 2026-12-19, 1 vCPU, 256 MiB, no disk, no network)
 
-Run with `kvp_daemon_initrd()` (`crates/hvmkit-vm/src/initrd.rs`) through
-`cargo test -p hvmkit-vm --test kvp_linux -- --ignored --nocapture`, one partition at a time. Logs (outside the
+Run with `kvp_daemon_initrd()` (`crates/hvmkit-monitor/src/initrd.rs`) through
+`cargo test -p hvmkit-monitor --test kvp_linux -- --ignored --nocapture`, one partition at a time. Logs (outside the
 repository): `D:\temp\claude\s\783438191693\scratchpad\kvp-e1-1.log` (E1, first version of the assertions),
 `kvp-e1-2.log` (E1, 14 s, passes), `kvp-e1-3.log` (E2, 42 s, passes). The helper is about 0x205 bytes of hand-assembled
 code (checked by disassembling it with Capstone), buffer on the stack, markers to `/dev/kmsg`.

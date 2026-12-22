@@ -1,4 +1,4 @@
-/// How a relay thread wakes the monitor. The monitor supplies it; in `hvmkit-vm` it would send
+/// How a relay thread wakes the monitor. The monitor supplies it; in `hvmkit-monitor` it would send
 /// `Request::Wake(WakeReason::Input)` on the monitor's channel, as `ConsoleInput::push` does. It must not block.
 pub trait Waker: Send + Sync {
     /// Ask the monitor to call [`crate::Relay::pump`] soon. Calls are coalesced: the relay calls this at most once

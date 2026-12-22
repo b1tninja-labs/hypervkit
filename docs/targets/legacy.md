@@ -57,7 +57,7 @@ The boundary: **a legacy guest asks the monitor to be a PC, not to be Hyper-V.**
 | Need | Where it lives today | State |
 |---|---|---|
 | Multiboot 1 header search, ELF32 `PT_LOAD` loader, module placement, info structure, memory map | `hvmkit-boot`: `multiboot.rs`, `elf.rs`, `loader`, `bootinfo` (pure; d14979a) | **code**; constants **unconfirmed against the text** |
-| 32-bit protected-mode entry (EAX magic, EBX info, flat segments, paging off, IF clear), GDT placement | `hvmkit-vm::multiboot_entry`, `vm::multiboot_boot`, `Vm::boot_multiboot_with_config`, `hvmkit-sys` `Entry32` | **run** (`docs/multiboot-real-run-2026-12-20.md`: CR0 0x11, EFLAGS 0x46, EAX 0x2BADB002, a readable info block, a module and a command line read back) |
+| 32-bit protected-mode entry (EAX magic, EBX info, flat segments, paging off, IF clear), GDT placement | `hvmkit-monitor::multiboot_entry`, `vm::multiboot_boot`, `Vm::boot_multiboot_with_config`, `hvmkit-sys` `Entry32` | **run** (`docs/multiboot-real-run-2026-12-20.md`: CR0 0x11, EFLAGS 0x46, EAX 0x2BADB002, a readable info block, a module and a command line read back) |
 | Real-mode entry for a boot sector or a BIOS-less real-mode image | WHP's reset state is real mode (`spike.run`); **no real-mode boot path exists** | not built |
 | BIOS `INT 10h/13h/15h/16h/1Ah` | nothing | not built (`hurd.bios`, `[open]`) |
 | A20 | state only: 8042 command and port 0x92 bit, "starts enabled", never aliases memory (a partition cannot mask line 20) | **run**, `docs/legacy-devices-real-run-2026-12-20.md`; every register fact **unconfirmed** |
@@ -218,8 +218,8 @@ Derived from `docs/layout.md` and the module tree (**code**); the target a crate
 | `hvmkit-chipset`: `pic`, `pit`, `uart`, `cmos_map`, `i8042`, `dma`, `vga`, `pcmisc` | one crate | **legacy-only** |
 | `hvmkit-chipset`: `ioapic`, `hpet`, `rtc` | same crate | **shared** (Windows plans use them; the legacy path uses the RTC) |
 | `hvmkit-virtio`: `ata` | beside virtio devices | **legacy-only**, in a crate whose name says otherwise (the model depends only on `BlockBackend`) |
-| `hvmkit-vm`: `multiboot_entry`, `vm::multiboot_boot`, `vm::extint`, `vm::mmio_string`, `vm::string_io`, `chipset_host` (legacy parts) | one crate | **legacy-only** modules inside the monitor |
-| `hvmkit-vm`: hypercall, SynIC, VMBus wiring, IC, storvsc, netvsc | | **Hyper-V guests** (Linux and Windows) |
+| `hvmkit-monitor`: `multiboot_entry`, `vm::multiboot_boot`, `vm::extint`, `vm::mmio_string`, `vm::string_io`, `chipset_host` (legacy parts) | one crate | **legacy-only** modules inside the monitor |
+| `hvmkit-monitor`: hypercall, SynIC, VMBus wiring, IC, storvsc, netvsc | | **Hyper-V guests** (Linux and Windows) |
 | `hvmkit-pci`, `hvmkit-netswitch`, `-netport`, `-netpeer` | | **shared**; a legacy NIC would add a model beside them |
 | CLI flags `--multiboot-*`, `--legacy-irq`, `--ide-*` | `hvmkit/src/cli.rs` | **legacy-only** |
 
@@ -227,7 +227,7 @@ Derived from `docs/layout.md` and the module tree (**code**); the target a crate
 
 **What legacy must not push into Linux or Windows paths** (each is a rule, and most are already enforced by a pinned test):
 
-1. No default change. `VmConfig::multiboot` is `None`, `legacy_irq` false, `ide` `None`, `multiboot_smp_tables` false; a Linux run is byte-identical, pinned by `crates/hvmkit-vm/tests/linux_golden.rs` and `crates/hvmkit/tests/linux_golden_cli.rs`. Any new legacy field is off by default and needs the same pin.
+1. No default change. `VmConfig::multiboot` is `None`, `legacy_irq` false, `ide` `None`, `multiboot_smp_tables` false; a Linux run is byte-identical, pinned by `crates/hvmkit-monitor/tests/linux_golden.rs` and `crates/hvmkit/tests/linux_golden_cli.rs`. Any new legacy field is off by default and needs the same pin.
 2. No legacy flag changes the Windows profile and no Windows flag changes a legacy run (the combination rules are usage errors: `--ide-disk` needs `--legacy-irq`, `--legacy-irq` and `--multiboot-smp-tables` need `--multiboot-kernel`, `--multiboot-kernel` refuses every Linux, PCI, framebuffer, VMBus and Windows option).
 3. No new unclaimed-port policy for Linux: the "unclaimed reads all ones" policy is global; the 8042, port 0x92, DMA and VGA answers exist **only** under `with_legacy_pc`. A change to the global policy (for example answering 0 for CMOS) would change Linux transcripts.
 4. The memory-access exit has one decoder (`mmio_bridge::emulate`); string MMIO is reached only for an exit the bridge refused as a string operation. Legacy work extends the decoder behind that rule and does not add a parallel path.
@@ -273,7 +273,7 @@ Derived from `docs/layout.md` and the module tree (**code**); the target a crate
 
 Another pass is working an **IDE IRQ14** run and another a **mini-gnumach rehearsal**; neither had a document at this writing
 (`docs/ide-irq-real-run-*.md` and `docs/hurd-rehearsal-*.md` did not exist at 76797ae, and the working tree had uncommitted edits to
-`crates/hvmkit-vm/src/vm/{config,handle}.rs`, `multiboot_boot.rs`, `crates/hvmkit/src/cli.rs` and three `survivors6_*` test files
+`crates/hvmkit-monitor/src/vm/{config,handle}.rs`, `multiboot_boot.rs`, `crates/hvmkit/src/cli.rs` and three `survivors6_*` test files
 that this pass did not read). When those documents appear, update section 1.1 (IRQ14, serial IRQ4, register read-back), section 5 and
 the status column of section 6. Nothing here assumes their outcome.
 
@@ -301,7 +301,7 @@ rule is one place to pin.
 
 Keep crates; add namespaces that say the target: `hvmkit-chipset::pc` (legacy devices, re-exporting `pic`, `pit`, `cmos_map`, `i8042`,
 `dma`, `vga`, `pcmisc`, `uart`) beside `hvmkit-chipset::apic` (`ioapic`, `hpet`, `rtc`); `hvmkit-boot::multiboot` (header, loader,
-bootinfo, smp_tables) beside `hvmkit-boot::linux` (bzImage, acpi build for Linux); `hvmkit-vm::legacy` for `multiboot_entry`,
+bootinfo, smp_tables) beside `hvmkit-boot::linux` (bzImage, acpi build for Linux); `hvmkit-monitor::legacy` for `multiboot_entry`,
 `multiboot_boot`, `extint`, `mmio_string`, `string_io`. These are renames of module paths with `pub use` shims at the old paths so no test
 or documentation reference breaks in one step. Benefit: grep-by-target, review ownership; cost: churn in `docs/` that cite module paths
 (the docs cite them heavily).
@@ -327,7 +327,7 @@ See section 13.
 
 The owner's direction (relayed 2026-12-20) is to make the per-target structure the main deliverable: layers, a first-class machine
 profile, dependency rules and a migration path. Everything here is a **design**; no code moved. Facts it starts from (**code**, read
-from `Cargo.toml` files and the module tree at 76797ae): `hvmkit-vm` depends on `-sys`, `-boot`, `-hv`, `-vmbus`, `-netvsc`,
+from `Cargo.toml` files and the module tree at 76797ae): `hvmkit-monitor` depends on `-sys`, `-boot`, `-hv`, `-vmbus`, `-netvsc`,
 `-pci`, `-chipset` and `-virtio`; `hvmkit-sys` (the only `unsafe`) depends on `-boot`, `-hv` and `-vmbus` (**wrong: dev-dependencies only, section 16.2**; the reason was **not
 checked** here; a layering rule in 12.7 would forbid it); the target is chosen at run time by `VmConfig` fields (`dialect`,
 `multiboot`, `legacy_irq`, `legacy_pc`, `ide`, `ide_compat`, `com1_input`, `multiboot_smp_tables`, a dozen `windows_*` fields) whose
@@ -422,14 +422,14 @@ Until then the profile records the intent and the assembler does not act on it.
 
 ### 12.10 Migration path (each step a separate commit; `linux_golden` byte-identical at every step)
 
-Pins that already exist and gate every step: `crates/hvmkit-vm/tests/linux_golden.rs`, `crates/hvmkit/tests/linux_golden_cli.rs`,
+Pins that already exist and gate every step: `crates/hvmkit-monitor/tests/linux_golden.rs`, `crates/hvmkit/tests/linux_golden_cli.rs`,
 the Windows "changes nothing but its own fields" tests, the four gates, and `cargo +1.85 check`. No step starts a partition. No step
 mixes a rename with a behaviour change.
 
 | Step | Change | Proves | Risk |
 |---|---|---|---|
 | **M0** | pin before moving: a test that `VmConfig::default()` plus today's CLI defaults equals the `linux-direct` value the profile will have (a table of fields and expected values), and one test per existing opt-in combination that records the `check_*` result (an allow/deny matrix of the current rules) | the rules are written down in a test before anything moves | none; tests only |
-| **M1** | add `MachineProfile`, the enums and `into_config(&self) -> VmConfig` as **data and a conversion only**, in a new module of `hvmkit-vm` (not a crate); nothing calls it | `profile.into_config()` equals the hand-written `VmConfig` for each preset, field by field | a second copy of the truth for a while; mitigated by the equality tests |
+| **M1** | add `MachineProfile`, the enums and `into_config(&self) -> VmConfig` as **data and a conversion only**, in a new module of `hvmkit-monitor` (not a crate); nothing calls it | `profile.into_config()` equals the hand-written `VmConfig` for each preset, field by field | a second copy of the truth for a while; mitigated by the equality tests |
 | **M2** | `MachineProfile::validate` ported from `check_multiboot`, `check_legacy`, `check_windows`, with the M0 matrix as its test; the old `check_*` functions call it and stay | one source for the rules, old entry points unchanged | message text may differ; keep the strings that tests and the CLI print |
 | **M3** | the CLI builds a profile: `--machine <name>` (default `linux-direct`, implicit), with every present flag kept as an alias and parsed to the same `VmConfig` as before; `device_combinations.rs`-style tests assert alias equivalence (`--legacy-irq` + Multiboot flags ≡ `--machine legacy-pc`) | the new front end is a pure re-spelling | help text, usage-error wording |
 | **M4** | `Vm` boots from `profile.into_config()`; `VmConfig` remains the internal form and public for tests | the assembler path is exercised by the golden tests | the largest behavioural surface; the golden tests are the guard |
@@ -636,7 +636,7 @@ point at script execution. It needs one partition run and no code. After it, in 
 distinguishes none of the explanations for the silence today.
 
 **Refusing a path under `D:\hurd`** (outline only, not built, the owner's call). `path_policy` and `open_judged` in
-`hvmkit-vm/src/vm/config.rs` judge the given text before any file access and the open handle's final path after it. A rule
+`hvmkit-monitor/src/vm/config.rs` judge the given text before any file access and the open handle's final path after it. A rule
 would apply at both points, ignore case, normalise `/` and `\\?\`, and compare whole components (`D:\hurdle` passes). Placed
 there it covers every input file; an IDE-only rule needs its own wrapper around the disk open. It needs an error variant that
 does not print the path, and tests that touch nothing under `D:\hurd`. It would not catch a hard link or a copy elsewhere, and
@@ -1368,7 +1368,7 @@ Port I/O goes through `vm/exits.rs`: a chipset claim first, then `PciHost::claim
 tables to find them"). The 8259 pair has an ELCR (`0x4D0`, `0x4D1`, level inputs; IRQ 11 is software-writable) and `ChipsetHost::sync`
 already drives IRQ 4 and IRQ 14 to **line levels**, so a level device has a pattern to copy.
 
-**Design choice.** Do not grow the virtio `PciHost`. Add a small `LegacyPci` in `hvmkit-vm` (beside `empty_pci.rs`) that *replaces*
+**Design choice.** Do not grow the virtio `PciHost`. Add a small `LegacyPci` in `hvmkit-monitor` (beside `empty_pci.rs`) that *replaces*
 `EmptyPci` when a card is configured: a `PciBus` with the host bridge at slot 0 and the card at slot 1, answering the same
 configuration ports. The virtio paths, `check_multiboot`'s PCI refusal and every existing golden stay as they are.
 
@@ -1405,7 +1405,7 @@ configuration ports. The virtio paths, `check_multiboot`'s PCI refusal and every
    is already printed by the drivers: `netdde`'s NE2000 path prints `RealTek RTL-8029 found at <io>, IRQ <n>, <mac>` (16.28), the e1000 prints
    `(PCI:33MHz:32-bit) <mac>` and `Intel(R) PRO/1000 Network Connection` (16.29); then whether `netcfg` shows its interface or DHCP dialog.
 
-**Files touched** (so that a writer knows who else is in them): new `hvmkit-vm/src/legacy_pci.rs` (+ `tests.rs`), `vm/exits.rs` (two arms), `vm/monitor.rs`
+**Files touched** (so that a writer knows who else is in them): new `hvmkit-monitor/src/legacy_pci.rs` (+ `tests.rs`), `vm/exits.rs` (two arms), `vm/monitor.rs`
 (`set_pci`), `chipset_host.rs` (one more level line), `vm/config.rs` (field and check), `vm/run_report.rs`/`report.rs` (non-zero counters), `hvmkit/src/cli.rs`
 and `main.rs` (flag, link construction), the golden files and `docs/layout.md`. Other agents edit `cli.rs`, `main.rs`, `vm/` and the goldens; at the time of this plan the tree was clean, but
 stage named files and read `git diff --cached`.
@@ -1419,10 +1419,10 @@ allowed.
 
 ### 16.33 Wiring steps 1 and 2 of 16.32: a PCI bus with the card, BARs placed, ports routed (2026-12-21, no partition run)
 
-**What exists.** `hvmkit_vm::legacy_pci::LegacyPci` (`crates/hvmkit-vm/src/legacy_pci.rs`, tests in `legacy_pci/tests.rs`): a `PciBus` with the host bridge at slot 0
+**What exists.** `hvmkit_monitor::legacy_pci::LegacyPci` (`crates/hvmkit-monitor/src/legacy_pci.rs`, tests in `legacy_pci/tests.rs`): a `PciBus` with the host bridge at slot 0
 and one card at slot 3 (`CARD_SLOT`, the virtio host's first device slot). `PortBus::set_legacy_pci` installs it and removes the empty bus; the port bus asks it
 first, so the configuration ports, a plain `in`/`out` and the string-I/O path (which already goes through `PortBus::handle`) all reach it with no change to `vm/exits.rs`.
-Nothing constructs it yet: no `VmConfig` field, no flag, no monitor call (16.32 step 6), so every existing run is byte-identical. New dependency `hvmkit-vm` on
+Nothing constructs it yet: no `VmConfig` field, no flag, no monitor call (16.32 step 6), so every existing run is byte-identical. New dependency `hvmkit-monitor` on
 `hvmkit-nic-legacy` (the models of 16.31); `layer_check.rs` lists the crate and the module as Platform and one dated module edge, `bus` to `legacy_pci`.
 
 **What it does.** At construction it does what a BIOS would: writes the BAR (NE2000: I/O `0xC000`; e1000: BAR 0 memory `0xC000_0000` and BAR 2 I/O `0xC100`), sets
@@ -1438,7 +1438,7 @@ dwords); BAR move; I/O enable clear; the legacy-port guard; the e1000's two BARs
 
 **Gates (2026-12-21, `git archive HEAD` copy plus the named files, own target directory):** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps`,
 `cargo +1.85 check --workspace --all-targets` exit 0; `cargo test --workspace --no-fail-fast` passed everything except `layer_check` (two tests, which needed the table entries above); after adding them
-`layer_check` passes 6 of 6 and clippy on `hvmkit-vm` is clean. The whole workspace test run was not repeated after that one change.
+`layer_check` passes 6 of 6 and clippy on `hvmkit-monitor` is clean. The whole workspace test run was not repeated after that one change.
 
 **Still inferred, not read.** That `pci-arbiter` and `netdde` take BARs a host has already placed (no firmware ran), that IRQ 11 is a line the guest will accept, and the I/O window semantics of the e1000.
 Not done: steps 3 to 6 and 8 of 16.32.
@@ -1491,7 +1491,7 @@ One partition run with the owner's word ("Run ne2000"), release build of 58d225f
 
 ### 16.37 The card's counters in the run report (2026-12-21)
 
-The report now carries one `chipset: legacy nic: ...` line **only when `--legacy-nic` is given** (the default report is unchanged): configuration reads, writes (of those, to a BAR and to the command register) addressed to the card's slot, accesses to its I/O window and memory BAR, refused claims, frames out and in with their drops, pump budget hits, and whether the interrupt line is asserted at the end. `LegacyPci` tracks the guest's last write to port `0xCF8` to tell a data access to the card's slot from one to another function. Tests: 2 in `legacy_pci/tests.rs` (`card_counters`) and 1 in `monitor_tests.rs` (the line exists with a card and not without); dropping the slot check from the address test made the first fail, reverted. Gates on a `git archive HEAD` copy plus the changed files: fmt, clippy `-D warnings` exit 0; `hvmkit-vm` tests 871 passed, 0 failed (the earlier workspace run of this change before a clippy-driven split of `Monitor::report`: 3014 passed, 0 failed, 106 ignored). One more run with the owner's word would now show whether `netdde` found and programmed the card; the line reads `config reads 0` if it never addressed the slot.
+The report now carries one `chipset: legacy nic: ...` line **only when `--legacy-nic` is given** (the default report is unchanged): configuration reads, writes (of those, to a BAR and to the command register) addressed to the card's slot, accesses to its I/O window and memory BAR, refused claims, frames out and in with their drops, pump budget hits, and whether the interrupt line is asserted at the end. `LegacyPci` tracks the guest's last write to port `0xCF8` to tell a data access to the card's slot from one to another function. Tests: 2 in `legacy_pci/tests.rs` (`card_counters`) and 1 in `monitor_tests.rs` (the line exists with a card and not without); dropping the slot check from the address test made the first fail, reverted. Gates on a `git archive HEAD` copy plus the changed files: fmt, clippy `-D warnings` exit 0; `hvmkit-monitor` tests 871 passed, 0 failed (the earlier workspace run of this change before a clippy-driven split of `Monitor::report`: 3014 passed, 0 failed, 106 ignored). One more run with the owner's word would now show whether `netdde` found and programmed the card; the line reads `config reads 0` if it never addressed the slot.
 
 ### 16.38 Second run with `--legacy-nic ne2000`, with the card's counters (2026-12-21)
 
@@ -1505,7 +1505,7 @@ The report line: `legacy nic: config reads 11 writes 2 (bar 0 command 2) io 256 
 
 ### 16.39 The card line shows the command register (2026-12-21)
 
-The `legacy nic:` line now starts with the card's command register as it stands at the end of the run (`command 0x0007`: I/O, memory and bus-master enabled, as the host sets it at boot), so a run shows whether the guest left the card enabled or disabled it. The existing test pins the prefix; gates on a `git archive HEAD` copy plus the two changed files: fmt and clippy `-D warnings` exit 0, `hvmkit-vm` 871 passed, 0 failed. No run was made with it; 16.38's two command writes are still unexplained until one is.
+The `legacy nic:` line now starts with the card's command register as it stands at the end of the run (`command 0x0007`: I/O, memory and bus-master enabled, as the host sets it at boot), so a run shows whether the guest left the card enabled or disabled it. The existing test pins the prefix; gates on a `git archive HEAD` copy plus the two changed files: fmt and clippy `-D warnings` exit 0, `hvmkit-monitor` 871 passed, 0 failed. No run was made with it; 16.38's two command writes are still unexplained until one is.
 
 ### 16.40 Third run with `--legacy-nic ne2000`, with the command register (2026-12-21)
 
@@ -1540,7 +1540,7 @@ One partition run with the owner's word ("Run e1000", in chat), release build of
 
 ### 16.43 The card's configuration trace (plan B of 16.42 built) (2026-12-22)
 
-With `--legacy-nic` the run report gains a second line, `chipset: legacy nic trace: r00:4=0x802910ec w04:4=0x7 ... (kept N, not kept M)`: the first `MAX_CONFIG_TRACE` = 64 configuration accesses addressed to the card's slot, oldest first (`r` or `w`, register in hex, width in bytes, value), and the number that did not fit (`LegacyPciCounters::config_trace_dropped`, saturating; the 64 is the host's choice, not an observed value). Off without a card, so the default report is unchanged. Tests: 2 in `legacy_pci/tests.rs` (`card_counters`: order and values, the cap and the drop count) and the monitor test now also expects one trace line; removing the cap made the cap test fail, reverted. Gates on a `git archive HEAD` copy (the tree after the rename to `hvmkit`) plus the changed files: fmt and clippy `-D warnings` exit 0, `hvmkit-vm` 873 passed, 0 failed (the earlier full-workspace run of this change, before a clippy rewrite of the line builder: 3016 passed, 0 failed, 106 ignored). **No run has used it.** One partition run with the owner's word, with the guest commands of plan C, reads it; a static reading of `netdde` (plan A) was given to a subagent and is not part of this section.
+With `--legacy-nic` the run report gains a second line, `chipset: legacy nic trace: r00:4=0x802910ec w04:4=0x7 ... (kept N, not kept M)`: the first `MAX_CONFIG_TRACE` = 64 configuration accesses addressed to the card's slot, oldest first (`r` or `w`, register in hex, width in bytes, value), and the number that did not fit (`LegacyPciCounters::config_trace_dropped`, saturating; the 64 is the host's choice, not an observed value). Off without a card, so the default report is unchanged. Tests: 2 in `legacy_pci/tests.rs` (`card_counters`: order and values, the cap and the drop count) and the monitor test now also expects one trace line; removing the cap made the cap test fail, reverted. Gates on a `git archive HEAD` copy (the tree after the rename to `hvmkit`) plus the changed files: fmt and clippy `-D warnings` exit 0, `hvmkit-monitor` 873 passed, 0 failed (the earlier full-workspace run of this change, before a clippy rewrite of the line builder: 3016 passed, 0 failed, 106 ignored). **No run has used it.** One partition run with the owner's word, with the guest commands of plan C, reads it; a static reading of `netdde` (plan A) was given to a subagent and is not part of this section.
 
 ### 16.44 `netdde`'s PCI path, read statically by a subagent (plan A of 16.42) (2026-12-22, static Ghidra reading, no run)
 

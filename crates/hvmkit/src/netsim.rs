@@ -1,5 +1,5 @@
 //! The in-process switch of `--net-switch`: one switch, the guest's port, and optionally a protocol peer (ARP, ICMP echo,
-//! DHCP) on a second port. `hvmkit-vm` cannot depend on the switch crates, so this module builds the pieces and hands the
+//! DHCP) on a second port. `hvmkit-monitor` cannot depend on the switch crates, so this module builds the pieces and hands the
 //! monitor a [`NetBackendFactory`] and a [`NetPump`] hook; the monitor calls the hook from its own thread (no thread is
 //! started here).
 //!
@@ -11,10 +11,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use hvmkit_netpeer::{DhcpConfig, Peer, PeerConfig};
 use hvmkit_netport::{SwitchBackend, SwitchHandle, SwitchPort};
-use hvmkit_vm::legacy_pci::{LegacyLink, LegacyLinkFactory};
-use hvmkit_vm::{NetBackendFactory, NetPump};
+use hvmkit_monitor::legacy_pci::{LegacyLink, LegacyLinkFactory};
+use hvmkit_monitor::{NetBackendFactory, NetPump};
 
-/// The MAC of the peer (locally administered, unicast; the guest's is `hvmkit_vm::pci_host::NET_MAC`, ending in 1).
+/// The MAC of the peer (locally administered, unicast; the guest's is `hvmkit_monitor::pci_host::NET_MAC`, ending in 1).
 pub const PEER_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x02];
 /// Ingress frames the switch forwards per pump call, and so per call of the hook (the peer reads at most 64 more).
 pub const PUMP_BUDGET: usize = 64;
@@ -42,7 +42,7 @@ pub struct NetSim {
     pub peer: Option<Arc<Mutex<Peer>>>,
     /// Makes the guest's virtio-net backend (a clone of the guest port).
     pub backend: NetBackendFactory,
-    /// The hook for [`hvmkit_vm::VmConfig::net_pump`].
+    /// The hook for [`hvmkit_monitor::VmConfig::net_pump`].
     pub pump: NetPump,
 }
 
@@ -52,7 +52,7 @@ pub struct NetSim {
 ///
 /// A message when the switch has no port or the peer's settings are refused.
 pub fn build(peer: Option<&PeerOption>) -> Result<NetSim, String> {
-    build_with_guest_mac(peer, hvmkit_vm::pci_host::NET_MAC)
+    build_with_guest_mac(peer, hvmkit_monitor::pci_host::NET_MAC)
 }
 
 /// [`build`] for a guest NIC whose MAC is `guest_mac`.
@@ -207,7 +207,7 @@ impl NetSim {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hvmkit_vm::pci_host::NET_MAC;
+    use hvmkit_monitor::pci_host::NET_MAC;
 
     const PEER_IP: [u8; 4] = [10, 0, 2, 2];
 
@@ -246,14 +246,14 @@ mod tests {
 
     #[test]
     fn the_legacy_cards_link_exchanges_an_arp_with_the_peer() {
-        use hvmkit_vm::legacy_pci::{CARD_MAC, LegacyLink};
+        use hvmkit_monitor::legacy_pci::{CARD_MAC, LegacyLink};
         let sim = build_with_guest_mac(Some(&option()), CARD_MAC).unwrap();
         // The factory makes links on the guest's port; the monitor's pump hook runs the switch and the peer.
         let card = {
             let f = sim.legacy_link();
             // `make` is private to the crate that owns the factory; the card builds it, so build a card.
-            let nic = hvmkit_vm::legacy_pci::LegacyNic {
-                kind: hvmkit_vm::legacy_pci::LegacyNicKind::Ne2000,
+            let nic = hvmkit_monitor::legacy_pci::LegacyNic {
+                kind: hvmkit_monitor::legacy_pci::LegacyNicKind::Ne2000,
                 mac: CARD_MAC,
                 link: Some(f),
             };

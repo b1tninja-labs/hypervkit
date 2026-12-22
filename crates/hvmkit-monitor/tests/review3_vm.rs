@@ -4,8 +4,8 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use hvmkit_vm::vm::VmConfig;
-use hvmkit_vm::vm::multiboot_boot::{
+use hvmkit_monitor::vm::VmConfig;
+use hvmkit_monitor::vm::multiboot_boot::{
     ReadCapError, SMP_TABLES_BASE, SMP_TABLES_LIMIT, read_file_capped, smp_plan,
 };
 
@@ -43,7 +43,7 @@ fn legacy_pc_without_multiboot_is_refused_by_the_config_check() {
 
 #[test]
 fn legacy_pc_needs_legacy_irq_and_a_multiboot_boot() {
-    let mb = hvmkit_vm::vm::MultibootBoot {
+    let mb = hvmkit_monitor::vm::MultibootBoot {
         kernel: vec![0u8; 16].into(),
         modules: Vec::new(),
         cmdline: String::new(),

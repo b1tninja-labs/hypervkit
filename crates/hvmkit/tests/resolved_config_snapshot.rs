@@ -18,9 +18,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hvmkit::cli::{self, Command, RunOptions};
-use hvmkit_vm::vm::multiboot_boot::ide_factory_from_file;
-use hvmkit_vm::vm::{MultibootBoot, VmConfig, WindowsDisk};
-use hvmkit_vm::{FollowHandle, SystemClock, TerminalFollow};
+use hvmkit_monitor::vm::multiboot_boot::ide_factory_from_file;
+use hvmkit_monitor::vm::{MultibootBoot, VmConfig, WindowsDisk};
+use hvmkit_monitor::{FollowHandle, SystemClock, TerminalFollow};
 
 #[path = "resolved_config/conversion.rs"]
 mod conversion;
@@ -1003,7 +1003,7 @@ fn main_fills(options: &RunOptions, scratch: &Scratch) -> VmConfig {
         probe: options
             .probes
             .iter()
-            .map(|p| hvmkit_vm::vm::ProbeSpec::new(p.class, p.instance, &p.name))
+            .map(|p| hvmkit_monitor::vm::ProbeSpec::new(p.class, p.instance, &p.name))
             .collect(),
         follow: options.follow.then(|| {
             FollowHandle::new(TerminalFollow::new(

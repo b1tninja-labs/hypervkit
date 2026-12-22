@@ -2,7 +2,7 @@
 //! the edges that break a rule today are in dated allow-lists that only shrink, and a new crate or module with no layer fails.
 //!
 //! Two checks. **Crate edges**: the normal and build dependencies `cargo metadata --no-deps` reports. **Module edges inside
-//! `hvmkit-vm`**: a text check of the production code for `crate::<module>` and `hvmkit_<crate>` paths (not only `use`
+//! `hvmkit-monitor`**: a text check of the production code for `crate::<module>` and `hvmkit_<crate>` paths (not only `use`
 //! lines), with comments, `#[cfg(test)]` and `#[cfg(doc)]` items and test files left out. A module's submodules take its
 //! layer. What a text check cannot see: a path through `super::` that leaves the top-level module, a re-export under another
 //! name, and a macro. An entry says that an edge exists, not how often it is used.
@@ -50,7 +50,7 @@ impl Layer {
     }
 }
 
-/// Every crate of the workspace. `hvmkit-vm` is split by module (below) and is not here.
+/// Every crate of the workspace. `hvmkit-monitor` is split by module (below) and is not here.
 const CRATES: &[(&str, Layer)] = &[
     ("hvmkit-sys", Layer::Core),
     ("hvmkit-netswitch", Layer::Core),
@@ -71,9 +71,9 @@ const CRATES: &[(&str, Layer)] = &[
 ];
 
 /// The assembly crate: its modules have layers of their own, so the crate as a whole may depend on L0 to L2.
-const ASSEMBLY: &str = "hvmkit-vm";
+const ASSEMBLY: &str = "hvmkit-monitor";
 
-/// Every top-level module of `hvmkit-vm`.
+/// Every top-level module of `hvmkit-monitor`.
 const MODULES: &[(&str, Layer)] = &[
     ("bus", Layer::Core),
     ("clock", Layer::Core),
@@ -123,7 +123,7 @@ const L0_DEV_UPWARD: &[(&str, &str)] = &[
     ("hvmkit-sys", "hvmkit-vmbus"),
 ];
 
-/// Module edges of `hvmkit-vm` that break a rule, listed 2026-12-21. The monitor (`vm`) is the one assembly point (D2), so
+/// Module edges of `hvmkit-monitor` that break a rule, listed 2026-12-21. The monitor (`vm`) is the one assembly point (D2), so
 /// most are its own, until the seams of M4 and the moves of M5. It only shrinks; a new entry needs its own dated line.
 const MODULE_ALLOW: &[(&str, &str)] = &[
     ("bus", "devices"),
@@ -151,7 +151,7 @@ const MODULE_ALLOW: &[(&str, &str)] = &[
     ("vm", "synthdev"),
 ];
 
-/// The files of `hvmkit-vm` that may name a `GuestDialect` variant, listed 2026-12-21: the preset table and the modules the
+/// The files of `hvmkit-monitor` that may name a `GuestDialect` variant, listed 2026-12-21: the preset table and the modules the
 /// dialect selects.
 const DIALECT_FILES: &[&str] = &["machine.rs", "vm/config.rs", "vm/monitor.rs"];
 
@@ -365,7 +365,7 @@ fn the_upward_dev_edges_of_the_core_are_the_listed_ones() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Module edges inside hvmkit-vm.
+// Module edges inside hvmkit-monitor.
 // ---------------------------------------------------------------------------------------------------------------------
 
 fn source_dir() -> PathBuf {
@@ -409,7 +409,7 @@ fn production_code(text: &str) -> String {
     out
 }
 
-/// Every production file of `hvmkit-vm` but `lib.rs`, as (path under `src` with `/`, its production code).
+/// Every production file of `hvmkit-monitor` but `lib.rs`, as (path under `src` with `/`, its production code).
 fn production_files() -> Vec<(String, String)> {
     let root = source_dir();
     let mut pending = vec![root.clone()];
@@ -474,7 +474,7 @@ fn module_layer(name: &str) -> Option<Layer> {
     MODULES.iter().find(|(n, _)| *n == name).map(|(_, l)| *l)
 }
 
-/// What `code` names outside its own module: `hvmkit-vm` modules and workspace crates, with their layers.
+/// What `code` names outside its own module: `hvmkit-monitor` modules and workspace crates, with their layers.
 fn targets(code: &str, exports: &BTreeMap<String, String>) -> Vec<(String, Layer)> {
     let mut found = Vec::new();
     for (at, _) in code.match_indices("crate::") {

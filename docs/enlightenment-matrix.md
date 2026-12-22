@@ -42,19 +42,19 @@ no row has a catalogue ref. A row whose only citation is `[crate]` is a recorded
 ## 1. Who answers what (the finding that shapes the whole table)
 
 1. **The hypervisor, not hvmkit, builds the Hyper-V CPUID leaves and serves the synthetic MSRs.** `Vm` sets one partition property,
-   `SyntheticProcessorFeaturesBanks` (0x100C), to `SYNTHETIC_MASK = 0x0040_05ff` (`crates/hvmkit-vm/src/vm.rs:56`,
+   `SyntheticProcessorFeaturesBanks` (0x100C), to `SYNTHETIC_MASK = 0x0040_05ff` (`crates/hvmkit-monitor/src/vm.rs:56`,
    `vm/handle.rs:208`), plus `LocalApicEmulationMode` = 1 (xApic) and `ExtendedVmExits` = `EXITS` = bits 1, 5 and 10 = 0x422
    (`vm.rs:44-52`). `hvmkit_hv::cpuid::minimal_leaf` is **not installed anywhere in the product**: a search of `crates/` finds it
    only in `hvmkit-hv/tests/hardening.rs` and `hardening2.rs`. `docs/windows-guest-plan.md` section 4 ("the Hyper-V leaves through
    0x40000006 (`hvmkit-hv::minimal_leaf`)") describes it as if it were the source of the guest's leaves; it is not. The guest's leaves
    are WHP's.
-2. **The monitor's own MSR table has three rows, all AMD** (`crates/hvmkit-vm/src/msr.rs`, `RULES`). No Hyper-V synthetic MSR is
+2. **The monitor's own MSR table has three rows, all AMD** (`crates/hvmkit-monitor/src/msr.rs`, `RULES`). No Hyper-V synthetic MSR is
    in it, and `X64MsrExitBitmap.UnhandledMsrs` is on, so any MSR WHP does not serve comes to the monitor and is counted by index in the
    report. **In every recorded run the only MSRs in that report are the AMD ones of section 5** (`docs/regression-2026-12-19.md`
    section 3 item 4 "in every run"; section 5.2 row c). So every `0x4000_00xx` MSR the Linux guest touched was served by WHP, and the
    others were never touched. This is an inference from the absence of a report line, not an observation of each access.
 3. **Hypercalls reach the monitor** because `ExtendedVmExits` has the hypercall exit (bit 5). The handler
-   (`crates/hvmkit-vm/src/hypercall.rs`) implements two codes.
+   (`crates/hvmkit-monitor/src/hypercall.rs`) implements two codes.
 4. **Decode of the mask 0x0040_05ff** against `[hdr]` `WHV_SYNTHETIC_PROCESSOR_FEATURES` (`WinHvPlatformDefs.h:1893-2048`). The comment
    in `vm.rs:54-55` names bits 0 to 8 only; the mask also has **bit 10 (`AccessGuestIdleReg`) and bit 22 (`DirectSyntheticTimers`)**,
    which `docs/smp-plan.md` section 4 records as "not named in the repository". They are named by the header:
@@ -150,7 +150,7 @@ Indices are labelled by source in the second column: the ones in `crates/hvmkit-
 |---|---|---|---|---|---|---|---|
 | H01 | `HvPostMessage`, slow form | 0x005C; RCX control, RDX input GPA; input: connection id u32 at +0, type u32 at +8, size u32 at +0xC, payload from +0x10, at most 240 bytes | `[crate]` hypercall.rs (TLFS 6.0b 11.11 pp.128-132) and `[obs]` (`winhvr.sys` `WinHvPostMessage2`) | Linux VMBus (every channel message); Windows guest uses connection id 1 on SINT 2 (`[obs]`, not run) | answered (monitor): `hypercall.rs::post_message`, replies come from `hvmkit_vmbus::Host` | yes: every Linux run (`hypercalls 14 of 2 codes`, regression 2a); tests `a_slow_post_message_reaches_the_host_and_the_replies_come_back`, `a_declared_size_over_240_is_cut_to_the_slot` | none |
 | H02 | `HvPostMessage`, fast form | 0x005C with bit 16 | `[crate]` hypercall.rs `INPUT_FAST` | unconfirmed whether any guest issues it | stubbed: success, no effect (`hypercall.rs`: `HV_POST_MESSAGE if fast => Effect::None`); test `a_fast_post_message_and_an_unreadable_page_do_nothing_but_succeed` | no | a real guest that sent it would believe the message was delivered. Decide: refuse it or implement it |
-| H03 | `HvSignalEvent`, fast form | 0x005D, connection id in RDX | `[crate]` hypercall.rs (TLFS 6.0b 11.11), `[obs]` (`winhvr.sys` issues it fast) | Linux VMBus: one per IC reply (RDX = 0x11, 0x12 in the test) | answered (monitor): `Effect::SignalEvent`; test `a_fast_signal_event_takes_the_connection_id_from_rdx` | yes (`hvmkit-sys/tests/hypercall.rs`; `hvmkit-vm/tests/linux.rs` asserts `hypercalls(0x5d)`) | none |
+| H03 | `HvSignalEvent`, fast form | 0x005D, connection id in RDX | `[crate]` hypercall.rs (TLFS 6.0b 11.11), `[obs]` (`winhvr.sys` issues it fast) | Linux VMBus: one per IC reply (RDX = 0x11, 0x12 in the test) | answered (monitor): `Effect::SignalEvent`; test `a_fast_signal_event_takes_the_connection_id_from_rdx` | yes (`hvmkit-sys/tests/hypercall.rs`; `hvmkit-monitor/tests/linux.rs` asserts `hypercalls(0x5d)`) | none |
 | H04 | `HvSignalEvent`, slow form | 0x005D, connection id at +0 of the input page | same | unconfirmed | answered (monitor); test `a_slow_signal_event_reads_the_connection_id_from_the_input_page` | no (unit test only) | none |
 | H05 | `HvCallCreatePort` | 0x0095 | `[crate]` hypercall.rs ("Learn page per the TLFS notes"), `[obs]` (`WinHvCreatePort`) | host-side call in `winhvr.sys`; a guest is unlikely to issue it: unconfirmed | refused: status 0x0002 (`STATUS_INVALID_HYPERCALL_CODE`); test `an_unknown_call_is_answered_invalid_hypercall_code_and_logged` | no | none |
 | H06 | `HvCallConnectPort` | 0x0096 (the TLFS PDF text is garbled; Learn says 0x0096 per the notes) | same | same | refused (0x0002) | no | none |
@@ -165,7 +165,7 @@ Indices are labelled by source in the second column: the ones in `crates/hvmkit-
 ## 5. What the Linux guest asked for and got `#GP` or zero
 
 These are **not Hyper-V MSRs**: every index below is in the `0xC001_xxxx` range, outside the `0x4000_00xx` range of `crates/hvmkit-hv/src/msr.rs`.
-Their names and meanings are from the Linux kernel's names as remembered (`docs/boot-log-notes.md` source-status paragraph, `crates/hvmkit-vm/src/msr.rs`
+Their names and meanings are from the Linux kernel's names as remembered (`docs/boot-log-notes.md` source-status paragraph, `crates/hvmkit-monitor/src/msr.rs`
 module comment) and are **AMD-specific, unconfirmed**: no AMD document is in the catalogue. The kernel is the host's WSL2 6.6.87.2 on an AMD Ryzen 9 9950X3D host.
 
 | ID | MSR | Name (kernel, from memory) | What the guest did, and what it got | Source and run | hvmkit today |
@@ -190,7 +190,7 @@ what Windows does is **unconfirmed**; the rows below say what hvmkit offers it.
 
 | Piece | State today | Citation | Gap |
 |---|---|---|---|
-| IC time-sync sample | The monitor sends a fixed sample: parent time `134_100_000_000_000_000` (a constant), reference time 0, flags 1, leap 0, stratum 1 (`crates/hvmkit-vm/src/services.rs:369-371`, also `hvmkit-sys/tests/linux.rs:624`). Linux answered status 0, flags 5 (`ROADMAP ic.guestcheck`). `hvmkit_hv::ic::timesync` has a `ClockSource` trait and a `SystemClock`; the monitor does not use them yet | `crates/hvmkit-hv/src/ic/timesync.rs` (header comment: layout "from memory of the public Linux headers") | R1: the field meanings and the time base are unconfirmed (U3); Windows' accepted versions unconfirmed (U4) |
+| IC time-sync sample | The monitor sends a fixed sample: parent time `134_100_000_000_000_000` (a constant), reference time 0, flags 1, leap 0, stratum 1 (`crates/hvmkit-monitor/src/services.rs:369-371`, also `hvmkit-sys/tests/linux.rs:624`). Linux answered status 0, flags 5 (`ROADMAP ic.guestcheck`). `hvmkit_hv::ic::timesync` has a `ClockSource` trait and a `SystemClock`; the monitor does not use them yet | `crates/hvmkit-hv/src/ic/timesync.rs` (header comment: layout "from memory of the public Linux headers") | R1: the field meanings and the time base are unconfirmed (U3); Windows' accepted versions unconfirmed (U4) |
 | Reference time source (the guest reads `TIME_REF_COUNT`) | Served by WHP (M06). The platform's `WHvPartitionPropertyCodeReferenceTime` (0x100B, `[hdr]` `WinHvPlatformDefs.h:2237`) is **not used** by any hvmkit crate (a search of `crates/` finds no use) and its meaning is not read | `[hdr]` | decide whether the IC sample's reference time should equal the MSR's value, and what base WHP uses |
 | Reference TSC page | not offered (mask bit 9, C14, M07). `[hdr]` has the register names so WHP can serve it | `[hdr]` :304-305 | G3 |
 | Frequency MSRs | not offered (mask bit 11, C16, M08, M09). The host can read `processor_clock_frequency()` and `interrupt_clock_frequency()` (`hvmkit-sys/src/capabilities.rs:368,377`; the header gives no unit), and has a partition property `ProcessorClockFrequency` (0x1007) and `InterruptClockFrequency` (0x1008); neither is set. Whether setting the mask bit makes WHP serve the MSRs and with which values is untested | `[hdr]` :1404-1406, :2231-2233 | G2 |

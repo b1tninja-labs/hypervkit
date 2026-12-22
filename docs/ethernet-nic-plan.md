@@ -1,8 +1,8 @@
 # Plan: Ethernet devices for hvmkit guests
 
 Written 2026-12-19. A research and planning note. Nothing was run: no partition, no VM, no ignored test, no download, no
-build, no commit. It adds this one file. It reads `crates/hvmkit-virtio/src/net.rs`, `crates/hvmkit-vm/src/netvsc.rs`,
-`crates/hvmkit-vm/src/pci_host.rs`, `docs/netvsc-from-kernel-image.md`, `docs/windows-vmbus-needs.md`, `docs/layout.md` and
+build, no commit. It adds this one file. It reads `crates/hvmkit-virtio/src/net.rs`, `crates/hvmkit-monitor/src/netvsc.rs`,
+`crates/hvmkit-monitor/src/pci_host.rs`, `docs/netvsc-from-kernel-image.md`, `docs/windows-vmbus-needs.md`, `docs/layout.md` and
 `docs/windows-guest-plan.md`, and the `primarysource` `virtio_*`, `tianocore_*`, `uefi_*` and `msdocs_*` tools.
 
 Labels: `sourced (<where>)` means read on 2026-12-19 in the named file or through the named tool; `unconfirmed` means no source
@@ -12,7 +12,7 @@ Section 7 lists every claim with its label.
 **Not available yet.** An `ethernet` research session is building `nicdocs` and `nicsrc` collections for `primarysource`.
 `primarysource_collections` on 2026-12-19 lists 37 served collections and neither of those two, so nothing here cites them.
 Section 6 says what they would add. `netvsc stage 3, in progress` is a frame path being written by another agent in
-`crates/hvmkit-vm/src/netvsc.rs`; this note does not duplicate it and does not edit that file.
+`crates/hvmkit-monitor/src/netvsc.rs`; this note does not duplicate it and does not edit that file.
 
 ## 1. What exists today
 
@@ -20,9 +20,9 @@ Section 6 says what they would add. `netvsc stage 3, in progress` is a frame pat
 |---|---|---|
 | virtio-net device model | Device ID 1, receive queue 0 and transmit queue 1, no control queue, no multiqueue, no `MRG_RXBUF`; offers `VIRTIO_NET_F_MAC` and `VIRTIO_NET_F_STATUS`; 12-byte header both ways; `MAX_FRAME` 65589 on both sides. Unit-tested and driven by the `net_driver` tests (15) | `crates/hvmkit-virtio/src/net.rs`, `docs/layout.md` |
 | Host side of virtio-net | the `NetBackend` trait (`transmit(&[u8])`, `poll_receive() -> Option<Vec<u8>>`), polled only while the guest has a receive buffer; implementations are `LoopbackBackend` and `EchoBackend`, both in memory | `net.rs` |
-| virtio over PCI | `VirtioPciDevice` plus the `hvmkit-pci` bus (ECAM, BARs, MSI-X). `PciHost` can place a console, a net device and a balloon; the net device uses `EchoBackend` and the fixed MAC `NET_MAC` (`02:00:00:00:00:01`); `--net` on the command line enables it | `crates/hvmkit-vm/src/pci_host.rs`, `crates/hvmkit/src/cli.rs` |
-| What a real guest has shown | The virtio console over PCI was attached to a real Linux guest (`dev.virtio.attach` is `[ok]`). The net device has two ignored guest tests (`pci_net_and_balloon_bind`, `pci_net_carries_a_raw_frame_and_echoes_it`) in `crates/hvmkit-vm/tests/linux.rs`; this note did not run them, so it makes no claim about their last result | `ROADMAP.md`, `tests/linux.rs` |
-| netvsc stage 1 and 2 | A probe responder: NVSP handshake, receive and send buffer registration, and the RNDIS control exchange (INITIALIZE, nine queries, offload SET, packet-filter SET) through bounded `ProbeMemory`. It is library-only, answers the guest's probe, **has no frame path and no host network backend**, and was observed against one Linux kernel (6.6.87.2, WSL2 image) | `crates/hvmkit-vm/src/netvsc.rs`, `docs/netvsc-from-kernel-image.md` sections 5 and 10 |
+| virtio over PCI | `VirtioPciDevice` plus the `hvmkit-pci` bus (ECAM, BARs, MSI-X). `PciHost` can place a console, a net device and a balloon; the net device uses `EchoBackend` and the fixed MAC `NET_MAC` (`02:00:00:00:00:01`); `--net` on the command line enables it | `crates/hvmkit-monitor/src/pci_host.rs`, `crates/hvmkit/src/cli.rs` |
+| What a real guest has shown | The virtio console over PCI was attached to a real Linux guest (`dev.virtio.attach` is `[ok]`). The net device has two ignored guest tests (`pci_net_and_balloon_bind`, `pci_net_carries_a_raw_frame_and_echoes_it`) in `crates/hvmkit-monitor/tests/linux.rs`; this note did not run them, so it makes no claim about their last result | `ROADMAP.md`, `tests/linux.rs` |
+| netvsc stage 1 and 2 | A probe responder: NVSP handshake, receive and send buffer registration, and the RNDIS control exchange (INITIALIZE, nine queries, offload SET, packet-filter SET) through bounded `ProbeMemory`. It is library-only, answers the guest's probe, **has no frame path and no host network backend**, and was observed against one Linux kernel (6.6.87.2, WSL2 image) | `crates/hvmkit-monitor/src/netvsc.rs`, `docs/netvsc-from-kernel-image.md` sections 5 and 10 |
 | netvsc stage 3 | in progress (another agent): RNDIS PACKET in both directions. After interface up the Linux guest was observed sending `SEND_RNDIS_PKT` frames (inband, channel type 0) that the responder only completes | `netvsc.rs` docs, `docs/netvsc-from-kernel-image.md` section 10 |
 | Host network backend | **none.** No code opens a socket, a tap or a switch. The only backends are in memory | grep of `crates/` |
 | Windows guest | `docs/windows-vmbus-needs.md` found nothing in the catalogue about what a Windows guest does on any hvmkit interface; a network is not needed to install or boot Windows (the plan's own engineering inference) | `windows-vmbus-needs.md` section 4.4 |
@@ -220,7 +220,7 @@ Not done: the guest-facing adapters (M2, M4), the protocol peer (M1), any locall
 ## 9. virtio-net review fixes
 
 A read-only review of the virtio-net path found no guest-to-host-memory escape; it found denial-of-service and
-conformance issues. What was changed, in `hvmkit-virtio` and `hvmkit-vm::pci_host`, each with a test that fails
+conformance issues. What was changed, in `hvmkit-virtio` and `hvmkit-monitor::pci_host`, each with a test that fails
 when the fix is disabled (done by hand once, 2026-12-19, and restored):
 
 | # | Change | Counter in the net device report | Tests |
@@ -250,8 +250,8 @@ Written 2026-12-19. `crates/hvmkit-netport` connects the section 8 switch to bot
 it starts a guest, and the command line is unchanged (`--net` still means `EchoBackend`). `PciHost` does not use it yet.
 
 **Why a new crate.** `hvmkit-netswitch` stays pure with no dependencies. The adapters need `hvmkit_virtio::net::NetBackend`
-and `hvmkit_vm::netvsc::FrameSink`; putting them in the switch crate would make it depend on the device crates, and
-putting them in `hvmkit-virtio` or `hvmkit-vm` would make the NIC models depend on the switch. `hvmkit-netport` sits above
+and `hvmkit_monitor::netvsc::FrameSink`; putting them in the switch crate would make it depend on the device crates, and
+putting them in `hvmkit-virtio` or `hvmkit-monitor` would make the NIC models depend on the switch. `hvmkit-netport` sits above
 all three, so no cycle can form and either device crate can drop it without touching the switch.
 
 **API (what exists).**
@@ -269,7 +269,7 @@ all three, so no cycle can form and either device crate can drop it without touc
   `deliver` moves frames from the port into `NetvscLink::inject_frame`.
 - `Pump`: `pump(now, budget)` runs `Switch::poll` and then `deliver` for each registered netvsc port. virtio ports need no move.
 
-**One addition outside the new crate:** `NetvscLink::pop_injected` in `crates/hvmkit-vm/src/netvsc.rs` (11 lines): takes back
+**One addition outside the new crate:** `NetvscLink::pop_injected` in `crates/hvmkit-monitor/src/netvsc.rs` (11 lines): takes back
 the oldest frame still waiting for the guest. It is how a reset empties the inject queue and how the tests stand in for the
 guest. It changes no existing behaviour.
 
@@ -292,7 +292,7 @@ drop detaches and forgets the address; a stale entry floods, a backwards tick is
 across 100 frames and drops none; an over-section frame is refused and counted and the next arrives; a session reset empties
 port and queue; detach; two netvsc ports under a flood. The virtio tests use a copy of the `net_driver.rs` harness
 (`tests/common/driver.rs`). The netvsc side is simulated at the two seams of the responder (the sink and the inject queue); the
-responder's own framing is tested in `hvmkit-vm`. One mutation was tried (`SwitchBackend::reset` doing nothing): the reset test
+responder's own framing is tested in `hvmkit-monitor`. One mutation was tried (`SwitchBackend::reset` doing nothing): the reset test
 failed; restored.
 
 **Not done / before a real two-guest run.**
@@ -336,7 +336,7 @@ guest's ARP, DHCP client or ping: that is M3 and needs the owner's word.
 
 Written 2026-12-19 after a read-only review of `hvmkit-netswitch`, `hvmkit-netport` and the netvsc inject queue. Every
 bound below is **chosen**, none observed. Each fix has a test that was shown to fail with the fix disabled by hand (a one-line
-mutation, restored); the check was run with `cargo test` over the three net crates and `-p hvmkit-vm --lib netvsc`.
+mutation, restored); the check was run with `cargo test` over the three net crates and `-p hvmkit-monitor --lib netvsc`.
 
 | # | Finding | Change | Counter | Tests (all fail with the change disabled unless noted) |
 |---|---|---|---|---|
@@ -372,17 +372,17 @@ mutation, restored); the check was run with `cargo test` over the three net crat
 
 ## 13. PciHost wiring of the switch (2026-12-19)
 
-A virtio-net device behind `hvmkit_vm::PciHost` can use `hvmkit_netport::SwitchBackend` instead of the echo. The dependency points one way only: `hvmkit-netport` depends on `hvmkit-vm`, so `hvmkit-vm` cannot name `SwitchBackend`. The host therefore takes `Option<BoxedNetBackend>` (`Box<dyn NetBackend + Send>`) in `PciHost::with_extras(&PciDevices, &PciExtras, backend)`; a backend with `PciDevices::net` false is refused (`PciHostError::BackendWithoutNet`). `PciExtras::net_mac` replaces `NET_MAC`, because two ports with one MAC would confuse the switch's learning.
+A virtio-net device behind `hvmkit_monitor::PciHost` can use `hvmkit_netport::SwitchBackend` instead of the echo. The dependency points one way only: `hvmkit-netport` depends on `hvmkit-monitor`, so `hvmkit-monitor` cannot name `SwitchBackend`. The host therefore takes `Option<BoxedNetBackend>` (`Box<dyn NetBackend + Send>`) in `PciHost::with_extras(&PciDevices, &PciExtras, backend)`; a backend with `PciDevices::net` false is refused (`PciHostError::BackendWithoutNet`). `PciExtras::net_mac` replaces `NET_MAC`, because two ports with one MAC would confuse the switch's learning.
 
 * **Pumping.** The host starts no thread and keeps no handle. The caller keeps a clone of its `SwitchHandle` and runs `SwitchHandle::pump(tick, budget)` (or `Pump`) between guest accesses; `PciHost::pump` then lets the device pull `poll_receive` into receive buffers. virtio ports need no other move (section 10).
 * **Record.** With a supplied backend `PciHost::net_frames()` is empty: the switch's counters and the port's `PortStats` are the record. A refusal by the switch (for example a frame over 9014 bytes) shows in the device report as `dropped_tx_backend`.
-* **Tests.** `crates/hvmkit-netport/tests/pci_switch.rs` runs two `PciHost` values on one switch in one thread, no partition: a broadcast one way, a learned unicast back, a frame with no receive buffer across a device reset, a frame over the switch limit. `hvmkit-netport` gained a dev-dependency on `hvmkit-sys` for the test's guest memory. The host-side test of a supplied backend is in `hvmkit-vm` (`pci_host::tests`).
+* **Tests.** `crates/hvmkit-netport/tests/pci_switch.rs` runs two `PciHost` values on one switch in one thread, no partition: a broadcast one way, a learned unicast back, a frame with no receive buffer across a device reset, a frame over the switch limit. `hvmkit-netport` gained a dev-dependency on `hvmkit-sys` for the test's guest memory. The host-side test of a supplied backend is in `hvmkit-monitor` (`pci_host::tests`).
 * **Not done.** `VmConfig` and the command line cannot ask for it; `vm.rs` would need to hold the `SwitchHandle`, call `pump` on its tick and pass the backend to `PciHost::with_extras`. No guest has used it.
 
 ## 14. Monitor and command-line wiring (2026-12-19)
 
 - `VmConfig` gained `extras: PciExtras`, `net_backend: Option<NetBackendFactory>` and `net_pump: Option<NetPump>`; the monitor builds
-  the host with `PciHost::with_extras(&devices, &extras, backend)`. `hvmkit-vm` cannot depend on the switch crates, so the
+  the host with `PciHost::with_extras(&devices, &extras, backend)`. `hvmkit-monitor` cannot depend on the switch crates, so the
   `hvmkit` binary crate (`hvmkit::netsim`) makes the `SwitchHandle`, the guest's port and the optional `Peer`, and passes the
   backend factory (a clone of the guest port) and the pump hook.
 - The hook runs on the monitor's thread: once per servicing pass (`service`), once after each memory-access exit, and once after
@@ -445,9 +445,9 @@ the sixteen distinct addresses and the 16 offers are unchanged.
 
 A real guest (the host's WSL2 kernel) and the in-process peer exchanged an ARP request and reply, a DHCP DISCOVER and OFFER, and an
 ICMP echo request and reply, through the guest's `virtio-pci` network device and the switch. The tree was HEAD `164926c` plus the
-uncommitted files of this change (`crates/hvmkit-vm/src/initrd_net.rs`, `--initrd builtin-net-probe`).
+uncommitted files of this change (`crates/hvmkit-monitor/src/initrd_net.rs`, `--initrd builtin-net-probe`).
 
-**The guest program.** `--initrd builtin-net-probe` is `hvmkit_vm::initrd_net::net_probe_initrd()`: a static, no-libc x86-64 `/init`
+**The guest program.** `--initrd builtin-net-probe` is `hvmkit_monitor::initrd_net::net_probe_initrd()`: a static, no-libc x86-64 `/init`
 (about 2.7 KiB with its ELF headers of hand-assembled code and data, a read-write-execute segment) plus the `/dev/kmsg` node and `/sbin/poweroff` of the
 other helpers. It opens an `AF_PACKET`/`SOCK_RAW` socket (`ETH_P_ALL`, 400 ms receive timeout), waits for `eth0` (`SIOCGIFINDEX`, up to
 25 tries 100 ms apart), sets `IFF_UP`, reads the MAC (`SIOCGIFHWADDR`), binds, then sends and waits (8 receives or timeouts per

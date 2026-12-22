@@ -14,16 +14,16 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::netsim::{DEFAULT_POOL, PeerOption};
-use hvmkit_vm::UnknownMsrPolicy;
-use hvmkit_vm::fb::{FbConfig, MAX_SNAPSHOT_FILES};
-use hvmkit_vm::legacy_pci::{CARD_MAC, LegacyNic, LegacyNicKind};
-use hvmkit_vm::pci_host::{GPU_MAX_HEIGHT, GPU_MAX_WIDTH, GPU_MIN_DIMENSION, GpuConfig, PciExtras};
-use hvmkit_vm::vm::AtaCompat;
-use hvmkit_vm::vm::multiboot_boot::{MAX_BOOT_CMDLINE, MAX_BOOT_MODULE_STRING, MAX_BOOT_MODULES};
-use hvmkit_vm::vm::{
+use hvmkit_monitor::UnknownMsrPolicy;
+use hvmkit_monitor::fb::{FbConfig, MAX_SNAPSHOT_FILES};
+use hvmkit_monitor::legacy_pci::{CARD_MAC, LegacyNic, LegacyNicKind};
+use hvmkit_monitor::pci_host::{GPU_MAX_HEIGHT, GPU_MAX_WIDTH, GPU_MIN_DIMENSION, GpuConfig, PciExtras};
+use hvmkit_monitor::vm::AtaCompat;
+use hvmkit_monitor::vm::multiboot_boot::{MAX_BOOT_CMDLINE, MAX_BOOT_MODULE_STRING, MAX_BOOT_MODULES};
+use hvmkit_monitor::vm::{
     GuestDialect, VmConfig, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, ram_limit,
 };
-use hvmkit_vm::vm::{HEARTBEAT_INSTANCE, KVP_INSTANCE, SHUTDOWN_INSTANCE, TIMESYNC_INSTANCE};
+use hvmkit_monitor::vm::{HEARTBEAT_INSTANCE, KVP_INSTANCE, SHUTDOWN_INSTANCE, TIMESYNC_INSTANCE};
 
 /// Success.
 pub const EXIT_OK: u8 = 0;
@@ -51,7 +51,7 @@ pub const DEFAULT_MEM_MIB: u64 = 256;
 pub const DEFAULT_CPUS: u8 = 1;
 /// Default run time limit in seconds.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 60;
-/// The kernel command line of `hvmkit-vm/tests/linux.rs`.
+/// The kernel command line of `hvmkit-monitor/tests/linux.rs`.
 pub const DEFAULT_CMDLINE: &str = "earlycon=uart8250,io,0x3f8,115200 console=ttyS0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000 loglevel=8 rdinit=/init";
 /// Where `--kernel wsl` looks, in order.
 pub const WSL_KERNEL_CANDIDATES: &[&str] = &[r"C:\Program Files\WSL\tools\kernel"];
@@ -60,7 +60,7 @@ pub const WSL_KERNEL_CANDIDATES: &[&str] = &[r"C:\Program Files\WSL\tools\kernel
 pub const CMDLINE_HVC0_RECORD: &str = "earlycon=uart8250,io,0x3f8,115200 keep_bootcon console=ttyS0 console=hvc0 8250.nr_uarts=0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000 loglevel=8 rdinit=/init";
 /// Largest `--netvsc-trailing-pad`: the receive section a frame and its pad must fit
 /// (`hvmkit_netvsc::RECV_SECTION_SIZE`).
-pub const MAX_NETVSC_TRAILING_PAD: usize = hvmkit_vm::netvsc::RECV_SECTION_SIZE as usize;
+pub const MAX_NETVSC_TRAILING_PAD: usize = hvmkit_monitor::netvsc::RECV_SECTION_SIZE as usize;
 /// Most `--probe` channels.
 pub const MAX_PROBES: usize = 4;
 /// Longest probe name, in bytes.
@@ -92,15 +92,15 @@ pub enum KernelSource {
 pub enum InitrdSource {
     /// None: an empty initrd.
     None,
-    /// `hvmkit_vm::initrd::sleeper_initrd()`.
+    /// `hvmkit_monitor::initrd::sleeper_initrd()`.
     BuiltinSleeper,
-    /// `hvmkit_vm::initrd::hvc_writer_initrd(`[`HVC_WRITER_MESSAGE`]`)`.
+    /// `hvmkit_monitor::initrd::hvc_writer_initrd(`[`HVC_WRITER_MESSAGE`]`)`.
     BuiltinHvcWriter,
-    /// `hvmkit_vm::initrd::kvp_daemon_initrd_for(`[`RunOptions::kvp_daemon_seconds`]`)`; implies `--kvp`.
+    /// `hvmkit_monitor::initrd::kvp_daemon_initrd_for(`[`RunOptions::kvp_daemon_seconds`]`)`; implies `--kvp`.
     BuiltinKvpDaemon,
-    /// `hvmkit_vm::initrd_net::net_probe_initrd()`: ARP, DHCP and ICMP echo against the `--net-peer`.
+    /// `hvmkit_monitor::initrd_net::net_probe_initrd()`: ARP, DHCP and ICMP echo against the `--net-peer`.
     BuiltinNetProbe,
-    /// `hvmkit_vm::initrd_tty::serial_echo_initrd()`: echoes the lines typed into `ttyS0`; needs `--serial-stdin`.
+    /// `hvmkit_monitor::initrd_tty::serial_echo_initrd()`: echoes the lines typed into `ttyS0`; needs `--serial-stdin`.
     BuiltinSerialEcho,
     /// A file.
     Path(PathBuf),
@@ -146,7 +146,7 @@ pub enum ConsoleOfRecord {
 }
 
 /// `--terminal-control`: whether the followed serial output of a `--serial-stdin` run keeps its terminal controls
-/// ([`hvmkit_vm::follow::terminal`]).
+/// ([`hvmkit_monitor::follow::terminal`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TerminalControl {
     /// When standard output is a console that accepts VT sequences and there are no `--timestamps`.
@@ -733,7 +733,7 @@ RUN OPTIONS:
                             builtin-kvp-daemon registers with the guest's hv_kvp driver, logs to /dev/kmsg,
                             never answers a request, and implies --kvp; builtin-net-probe: ARP, DHCP, ICMP on eth0 (--net-peer)
                             also builtin-serial-echo: echoes lines typed into ttyS0 (needs --serial-stdin)
-    --cmdline <str>         kernel command line; default is the one of hvmkit-vm/tests/linux.rs
+    --cmdline <str>         kernel command line; default is the one of hvmkit-monitor/tests/linux.rs
     --cpus <N>              virtual processors, {min_cpus} to {max_cpus}; default {cpus}
     --mem-mib <N>           guest memory in MiB, {min_mem} to {max_mem}; default {mem}
     --console               attach the virtio console; its output is printed to stdout after the run
@@ -880,9 +880,9 @@ RUN OPTIONS:
         max_kvp = MAX_KVP_DAEMON_SECONDS,
         max_probes = MAX_PROBES,
         max_name = MAX_PROBE_NAME,
-        fb_min = hvmkit_vm::fb::FB_MIN_DIMENSION,
-        fb_max_w = hvmkit_vm::fb::FB_MAX_WIDTH,
-        fb_max_h = hvmkit_vm::fb::FB_MAX_HEIGHT,
+        fb_min = hvmkit_monitor::fb::FB_MIN_DIMENSION,
+        fb_max_w = hvmkit_monitor::fb::FB_MAX_WIDTH,
+        fb_max_h = hvmkit_monitor::fb::FB_MAX_HEIGHT,
         fb_periodic = MAX_SNAPSHOT_FILES - 1,
         max_pad = MAX_NETVSC_TRAILING_PAD,
         max_modules = MAX_BOOT_MODULES,
@@ -1810,8 +1810,8 @@ pub fn check_initrd(
 
 /// The process exit code for how a run ended.
 #[must_use]
-pub fn exit_code(ending: &hvmkit_vm::Ending) -> u8 {
-    use hvmkit_vm::Ending;
+pub fn exit_code(ending: &hvmkit_monitor::Ending) -> u8 {
+    use hvmkit_monitor::Ending;
     match ending {
         Ending::Deadline
         | Ending::Halt { .. }
@@ -1830,10 +1830,10 @@ pub const fn mem_bytes(options: &RunOptions) -> u64 {
 
 /// What the program prints after a run without `--follow`: the console output (when there is one), then the `--- serial ---`
 /// line and the serial text. Both streams are guest output and untrusted, so each goes through the same filter as the
-/// `--follow` stream ([`hvmkit_vm::follow::sanitise`]): no escape, OSC or other control byte reaches the person's terminal.
+/// `--follow` stream ([`hvmkit_monitor::follow::sanitise`]): no escape, OSC or other control byte reaches the person's terminal.
 #[must_use]
 pub fn stream_output(console: Option<&[u8]>, serial: &[u8]) -> Vec<u8> {
-    use hvmkit_vm::follow::sanitise;
+    use hvmkit_monitor::follow::sanitise;
     let mut out = Vec::new();
     if let Some(console) = console {
         out.extend_from_slice(&sanitise(console));

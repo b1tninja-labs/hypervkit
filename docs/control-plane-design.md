@@ -27,7 +27,7 @@ decides; needs a `RunReport` or equivalent counter per `AGENTS.md`)".
   calls `Vm::boot_linux_with_config(...)`, optionally spawns a stdin thread that calls `ConsoleInput::push`, then calls
   `vm.run(Duration::from_secs(options.timeout_secs))` and prints the `RunReport` afterwards `[hw: crates/hvmkit/src/main.rs:50-135]`.
 - `Vm::run(&mut self, deadline: Duration) -> RunReport` blocks; one host thread per vCPU, this thread services exits
-  `[hw: crates/hvmkit-vm/src/vm.rs:2200-2206]`. It returns only on `Ending::{Deadline, GuestPoweredOff, Halt, Failed,
+  `[hw: crates/hvmkit-monitor/src/vm.rs:2200-2206]`. It returns only on `Ending::{Deadline, GuestPoweredOff, Halt, Failed,
   Unhandled}` `[hw: vm.rs:177-194]`. The deadline is `--timeout-secs`, 1 to `MAX_TIMEOUT_SECS` `[hw: cli.rs:34]`.
 - Cross-thread handles that already exist while `run` is blocking `[hw: vm.rs:800-862]`: `ShutdownControl::request()`
   (queues one shutdown request on the shutdown IC channel; no effect unless `VmConfig::shutdown`), `ConsoleInput::push(&[u8])`

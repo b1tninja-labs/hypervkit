@@ -7,7 +7,7 @@
 //! word, the control word layout (select 7:6, access 5:4, mode 3:1, BCD 0), the read-back command (select = 3) and the
 //! status byte layout.
 //!
-//! Scope. Only channel 0 exists here. Channel 2 and port 0x61 are in `hvmkit-vm::devices::Pit`; **both models see
+//! Scope. Only channel 0 exists here. Channel 2 and port 0x61 are in `hvmkit-monitor::devices::Pit`; **both models see
 //! port 0x43**, so the host must forward every control-word write to both: this model counts and ignores a control word
 //! (or read-back) that does not select channel 0 ([`Pit8254::foreign_commands`]). Channel 1 does not exist on a modern
 //! PC and is ignored the same way.

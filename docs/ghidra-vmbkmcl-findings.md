@@ -4,7 +4,7 @@ Status: 2026-12-19. Read-only analysis with the Ghidra MCP (project `hyperv`, pr
 VMBus kernel-mode client library, the export driver that `storvsc.sys` and `netvsc.sys` import `Vmb*` functions from.
 Question: what packet formats does the library put on the ring (transfer-page set, GPA direct, in-band, completion), how
 does it accept packets from the host, and where does that differ from the packet codecs in `crates/hvmkit-vmbus`
-(`ring.rs`, `probe.rs`) and their users (`hvmkit-vm/src/storvsc.rs`, `hvmkit-netvsc/src/responder.rs`)? Closes the
+(`ring.rs`, `probe.rs`) and their users (`hvmkit-monitor/src/storvsc.rs`, `hvmkit-netvsc/src/responder.rs`)? Closes the
 "page-buffer descriptor" and "reply descriptor type and flags" open items of `docs/ghidra-storvsc-findings.md`
 (sections 5, 8 M10, 11).
 
@@ -201,7 +201,7 @@ Numbering continues the style of `docs/ghidra-storvsc-findings.md` section 8; "t
 
 | # | hvmkit today | Windows guest library | Effect | Confidence |
 |---|---|---|---|---|
-| V1 | `hvmkit-vm/src/storvsc.rs` answers the **handshake** (`BEGIN_INITIALIZATION`, `QUERY_PROTOCOL_VERSION`, `QUERY_PROPERTIES`, `END_INITIALIZATION`) with `Reply::inband`, a **type 6** packet (code at the end of `handle`; module notes say the guest "inspects neither the descriptor type nor the flags", which is the Linux reading) | A synchronous request is completed only by a **type 0xb** packet with the pending id; a type 6 packet goes to the unsolicited-packet callback (`FUN_140005dd0`) and the requester keeps waiting. The Windows `storvsc` handshake, which uses `VmbChannelSendSynchronousRequest`, would never complete | the Windows guest hangs at the first request | high |
+| V1 | `hvmkit-monitor/src/storvsc.rs` answers the **handshake** (`BEGIN_INITIALIZATION`, `QUERY_PROTOCOL_VERSION`, `QUERY_PROPERTIES`, `END_INITIALIZATION`) with `Reply::inband`, a **type 6** packet (code at the end of `handle`; module notes say the guest "inspects neither the descriptor type nor the flags", which is the Linux reading) | A synchronous request is completed only by a **type 0xb** packet with the pending id; a type 6 packet goes to the unsolicited-packet callback (`FUN_140005dd0`) and the requester keeps waiting. The Windows `storvsc` handshake, which uses `VmbChannelSendSynchronousRequest`, would never complete | the Windows guest hangs at the first request | high |
 | V2 | `answer_srb` replies are type 0xb flags 0 | matches F8 | none | high |
 | V3 | The responder replies to every recognised request, "does not depend on the completion-requested flag" | A completion for a request that carried no completion flag has id 0 (or an id that is not pending); the guest treats it as protocol fault 2 | a reply to a request without bit 0 can put the channel in an error state | high for the guest rule, medium for the practical case (every storvsc and netvsc send I read sets the flag, so it needs a guest that sends otherwise) |
 | V4 | `ring.rs` `read_limited` accepts a guest packet whose data offset is below 16 | the guest never writes one, and rejects one from the host (offset below 0x10 is fault 0) | none for reading guest packets; relevant only if a test feeds the host's own packets back | high |
@@ -228,7 +228,7 @@ Numbering continues the style of `docs/ghidra-storvsc-findings.md` section 8; "t
 
 ## 6. Proposed tests
 
-1. **`windows_handshake_replies_are_completions`**: in `hvmkit-vm`, assert that the `WindowsShaped` responder answers
+1. **`windows_handshake_replies_are_completions`**: in `hvmkit-monitor`, assert that the `WindowsShaped` responder answers
    `BEGIN_INITIALIZATION`, `QUERY_PROTOCOL_VERSION`, `QUERY_PROPERTIES` and `END_INITIALIZATION` with `packet_type == 0xb`
    and the request's transaction id; keep a `LinuxObserved` case that documents type 6 (V1). Expected to fail today.
 2. **`completion_flags_are_ignored_by_the_model`** / a guest-library model in `hvmkit-vmbus` tests: a completion with

@@ -36,7 +36,7 @@ host's choice, in the sense of `AGENTS.md`; none was measured.
   block from 1 MiB to `ram` `[repo: boot.rs:277-286]`. The boot plan accepts `ram` up to 4 GiB; the monitor refuses RAM past
   `ram_limit` = 0xC000_0000 with a PCI device and 0xFEC0_0000 without (`VmError::RamOverlapsMmio`) `[repo: AGENTS.md]`. PCI
   32-bit windows start at `MEM32_BASE` 0xC000_0000 (256 MiB long) and 64-bit at `MEM64_BASE` 0x40_0000_0000
-  `[repo: crates/hvmkit-vm/src/pci_host.rs:40-46]`.
+  `[repo: crates/hvmkit-monitor/src/pci_host.rs:40-46]`.
 - Guest RAM is one block the monitor maps; a device model sees it through `GuestMemory::read/write(gpa, buf)` that return
   `false` when any part is not backed, and every access in `hvmkit-virtio` goes through `read_checked`/`write_checked`, which
   refuse a range that wraps the address space `[repo: crates/hvmkit-virtio/src/memory.rs]`.
@@ -370,7 +370,7 @@ Rules, each testable:
 - `AGENTS.md`, `docs/kvp-investigation.md` (method), `docs/control-plane-design.md`, `docs/windows-guest-plan.md`,
   `docs/sources.md` (S12): read in the working tree.
 - `crates/hvmkit-boot/src/boot.rs` and `setup.rs`, `crates/hvmkit-virtio/src/{lib,device,memory}.rs`,
-  `crates/hvmkit-vm/src/pci_host.rs` (constants only): read in the working tree.
+  `crates/hvmkit-monitor/src/pci_host.rs` (constants only): read in the working tree.
 - `virtio_search`/`virtio_read`: `virtio:virtio-1.4§5.7` (device ID, queues, features, configuration, requirements),
   `§5.7.6.1`, `§5.7.6.7`, `§5.7.6.8`, `§5.8`, `§5.8.6`. `§5.7.6.6`/`§5.7.7` appear through search or the §5.7 read; the cursor
   command structures and the VGA-compatibility text were not read in full.
@@ -382,7 +382,7 @@ Rules, each testable:
 ## Milestone 1 result: the boot-time linear framebuffer (2026-12-19)
 
 Built: `hvmkit_boot::boot::FbConfig` and `plan_with_framebuffer` (the zero page's `screen_info` and the e820 reservation),
-`hvmkit_vm::fb` (`FbFrame`, PPM writer, snapshot path rules), `VmConfig::framebuffer`, `Vm::framebuffer()`, and
+`hvmkit_monitor::fb` (`FbFrame`, PPM writer, snapshot path rules), `VmConfig::framebuffer`, `Vm::framebuffer()`, and
 `--framebuffer WxH`, `--fb-snapshot <path.ppm>`, `--fb-every-secs N` on the command line. Stages 1 and 2 of section 6 are
 only partly this: there is no `hvmkit-display` crate, and the caps live in `hvmkit-boot` (`FB_MAX_WIDTH` 1920, `FB_MAX_HEIGHT`
 1200, `FB_MIN_DIMENSION` 64, 32 bits per pixel, stride = width x 4, at most 16 MiB, refused one past each). The counters of
@@ -517,7 +517,7 @@ check removed): `transfer_flush_and_detach_refuse_every_bad_value` failed.
 
 ## PciHost wiring of the virtio-gpu model (2026-12-19)
 
-`hvmkit_vm::pci_host::PciHost` can carry the 2D GPU of "Milestone 2 device model" as a library API. It was not reachable from the command line or from `VmConfig` when this section was written (it is since f76a9bf, see "CLI wiring of the virtio-gpu" below), and nothing in this section ran in a guest.
+`hvmkit_monitor::pci_host::PciHost` can carry the 2D GPU of "Milestone 2 device model" as a library API. It was not reachable from the command line or from `VmConfig` when this section was written (it is since f76a9bf, see "CLI wiring of the virtio-gpu" below), and nothing in this section ran in a guest.
 
 * **API.** `PciExtras { gpu: Option<GpuConfig { width, height }>, net_mac }` and `PciHost::with_extras(&PciDevices, &PciExtras, Option<BoxedNetBackend>)`. `PciDevices` is unchanged on purpose: `VmConfig::pci_devices` builds it with a struct literal, so a new field there breaks `vm.rs`, which another change owns. `PciHost::with_devices` is `with_extras` with defaults.
 * **Slot and identity.** The GPU takes the slot after the last of console, net and balloon (slot 3 when it is alone), in a BAR of the same size as every other device (`0x8000`, `layout::BAR_SIZE`) with a config-change vector and one per queue (3). PCI ids are vendor `0x1AF4`, device `0x1040 + 16 = 0x1050`, from the model's `device_id()` and the transport's rule; class `0x03_80_00` is the model's unconfirmed choice (graphics-plan section 8, item 5).

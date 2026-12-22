@@ -5,8 +5,8 @@ The netvsc (synthetic network) responder of the VMBus probe channel, stages 1 to
 control requests of a guest's probe and carries Ethernet frames both ways through a `FrameSink` and an inject queue
 (`NetvscLink`). There is no NIC, no bridge and no host network behind it. No partition, no I/O, no `unsafe`.
 
-Its only dependency is `hvmkit-vmbus`. It was `hvmkit_vm::netvsc` until the extraction of `docs/organization-review.md`;
-`hvmkit-vm` still re-exports the crate as `hvmkit_vm::netvsc`, so both paths name the same items, and
+Its only dependency is `hvmkit-vmbus`. It was `hvmkit_monitor::netvsc` until the extraction of `docs/organization-review.md`;
+`hvmkit-monitor` still re-exports the crate as `hvmkit_monitor::netvsc`, so both paths name the same items, and
 `hvmkit-netport` (and so `hvmkit-netpeer`) depends on this crate instead of the monitor and `hvmkit-sys`.
 
 ## Layout
@@ -17,4 +17,4 @@ Its only dependency is `hvmkit-vmbus`. It was `hvmkit_vm::netvsc` until the extr
 ## Tests
 
 `cargo test -p hvmkit-netvsc`: the unit tests in `src/tests.rs`. The tests that run a real guest are in
-`crates/hvmkit-vm/tests/netvsc_linux.rs` and are `#[ignore]`d.
+`crates/hvmkit-monitor/tests/netvsc_linux.rs` and are `#[ignore]`d.

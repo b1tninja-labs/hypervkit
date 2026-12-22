@@ -5,7 +5,7 @@ Written 2026-12-19. Read-only reverse engineering of the guest-side Windows bina
 run, patched or written; the original binary was only read through Ghidra. No decompiler dump is kept here: function
 addresses, constants, small layouts and one-line evidence summaries only. This note closes or narrows U1 to U13 of
 `docs/windows-guest-services-plan.md` (its rung R0) and lists the places where `crates/hvmkit-hv/src/ic` and
-`crates/hvmkit-vm/src/services.rs` disagree with what the guest binary does.
+`crates/hvmkit-monitor/src/services.rs` disagree with what the guest binary does.
 
 Confidence words: **high** = a constant or a branch read directly in decompiled code and consistent across two
 functions; **medium** = read once, or a field name inferred from a Win32 call it feeds; **low** = inferred, not traced.
@@ -233,7 +233,7 @@ All in `icendpoint.cpp`; entry points `FUN_18002b55c` (receive and validate), `F
 
 None of these has been written; names are proposals. "Profile" is the `windows-assumed` profile of rung R2, which can now be
 renamed `windows-icsvc-read` for the items below because each value has a function address. Files read:
-`crates/hvmkit-hv/src/ic/{mod,heartbeat,timesync,shutdown,kvp}.rs`, `crates/hvmkit-vm/src/services.rs` (lines near 286 to 500).
+`crates/hvmkit-hv/src/ic/{mod,heartbeat,timesync,shutdown,kvp}.rs`, `crates/hvmkit-monitor/src/services.rs` (lines near 286 to 500).
 
 1. **Negotiation header versions.** hvmkit sends the negotiation request with frame **1.0** (`services.rs`
    `ic_request(NEGOTIATE_TYPE, (1, 0), (0, 0), ...)`, `ic::timesync::negotiate_packet` sets `frame = 1.0`). The Windows guest
@@ -286,7 +286,7 @@ renamed `windows-icsvc-read` for the items below because each value has a functi
 9. **Instance GUIDs.** `vm/offers.rs` uses repeated-byte instance GUIDs; the real host values are in section 2. Proposed test
    `offer_instance_guids_match_the_real_host_table_when_the_windows_profile_is_selected` (the six values; note the guest
    was not shown to filter on them). **Status 2026-12-19:** landed for the four components in 5b6258b (`WINDOWS_*_INSTANCE` in
-   `hvmkit-vm/src/vm/offers.rs`, test `vm::offers::tests::the_windows_profile_uses_the_instance_guids_of_the_guest_table`); the guest
+   `hvmkit-monitor/src/vm/offers.rs`, test `vm::offers::tests::the_windows_profile_uses_the_instance_guids_of_the_guest_table`); the guest
    matches the first 16 user-data bytes of a pipe-flag-0x10 offer, not the instance GUID (`docs/ghidra-vmbuspipe-findings.md`
    section 2), so the four offers still carry neither.
 10. **Message sizes.** `MAX_PAYLOAD` 0x33ec and `MAX_PACKET` 0x3400 agree with the guest (`FUN_18002b55c`, `FUN_18002bc34`);

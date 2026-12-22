@@ -144,7 +144,7 @@ fn the_default_options_and_the_old_usage_errors_are_unchanged() {
 // @head-begin
 #[test]
 fn the_windows_options_are_off_in_the_default_run() {
-    use hvmkit_vm::GuestDialect;
+    use hvmkit_monitor::GuestDialect;
     let o = run(&["--kernel", "k"]).unwrap();
     assert_eq!(o.guest_dialect, GuestDialect::Linux);
     assert!(!o.ic_engine);
@@ -227,7 +227,7 @@ RUN OPTIONS:
                             initial ramdisk; default none; builtin-hvc-writer needs --console;
                             builtin-kvp-daemon registers with the guest's hv_kvp driver, logs to /dev/kmsg,
                             never answers a request, and implies --kvp; builtin-net-probe: ARP, DHCP, ICMP on eth0 (--net-peer)
-    --cmdline <str>         kernel command line; default is the one of hvmkit-vm/tests/linux.rs
+    --cmdline <str>         kernel command line; default is the one of hvmkit-monitor/tests/linux.rs
     --cpus <N>              virtual processors, 1 to 8; default 1
     --mem-mib <N>           guest memory in MiB, 64 to 16384; default 256
     --console               attach the virtio console; its output is printed to stdout after the run

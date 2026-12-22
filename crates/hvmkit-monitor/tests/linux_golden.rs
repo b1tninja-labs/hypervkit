@@ -39,7 +39,7 @@
 //!
 //! # Regenerating
 //!
-//! `LINUX_GOLDEN_DUMP=<dir> cargo test -p hvmkit-vm --test linux_golden` writes each transcript to `<dir>/<name>.txt`
+//! `LINUX_GOLDEN_DUMP=<dir> cargo test -p hvmkit-monitor --test linux_golden` writes each transcript to `<dir>/<name>.txt`
 //! instead of comparing it. The old tree's copy of this file is this file with the single lines tagged head-only and
 //! the blocks bracketed by the head-begin and head-end comments (written with an at sign) removed.
 
@@ -53,18 +53,18 @@ use std::time::Duration;
 
 use hvmkit_hv::ic::{self, IcHeader, IcVersion};
 use hvmkit_netvsc::{NETWORK_CLASS, NetvscResponder, NetvscStats};
-use hvmkit_vm::bus::{IoAccess, PortBus};
-use hvmkit_vm::chipset_host::ChipsetHost;
-use hvmkit_vm::msr::MsrReport;
-use hvmkit_vm::services::{
+use hvmkit_monitor::bus::{IoAccess, PortBus};
+use hvmkit_monitor::chipset_host::ChipsetHost;
+use hvmkit_monitor::msr::MsrReport;
+use hvmkit_monitor::services::{
     HEARTBEAT_CLASS, IcChannel, IcKind, IcResults, KVP_CLASS, SHUTDOWN_CLASS, TIMESYNC_CLASS,
 };
-use hvmkit_vm::storvsc::{SCSI_CLASS, StorvscResponder, StorvscStats};
-use hvmkit_vm::vm::{
+use hvmkit_monitor::storvsc::{SCSI_CLASS, StorvscResponder, StorvscStats};
+use hvmkit_monitor::vm::{
     ChannelSummary, HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE,
     TIMESYNC_INSTANCE,
 };
-use hvmkit_vm::{ChipsetReport, Ending, ManualClock, RunReport, WakeCounts, probe_report_text};
+use hvmkit_monitor::{ChipsetReport, Ending, ManualClock, RunReport, WakeCounts, probe_report_text};
 use hvmkit_vmbus::message::{self, InitiateContact, Offer, Open, gpadl_messages};
 use hvmkit_vmbus::probe::{ProbeRecord, ProbeResponder, ProbeStats};
 use hvmkit_vmbus::{Host, HvMessage, PageMemory, Ring, SparseMemory};
@@ -1265,7 +1265,7 @@ fn the_run_report_text_without_the_new_sections_is_the_golden_text() {
 // @head-begin
 #[test]
 fn the_default_configuration_has_every_windows_and_legacy_knob_off() {
-    use hvmkit_vm::{GuestDialect, VmConfig};
+    use hvmkit_monitor::{GuestDialect, VmConfig};
     let config = VmConfig::default();
     assert_eq!(config.dialect, GuestDialect::Linux);
     assert_eq!(
@@ -1293,7 +1293,7 @@ fn the_default_configuration_has_every_windows_and_legacy_knob_off() {
 
 #[test]
 fn the_default_configuration_s_factories_play_the_linux_bytes() {
-    use hvmkit_vm::VmConfig;
+    use hvmkit_monitor::VmConfig;
     let config = VmConfig::default();
     let shared = Arc::new(Mutex::new(StorvscStats::default()));
     let responder = config.storvsc_factory(Arc::clone(&shared)).make();

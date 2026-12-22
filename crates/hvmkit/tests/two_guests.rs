@@ -16,12 +16,12 @@ use std::time::{Duration, Instant};
 use hvmkit::cli::DEFAULT_CMDLINE;
 use hvmkit::netsim::{self, DEFAULT_POOL, NetSim, PeerOption};
 use hvmkit_netport::{SwitchBackend, SwitchPort};
-use hvmkit_vm::initrd::sleeper_initrd;
-use hvmkit_vm::initrd_net::{
+use hvmkit_monitor::initrd::sleeper_initrd;
+use hvmkit_monitor::initrd_net::{
     NET_PROBE_ARP_REPLY, NET_PROBE_DHCP_OFFER, NET_PROBE_DONE, NET_PROBE_ECHO_REPLY,
     NET_PROBE_START, net_probe_initrd,
 };
-use hvmkit_vm::{Ending, NetBackendFactory, PciExtras, Vm, VmConfig};
+use hvmkit_monitor::{Ending, NetBackendFactory, PciExtras, Vm, VmConfig};
 
 const KERNEL: &str = r"C:\Program Files\WSL\tools\kernel";
 const MEM_BYTES: u64 = 256 * 1024 * 1024;

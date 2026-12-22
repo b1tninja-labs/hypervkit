@@ -2,7 +2,7 @@
 .SYNOPSIS
   Runs the ignored hypervisor-partition tests one at a time, with a timeout and host checks.
 .DESCRIPTION
-  Covers crates/hvmkit-vm/tests/linux.rs, crates/hvmkit-sys/tests/*.rs and crates/hvmkit/tests/real_net_probe.rs.
+  Covers crates/hvmkit-monitor/tests/linux.rs, crates/hvmkit-sys/tests/*.rs and crates/hvmkit/tests/real_net_probe.rs.
   Each test is built first (cargo test --no-run), then its test executable is started alone with
   --ignored --exact <name> --nocapture, output to a log under $env:TEMP, and killed only if it
   exceeds -TimeoutSeconds. A lock file stops two instances running together.
@@ -24,7 +24,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 
 # Static scan: #[ignore ...] followed (within a few lines) by fn name.
-$files = @(Get-Item (Join-Path $root 'crates\hvmkit-vm\tests\linux.rs') -ErrorAction SilentlyContinue) +
+$files = @(Get-Item (Join-Path $root 'crates\hvmkit-monitor\tests\linux.rs') -ErrorAction SilentlyContinue) +
          @(Get-ChildItem (Join-Path $root 'crates\hvmkit-sys\tests') -Filter *.rs -ErrorAction SilentlyContinue) +
          @(Get-Item (Join-Path $root 'crates\hvmkit\tests\real_net_probe.rs') -ErrorAction SilentlyContinue) +
          @(Get-Item (Join-Path $root 'crates\hvmkit\tests\two_guests.rs') -ErrorAction SilentlyContinue) +

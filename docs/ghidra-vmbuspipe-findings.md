@@ -115,7 +115,7 @@ of up to 0x3400 bytes and parses an IC header at **byte 0** of what `ReadFile` r
 **on a Windows guest the 8-byte `{flags, size}` header is consumed below `ReadFile`, in the kernel**, for a pipe-mode channel
 (the one the enumeration finds: the offer carries bit 0x10). This **agrees** with the Linux observation in
 `vmbus-observed.md` (a Linux `hv_utils` reply carries `flags = 1, size = len` before the IC header: Linux's `vmbus_recvpacket`
-users skip a `struct vmbuspipe_hdr`) and with hvmkit's `pipe_packet` in `crates/hvmkit-vm/src/services.rs`, **as far as an
+users skip a `struct vmbuspipe_hdr`) and with hvmkit's `pipe_packet` in `crates/hvmkit-monitor/src/services.rs`, **as far as an
 inference goes**: nothing in these three binaries shows the header's field layout or the meaning of flags other than 1. I did
 not find the kernel code that adds or strips it (the read/write dispatch callbacks of the pipe handle are among the WDF
 callbacks set in `FUN_14002cae0`: `FUN_14002d5f0`, `FUN_14002da30`, `FUN_14002db70`, `FUN_14002d4c0`, `FUN_14002d500`; not read).
@@ -146,7 +146,7 @@ ceiling is below 20 KiB (low; inferred from the ring size, not read).
 | Pipe header flags + size | not in this DLL; consistent with an in-kernel 8-byte header; layout not confirmed | low | none |
 | End of stream, read/write limits | not in these binaries; icsvcext limits as before | low | none |
 
-## 8. Proposed tests for `hvmkit-vmbus` / `hvmkit-vm`
+## 8. Proposed tests for `hvmkit-vmbus` / `hvmkit-monitor`
 
 1. Offer the RDV class `276aacf4-ac15-426c-98dd-7521ad3f01fe` with instance GUID `f5bee29c-1741-4aad-a4c2-8fdedb46dcc2` **and**
    the same 16 bytes at the start of the offer's user data, flag 0x10 set, on a Windows guest; check the guest's `vmicrdv`

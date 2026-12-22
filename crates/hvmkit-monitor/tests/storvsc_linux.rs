@@ -3,7 +3,7 @@
 //!
 //! `#[ignore]`: creates a hypervisor partition and runs a real kernel for up to 45 seconds. Run on purpose, with the
 //! owner's word (PLAN.md D3), one partition at a time:
-//! `cargo test -p hvmkit-vm --test storvsc_linux -- --ignored --nocapture`.
+//! `cargo test -p hvmkit-monitor --test storvsc_linux -- --ignored --nocapture`.
 //!
 //! The test asserts only what the run showed: all four handshake requests were answered and written to the ring, the
 //! guest did not print a probe failure with error -110, and the run did not end badly. What the guest did after
@@ -16,9 +16,9 @@
 //! the handshake still worked, that at least one `EXECUTE_SRB` was answered and the run did not end badly; what the guest
 //! printed afterwards is printed and recorded in `docs/vmbus-storage-plan.md`. It asserts no disk and none exists.
 
-use hvmkit_vm::initrd::sleeper_initrd;
-use hvmkit_vm::storvsc::{StorvscResponder, StorvscStats};
-use hvmkit_vm::{Ending, Vm, VmConfig, probe_report_text};
+use hvmkit_monitor::initrd::sleeper_initrd;
+use hvmkit_monitor::storvsc::{StorvscResponder, StorvscStats};
+use hvmkit_monitor::{Ending, Vm, VmConfig, probe_report_text};
 use hvmkit_vmbus::probe::ProbeEvent;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -32,12 +32,12 @@ const DEADLINE: Duration = Duration::from_secs(45);
 /// the guest's lines about storage (also printed).
 fn run_guest(
     name: &str,
-    factory: impl FnOnce(Arc<Mutex<StorvscStats>>) -> hvmkit_vm::ProbeResponderFactory,
-) -> (hvmkit_vm::RunReport, StorvscStats) {
+    factory: impl FnOnce(Arc<Mutex<StorvscStats>>) -> hvmkit_monitor::ProbeResponderFactory,
+) -> (hvmkit_monitor::RunReport, StorvscStats) {
     let kernel = std::fs::read(KERNEL).expect("kernel");
     let initrd = sleeper_initrd();
     let shared = Arc::new(Mutex::new(StorvscStats::default()));
-    let spec = hvmkit_vm::ProbeSpec::new(hvmkit_vm::storvsc::SCSI_CLASS, [0x5c; 16], name)
+    let spec = hvmkit_monitor::ProbeSpec::new(hvmkit_monitor::storvsc::SCSI_CLASS, [0x5c; 16], name)
         .with_responder(factory(Arc::clone(&shared)));
     let config = VmConfig {
         probe: vec![spec],

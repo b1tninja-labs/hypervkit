@@ -6,8 +6,8 @@
 
 use super::{ATOMS, Scratch, all_cases, command_line, main_fills, parse_run};
 use hvmkit::cli::{self, RunOptions};
-use hvmkit_vm::machine::{HyperV, MachineProfile, RunInputs};
-use hvmkit_vm::vm::VmConfig;
+use hvmkit_monitor::machine::{HyperV, MachineProfile, RunInputs};
+use hvmkit_monitor::vm::VmConfig;
 
 /// The built-in a command line starts from, with each of its flags applied as an edit.
 fn desugar(options: &RunOptions) -> MachineProfile {

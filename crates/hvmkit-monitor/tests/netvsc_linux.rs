@@ -5,15 +5,15 @@
 //!
 //! `#[ignore]`: creates a hypervisor partition and runs a real kernel for up to 45 seconds. Run on purpose, with the
 //! owner's word (PLAN.md D3), one partition at a time:
-//! `cargo test -p hvmkit-vm --test netvsc_linux -- --ignored --nocapture`.
+//! `cargo test -p hvmkit-monitor --test netvsc_linux -- --ignored --nocapture`.
 //!
 //! The test asserts only that the run did not end badly and that the INIT was answered and written to the ring. What the
 //! guest did afterwards is printed (guest lines mentioning netvsc, hv_, vmbus, rndis, gpadl, eth, and the probe log) and is
 //! recorded in the plan, not asserted.
 
-use hvmkit_vm::initrd::{net_sender_initrd, sleeper_initrd};
-use hvmkit_vm::netvsc::{NETWORK_CLASS, NetvscLink, NetvscResponder, NetvscStats};
-use hvmkit_vm::{Ending, ProbeSpec, Vm, VmConfig, probe_report_text};
+use hvmkit_monitor::initrd::{net_sender_initrd, sleeper_initrd};
+use hvmkit_monitor::netvsc::{NETWORK_CLASS, NetvscLink, NetvscResponder, NetvscStats};
+use hvmkit_monitor::{Ending, ProbeSpec, Vm, VmConfig, probe_report_text};
 use hvmkit_vmbus::probe::ProbeEvent;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -83,7 +83,7 @@ fn the_guests_frames_reach_the_sink_and_an_injected_frame_is_completed() {
         arp.resize(60, 0);
         let first = helper_link.inject_frame(&arp);
         std::thread::sleep(Duration::from_secs(3));
-        let own = hvmkit_vm::initrd::net_probe_frame();
+        let own = hvmkit_monitor::initrd::net_probe_frame();
         let second = helper_link.inject_frame(&own);
         vec![first, second]
     });

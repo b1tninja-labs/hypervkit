@@ -1,13 +1,13 @@
-//! Boots the host's WSL2 kernel with `hvmkit-vm` and checks the `VMBus` integration-component exchanges, as the
+//! Boots the host's WSL2 kernel with `hvmkit-monitor` and checks the `VMBus` integration-component exchanges, as the
 //! prototype `hvmkit-sys/tests/linux.rs` does with its own copies of the same logic.
 //!
 //! `#[ignore]`: creates a hypervisor partition and runs a real kernel for up to a minute. Run on purpose, with the
-//! owner's word (PLAN.md D3): `cargo test -p hvmkit-vm --test linux -- --ignored --nocapture`.
+//! owner's word (PLAN.md D3): `cargo test -p hvmkit-monitor --test linux -- --ignored --nocapture`.
 //!
 //! The kernel is read from `C:\Program Files\WSL\tools` and never copied anywhere. The initramfs is built in memory. No
 //! disk, no network.
 
-use hvmkit_vm::{
+use hvmkit_monitor::{
     Ending, RunReport, Vm, VmConfig,
     initrd::{
         POWEROFF_MARKER, hvc_writer_initrd, net_probe_frame, net_sender_initrd,

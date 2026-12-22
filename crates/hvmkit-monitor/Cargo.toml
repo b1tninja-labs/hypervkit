@@ -1,10 +1,10 @@
 [package]
-name = "hvmkit-vm"
+name = "hvmkit-monitor"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "hvmkit-vm: the reusable virtual machine monitor: port-I/O device models (16550, PIT, CMOS), a hypercall decoder, integration-component exchanges and a Vm runner over hvmkit-sys; contains no unsafe"
+description = "hvmkit-monitor: the reusable virtual machine monitor: port-I/O device models (16550, PIT, CMOS), a hypercall decoder, integration-component exchanges and a Vm runner over hvmkit-sys; contains no unsafe"
 publish = false
 
 [dependencies]

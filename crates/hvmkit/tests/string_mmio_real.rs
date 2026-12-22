@@ -10,7 +10,7 @@
 
 mod stub_asm;
 
-use hvmkit_vm::{Ending, MultibootBoot, RunReport, Vm, VmConfig};
+use hvmkit_monitor::{Ending, MultibootBoot, RunReport, Vm, VmConfig};
 use std::time::Duration;
 use stub_asm::{Asm, PD_AT, SEL_DATA, SEL_IOAPIC16, SEL_IOAPIC32, field, pm_kernel, rm_kernel};
 

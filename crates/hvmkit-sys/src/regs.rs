@@ -203,7 +203,7 @@ pub struct Entry32 {
     pub eax: u32,
     /// `EBX` (a Multiboot loader passes the information structure's address here).
     pub ebx: u32,
-    /// Guest-physical address of the 32-byte flat GDT. Nothing in this crate writes it: `hvmkit_vm::multiboot_entry`
+    /// Guest-physical address of the 32-byte flat GDT. Nothing in this crate writes it: `hvmkit_monitor::multiboot_entry`
     /// chooses the address, checks that it overlaps nothing and writes `flat_gdt()` there before the registers are set.
     pub gdt_base: u32,
 }

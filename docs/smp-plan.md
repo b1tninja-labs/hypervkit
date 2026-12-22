@@ -10,7 +10,7 @@ measured and fixed (section 8 item 6, the "Per-VP APIC id" section). The last se
 
 ## Question
 
-`hvmkit-vm` refuses `cpus != 1` (`crates/hvmkit-vm/src/vm.rs:271`, `VmError::UnsupportedProcessorCount`). The ACPI MADT
+`hvmkit-monitor` refuses `cpus != 1` (`crates/hvmkit-monitor/src/vm.rs:271`, `VmError::UnsupportedProcessorCount`). The ACPI MADT
 builder already lists `cpus` local APICs with APIC id = processor UID = index (`crates/hvmkit-boot/src/acpi.rs:103-118`,
 test at `acpi.rs:253-267`). What must change to run the booting guest on 2 or more virtual processors (VPs) under WHP with
 `LocalApicEmulationMode` xApic, SynIC and the synthetic feature mask 0x4005ff?
@@ -59,7 +59,7 @@ enlightenment would be the fallback (name not verified).
 
 ### Danger already in our code
 
-`HypercallHandler::handle` answers **every** call with status 0 (`crates/hvmkit-vm/src/hypercall.rs:49-52`, field comment "Every
+`HypercallHandler::handle` answers **every** call with status 0 (`crates/hvmkit-monitor/src/hypercall.rs:49-52`, field comment "Every
 call is answered with zero") [R]. If the guest tried `HvStartVirtualProcessor` (or an IPI or flush hypercall), the call would
 report success and nothing would happen: the AP would never run and the BSP would wait for it. The only status code recorded in
 the repository is `STATUS_INVALID_HYPERCALL_CODE` = 0x0002 (`crates/hvmkit-hv/src/hypercall.rs:35`) [R]. Plan: log unknown call
@@ -235,7 +235,7 @@ in a per-VP mailbox and cancel that VP; the VP's own thread posts it before its 
    (zero page, command line, GDT) is [U].
 3. `hvmkit-vmbus`: carry `target_vcpu` from INITIATE_CONTACT into `Host` (a getter `message_vcpu()`); expose each channel's
    `target_vcpu` (exists). Every returned `HvMessage` is for the message VP. Pure code, unit-testable without a partition.
-4. `hvmkit-vm`:
+4. `hvmkit-monitor`:
    - `Vm::boot_linux*`: remove the `cpus != 1` refusal (`vm.rs:271-273`), keep a bound (for example `1..=8`, owner decision); create
      VPs `0..cpus` after `setup()` and `map_gpa` (`vm.rs:301-307` shows the order for VP 0); set the BSP registers as now; leave APs
      in WHP's reset state until started [U].
@@ -255,22 +255,22 @@ In-memory unit tests (no partition, no thread of WHP), each of which must be bro
    e820 whose low RAM covers the trampoline range.
 2. `hvmkit-vmbus`: `Host` records the INITIATE_CONTACT target vCPU; an OPEN with `target_vcpu = 1` is visible in
    `channels()`; the replies are addressed to the message VP.
-3. `hvmkit-vm`: the refusal test (`vm.rs:588-595`) is replaced by one that `cpus = 2` is accepted by the constructor path that
+3. `hvmkit-monitor`: the refusal test (`vm.rs:588-595`) is replaced by one that `cpus = 2` is accepted by the constructor path that
    needs no partition, and `cpus = 0` or `cpus > max` is refused (the constructor today checks `cpus` before the hypervisor test,
    `vm.rs:271-277`, so this stays partition-free). Hypercall tests: an unknown code returns 0x0002 and is logged; the post and
    signal paths are given a VP index and use it. Shared state: the lock-wrapped bus gets the existing UART, PIT and port tests
    run from two threads against a `ManualClock` (a test that cannot interleave a two-byte PIT load proves nothing, so use a
    barrier).
 4. Per-VP outbox: a message for VP 1 is not posted through VP 0 (a recording fake of the post call; the fake needs the post and
-   signal calls behind a small trait in `hvmkit-vm`, an owner decision because it adds an abstraction to code that uses the
+   signal calls behind a small trait in `hvmkit-monitor`, an owner decision because it adds an abstraction to code that uses the
    platform directly today).
 5. Exit decode: the ICR from an exit of reason 0x1006 is decoded from `union_words[0]` (a unit test on a hand-built exit
    buffer; extends the decode tests of `run.rs`).
 
-One `#[ignore]` partition test, in `crates/hvmkit-vm/tests/smp.rs`, **only with the owner's word in chat** (`PLAN.md` D3):
+One `#[ignore]` partition test, in `crates/hvmkit-monitor/tests/smp.rs`, **only with the owner's word in chat** (`PLAN.md` D3):
 
 - 2 vCPUs, 256 MiB, 60 s limit, the host's WSL kernel from `C:\Program Files\WSL\tools` read-only, the in-memory sleeper
-  initramfs, the prototype's command line (`crates/hvmkit-vm/tests/linux.rs:15`) with no `nosmp` and no `maxcpus`, and exits
+  initramfs, the prototype's command line (`crates/hvmkit-monitor/tests/linux.rs:15`) with no `nosmp` and no `maxcpus`, and exits
   0x420 or 0x460 per the experiment in section 2.
 - Before the run: `get_registers` of `InitialApicId` and `ApicId` for both VPs after setup; record them.
 - Assertions: the run does not end in `Failed` or `Unhandled`; the serial text contains the kernel's SMP bring-up line naming
@@ -279,7 +279,7 @@ One `#[ignore]` partition test, in `crates/hvmkit-vm/tests/smp.rs`, **only with 
   (heartbeat reply 2, time sync status 0, four HvSignalEvents; the count may change if a second channel or the event path moves
   and then the assertion is rewritten from what is seen, not guessed); the report shows exits on VP 1 (per-VP counts) so a
   passing run cannot be the BSP alone.
-- Run it from `D:\code\hvmkit` as `cargo test -p hvmkit-vm --test smp -- --ignored --nocapture`, once, then compare the
+- Run it from `D:\code\hvmkit` as `cargo test -p hvmkit-monitor --test smp -- --ignored --nocapture`, once, then compare the
   processes of the host's other VMs before and after, as every earlier run did (`docs/linux-guest-plan.md` "Host safety").
 
 ## 7. Decisions left to the owner
@@ -333,13 +333,13 @@ INIT/SIPI trap):
 - The kernel logged `smpboot: CPU 1 Converting physical 0 to logical die 1` and `Max logical packages: 2`: CPU 1's APIC id (or the
   topology leaves) read the same as CPU 0's, so the unconfirmed claim about per-VP APIC ids is a real problem to look at; the guest
   ran regardless. The AMD MSR error also appears once more, on CPU 1's hotplug callback.
-- Not changed yet: `hvmkit-vm` still refuses more than one processor, VMBus messages and event flags still go to VP 0.
+- Not changed yet: `hvmkit-monitor` still refuses more than one processor, VMBus messages and event flags still go to VP 0.
 
 ### Update (2026-12-19, later)
 
 - **The APIC id and topology problem above is resolved.** The cause was WHP's CPUID leaves, not the APIC ids (`docs/apic-id-notes.md`
-  section 10). With the topology overrides, `two_processors_boot_and_exchange_ic` (through `hvmkit-vm`) passed with `Brought up 1 node,
+  section 10). With the topology overrides, `two_processors_boot_and_exchange_ic` (through `hvmkit-monitor`) passed with `Brought up 1 node,
   2 CPUs` and `Max logical packages: 1`, with no `Converting physical` line; exits per vp [42989, 200].
-- **`hvmkit-vm` now accepts 1 to 8 processors**, so the sentence "Not changed yet: `hvmkit-vm` still refuses more than one
+- **`hvmkit-monitor` now accepts 1 to 8 processors**, so the sentence "Not changed yet: `hvmkit-monitor` still refuses more than one
   processor" no longer holds. VMBus messages and event flags still go to VP 0 (`vmbus: connection target vcpu 0`).
 - Section 7 item 1 (the INIT/SIPI exit, 0x460) was not needed for this kernel.

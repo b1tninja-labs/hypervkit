@@ -3,7 +3,7 @@
 Status: 2026-12-19. Read-only analysis of the Windows guest driver with the Ghidra MCP (project `hyperv`, program
 `/guest/storvsc.sys`). Question: what does the Windows guest side of the synthetic SCSI channel
 (`ba6163d9-04a1-4d29-b605-72e2ffb1dc7f`) send, what does it accept as a reply, and where does that differ from what
-`crates/hvmkit-vm/src/storvsc.rs` answers today (written from the Linux `hv_storvsc` driver,
+`crates/hvmkit-monitor/src/storvsc.rs` answers today (written from the Linux `hv_storvsc` driver,
 `docs/storvsc-from-kernel-image.md`)?
 
 Tags: **observed** = read from the decompilation of the named function (constants, compares, stores); **inferred** = follows
@@ -217,7 +217,7 @@ request, `0x08` special (above), `0x21` locally for a bad target/LUN. The host's
 host may use any Windows `SRB_STATUS_*` (and `0x80` for autosense). Which of those the class drivers handle well is outside
 this binary.
 
-## 8. Mismatches with `crates/hvmkit-vm/src/storvsc.rs`
+## 8. Mismatches with `crates/hvmkit-monitor/src/storvsc.rs`
 
 | # | hvmkit today | Windows guest (this work) | Effect | Confidence |
 |---|---|---|---|---|

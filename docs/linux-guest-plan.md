@@ -101,7 +101,7 @@ uses the `hvmkit-vmbus` and `hvmkit-hv::ic` crates instead of its own copies.
 
 ## Crates added 2026-12-19
 
-`hvmkit-vm` holds the device models (16550, PIT, CMOS stub), the port bus, the hypercall decoder, the IC service state machines
+`hvmkit-monitor` holds the device models (16550, PIT, CMOS stub), the port bus, the hypercall decoder, the IC service state machines
 and a `Vm` runner extracted from the `hvmkit-sys` Linux test; 41 unit tests need no partition, and its ignored test repeated the
 prototype's assertions on 2026-12-19 (heartbeat reply 2, time-sync status 0, four HvSignalEvent, 60 s, one partition). It accepts
 one processor only. `hvmkit-virtio` is a pure virtio-mmio v2 register window, split-virtqueue code and an entropy device with
@@ -109,11 +109,11 @@ a test driver (47 tests); it is not wired to a guest, and how an x86 guest finds
 
 ## Later the same day (2026-12-19)
 
-This section supersedes the two sentences above where they differ; the text above is kept as written. `hvmkit-vm` now accepts 1 to 8
+This section supersedes the two sentences above where they differ; the text above is kept as written. `hvmkit-monitor` now accepts 1 to 8
 processors (its two-processor ignored test has no recorded run; the prototype in `hvmkit-sys` did boot two, see `docs/smp-plan.md`,
 result section). `hvmkit-pci` models a PCI bus, `hvmkit-virtio` gained a console device and the virtio-pci transport, and
 `hvmkit-boot` can declare a PCI host bridge; `hvmkit-sys` binds `WHvRequestInterrupt` and decodes memory-access exits. None of that
-has yet run against a guest: the ignored test `hvmkit-vm/tests/linux.rs::pci_console_binds_and_carries_data` has no recorded run.
+has yet run against a guest: the ignored test `hvmkit-monitor/tests/linux.rs::pci_console_binds_and_carries_data` has no recorded run.
 `ROADMAP.md` rows `sys.smp`, `boot.pci`, `dev.virtio`, `dev.virtio.attach` and `vm.runner` carry the status.
 
 ## Later still (2026-12-19)
@@ -123,7 +123,7 @@ This section supersedes the paragraph above where they differ; that text is kept
 - **PCI console attached and run.** `pci_console_binds_and_carries_data` passed: the guest enumerated `0000:00:03.0 [1af4:1043]`,
   assigned its BAR, the console reached `DRIVER_OK`, bytes crossed both ways over `hvc0`, 8 MSI-X interrupts were delivered and none
   dropped (`dev.virtio.attach`, `boot.pci`, `sys.interrupt`). A used-ring `avail_event` bug found on the way was fixed (eb28aaf).
-- **Two processors through `hvmkit-vm`.** `two_processors_boot_and_exchange_ic` passed with `Brought up 1 node, 2 CPUs` and, after the
+- **Two processors through `hvmkit-monitor`.** `two_processors_boot_and_exchange_ic` passed with `Brought up 1 node, 2 CPUs` and, after the
   topology CPUID overrides (683cc20), `Max logical packages: 1` (`sys.smp`, `smp.apicid`; `docs/smp-plan.md`, `docs/apic-id-notes.md`
   section 10).
 - **Event-driven loop.** A 60 s run now makes one wake-up instead of about 1200 ticks; two named polls remain (`vm.eventloop`).

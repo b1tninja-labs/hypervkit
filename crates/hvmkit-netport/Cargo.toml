@@ -16,7 +16,7 @@ hvmkit-netvsc = { path = "../hvmkit-netvsc" }
 hvmkit-testkit = { path = "../hvmkit-testkit" }
 hvmkit-pci = { path = "../hvmkit-pci" }
 hvmkit-sys = { path = "../hvmkit-sys" }
-hvmkit-vm = { path = "../hvmkit-vm" }
+hvmkit-monitor = { path = "../hvmkit-monitor" }
 
 [lints]
 workspace = true

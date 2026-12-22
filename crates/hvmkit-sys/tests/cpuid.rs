@@ -285,7 +285,7 @@ fn the_guest_reads_the_synic_msrs_with_apic_emulation() {
     );
 }
 
-/// The mask the monitor uses today (`hvmkit-vm`, `clock_mask::DEFAULT_MASK`, 0x0040_05ff) plus the two Windows clock
+/// The mask the monitor uses today (`hvmkit-monitor`, `clock_mask::DEFAULT_MASK`, 0x0040_05ff) plus the two Windows clock
 /// opt-ins: bit 9 (`AccessPartitionReferenceTsc`) and bit 11 (`AccessFrequencyRegs`).
 const WINDOWS_CLOCK_MASK: u64 = 0x0040_05ff | (1 << 9) | (1 << 11);
 

@@ -51,7 +51,7 @@ the two VPs have APIC ids 0 and 1.** Each VP is then its own single-CPU package.
   hypervisor-present bit in leaf 1.
 - No code in `crates/` handles a CPUID exit or sets a CPUID property. A search for `cpuid`, `CpuidResultList`, `InitialApicId`,
   `ApicId`, `0x200C` and `0x3002` finds only `hvmkit-hv/src/cpuid.rs`, the test `hvmkit-sys/tests/cpuid.rs` and `docs/`.
-- `crates/hvmkit-vm/src/vm.rs:34-44` and `:1008-1026`: partition properties set are `ProcessorCount` (0x1fff, count = `cpus`),
+- `crates/hvmkit-monitor/src/vm.rs:34-44` and `:1008-1026`: partition properties set are `ProcessorCount` (0x1fff, count = `cpus`),
   `LocalApicEmulationMode` (0x1005, value 1 = xApic), `SyntheticProcessorFeaturesBanks` (0x100C, mask 0x0040_05ff) and
   `ExtendedVmExits` (0x1, `EXITS` = bits 5 and 10: hypercall and unknown SynIC connection). CPUID exit is bit 0 and is **not**
   requested (`Defs:1488`), so WHP answers every CPUID itself. No per-VP register is written except VP 0's boot registers
@@ -135,7 +135,7 @@ not a correctness blocker for the current Hyper-V VMBus/SynIC path. If the owner
    - On this AMD host also check leaf 0x8000_001E (EAX extended APIC id = v; EBX threads per core minus 1 in 15:8, core id in 7:0;
      ECX node id) and leaf 0x8000_0001 ECX bit 22 TOPOEXT, because the kernel is believed to prefer them on AMD [U].
    Where: a new function in `crates/hvmkit-hv/src/cpuid.rs` (pure, unit-testable) that builds the `Vec<[u8;48]>`, called from
-   `crates/hvmkit-vm/src/vm.rs` next to `LOCAL_APIC_EMULATION_MODE` at about line 1019, with a new constant
+   `crates/hvmkit-monitor/src/vm.rs` next to `LOCAL_APIC_EMULATION_MODE` at about line 1019, with a new constant
    `CPUID_RESULT_LIST_2: u32 = 0x0000_100D`. No new `unsafe`: `set_property_raw` already exists in `hvmkit-sys`.
 3. **Set `InitialApicId` per VP before first run** (only if step 1 shows hypothesis 3): `Run::set_registers(vp,
    &[(0x0000_200C, RegisterValue::from_u64(vp as u64))])` right after the `create_vp` loop at `vm.rs:1030`. Whether the register is
@@ -230,7 +230,7 @@ Findings from the rejected variants (read back with the apic test, `HVMKIT_APIC_
   guest; the boot below shows no sibling warning.]
 - No leaf 0xB or 0x1F is added (the kernel did not need it).
 
-### Linux boots (`hvmkit-vm`, `tests/linux.rs`, 60 s deadline each, logs `boot2.log`, `boot1.log` in the scratchpad)
+### Linux boots (`hvmkit-monitor`, `tests/linux.rs`, 60 s deadline each, logs `boot2.log`, `boot1.log` in the scratchpad)
 
 - 2 CPUs (`two_processors_boot_and_exchange_ic`, passed): `smp: Brought up 1 node, 2 CPUs`, **`smpboot: Max logical packages: 1`**
   (was 2), **no `Converting physical ... to logical die` line**, heartbeat and time sync asserts held. Exits per VP

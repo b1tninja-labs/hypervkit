@@ -240,7 +240,7 @@ Principles: pure tests first, one guest run per question, break the code once an
 1. **Pure tests, no guest.** A fake guest that writes packets into a `SparseMemory` ring (as `hvmkit-vmbus` tests already do) and
    asserts the host's reply. Every stage adds the packets observed in the previous guest run as recorded fixtures, written as hex in
    the test source (small, ours, no Microsoft or Linux bytes copied beyond the few fields we observed).
-2. **Guest observation runs (S0, N0).** Same harness as `crates/hvmkit-vm/tests/linux.rs` (the shutdown and KVP tests are the
+2. **Guest observation runs (S0, N0).** Same harness as `crates/hvmkit-monitor/tests/linux.rs` (the shutdown and KVP tests are the
    template); the initramfs init prints what the SCSI or network subsystem shows (`/proc/scsi`, `/sys/block`, `ip link`); the
    host log records every packet. The module parameter names in section 2 (for example `hv_storvsc.logging_level`) can raise the
    guest's own logging on the kernel command line; whether the parameters have an effect is unconfirmed.
@@ -327,10 +327,10 @@ Principles: pure tests first, one guest run per question, break the code once an
 
 ## Stage 1 result (2026-12-19)
 
-`hvmkit_vm::storvsc::StorvscResponder` answers only the init handshake of `docs/storvsc-from-kernel-image.md` (operation 1,
+`hvmkit_monitor::storvsc::StorvscResponder` answers only the init handshake of `docs/storvsc-from-kernel-image.md` (operation 1,
 status 0, txid echoed, descriptor type 6 flags 0; `QUERY_PROPERTIES` with `max_channel_cnt` 0, `flags` 0 and a **chosen**
 `max_transfer_bytes` 0x10000). There is no disk, no LUN and no data path. Test:
-`cargo test -p hvmkit-vm --test storvsc_linux -- --ignored --nocapture` (one partition, 1 vCPU, 256 MiB, 45 s, WSL2 kernel).
+`cargo test -p hvmkit-monitor --test storvsc_linux -- --ignored --nocapture` (one partition, 1 vCPU, 256 MiB, 45 s, WSL2 kernel).
 
 - **The handshake works.** In 3 consecutive passing runs (a fourth, the first, failed only on an assertion of mine that the
   responder saw no non-inband packet; see below) the host log shows the four txid -3 requests (operations 7, 9 with 0x0602, 10,
@@ -352,14 +352,14 @@ status 0, txid echoed, descriptor type 6 flags 0; `QUERY_PROPERTIES` with `max_c
 
 ## Netvsc stage 1 result (2026-12-19)
 
-`hvmkit_vm::netvsc::NetvscResponder` (class `f8615163-df3e-46c5-913f-f2d2f965ed0e`) answers only the NVSP handshake of
+`hvmkit_monitor::netvsc::NetvscResponder` (class `f8615163-df3e-46c5-913f-f2d2f965ed0e`) answers only the NVSP handshake of
 `docs/netvsc-from-kernel-image.md`: INIT with a type-0xb completion (INIT_COMPLETE, status 1, version `0x00060001` when the
 guest's `min..=max` contains it, else status 0 and version 0), NDIS_CONFIG and NDIS_VER silently (counted), RECV_BUF with
 RECV_BUF_COMPLETE (status 1, one section at offset 0, `sub_alloc_size` 1728, `num_sub_allocs` 9709, `end_offset` 16,777,152) and
 SEND_BUF with SEND_BUF_COMPLETE (status 1, `section_size` 6144). The section sizes are **chosen** (the guest's own defaults, which
 satisfy the note's floor of 0x43 and the 16 MiB bound), not observed on a real host. **There is no RNDIS**: the type-9 (GPA direct)
 packets that carry every RNDIS control message are counted and dropped, and no `RNDIS_PKT_COMPLETE` is sent. **No NIC exists.**
-Test: `cargo test -p hvmkit-vm --test netvsc_linux -- --ignored --nocapture` (one partition, 1 vCPU, 256 MiB, 45 s, WSL2 kernel).
+Test: `cargo test -p hvmkit-monitor --test netvsc_linux -- --ignored --nocapture` (one partition, 1 vCPU, 256 MiB, 45 s, WSL2 kernel).
 
 Two runs, identical (a third was not needed):
 
@@ -386,7 +386,7 @@ Two runs, identical (a third was not needed):
 
 ## Storvsc stage 2 (absent target) result (2026-12-19)
 
-Scope: `crates/hvmkit-vm/src/storvsc.rs` only. **No guest was run**; everything below is unit-tested bytes, not an
+Scope: `crates/hvmkit-monitor/src/storvsc.rs` only. **No guest was run**; everything below is unit-tested bytes, not an
 observation, and no real-guest test was changed.
 
 - **`answer_srb(packet, &mut dyn GuestWrite) -> Option<Reply>`** is a pure function. It parses the type-9 packet of
@@ -422,7 +422,7 @@ observation, and no real-guest test was changed.
 
 ## Netvsc stage 2 result (2026-12-19)
 
-Scope: `hvmkit-vmbus` (probe memory access), `hvmkit-vm` `netvsc.rs` and `tests/netvsc_linux.rs`. Two real-guest runs (one
+Scope: `hvmkit-vmbus` (probe memory access), `hvmkit-monitor` `netvsc.rs` and `tests/netvsc_linux.rs`. Two real-guest runs (one
 partition at a time, 1 vCPU, 256 MiB, 45 s, the WSL2 kernel); logs kept outside the repository. A third was not needed.
 
 - **API change (additive).** `hvmkit_vmbus::probe::ProbeResponder` gained a defaulted `on_packet_with_memory(&mut self, packet,
@@ -480,7 +480,7 @@ partition at a time, 1 vCPU, 256 MiB, 45 s, the WSL2 kernel); logs kept outside 
 
 ## Storvsc stage 2 guest result (2026-12-19)
 
-Test: `cargo test -p hvmkit-vm --test storvsc_linux storvsc_absent_target_is_answered -- --ignored --nocapture` (the
+Test: `cargo test -p hvmkit-monitor --test storvsc_linux storvsc_absent_target_is_answered -- --ignored --nocapture` (the
 responder is `StorvscResponder::absent_target_factory_with_shared_stats`; one partition at a time, 1 vCPU, 256 MiB, 45 s, the
 WSL2 kernel, no disk, no network). Two runs gave the same result (logs kept outside the repository); the stage 1 test
 (`the_guest_completes_the_storvsc_handshake_against_a_responder_with_no_disk`) was run once more after the test file was
@@ -557,7 +557,7 @@ probe ran to its ninth answer (last query `0x10203`) and sent nothing more.
 
 ## Netvsc stage 3 (2026-12-19)
 
-The frame path, bounded: `crates/hvmkit-vm/src/netvsc.rs` reads the guest's data packets and delivers the frames to a sink,
+The frame path, bounded: `crates/hvmkit-monitor/src/netvsc.rs` reads the guest's data packets and delivers the frames to a sink,
 and publishes frames the host injects. Library only (the CLI installs no responder); no network, no bridge, no NIC on the host.
 Facts for the guest-side layouts are in `docs/netvsc-from-kernel-image.md` section 12.
 
@@ -583,7 +583,7 @@ type-7 packet. With no receive buffer or no free section the frame stays queued 
 poll); a failed write drops that frame and stops the poll (`inject_write_errors`). The guest's completion frees the section;
 its status is counted (`inject_completed_ok`, `inject_completed_other`, `last_inject_status`).
 
-Tests (`netvsc::tests` in `crates/hvmkit-vm/src/netvsc.rs` unless noted): `a_frame_in_a_send_section_reaches_the_sink_with_its_macs_and_ethertype`,
+Tests (`netvsc::tests` in `crates/hvmkit-monitor/src/netvsc.rs` unless noted): `a_frame_in_a_send_section_reaches_the_sink_with_its_macs_and_ethertype`,
 `a_send_section_is_checked_against_the_buffer_the_guest_registered`, `malformed_rndis_data_is_counted_by_reason_and_completed`,
 `parse_rndis_data_returns_only_a_frame_wholly_inside_the_message`, `inband_data_without_memory_or_a_send_buffer_is_completed_and_counted`,
 `an_unbacked_send_page_is_unreadable_not_a_panic`, `a_frame_in_gpa_direct_ranges_reaches_the_sink`,

@@ -1,4 +1,4 @@
-//! Boots hand-assembled Multiboot-1 kernels through `hvmkit_vm::Vm` on a real partition.
+//! Boots hand-assembled Multiboot-1 kernels through `hvmkit_monitor::Vm` on a real partition.
 //!
 //! `#[ignore]`: each test creates a hypervisor partition. The owner approved running the ignored partition tests on
 //! 2026-12-20. Run with `scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter multiboot`, or one at a time with
@@ -8,7 +8,7 @@
 mod common;
 
 use common::{field, minimal_kernel, reporting_kernel};
-use hvmkit_vm::{Ending, MultibootBoot, RunReport, Vm, VmConfig};
+use hvmkit_monitor::{Ending, MultibootBoot, RunReport, Vm, VmConfig};
 use std::time::Duration;
 
 const RAM_MIB: u64 = 256;

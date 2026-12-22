@@ -13,7 +13,7 @@ workspace = true
 
 [dependencies]
 hvmkit-sys = { path = "../hvmkit-sys" }
-hvmkit-vm = { path = "../hvmkit-vm" }
+hvmkit-monitor = { path = "../hvmkit-monitor" }
 hvmkit-netport = { path = "../hvmkit-netport" }
 hvmkit-netpeer = { path = "../hvmkit-netpeer" }
 

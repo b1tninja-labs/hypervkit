@@ -40,7 +40,7 @@ pub use chipset_host::{
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use devices::{CmosStub, Pit, Pm1a, SleepRegs, Uart16550};
 pub use follow::{ConsoleFollow, FollowHandle, Stream, TerminalFollow};
-/// The netvsc responder; the crate `hvmkit-netvsc`, re-exported so `hvmkit_vm::netvsc::...` paths keep working.
+/// The netvsc responder; the crate `hvmkit-netvsc`, re-exported so `hvmkit_monitor::netvsc::...` paths keep working.
 pub use hvmkit_netvsc as netvsc;
 pub use hypercall::{Effect, HypercallHandler, HypercallOutcome};
 pub use msr::UnknownMsrPolicy;
