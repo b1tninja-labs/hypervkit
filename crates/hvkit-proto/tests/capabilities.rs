@@ -6,7 +6,12 @@ use hvkit_proto::json::{Value, parse};
 use hvkit_proto::limits::MAX_LINE;
 use hvkit_proto::ops::OPS;
 
-const GOLDEN: &str = include_str!("golden/capabilities.json");
+const GOLDEN_RAW: &str = include_str!("golden/capabilities.json");
+
+/// The golden with line endings normalised, so a checkout with CRLF reads the same.
+fn golden() -> String {
+    GOLDEN_RAW.replace("\r\n", "\n")
+}
 
 fn split_lines(text: &str) -> String {
     text.replace(r#"{"op":""#, "\n{\"op\":\"") + "\n"
@@ -16,7 +21,7 @@ fn split_lines(text: &str) -> String {
 fn the_reply_is_the_golden_text() {
     let text = capabilities_text();
     assert!(!text.contains('\n'));
-    assert_eq!(split_lines(&text), GOLDEN);
+    assert_eq!(split_lines(&text), golden());
 }
 
 #[test]
@@ -35,16 +40,17 @@ fn the_reply_fits_one_line_and_is_read_back_by_the_parser() {
 
 #[test]
 fn the_golden_names_every_operation_once_with_its_status() {
+    let golden = golden();
     for o in OPS {
         let needle = format!(r#"{{"op":"{}","#, o.op);
-        assert_eq!(GOLDEN.matches(&needle).count(), 1, "{}", o.op);
+        assert_eq!(golden.matches(&needle).count(), 1, "{}", o.op);
     }
     assert_eq!(
-        GOLDEN
+        golden
             .lines()
             .filter(|l| l.contains(r#""status":"verified""#))
             .count(),
         0
     );
-    assert!(GOLDEN.starts_with("{\"protocol_version\":1,\"backend\":\"hvmkit\",\"ops\":[\n"));
+    assert!(golden.starts_with("{\"protocol_version\":1,\"backend\":\"hvmkit\",\"ops\":[\n"));
 }
