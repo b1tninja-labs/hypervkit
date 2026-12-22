@@ -195,6 +195,42 @@ is C#, so a replacement free of C# end to end would need a new Windows agent; it
 Windows and Linux, are to be Rust; none exists yet. `windows.md` reads "all Rust" as including a rewrite of the C Linux agent and
 asks to be corrected if that is wrong. No guest binary enters the tree (`AGENTS.md` still holds).
 
+### D11. The machine profile lives in its own crate `hvmkit-machine` (owner-decided 2026-12-22)
+
+**Decided by the owner on 2026-12-22** ("accept all six defaults", given in the parent chat, on the review at
+`D:\temp\claude\s\783438191693\scratchpad\profile-structure-decision.md`, written at `df53f0d`; its figures are from that review, not
+re-measured here). The six decisions:
+
+1. **A new crate `hvmkit-machine`, layer L3 (`Profile`), zero dependencies.** It holds the profile data, the four built-ins, its own
+   spec types (plain typed ids) for the types the profile names, the bounded JSON reader and the text form; later the profile-only
+   `validate`. The wire enums stay where they are (rule 5): `hvmkit-vm::machine` keeps `RunInputs`, `to_config`/`from_config` and the
+   maps between spec types and wire types, written as exhaustive matches so a new wire variant stops compiling until its map has it.
+2. **M4's extraction is split.** The profile crate (P1 and P2 below) is done now and does **not** wait for the D4 cost measurement,
+   because it changes no call path (nothing calls `machine` in production). The L0 traits crate follows only after the D4 measurement
+   is recorded. The bounded text form (M3b, P4 below) is done **before** M2 and M3, so that the validator and the desugaring are
+   written against the profile crate's types, not wire types.
+3. **Two low crates, not one:** the profile at L3 and, later, the L0 traits crate at L0. The profile names `Linux`, `Windows` and
+   `Multiboot`, so rule 3 keeps it out of L0, and the traits must sit below L1 and L2; they cannot share a crate.
+4. **hypervkit takes the profile as a vendored copy**, pinned to an hvworker commit, with a conformance test against the golden corpus
+   of step P4; not a path or git dependency (this follows hypervkit's own H1 decision 1). The repository question (K1, O8 and O9) stays
+   open.
+5. **The text form is version 1:** the printer emits full data; the parser accepts full data and `base` plus partial slots; unknown
+   members are refused. **The owner still wants to see the form before it is treated as stable** (the M3b condition stands).
+6. **The bounded JSON reader moves out of `hvmkit-proto` into `hvmkit-machine`;** `hvmkit-proto` re-exports it and keeps its current
+   limits.
+
+**What this closes.** The "one low crate for the L0 traits and the profile" of the D7 amendment and of the M4 row (it is two crates);
+the "unresolved against rules 4 and 5" paragraph of section 6 (the profile's types are spec types of its own, mapped one layer up);
+the section 8 row "Home of the profile and the L0 traits" (the profile is a crate from step P2; the traits crate is later); D3's "text form after the supervisor" and the M3b ordering (now before M2 and M3); and `windows.md` 7.10 item 1, which leaned to
+a `hvmkit-machine` crate. **What it leaves open:** the exact member names and the override syntax of the text form (decision 5);
+whether `ic_engine_config.profile` (ignored by the monitor) stays in the text form (the review kept it for a bit-for-bit round trip);
+how hypervkit's worker reaches `hvmkit-monitor` at all (K1); whether `hvmkit-proto` survives hypervkit's own protocol work (then the
+re-export of decision 6 is temporary); M2 and M3 themselves, which wait for P4.
+
+**Does not start any code.** This decision records the order below; **P1 to P4 are not started** (another agent is working in the tree
+and the repository layout plan, which may rename things, is undecided). The crate `hvmkit-vm` was renamed `hvmkit-monitor` in
+`4d15232` after most of this note was written; where this note says `hvmkit-vm`, read the monitor crate.
+
 ## 2. The layers (text diagram)
 
 A layer is a dependency level. Crates and modules are assigned to layers; the crate split stays as it is until the check of section 4
@@ -360,14 +396,33 @@ below. **No step starts a partition.** Any partition run needs the owner's word 
 | **M1** (done: 07442b3, 2026-12-21; it also added `tests/resolved_config/conversion.rs` and three lines to `resolved_config_snapshot.rs`) | the profile as pure data (`hvmkit-vm::machine`), the four built-ins of D5, conversions to and from `VmConfig`, the layer-check test of section 4 with its first allow-list | no (nothing calls the new module; it does edit `lib.rs` and adds a directory) | none | round trip: `VmConfig::default()` equals the `linux` profile converted; every M0 case equals the conversion of its desugared profile; a mutation check on one default (break it, watch the test fail) |
 | **M2** | one validator behind `check_multiboot`, `check_multiboot_smp`, `check_legacy`, `check_windows` and the `effective_*` methods, which delegate to it | **yes** (rule checks and derived answers) | none: every `checks:` and `derived:` line and every `message:` line byte for byte | each rule appears once in a table test; a reworded refusal is a decision for the owner, not a side effect |
 | **M3** | `--machine <name>` and the old flags as aliases that edit the profile; the profile printed in the report only for a non-`linux` profile | **yes** (the front end builds a profile) | old lines unchanged; new cases appear as **new blocks only** | alias test: each old flag set equals the named profile's resolved configuration; moving `vm_config` and the file-opening assignments out of `main.rs` into the library so the oracle calls the real code (the M0 note's gap); owner sees the new flag before it lands (it adds a public flag) |
-| **M3b** (D7 amendment; after M3, before any protocol sends a profile) | a bounded text form of a profile (parse and print), with a hostile-input test suite (size, depth, duplicate keys, unknown names, truncation) and a round trip against the built-ins; the form describes the profile only, not a whole run (kernel, disks, CPUs, RAM, timeout stay run inputs, so a VM definition is the profile plus those) | no (a new module; no flag, nothing calls it) | none | the hostile suite fails first on a broken bound (break one, watch it fail); the form is not stable until the owner has seen it, so it carries a version tag |
-| **M4** | boot from the profile: `VmConfig` becomes the resolved low-level form that the monitor consumes; then **extract one low crate for the L0 traits and the profile** (D7 amendment: a trait in a module of `hvmkit-vm` cannot be implemented by the crates below it, which is D2's reversal test); then the `GuestInterface` seam, then the `Platform` seam, and the `Control` seam (commands in, events out, transport unknown to `hvmkit-vm`) with its null default, one per commit | **yes** (the largest surface; the hot path possibly) | the `config:` block of every case still what boot is built from; a new field appears as one line per block | **before touching the exit loop: the cost measurement of D4 is recorded**; a recording-double test per seam that the default receives exactly the calls the old code made, in the same order; the existing mutation-audit survivor tests still pass |
+| **M3b** (D7 amendment; **D11 moves it before M2 and M3, as step P4 of the profile track below**; before any protocol sends a profile) | a bounded text form of a profile (parse and print), with a hostile-input test suite (size, depth, duplicate keys, unknown names, truncation) and a round trip against the built-ins; the form describes the profile only, not a whole run (kernel, disks, CPUs, RAM, timeout stay run inputs, so a VM definition is the profile plus those) | no (a new module; no flag, nothing calls it) | none | the hostile suite fails first on a broken bound (break one, watch it fail); the form is not stable until the owner has seen it, so it carries a version tag |
+| **M4** | boot from the profile: `VmConfig` becomes the resolved low-level form that the monitor consumes; then **extract the L0 traits crate**, a separate crate from the profile crate (D7 amendment: a trait in a module of `hvmkit-vm` cannot be implemented by the crates below it, which is D2's reversal test; D11: the profile is `hvmkit-machine`, extracted by P1 and P2 without waiting for the D4 measurement, and this traits crate follows the D4 measurement); then the `GuestInterface` seam, then the `Platform` seam, and the `Control` seam (commands in, events out, transport unknown to `hvmkit-vm`) with its null default, one per commit | **yes** (the largest surface; the hot path possibly) | the `config:` block of every case still what boot is built from; a new field appears as one line per block | **before touching the exit loop: the cost measurement of D4 is recorded**; a recording-double test per seam that the default receives exactly the calls the old code made, in the same order; the existing mutation-audit survivor tests still pass |
 | **M5** | module namespaces (`platform`, `guest_interface`, the `::pc` and `::apic` split of the chipset crate, `::multiboot` and `::linux` in the boot crate) with `pub use` shims at the old paths; the ATA model out of `hvmkit-virtio` into a neutral storage crate **only if** a second consumer exists (decided by the check, D2) | **yes** (paths only) | none | number of passed tests unchanged; docs citing old paths still resolve through the shims; one move per commit |
 | **M6** | new members as profile values: `multiboot-pc` named, `windows-hyperv` and `windows-pc` accepted by the data model and refused by `validate` with their blockers; each new profile has its own golden | no for the default; **yes** for the new paths | new blocks only | Linux untouched by construction: it never selects them |
 | **M7** | tighten the checks (an allow-list that only shrinks, the `hvmkit-sys` edge question closed); optionally one Linux partition run recorded as a new baseline, **only with the owner's word** | no | none | the allow-list diff is read in review |
 
+**Profile track (D11, owner-decided 2026-12-22).** Four steps that make the profile a crate and write its text form. They come
+**before M2 and M3**, change no call path (nothing calls `machine` in production), do not wait for the D4 measurement, and run only on
+a quiet tree (no uncommitted edit under `crates/`), each its own commit with the four gates and `cargo +1.85 check` on a `git archive`
+copy. **Not started;** they wait for the other agent in the tree and for the repository layout plan, which may rename things. The step
+contents are from the review at `D:\temp\claude\s\783438191693\scratchpad\profile-structure-decision.md` (at `df53f0d`, nothing built
+or run there).
+
+| Step | Change | Must prove |
+|---|---|---|
+| **P1** (retype in place, in the monitor crate) | split `machine` into `machine/data.rs` (the profile, built-ins and spec types, with **no `crate::` or `hvmkit_` path**) and `machine.rs` (maps, `RunInputs`, conversions); retype the profile fields to the spec types | `linux_golden*` and the `resolved_config` goldens unedited and green; M1's round trips green (`VmConfig::default()` equals the `linux` profile converted; every M0 case equals its desugared profile); a new test that each built-in's interface maps to the same wire values as today (the two Windows built-ins cannot reach `VmConfig`, so the round trip does not cover them); a test that `data.rs` names no crate path; a mutation check (break one map arm, watch a test fail); the only test-file edit is two lines in `conversion.rs`, read in review |
+| **P2** (extract with a re-export shim) | `git mv` `machine/data.rs` to `crates/hvmkit-machine/src/lib.rs`; `pub use hvmkit_machine::*` shim in `machine.rs`; one `CRATES` row `("hvmkit-machine", Layer::Profile)` in `layer_check.rs` | the layer check green with **no allow-list change**; `cargo tree -p hvmkit-machine` shows no dependency; every test passes with no edit beyond the `CRATES` row; `git diff -M` shows a rename |
+| **P3** (move the JSON reader) | move `hvmkit-proto/src/json.rs` into `hvmkit-machine::json` with a `Bounds` value; `hvmkit-proto` re-exports it and passes its current limits; port hypervkit's four extra bounds (member, item, string and key) as `Bounds` fields, recording the port both ways | `hvmkit-proto` tests unedited and green (same behaviour); new bound tests that fail first when a bound is broken |
+| **P4 = M3b** (the text form) | the printer emits full data with a version tag; the parser accepts full data and `base` plus partial slots; unknown members are refused | the hostile-input suite (line over the cap, depth, duplicate and unknown members, wrong types, huge numbers, invalid UTF-8, truncation, a seeded fuzz in the house style); every M0 command line round-trips profile to text to profile (in `crates/hvmkit/tests`, where the desugar is); a one-byte edit is refused or changes exactly that field; golden texts of the four built-ins committed as the conformance corpus that hypervkit's vendored copy is tested against; **the owner sees the form before it is treated as stable** |
+
+**Risks recorded by the review.** The spec crate duplicates defaults and bounds (the `EngineConfig::windows_host()` timings, the
+framebuffer and GPU bounds), guarded only by P1's constant-equality and per-built-in tests; two, then three, JSON readers exist across
+the repositories until one is retired; and if M2 or M3 lands first it is written against wire types and P1 grows, so P1 and P2 come
+first.
+
 **Control-plane track (D7 and D8 amendments).** The reversals add steps after M3; they change no pin above. Each is its own commit
-series, and none starts a partition. Order, from D7: M1 to M3, then M3b, then C1 to C4. M4 (above) and C1 may proceed in either order
+series, and none starts a partition. Order, from D7: M1 to M3, then M3b, then C1 to C4 (D11 moves M3b, as P4, before M2 and M3). M4 (above) and C1 may proceed in either order
 once M3b is done, but C2 needs M4's `Control` seam (this dependency is **inferred here**, not stated in D7).
 
 | Step | Change | Needs the owner first |
@@ -383,9 +438,8 @@ guests are all Rust by the owner's answer (D10); none is designed here. `hvmkit-
 layer-check test must list any new crate with its layer on the day it is added (section 4). **Beyond D7 and labelled inferred here:**
 the hostile-input cases listed for M3b, the version tag on the text form, the `Control` seam's placement and null default inside M4, and
 the seam order; D7 says only "added at L0" and "a bounded text form ... with a hostile-input test suite". M4's "one low crate for the
-L0 traits and the profile" is **unresolved against rules 4 and 5**: the profile names types that live in L1/L2 crates and in
-`hvmkit-vm`, so a low crate holding it needs those types moved down or the profile made generic over them; the owner or the M4 design
-decides, not this note. D3's "deferred until a supervisor exists" is superseded by the D7 amendment (M3b).
+L0 traits and the profile" was unresolved against rules 4 and 5 (the profile names types that live in L1/L2 crates and in
+`hvmkit-vm`); **D11 (owner-decided 2026-12-22) closes it:** two crates, the profile with spec types of its own mapped one layer up. D3's "deferred until a supervisor exists" is superseded by the D7 amendment (M3b).
 
 **Which steps need a quiet tree.** M0 only added files. **M1 and every later step touch files other agents edit** (`vm/config.rs`,
 `cli.rs`, `lib.rs`, `handle.rs`, `multiboot_boot.rs`, the chipset and boot crates, and a working-tree change in
@@ -416,9 +470,9 @@ none is fixed by a refactor.
 
 | Subject | Target documents | This note | Effect |
 |---|---|---|---|
-| Home of the profile and the L0 traits | `windows.md` 7.10 item 1 leans to a new `hvmkit-machine` crate; `windows.md` 7.6 proposes a `hvmkit-fw` and a `hvmkit-storage` crate; `linux.md` 7.5 and `legacy.md` 12.8 a module of `hvmkit-vm` | a module of `hvmkit-vm`; no new crate for M1 to M3 (D2); the D7 amendment extracts one low crate at M4, as `windows.md` 7.14 proposes | `windows.md` 7.6 rows marked "new crate" become "later, when forced" |
+| Home of the profile and the L0 traits | `windows.md` 7.10 item 1 leans to a new `hvmkit-machine` crate; `windows.md` 7.6 proposes a `hvmkit-fw` and a `hvmkit-storage` crate; `linux.md` 7.5 and `legacy.md` 12.8 a module of `hvmkit-vm` | a module of `hvmkit-vm`; no new crate for M1 to M3 (D2); the D7 amendment extracted one low crate at M4, as `windows.md` 7.14 proposes; **D11 (2026-12-22) replaces that with two crates:** the profile in `hvmkit-machine` (steps P1 and P2) and the L0 traits crate after the D4 measurement | `windows.md` 7.6 rows marked "new crate" become "later, when forced" |
 | Dialect as a field of the profile | `windows.md` 7.4: `interface.hv_surface.dialect`; `legacy.md` 12.8: `hyperv: Option<HypervProfile>` inside the interface set | a separate slot beside boot and platform (D1) | `windows.md` 7.4 already puts `hv_surface` in a slot beside boot and platform, so only `legacy.md` 12.8 nests it; see the reading below |
-| Serialised profile | `windows.md` 7.12 item 1: a text form is required once there is a supervisor | deferred with the supervisor when written (D3); **its own step M3b** after the D7 amendment | follow the amendment |
+| Serialised profile | `windows.md` 7.12 item 1: a text form is required once there is a supervisor | deferred with the supervisor when written (D3); **its own step M3b** after the D7 amendment; **before M2 and M3 as step P4** since D11 (2026-12-22) | follow the amendment |
 | The `Control` seam (a sixth seam) | `windows.md` 7.12 item 2 adds it | not added when written (D7); **reversed by the D7 amendment** (a hyperward replacement is in scope), so `windows.md` 7.12 item 2 and 7.14 stand | follow the amendment |
 | Layer check timing | `windows.md` 7.7 rule 7: with M1; `legacy.md` 12.10 said M7, but `legacy.md` now says M1 (its 16.3) | with M1, an allow-list that only shrinks | agreed; M7 tightens |
 | Step order | `windows.md` 7.8 has M4 extracting seams before module moves; `legacy.md` 12.10 is now superseded and adopts this order; `linux.md` 7.7 is now a pointer to this note | boot-from-profile, then the two seams, then module moves (M4 then M5) | M4 is split in three commits |
