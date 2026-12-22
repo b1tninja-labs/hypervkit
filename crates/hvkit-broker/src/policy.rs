@@ -526,6 +526,10 @@ pub enum Reason {
     LimitVms,
     /// No such VM.
     UnknownVm,
+    /// A caller without `read` is not told whether the VM exists, what state it is in, or which of its own
+    /// conditions failed: one answer covers an unknown VM, an `expect_state` that does not match and a state the
+    /// operation does not apply in.
+    Hidden,
     /// `expect_state` named a state the VM is not in. `actual` is filled only for a caller with `read`.
     StateMismatch {
         /// What the VM is in, when the caller may know.
@@ -551,6 +555,7 @@ impl Reason {
             Self::LimitMemory => "more memory than the caller's limit".to_owned(),
             Self::LimitVms => "more VMs than the caller's limit".to_owned(),
             Self::UnknownVm => "no such VM".to_owned(),
+            Self::Hidden => "no such VM, or not in a state this applies in".to_owned(),
             Self::StateMismatch { actual: Some(a) } => {
                 format!("the VM is {}, not the expected state", a.name())
             }
@@ -605,6 +610,49 @@ pub fn arg_uint(req: &Request, name: &str) -> Option<u64> {
     })
 }
 
+/// Steps 6 to 8 of [`decide`]: the VM's existence, the `expect_state` the caller stated, and the state rule (the
+/// single-instance rule is the `start` row: only an `Off` VM starts). A caller without `read` gets [`Reason::Hidden`]
+/// for all three, so which condition failed is not told.
+fn check_vm(
+    op: &OpInfo,
+    action: Option<&str>,
+    expected: Option<VmState>,
+    ctx: &Context,
+    sees_state: bool,
+) -> Option<Decision> {
+    let refuse = |code, reason| {
+        Some(if sees_state {
+            deny(code, reason)
+        } else {
+            deny(ErrorCode::InvalidState, Reason::Hidden)
+        })
+    };
+    let Some(actual) = ctx.vm_state else {
+        return refuse(ErrorCode::NotFound, Reason::UnknownVm);
+    };
+    let shown = sees_state.then_some(actual);
+    if expected.is_some_and(|e| e != actual) {
+        return refuse(
+            ErrorCode::InvalidState,
+            Reason::StateMismatch { actual: shown },
+        );
+    }
+    if !allowed_states(op, action).contains(&actual) {
+        return refuse(
+            ErrorCode::InvalidState,
+            Reason::WrongState { actual: shown },
+        );
+    }
+    None
+}
+
+/// An operation with no grant of its own that acts on a guest session (`guest_hello`, `guest_read`,
+/// `guest_resize`, `guest_kill`, `guest_close`).
+#[must_use]
+pub fn is_session_op(op: &OpInfo) -> bool {
+    op.grant.is_none() && op.op.starts_with("guest_")
+}
+
 /// Decide one request. Pure: no I/O, no clock. The order is the design's: grant, VM scope, `expect_state`'s value,
 /// not-implemented, request limits, the VM's existence, `expect_state`'s match, the state rule, the launch limits,
 /// and last the approval hold.
@@ -612,7 +660,14 @@ pub fn arg_uint(req: &Request, name: &str) -> Option<u64> {
 pub fn decide(eff: &Effective, req: &Request, ctx: &Context) -> Decision {
     let op = req.op;
     let Some(primary) = op.grant else {
-        return Decision::Allow;
+        // An operation with no grant is `whoami` and `capabilities`, which tell a caller about itself and the
+        // service, or a guest-session operation, which the design guards by who owns the session. No session can
+        // exist before stage H9, so until then each is refused outright rather than left to run with no check.
+        return if is_session_op(op) {
+            deny(ErrorCode::NotImplemented, Reason::NotImplemented)
+        } else {
+            Decision::Allow
+        };
     };
     let action = arg_str(req, "action");
     let start = op.op == "vm_power" && action == Some("start");
@@ -668,26 +723,10 @@ pub fn decide(eff: &Effective, req: &Request, ctx: &Context) -> Decision {
             return deny(ErrorCode::PolicyDenied, Reason::LimitMemory);
         }
     }
-    // 6. The VM.
-    let sees_state = eff.grants.contains(Grant::Read);
+    // 6 to 8. The VM, the precondition the caller stated, and the state rule.
     if op.names_vm {
-        let Some(actual) = ctx.vm_state else {
-            return deny(ErrorCode::NotFound, Reason::UnknownVm);
-        };
-        let shown = sees_state.then_some(actual);
-        // 7. The precondition the caller stated.
-        if expected.is_some_and(|e| e != actual) {
-            return deny(
-                ErrorCode::InvalidState,
-                Reason::StateMismatch { actual: shown },
-            );
-        }
-        // 8. The state rule (the single-instance rule is the `start` row: only an `Off` VM starts).
-        if !allowed_states(op, action).contains(&actual) {
-            return deny(
-                ErrorCode::InvalidState,
-                Reason::WrongState { actual: shown },
-            );
+        if let Some(d) = check_vm(op, action, expected, ctx, eff.grants.contains(Grant::Read)) {
+            return d;
         }
     }
     // 9. Launch limits.

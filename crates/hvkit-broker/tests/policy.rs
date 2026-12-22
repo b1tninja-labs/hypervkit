@@ -140,7 +140,12 @@ fn expected(
     let info = ops::find(op).unwrap();
     let need = needs(op, action);
     if need.is_empty() {
-        return Decision::Allow;
+        // The five guest-session operations have no grant: they are refused outright until stage H9 has sessions.
+        return if op.starts_with("guest_") {
+            denial(ErrorCode::NotImplemented, Reason::NotImplemented)
+        } else {
+            Decision::Allow
+        };
     }
     for g in &need {
         if !e.grants.contains(*g) {
@@ -163,10 +168,18 @@ fn expected(
         return denial(ErrorCode::NotImplemented, Reason::NotImplemented);
     }
     if info.names_vm {
+        let reads = e.grants.contains(Grant::Read);
         let Some(actual) = state else {
-            return denial(ErrorCode::NotFound, Reason::UnknownVm);
+            return if reads {
+                denial(ErrorCode::NotFound, Reason::UnknownVm)
+            } else {
+                denial(ErrorCode::InvalidState, Reason::Hidden)
+            };
         };
-        let shown = e.grants.contains(Grant::Read).then_some(actual);
+        let shown = reads.then_some(actual);
+        if !reads && (expect.is_some_and(|x| x != actual) || !states_ok(op, action, actual)) {
+            return denial(ErrorCode::InvalidState, Reason::Hidden);
+        }
         if expect.is_some_and(|x| x != actual) {
             return denial(
                 ErrorCode::InvalidState,
@@ -309,8 +322,23 @@ fn a_caller_without_read_is_not_told_the_actual_state() {
     ) else {
         panic!()
     };
-    assert_eq!(d.reason, Reason::StateMismatch { actual: None });
+    assert_eq!(d.reason, Reason::Hidden);
     assert!(!d.reason.text().contains("Running"));
+    // The three ways to be refused look the same: an unknown VM, a state that is not the expected one, and a state
+    // the operation does not apply in. Only the caller's own success tells more.
+    let answer = |state: Option<VmState>, expect: Option<VmState>, action: &str| {
+        let ctx = Context {
+            vm_state: state,
+            vm_spec: None,
+            live_vms: 0,
+        };
+        decide(&e, &request("vm_power", Some(action), expect), &ctx)
+    };
+    let unknown = answer(None, None, "shutdown");
+    let mismatch = answer(Some(VmState::Running), Some(VmState::Off), "shutdown");
+    let wrong = answer(Some(VmState::Off), None, "shutdown");
+    assert_eq!(unknown, mismatch);
+    assert_eq!(mismatch, wrong);
     let e = eff(GrantSet::read_only().with(Grant::Operate), None);
     let Decision::Deny(d) = decide(
         &e,
@@ -801,5 +829,41 @@ fn a_scoped_caller_is_refused_an_operation_that_names_no_vm_even_when_the_reques
     assert_eq!(
         decide(&e, &req, &Context::default()),
         denial(ErrorCode::PolicyDenied, Reason::OutOfScope)
+    );
+}
+
+#[test]
+fn an_operation_with_no_grant_is_whoami_capabilities_or_a_refused_session_operation() {
+    let all = eff(GrantSet::all(), None);
+    let ctx = Context {
+        vm_state: Some(VmState::Running),
+        vm_spec: Some((1, 64)),
+        live_vms: 0,
+    };
+    let mut refused = Vec::new();
+    for o in OPS.iter().filter(|o| o.grant.is_none()) {
+        let got = decide(&all, &request(o.op, None, None), &ctx);
+        if matches!(o.op, "whoami" | "capabilities") {
+            assert_eq!(got, Decision::Allow, "{}", o.op);
+        } else {
+            // Even a caller holding every grant gets no run of a session operation.
+            assert_eq!(
+                got,
+                denial(ErrorCode::NotImplemented, Reason::NotImplemented),
+                "{}",
+                o.op
+            );
+            refused.push(o.op);
+        }
+    }
+    assert_eq!(
+        refused,
+        [
+            "guest_hello",
+            "guest_read",
+            "guest_resize",
+            "guest_kill",
+            "guest_close"
+        ]
     );
 }

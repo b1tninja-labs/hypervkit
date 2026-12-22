@@ -270,9 +270,38 @@ impl Broker {
         r.vm = req.vm.as_deref();
         r.code = Some(code);
         r.approval_id = approval;
-        if self.audit.write(&r, now_ms).is_err() {
+        // The outcome of a state-changing operation may use the whole sink; any other is routine and leaves the
+        // reserve alone.
+        let written = if gated(req) {
+            self.audit.write(&r, now_ms)
+        } else {
+            self.audit.write_routine(&r, now_ms)
+        };
+        if written.is_err() {
             bump(&mut self.counters.outcome_write_failures, 1);
         }
+    }
+
+    /// The record of a refusal by the policy: limited per caller like any other request nothing was granted for,
+    /// so a caller that is refused over and over cannot fill the audit sink.
+    fn denied_outcome(
+        &mut self,
+        rid: u64,
+        caller: &Caller,
+        req: &Request,
+        code: ErrorCode,
+        now_ms: u64,
+    ) {
+        let mut r = Record::new(
+            Phase::Outcome,
+            rid,
+            &caller.name,
+            caller.user_sid(),
+            req.op.op,
+        );
+        r.vm = req.vm.as_deref();
+        r.code = Some(code);
+        self.audit.write_bad_request(&r, now_ms);
     }
 
     /// Handle one request line from a caller.
@@ -329,7 +358,7 @@ impl Broker {
         match decide(&eff, &req, &ctx) {
             Decision::Deny(d) => {
                 bump(&mut self.counters.denied, 1);
-                self.outcome(rid, caller, &req, d.code, None, now_ms);
+                self.denied_outcome(rid, caller, &req, d.code, now_ms);
                 failure(id, d.code, &d.reason.text())
             }
             Decision::Allow => self.run(&eff, caller, &req, None, rid, now_ms),

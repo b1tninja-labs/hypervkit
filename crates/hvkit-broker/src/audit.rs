@@ -13,8 +13,8 @@ use std::rc::Rc;
 
 use hvkit_proto::error::ErrorCode;
 use hvkit_proto::limits::{
-    BAD_REQUESTS_PER_MINUTE, MAX_AUDIT_RECORD, MAX_AUDIT_STRING, MAX_LIMITER_CALLERS,
-    MAX_MEMORY_SINK_BYTES, bump,
+    AUDIT_RESERVE_BYTES, BAD_REQUESTS_PER_MINUTE, MAX_AUDIT_RECORD, MAX_AUDIT_STRING,
+    MAX_LIMITER_CALLERS, MAX_MEMORY_SINK_BYTES, bump,
 };
 use hvkit_proto::ops;
 
@@ -29,6 +29,12 @@ pub trait AuditSink {
     /// # Errors
     /// [`AuditError`] when it could not be written and flushed.
     fn append(&mut self, line: &str) -> Result<(), AuditError>;
+
+    /// Bytes still free, when the sink knows (a file on a volume may not). `None` means unknown, and no reserve
+    /// is kept.
+    fn free_bytes(&self) -> Option<usize> {
+        None
+    }
 }
 
 #[derive(Debug, Default)]
@@ -79,6 +85,10 @@ impl AuditSink for MemorySink {
         s.bytes += line.len() + 1;
         s.lines.push(line.to_owned());
         Ok(())
+    }
+
+    fn free_bytes(&self) -> Option<usize> {
+        Some(MAX_MEMORY_SINK_BYTES.saturating_sub(self.0.borrow().bytes))
     }
 }
 
@@ -170,6 +180,10 @@ pub struct AuditCounters {
     pub strings_cut: u64,
     /// Records of nothing-was-granted requests that were not written, over a caller's allowance.
     pub suppressed: u64,
+    /// Routine records not written because the sink was down to its reserve for state-changing operations.
+    pub reserve_refused: u64,
+    /// Callers the limiter had no room to track (every slot busy), treated as over their allowance.
+    pub limiter_full: u64,
 }
 
 /// Printable ASCII only, no quote or backslash (so no escaping and no growth), cut to `max` bytes. Returns the text
@@ -211,12 +225,15 @@ struct Bucket {
     suppressed: u64,
 }
 
-/// The per-caller allowance for records about requests nothing was granted for (a line that did not parse, an
-/// unknown operation, a caller with no entry): a token bucket of [`BAD_REQUESTS_PER_MINUTE`], as a burst and as a
-/// refill per minute. A caller the table has no room to track is treated as over its allowance.
+/// The per-caller allowance for records about requests that were refused (a line that did not parse, an unknown
+/// operation, a caller with no entry, a denial by the policy): a token bucket of [`BAD_REQUESTS_PER_MINUTE`], as a
+/// burst and as a refill per minute. A bucket that has refilled to its full allowance and owes no dropped notice
+/// holds nothing a new caller would not start with, so it is reused when the table is full; when every slot is
+/// busy a new caller is treated as over its allowance (and counted).
 #[derive(Debug, Default)]
 struct Limiter {
     buckets: Vec<Bucket>,
+    full: u64,
 }
 
 impl Limiter {
@@ -225,16 +242,33 @@ impl Limiter {
         let idx = if let Some(i) = self.buckets.iter().position(|b| b.sid == sid) {
             i
         } else {
-            if self.buckets.len() >= MAX_LIMITER_CALLERS {
-                return false;
-            }
-            self.buckets.push(Bucket {
+            let fresh = Bucket {
                 sid: sid.to_owned(),
                 milli: cap,
                 last_ms: now_ms,
                 suppressed: 0,
-            });
-            self.buckets.len() - 1
+            };
+            if self.buckets.len() < MAX_LIMITER_CALLERS {
+                self.buckets.push(fresh);
+                self.buckets.len() - 1
+            } else {
+                let idle = self.buckets.iter().position(|b| {
+                    let elapsed = now_ms.saturating_sub(b.last_ms);
+                    let refilled = b
+                        .milli
+                        .saturating_add(
+                            elapsed.saturating_mul(u64::from(BAD_REQUESTS_PER_MINUTE)) / 60,
+                        )
+                        .min(cap);
+                    refilled >= cap && b.suppressed == 0
+                });
+                let Some(i) = idle else {
+                    bump(&mut self.full, 1);
+                    return false;
+                };
+                self.buckets[i] = fresh;
+                i
+            }
         };
         let b = &mut self.buckets[idx];
         let elapsed = now_ms.saturating_sub(b.last_ms);
@@ -285,7 +319,9 @@ impl AuditWriter {
     /// The counters.
     #[must_use]
     pub fn counters(&self) -> AuditCounters {
-        self.counters
+        let mut c = self.counters;
+        c.limiter_full = self.limiter.full;
+        c
     }
 
     /// The `seq` of the last record written.
@@ -355,11 +391,19 @@ impl AuditWriter {
     /// refused).
     pub fn write(&mut self, r: &Record<'_>, now_ms: u64) -> Result<u64, AuditError> {
         let seq = self.seq.saturating_add(1);
+        // The caller's dropped-record count rides on its next record, whatever the kind.
+        self.suppressed_pending = self.limiter.bucket(r.sid).map_or(0, |b| b.suppressed);
         let line = self.render(seq, now_ms, r);
+        let carried = std::mem::take(&mut self.suppressed_pending);
         match self.sink.append(&line) {
             Ok(()) => {
                 self.seq = seq;
                 bump(&mut self.counters.written, 1);
+                if carried > 0 {
+                    if let Some(b) = self.limiter.bucket(r.sid) {
+                        b.suppressed = 0;
+                    }
+                }
                 Ok(seq)
             }
             Err(e) => {
@@ -369,19 +413,30 @@ impl AuditWriter {
         }
     }
 
-    /// A record about a request nothing was granted for. Limited per caller; over the allowance it is counted and
-    /// the next record that is written says how many were dropped. A failed write is counted, not returned: the
-    /// request is refused either way.
+    /// A record that may be dropped when the sink is nearly full: it is written only while at least
+    /// [`AUDIT_RESERVE_BYTES`] are free, so a flood of reads cannot starve the records state changes need. A
+    /// refusal is counted. Errors are the caller's to count.
+    ///
+    /// # Errors
+    /// [`AuditError`] when the sink refused, or when the reserve stopped the write.
+    pub fn write_routine(&mut self, r: &Record<'_>, now_ms: u64) -> Result<u64, AuditError> {
+        if self
+            .sink
+            .free_bytes()
+            .is_some_and(|f| f < AUDIT_RESERVE_BYTES)
+        {
+            bump(&mut self.counters.reserve_refused, 1);
+            return Err(AuditError);
+        }
+        self.write(r, now_ms)
+    }
+
+    /// A record about a request that was refused. Limited per caller, and routine as to the reserve; over the
+    /// allowance it is counted and the caller's next record, of any kind, says how many were dropped. A failed
+    /// write is counted, not returned: the request is refused either way.
     pub fn write_bad_request(&mut self, r: &Record<'_>, now_ms: u64) {
         if self.limiter.allow(r.sid, now_ms) {
-            let carried = self.limiter.bucket(r.sid).map_or(0, |b| b.suppressed);
-            self.suppressed_pending = carried;
-            if self.write(r, now_ms).is_ok() {
-                if let Some(b) = self.limiter.bucket(r.sid) {
-                    b.suppressed = 0;
-                }
-            }
-            self.suppressed_pending = 0;
+            let _ = self.write_routine(r, now_ms);
         } else {
             bump(&mut self.counters.suppressed, 1);
             if let Some(b) = self.limiter.bucket(r.sid) {

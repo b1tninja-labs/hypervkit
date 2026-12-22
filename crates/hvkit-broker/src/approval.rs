@@ -98,6 +98,8 @@ struct Entry {
     summary: String,
     status: Status,
     expires_ms: u64,
+    /// Name and SID of the operator who approved, once one has.
+    approver: Option<(String, String)>,
 }
 
 /// What `pending` shows an operator.
@@ -181,6 +183,7 @@ impl ApprovalTable {
     pub fn pending(&self, now_ms: u64) -> Vec<PendingView> {
         self.entries
             .iter()
+            .filter(|e| e.expires_ms > now_ms)
             .map(|e| PendingView {
                 id: e.id.clone(),
                 status: match e.status {
@@ -213,8 +216,14 @@ impl ApprovalTable {
         r.vm = e.vm.as_deref();
         r.approval_id = Some(&e.id);
         r.event = Some(event);
-        r.approver = approver.map(|o| o.name.as_str());
-        r.approver_sid = approver.map(|o| o.sid.as_str());
+        // A step by an operator names that operator; a later step on an approved entry (its use, its lapse) names
+        // the one who approved.
+        r.approver = approver
+            .map(|o| o.name.as_str())
+            .or(e.approver.as_ref().map(|(n, _)| n.as_str()));
+        r.approver_sid = approver
+            .map(|o| o.sid.as_str())
+            .or(e.approver.as_ref().map(|(_, s)| s.as_str()));
         audit.write(&r, now_ms).map(|_| ()).map_err(|_| ())
     }
 
@@ -307,6 +316,7 @@ impl ApprovalTable {
             summary,
             status: Status::Pending,
             expires_ms: now_ms.saturating_add(self.ttl_ms),
+            approver: None,
         };
         if Self::record(audit, &entry, "requested", rid, None, now_ms).is_err() {
             bump(&mut self.counters.audit_failures, 1);
@@ -380,6 +390,7 @@ impl ApprovalTable {
         }
         let e = &mut self.entries[idx];
         e.status = Status::Approved;
+        e.approver = Some((operator.name.clone(), operator.sid.clone()));
         e.expires_ms = now_ms.saturating_add(self.ttl_ms);
         bump(&mut self.counters.approved, 1);
         Ok(())

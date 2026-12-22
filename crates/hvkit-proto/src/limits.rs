@@ -86,3 +86,6 @@ pub const MAX_MEMORY_SINK_BYTES: usize = 1 << 20;
 pub const BAD_REQUESTS_PER_MINUTE: u32 = 60;
 /// Most callers the bad-request limiter tracks; a new one past it is treated as over its allowance.
 pub const MAX_LIMITER_CALLERS: usize = 256;
+/// Bytes of audit sink kept free for records of state-changing operations: a routine record (a read, a refusal) is
+/// not written when the sink has less than this left, so a flood of them cannot make every state change fail.
+pub const AUDIT_RESERVE_BYTES: usize = 65_536;

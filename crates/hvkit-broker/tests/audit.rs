@@ -229,3 +229,76 @@ fn the_limiter_tracks_a_bounded_number_of_callers() {
         "a tracked caller still has its allowance"
     );
 }
+
+#[test]
+fn an_idle_caller_is_forgotten_so_the_limiter_never_goes_blind() {
+    let (mut w, sink) = writer();
+    for i in 0..MAX_LIMITER_CALLERS {
+        let sid = format!("S-1-9-{i}");
+        w.write_bad_request(&Record::new(Phase::Outcome, 1, "a", &sid, "?"), 0);
+    }
+    // Every slot is busy at once: the newcomer is counted as refused, and the table says so.
+    w.write_bad_request(&Record::new(Phase::Outcome, 1, "a", "S-1-9-new", "?"), 0);
+    assert_eq!(w.counters().limiter_full, 1);
+    assert_eq!(sink.lines().len(), MAX_LIMITER_CALLERS);
+    // A minute later every earlier caller has its whole allowance back and owes nothing, so a slot is reused.
+    w.write_bad_request(
+        &Record::new(Phase::Outcome, 1, "a", "S-1-9-new", "?"),
+        61_000,
+    );
+    assert_eq!(sink.lines().len(), MAX_LIMITER_CALLERS + 1);
+    assert_eq!(w.counters().limiter_full, 1);
+    // And it did not give the newcomer more than one allowance.
+    for _ in 0..BAD_REQUESTS_PER_MINUTE {
+        w.write_bad_request(
+            &Record::new(Phase::Outcome, 1, "a", "S-1-9-new", "?"),
+            61_000,
+        );
+    }
+    assert!(w.counters().suppressed >= 1);
+}
+
+#[test]
+fn a_caller_that_owes_a_dropped_notice_keeps_its_slot() {
+    let (mut w, sink) = writer();
+    for _ in 0..=BAD_REQUESTS_PER_MINUTE {
+        w.write_bad_request(&Record::new(Phase::Outcome, 1, "a", "S-1-9-loud", "?"), 0);
+    }
+    for i in 0..MAX_LIMITER_CALLERS - 1 {
+        let sid = format!("S-1-9-{i}");
+        w.write_bad_request(&Record::new(Phase::Outcome, 1, "a", &sid, "?"), 600_000);
+    }
+    // Much later the loud caller has refilled but still owes its notice: it is not evicted for a newcomer.
+    w.write_bad_request(
+        &Record::new(Phase::Outcome, 1, "a", "S-1-9-new", "?"),
+        600_000,
+    );
+    assert_eq!(
+        w.counters().limiter_full,
+        1,
+        "no slot was idle, so the newcomer was refused"
+    );
+    let mut r = Record::new(Phase::Outcome, 2, "a", "S-1-9-loud", "list_vms");
+    r.code = Some(ErrorCode::InvalidArgument);
+    assert!(w.write(&r, 600_001).is_ok());
+    let line = sink.lines().pop().unwrap();
+    assert_eq!(get(&parse(&line), "suppressed"), Some(&Value::uint(1)));
+}
+
+#[test]
+fn the_dropped_notice_rides_on_the_next_record_of_any_kind() {
+    let (mut w, sink) = writer();
+    let sid = "S-1-9-flood";
+    for _ in 0..BAD_REQUESTS_PER_MINUTE + 5 {
+        w.write_bad_request(&Record::new(Phase::Outcome, 1, "a", sid, "?"), 0);
+    }
+    // The caller then sends a valid request, which is written by the plain `write`.
+    let ok = Record::new(Phase::Outcome, 2, "a", sid, "list_vms");
+    w.write(&ok, 1).unwrap();
+    let v = parse(&sink.lines().pop().unwrap());
+    assert_eq!(get(&v, "suppressed"), Some(&Value::uint(5)));
+    // It is said once.
+    w.write(&ok, 2).unwrap();
+    let v = parse(&sink.lines().pop().unwrap());
+    assert_eq!(get(&v, "suppressed"), None);
+}

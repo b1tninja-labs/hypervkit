@@ -334,21 +334,10 @@ fn a_full_audit_sink_refuses_like_a_failed_one() {
     let mut h = harness();
     let who = free();
     let vm = create(&mut h, &who, "web");
-    let rd = reader();
-    // A refusal of a granted-or-not-granted op is always recorded (not limited), so denials fill the sink.
-    let mut writes = 0;
-    while h.sink.refused_full() == 0 {
-        assert_eq!(
-            code(&call(&mut h, &rd, &kill_line("vm-1"), 0)),
-            ErrorCode::PolicyDenied
-        );
-        writes += 1;
-        assert!(writes < 20_000);
-    }
-    // The room left is smaller than a denial's record but may fit a shorter one; keep asking for a state change
-    // (a delete with a wrong name writes `started` first) until the sink has no room, and then it is refused.
+    // Fill the sink with the records of state-changing requests (a delete with a wrong name writes `started` first
+    // and an outcome after), which may use the whole sink. At the end the next one is refused.
     let mut refused = false;
-    for _ in 0..200 {
+    for _ in 0..20_000 {
         let r = call(
             &mut h,
             &who,
@@ -362,7 +351,95 @@ fn a_full_audit_sink_refuses_like_a_failed_one() {
         assert_eq!(code(&r), ErrorCode::InvalidArgument);
     }
     assert!(refused, "a full sink must refuse a state-changing request");
+    assert!(h.sink.refused_full() >= 1);
     assert!(h.broker.counters().audit_refusals >= 1);
+}
+
+#[test]
+fn a_flood_of_refusals_cannot_fill_the_sink_or_stop_state_changes() {
+    let mut h = harness();
+    let who = free();
+    let vm = create(&mut h, &who, "web");
+    let rd = reader();
+    // A caller with `read` only asks for a state change over and over, in one instant.
+    for _ in 0..5_000 {
+        assert_eq!(
+            code(&call(&mut h, &rd, &kill_line("vm-1"), 0)),
+            ErrorCode::PolicyDenied
+        );
+    }
+    let c = h.broker.audit().counters();
+    assert_eq!(h.sink.refused_full(), 0);
+    assert!(c.suppressed >= 4_900, "{c:?}");
+    assert!(h.sink.lines().len() < 200, "{}", h.sink.lines().len());
+    // Everyone else's state changes still work.
+    let r = call(
+        &mut h,
+        &who,
+        &format!(r#"{{"op":"delete_vm","vm":"{vm}","name":"web"}}"#),
+        0,
+    );
+    ok(&r);
+}
+
+#[test]
+fn a_flood_of_reads_leaves_the_reserve_for_state_changes() {
+    let mut h = harness();
+    let who = free();
+    let rd = reader();
+    for i in 0..20_000_u64 {
+        let _ = call(&mut h, &rd, r#"{"op":"list_vms"}"#, i);
+    }
+    assert_eq!(h.sink.refused_full(), 0);
+    assert!(h.broker.audit().counters().reserve_refused > 0);
+    // The reserve is still there for a state change by anyone.
+    ok(&call(
+        &mut h,
+        &who,
+        r#"{"op":"create_vm","name":"late","kernel":"k"}"#,
+        20_001,
+    ));
+}
+
+#[test]
+fn the_listing_does_not_show_an_entry_past_its_deadline() {
+    let mut h = harness();
+    let who = admin();
+    let vm = running(&mut h);
+    assert_eq!(
+        code(&call(&mut h, &who, &kill_line(&vm), 0)),
+        ErrorCode::ApprovalRequired
+    );
+    assert_eq!(h.broker.pending(59_999).len(), 1);
+    // Nothing has ticked or been handled since, yet the lapsed entry is not listed.
+    assert_eq!(h.broker.pending(60_000), vec![]);
+}
+
+#[test]
+fn a_guest_session_operation_is_refused_whoever_asks() {
+    let mut h = harness();
+    let who = free();
+    for op in [
+        "guest_hello",
+        "guest_read",
+        "guest_resize",
+        "guest_kill",
+        "guest_close",
+    ] {
+        let line = match op {
+            "guest_read" => format!(r#"{{"op":"{op}","session":"s","channel":1}}"#),
+            "guest_resize" => format!(r#"{{"op":"{op}","session":"s","cols":80,"rows":24}}"#),
+            _ => format!(r#"{{"op":"{op}","session":"s"}}"#),
+        };
+        let r = call(&mut h, &who, &line, 1);
+        assert_eq!(code(&r), ErrorCode::NotImplemented, "{op}: {}", text(&r));
+    }
+    assert!(
+        audit_values(&h)
+            .iter()
+            .all(|r| field(r, "phase").as_deref() != Some("started")),
+        "nothing ran, so no `started` record"
+    );
 }
 
 #[test]
@@ -440,6 +517,15 @@ fn an_approved_retry_runs_exactly_once() {
         .map(|r| field(r, "event").unwrap())
         .collect();
     assert_eq!(steps, ["requested", "approved", "consumed"]);
+    // Every step after the approval names the operator who gave it, `consumed` included.
+    for r in audit_values(&h)
+        .iter()
+        .filter(|r| field(r, "approval_id").as_deref() == Some(id.as_str()))
+        .filter(|r| matches!(field(r, "event").as_deref(), Some("approved" | "consumed")))
+    {
+        assert_eq!(field(r, "approver").as_deref(), Some("op"), "{r:?}");
+        assert!(field(r, "approver_sid").is_some(), "{r:?}");
+    }
     assert!(audit_values(&h).iter().any(|r| {
         field(r, "phase").as_deref() == Some("started")
             && field(r, "approval_id").as_deref() == Some(id.as_str())
