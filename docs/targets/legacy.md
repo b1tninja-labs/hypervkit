@@ -1133,3 +1133,19 @@ which nothing here has read. If the driver's probe needs something the legacy pa
 
 **Not decided.** The crate name and flag spelling; whether to give the card a fixed MAC (the virtio-net `NET_MAC` is
 `02:00:...`); whether the peer's DHCP should hand out an address on this port. All are the owner's.
+
+### 16.27 Which NIC candidates have a served source (2026-12-21, searches only, no run, no code)
+
+The owner suggested fanning out for any candidate card we have documentation for. Checked with the `primarysource` tools:
+`primarysource_collections` serves 38 collections, none a NIC datasheet collection (`nicdocs` and `nicsrc`, named in
+`docs/ethernet-nic-plan.md`, are still not served). Searches for the DP8390/NE2000, RTL8139, PCnet, tulip/21140 and e1000
+names in `chm`, `info`, `man`, `msdocs` and `openspecs` found nothing about those chips (the hits were unrelated; `openspecs`
+returned none; `msdocs` mentions only Hyper-V's "legacy network adapter" without naming a chip). `ieee802` has no 802.3
+(`802.1X-2020` and `802E-2020` only), so the Ethernet frame and FCS rules are not there either. The one NIC with a served
+specification is **virtio-net** (`virtio`), and `netdde` has **no** virtio driver (0 matches for `virtio` in its strings),
+so that specification cannot make the installer's network work.
+
+**Reading.** There is no documentation-backed candidate to fan out on. The card's behaviour can only come from the driver
+code in `netdde` (16.26 step 1) or from a datasheet the owner supplies. Ghidra is one shared instance, so several readers
+at once would switch each other's current program; reading drivers one after another (or one subagent per driver, one at a
+time) is the safe form.
