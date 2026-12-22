@@ -1048,3 +1048,34 @@ whether it reaches a PCI configuration read or an interrupt we do not deliver wa
 
 **Next.** Reading the rump start-up path of `netdde` (static, in `D:\temp\hvworker-hurd-files`, no run) to see what follows
 `kern.module.path`; or give the guest a card its drivers know (new code, the owner's decision).
+
+### 16.25 What `netdde` is, and a correction to 16.22 and 16.24 (2026-12-21, static reading, no run)
+
+Read: `hurd/netdde` (2,204,596 bytes) extracted with 7-Zip from the raw ext2 of `initrd.gz` of `mini.iso` into
+`D:\temp\hvworker-hurd-files\nd\` (outside every repository); the 122 MB raw image was deleted after the extraction. Only the
+strings were read, no decompilation.
+
+**Correction.** 16.22 and 16.24 say that `ls /dev` started the NetBSD rump kernel through `netdde`. The strings say
+otherwise: `netdde` is the Hurd's **DDE-Linux 2.6** network driver server (`libdde-linux26`, `libddekit/pci.c`), not a rump
+user, and the initrd holds the rump libraries for the *disk* translator `hurd/rumpdisk` (`librumpdev_ata`, `_piixide`,
+`_ahcisata`, `_umass`, `_pci`...). The installer's device-node list names `rumpdisk` among the translators `ls /dev`
+visits, so the banner is most likely `rumpdisk` starting, **not** `netdde`. This is an inference from names, not a
+run: `ps` before and after `ls /dev` would show it. The `vm_page` warning at 512 MiB was likewise seen after `ls /dev`, so it
+is not tied to `netdde` either. What 16.22 and 16.24 observed (`netcfg` has started `pfinet`, a device node for `eth0` and
+`netdde`, and logs nothing for minutes) stands; the rump banner and `rumpdisk` are a **second** stall, in a program that
+`netcfg` does not wait for.
+
+**What `netdde` contains.** Drivers compiled in (from the source paths in its strings): `3c59x`, `8139cp`, `8139too`,
+`atl1c`, `atl1e`, `atl2`, `e1000`, `e1000e`, `igbvf`, `ixgb`, `ne2k-pci`, `netxen`, `ns83820`, `r8169`, `sc92031`, `skge`,
+`sky2`, `smsc9420`, `starfire`, `tc35815`, `tehuti`, `tg3`, `de2104x`, `xircom_cb`, `vmxnet3`, `yellowfin`, with `pcnet32`,
+`e100`, `tlan` and others named in message strings. It imports `libpciaccess` (`pci_system_init`) and asserts on
+`ddekit_pci_buses`/`ddekit_pci_devs` in its own PCI code, so what it needs from the machine is a PCI bus with an Ethernet
+function it knows, found through `pci-arbiter` (`/servers/bus/pci`, `hurd/pci-arbiter` is in the initrd).
+
+**Reading.** With no PCI network function in the guest, `netdde` probes and finds nothing; whether it then waits instead of
+exiting, and on what, is **not known**. Our PCI host exists only with `--net-*`/virtio options that the legacy path does not
+combine; which PCI devices `pci-arbiter` sees in this run was not looked at.
+
+**Next, an owner decision.** To give `netcfg` something to find, emulate one function that `netdde` already has a driver
+for. The cheapest candidates from the list are an NE2000 PCI (`ne2k-pci`, programmed I/O, small register set) or an Intel
+`e1000` (the best-known, much larger); both are new code in a model crate and are not started.
