@@ -18,7 +18,7 @@ use hvkit_proto::message::{
 };
 use hvkit_proto::request::Reply;
 use hvkit_supervisor::fake::{FakeHost, SequenceTokens};
-use hvkit_supervisor::{Config, Supervisor, VmState};
+use hvkit_supervisor::{Config, Pid, Supervisor, VmState};
 
 const ADMIN: &str = "S-1-5-21-100"; // everything, destructive held for approval, one VM at a time
 const FREE: &str = "S-1-5-21-101"; // everything, nothing held, two VMs at a time
@@ -246,7 +246,14 @@ fn start_run_stop_with_a_fake_worker_and_a_matching_audit_trail() {
         exit_code: 0,
     });
     h.broker.supervisor().on_message(&vm, &ended, 40);
-    h.broker.supervisor().on_exit(&vm);
+    let exit_pid = h
+        .broker
+        .supervisor_ref()
+        .row(&vm)
+        .unwrap()
+        .pid
+        .unwrap_or(Pid(0));
+    h.broker.supervisor().on_exit(&vm, exit_pid);
     assert_eq!(
         h.broker.supervisor_ref().row(&vm).unwrap().vm_state(),
         VmState::Off
@@ -902,7 +909,14 @@ fn delete_needs_the_name_and_an_off_vm() {
     );
     h.broker.supervisor().kill(&vm, 3).unwrap();
     h.broker.supervisor().tick(100_000);
-    h.broker.supervisor().on_exit(&vm);
+    let exit_pid = h
+        .broker
+        .supervisor_ref()
+        .row(&vm)
+        .unwrap()
+        .pid
+        .unwrap_or(Pid(0));
+    h.broker.supervisor().on_exit(&vm, exit_pid);
     ok(&call(&mut h, &who, &del("web"), 4));
     assert!(h.broker.supervisor_ref().rows().is_empty());
 }

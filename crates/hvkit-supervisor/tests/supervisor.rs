@@ -100,6 +100,7 @@ fn a_full_run_from_define_to_ended() {
     run_handshake(&mut sup, &host, &vm, 200);
     assert_eq!(sup.row(&vm).unwrap().vm_state(), VmState::Running);
     assert_eq!(sup.row(&vm).unwrap().started_ms, Some(100));
+    let exit_pid = pid_of(&sup, &vm);
     sup.stop(&vm, Some(1000)).unwrap();
     assert_eq!(sup.row(&vm).unwrap().vm_state(), VmState::Transitioning);
     sup.on_message(
@@ -115,7 +116,7 @@ fn a_full_run_from_define_to_ended() {
         (row.vm_state(), row.ending),
         (VmState::Off, Some(Ending::GuestPoweredOff))
     );
-    sup.on_exit(&vm);
+    sup.on_exit(&vm, exit_pid);
     assert!(sup.row(&vm).unwrap().pid.is_none());
     assert_eq!(sup.counters().worker_crashes, 0);
     // The handshake carried the token, which is a valid one and the only place it appears.
@@ -269,8 +270,9 @@ fn a_worker_that_exits_mid_run_is_a_crash() {
     let (mut sup, host, vm) = one();
     sup.start(&vm, 0).unwrap();
     run_handshake(&mut sup, &host, &vm, 1);
-    host.crash(pid_of(&sup, &vm));
-    sup.on_exit(&vm);
+    let exit_pid = pid_of(&sup, &vm);
+    host.crash(exit_pid);
+    sup.on_exit(&vm, exit_pid);
     let row = sup.row(&vm).unwrap();
     assert_eq!(
         (row.state, row.vm_state(), row.pid),
@@ -720,4 +722,137 @@ fn worker_states_map_to_the_five_client_states() {
         assert_eq!(VmState::from_name(s.name()), Some(s));
     }
     assert_eq!(VmState::from_name("running"), None);
+}
+
+fn stats_event() -> Message {
+    Message::Event(Event::Stats(Stats::default()))
+}
+
+#[test]
+fn a_lingering_process_still_counts_against_the_live_cap() {
+    let (mut sup, host) = setup(Config::default()); // live cap 1
+    let a = sup.define("a", spec()).unwrap();
+    let b = sup.define("b", spec()).unwrap();
+    sup.start(&a, 0).unwrap();
+    run_handshake(&mut sup, &host, &a, 1);
+    let ended = Message::Event(Event::Ended {
+        ending: Ending::Halt,
+        exit_code: 0,
+    });
+    sup.on_message(&a, &ended, 2);
+    assert_eq!(sup.row(&a).unwrap().state, State::Stopped);
+    assert!(
+        sup.row(&a).unwrap().pid.is_some(),
+        "the process has not been reaped yet"
+    );
+    assert_eq!(sup.start(&b, 3).unwrap_err().code, ErrorCode::PolicyDenied);
+    assert_eq!(host.alive().len(), 1);
+}
+
+#[test]
+fn an_ended_or_failed_row_cannot_be_revived_by_its_worker() {
+    let (mut sup, host, vm) = one();
+    sup.start(&vm, 0).unwrap();
+    run_handshake(&mut sup, &host, &vm, 1);
+    let running = Message::Event(Event::State {
+        state: State::Running,
+        reason: None,
+    });
+    sup.on_message(
+        &vm,
+        &Message::Event(Event::Ended {
+            ending: Ending::Halt,
+            exit_code: 0,
+        }),
+        2,
+    );
+    sup.on_message(&vm, &running, 3);
+    assert_eq!(sup.row(&vm).unwrap().state, State::Stopped);
+    // A failed worker whose process would not end stays failed.
+    let (mut sup, host, vm) = one();
+    sup.start(&vm, 0).unwrap();
+    run_handshake(&mut sup, &host, &vm, 1);
+    host.set_fail_terminate(true);
+    sup.on_message(&vm, &worker_hello(), 2); // second hello: a violation
+    assert_eq!(sup.row(&vm).unwrap().state, State::Failed);
+    sup.on_message(&vm, &running, 3);
+    assert_eq!(sup.row(&vm).unwrap().state, State::Failed);
+    assert_eq!(sup.row(&vm).unwrap().detail, Some("second hello"));
+}
+
+#[test]
+fn a_stale_exit_notice_does_not_touch_a_newer_worker() {
+    let (mut sup, _host, vm) = one();
+    sup.start(&vm, 0).unwrap();
+    let old = pid_of(&sup, &vm);
+    sup.kill(&vm, 0).unwrap();
+    sup.tick(KILL_WAIT_MS);
+    sup.start(&vm, KILL_WAIT_MS + 1).unwrap();
+    let new = pid_of(&sup, &vm);
+    assert_ne!(old, new);
+    sup.on_exit(&vm, old);
+    let row = sup.row(&vm).unwrap();
+    assert_eq!((row.pid, row.state), (Some(new), State::Starting));
+    assert_eq!(sup.counters().worker_crashes, 0);
+}
+
+#[test]
+fn a_second_kill_does_not_push_the_deadline_back() {
+    let (mut sup, host, vm) = one();
+    sup.start(&vm, 0).unwrap();
+    run_handshake(&mut sup, &host, &vm, 1);
+    sup.kill(&vm, 1_000).unwrap();
+    sup.on_message(&vm, &stats_event(), 5_000);
+    sup.kill(&vm, 5_000).unwrap();
+    sup.on_message(&vm, &stats_event(), 1_000 + KILL_WAIT_MS);
+    sup.tick(1_000 + KILL_WAIT_MS);
+    assert_eq!(sup.row(&vm).unwrap().state, State::Stopped);
+}
+
+#[test]
+fn a_forced_termination_that_fails_is_retried_and_not_counted_until_it_works() {
+    let (mut sup, host, vm) = one();
+    sup.start(&vm, 0).unwrap();
+    run_handshake(&mut sup, &host, &vm, 1);
+    host.set_fail_terminate(true);
+    sup.kill(&vm, 0).unwrap();
+    sup.on_message(&vm, &stats_event(), KILL_WAIT_MS);
+    sup.tick(KILL_WAIT_MS);
+    assert_eq!(sup.row(&vm).unwrap().state, State::Stopping);
+    assert_eq!(sup.counters().forced_terminations, 0);
+    host.set_fail_terminate(false);
+    sup.on_message(&vm, &stats_event(), KILL_WAIT_MS + 1);
+    sup.tick(KILL_WAIT_MS + 1);
+    assert_eq!(sup.row(&vm).unwrap().state, State::Stopped);
+    assert_eq!(sup.counters().forced_terminations, 1);
+}
+
+#[test]
+fn a_worker_that_talks_but_never_finishes_starting_is_failed() {
+    let (mut sup, host, vm) = one();
+    sup.start(&vm, 0).unwrap();
+    let pid = pid_of(&sup, &vm);
+    sup.on_message(&vm, &worker_hello(), 1);
+    let (id, _) = last_request(&host, pid);
+    sup.on_message(
+        &vm,
+        &reply(
+            id,
+            ReplyBody::Hello {
+                proto: 1,
+                caps: vec![],
+            },
+        ),
+        2,
+    );
+    // `start` is never acknowledged, but the worker keeps sending stats.
+    for t in (3_000..=10_000).step_by(1_000) {
+        sup.on_message(&vm, &stats_event(), t);
+        sup.tick(t);
+        assert_eq!(sup.row(&vm).unwrap().state, State::Starting, "{t}");
+    }
+    sup.on_message(&vm, &stats_event(), 10_001);
+    sup.tick(10_001);
+    assert_eq!(sup.row(&vm).unwrap().state, State::Failed);
+    assert_eq!(host.alive().len(), 0);
 }

@@ -231,7 +231,10 @@ impl Supervisor {
     /// Workers that are, or may be, alive.
     #[must_use]
     pub fn live_count(&self) -> usize {
-        self.rows.iter().filter(|r| is_live(r.state)).count()
+        self.rows
+            .iter()
+            .filter(|r| is_live(r.state) || r.pid.is_some())
+            .count()
     }
 
     fn row_mut(&mut self, vm: &str) -> Option<&mut Row> {
@@ -379,7 +382,9 @@ impl Supervisor {
         }
         if let Some(row) = self.row_mut(vm) {
             row.state = State::Stopping;
-            row.kill_deadline_ms = Some(now_ms.saturating_add(KILL_WAIT_MS));
+            // A second kill does not push the deadline back.
+            row.kill_deadline_ms
+                .get_or_insert(now_ms.saturating_add(KILL_WAIT_MS));
         }
         Ok(())
     }
@@ -471,8 +476,9 @@ impl Supervisor {
         let Some(row) = self.row_mut(vm) else {
             return;
         };
-        if row.pid.is_none() {
-            // A late message from a process the supervisor already let go.
+        if row.pid.is_none() || !is_live(row.state) {
+            // A late message from a process the supervisor already let go, or from one whose run has ended or
+            // failed: it cannot revive the row.
             return;
         }
         row.last_seen_ms = now_ms;
@@ -590,10 +596,14 @@ impl Supervisor {
     }
 
     /// The worker's process ended on its own (the host saw it). A live run that ends this way is a crash.
-    pub fn on_exit(&mut self, vm: &str) {
+    pub fn on_exit(&mut self, vm: &str, pid: Pid) {
         let Some(row) = self.row_mut(vm) else {
             return;
         };
+        if row.pid != Some(pid) {
+            // A stale notice about an earlier worker of this VM.
+            return;
+        }
         row.pid = None;
         row.kill_deadline_ms = None;
         if is_live(row.state) {
@@ -611,16 +621,26 @@ impl Supervisor {
             let Some(row) = self.row(&id) else { continue };
             let (state, last, deadline, pid) =
                 (row.state, row.last_seen_ms, row.kill_deadline_ms, row.pid);
+            // A worker that keeps talking but never finishes the handshake is not alive in any useful sense.
+            let row_not_live_phase = row.state == State::Starting && row.phase != Phase::Live;
+            let started = row.started_ms.unwrap_or(now_ms);
             if is_live(state) {
                 if deadline.is_some_and(|d| now_ms >= d) {
                     self.end_process(&id);
-                    if let Some(row) = self.row_mut(&id) {
+                    // Only a process that is really gone ends the run; otherwise the deadline stays passed and the
+                    // next tick tries again.
+                    if let Some(row) = self.row_mut(&id).filter(|r| r.pid.is_none()) {
                         row.state = State::Stopped;
                         row.ending = Some(Ending::HostStopped);
                         row.detail = Some("terminated after a forced stop");
                         row.kill_deadline_ms = None;
+                        bump(&mut self.counters.forced_terminations, 1);
                     }
-                    bump(&mut self.counters.forced_terminations, 1);
+                } else if row_not_live_phase
+                    && now_ms.saturating_sub(started) > self.config.silent_timeout_ms
+                {
+                    bump(&mut self.counters.silent_workers, 1);
+                    self.fail(&id, "worker did not finish starting");
                 } else if now_ms.saturating_sub(last) > self.config.silent_timeout_ms {
                     bump(&mut self.counters.silent_workers, 1);
                     self.fail(&id, "worker went silent");
