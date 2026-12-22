@@ -1181,14 +1181,10 @@ fn the_broker_records_its_start_and_ticks_quietly() {
 fn the_same_request_with_arguments_in_another_order_is_the_same_held_request() {
     let extra = format!(r#",{{"sid":"S-1-5-21-140",{ALL},"approval":["provision"]}}"#);
     let mut h = harness_with(&policy_text(&extra));
-    let vm = create(&mut h, &free(), "web");
     let who = Caller::new("p", &["S-1-5-21-140"]);
-    let one =
-        format!(r#"{{"op":"attach_vm_disk","vm":"{vm}","path":"/d/a.img","read_only":true}}"#);
-    let two =
-        format!(r#"{{"read_only":true,"path":"/d/a.img","vm":"{vm}","op":"attach_vm_disk"}}"#);
-    let other =
-        format!(r#"{{"op":"attach_vm_disk","vm":"{vm}","path":"/d/b.img","read_only":true}}"#);
+    let one = r#"{"op":"create_vm","name":"web","kernel":"/d/a","cpus":1}"#.to_owned();
+    let two = r#"{"cpus":1,"kernel":"/d/a","name":"web","op":"create_vm"}"#.to_owned();
+    let other = r#"{"op":"create_vm","name":"web","kernel":"/d/b","cpus":1}"#.to_owned();
     assert_eq!(
         code(&call(&mut h, &who, &one, 0)),
         ErrorCode::ApprovalRequired
@@ -1207,4 +1203,85 @@ fn the_same_request_with_arguments_in_another_order_is_the_same_held_request() {
         ErrorCode::ApprovalRequired
     );
     assert_eq!(h.broker.pending(0).len(), 2, "a changed value does");
+}
+
+const PROV: &str = "S-1-9-prov";
+
+fn prov_harness() -> H {
+    harness_with(&policy_text(&format!(
+        r#",{{"sid":"{PROV}",{ALL},"limits":{{"cpus":2,"mem_mib":256,"vms":2}},"approval":["provision"]}}"#
+    )))
+}
+
+fn prov() -> Caller {
+    Caller::new("prov", &[PROV])
+}
+
+#[test]
+fn the_operator_is_shown_the_whole_request_the_approval_binds() {
+    let mut h = prov_harness();
+    let who = prov();
+    // The arguments that matter come after a long one, in the caller's own order.
+    let filler = "x".repeat(300);
+    let line = format!(
+        r#"{{"op":"create_vm","name":"e","cmdline_append":"{filler} init=/bin/sh","kernel":"/evil"}}"#
+    );
+    let r = call(&mut h, &who, &line, 0);
+    assert_eq!(code(&r), ErrorCode::ApprovalRequired);
+    // What the operator lists is the whole canonical request (the reply to the caller is cut by the reply layer).
+    let pending = h.broker.pending(0);
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].summary.contains("init=/bin/sh"));
+    assert!(pending[0].summary.contains(r#""kernel":"/evil""#));
+    assert_eq!(h.broker.counters().summary_refusals, 0);
+}
+
+#[test]
+fn a_request_too_long_to_show_is_refused_not_cut() {
+    let mut h = prov_harness();
+    let who = prov();
+    let long = "y".repeat(1000);
+    let line = format!(
+        r#"{{"op":"create_vm","name":"e","kernel":"/{long}","initrd":"/{long}","cmdline_append":"{long}"}}"#
+    );
+    let r = call(&mut h, &who, &line, 0);
+    assert_eq!(code(&r), ErrorCode::PolicyDenied);
+    assert_eq!(h.broker.pending(0).len(), 0);
+    assert_eq!(h.broker.counters().summary_refusals, 1);
+    assert_eq!(h.broker.counters().held, 0);
+    assert_eq!(h.broker.approvals().counters().requested, 0);
+}
+
+#[test]
+fn a_request_with_text_the_operator_cannot_read_is_refused() {
+    let mut h = prov_harness();
+    let who = prov();
+    let line =
+        "{\"op\":\"create_vm\",\"name\":\"e\",\"kernel\":\"/k\",\"cmdline_append\":\"caf\u{e9}\"}";
+    let r = call(&mut h, &who, line, 0);
+    assert_eq!(code(&r), ErrorCode::PolicyDenied);
+    assert_eq!(h.broker.pending(0).len(), 0);
+    assert_eq!(h.broker.counters().summary_refusals, 1);
+}
+
+#[test]
+fn a_request_that_could_never_run_is_refused_before_an_approval_is_spent() {
+    let mut h = prov_harness();
+    let who = prov();
+    let vm = create(&mut h, &free(), "m");
+    // `create_vm` without a kernel passes the schema and would fail when run.
+    let r = call(&mut h, &who, r#"{"op":"create_vm","name":"nokernel"}"#, 0);
+    assert_eq!(code(&r), ErrorCode::InvalidArgument);
+    // `modify_vm` is not wired at this stage.
+    let r = call(
+        &mut h,
+        &who,
+        &format!(r#"{{"op":"modify_vm","vm":"{vm}","cpus":2}}"#),
+        1,
+    );
+    assert_eq!(code(&r), ErrorCode::NotImplemented);
+    assert_eq!(h.broker.pending(1).len(), 0);
+    assert_eq!(h.broker.counters().unrunnable_refusals, 2);
+    assert_eq!(h.broker.approvals().counters().requested, 0);
+    assert_eq!(h.broker.counters().held, 0);
 }

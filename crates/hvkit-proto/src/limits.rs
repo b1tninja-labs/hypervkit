@@ -79,8 +79,9 @@ pub const APPROVAL_TTL_DEFAULT_SECONDS: u64 = 300;
 pub const MAX_APPROVALS_PER_CALLER: usize = 5;
 /// Most live approval entries in all.
 pub const MAX_APPROVALS: usize = 100;
-/// Longest summary of a held request, in characters.
-pub const MAX_SUMMARY: usize = 200;
+/// Longest request that is held for approval, in bytes of its canonical text. The operator is shown that text
+/// whole, because the approval binds the whole request; a longer request is refused, not cut.
+pub const MAX_SUMMARY: usize = 2048;
 
 /// Longest string field of an audit record, in bytes (longer is cut and counted).
 pub const MAX_AUDIT_STRING: usize = 160;

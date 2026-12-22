@@ -7,8 +7,6 @@
 //! the `started` record (for an operation that changes state; if it cannot be written the operation is refused
 //! `BACKEND_FAILURE` and reads continue), the effect, the `outcome` record.
 
-use std::fmt::Write as _;
-
 use hvkit_proto::capabilities::capabilities;
 use hvkit_proto::error::ErrorCode;
 use hvkit_proto::json::Value;
@@ -42,6 +40,12 @@ pub struct BrokerCounters {
     pub audit_refusals: u64,
     /// `outcome` records that could not be written after the effect.
     pub outcome_write_failures: u64,
+    /// Requests that needed approval and were refused instead of held, because the operator could not be shown
+    /// all of the request (too long, or not plain ASCII).
+    pub summary_refusals: u64,
+    /// Requests that needed approval and were refused instead of held, because they could not run at this stage
+    /// (an operation not wired, or a `create_vm` without its kernel): an approval must not be spent on them.
+    pub unrunnable_refusals: u64,
 }
 
 /// The broker.
@@ -94,27 +98,36 @@ fn canonical(req: &Request) -> String {
     sorted(&Value::Object(members)).to_text()
 }
 
-/// What the operator is shown: the operation, the VM id and each argument, cleaned and cut. No argument here is a
-/// secret; the table has none.
-fn summary(req: &Request) -> String {
-    let mut s = req.op.op.to_owned();
-    if let Some(vm) = &req.vm {
-        s.push(' ');
-        s.push_str(vm);
+/// What the operator is shown: the canonical text the approval is bound to, whole. A request whose canonical text is
+/// longer than [`hvkit_proto::limits::MAX_SUMMARY`] or has a character that is not printable ASCII (JSON escapes
+/// the control characters, so only non-ASCII text is left) has no summary and is not held: the operator never
+/// approves what they cannot see. No argument here is a secret; the table has none.
+fn summary(canonical: &str) -> Option<&str> {
+    let plain = canonical.chars().all(|c| c.is_ascii_graphic() || c == ' ');
+    (plain && canonical.len() <= hvkit_proto::limits::MAX_SUMMARY).then_some(canonical)
+}
+
+/// Operations `execute` runs at this stage.
+const WIRED: [&str; 8] = [
+    "whoami",
+    "capabilities",
+    "list_vms",
+    "worker_list",
+    "create_vm",
+    "delete_vm",
+    "vm_power",
+    "vm_kill",
+];
+
+/// Why a request cannot run at this stage, found before anything is held or spent.
+fn unrunnable(req: &Request) -> Option<(ErrorCode, &'static str)> {
+    if !WIRED.contains(&req.op.op) {
+        return Some((ErrorCode::NotImplemented, "not wired at stage H3"));
     }
-    for (k, v) in &req.args {
-        let _ = write!(s, " {k}={}", v.to_text());
+    if req.op.op == "create_vm" && arg_str(req, "kernel").is_none() {
+        return Some((ErrorCode::InvalidArgument, "`kernel` is required"));
     }
-    s.chars()
-        .map(|c| {
-            if c.is_ascii_graphic() || c == ' ' {
-                c
-            } else {
-                '?'
-            }
-        })
-        .take(hvkit_proto::limits::MAX_SUMMARY)
-        .collect()
+    None
 }
 
 /// The reply of `whoami`: the caller's own merged policy, and nothing about anyone else.
@@ -364,43 +377,68 @@ impl Broker {
                 failure(id, d.code, &d.reason.text())
             }
             Decision::Allow => self.run(&eff, caller, &req, None, rid, now_ms),
-            Decision::RequireApproval => {
-                let canon = canonical(&req);
-                if let Some(approved) = self.approvals.approved_for(caller, &canon, now_ms) {
-                    return self.run(&eff, caller, &req, Some(&approved), rid, now_ms);
-                }
-                match self.approvals.request(
-                    &mut self.audit,
-                    caller,
-                    req.op,
-                    req.vm.as_deref(),
-                    canon,
-                    summary(&req),
+            Decision::RequireApproval => self.hold(&eff, caller, &req, rid, now_ms),
+        }
+    }
+
+    /// A request that needs approval: run it when an approved entry is there, otherwise hold it (or refuse it).
+    fn hold(
+        &mut self,
+        eff: &Effective,
+        caller: &Caller,
+        req: &Request,
+        rid: u64,
+        now_ms: u64,
+    ) -> Reply {
+        let id = req.id;
+        if let Some((c, m)) = unrunnable(req) {
+            bump(&mut self.counters.unrunnable_refusals, 1);
+            self.denied_outcome(rid, caller, req, c, None, now_ms);
+            return failure(id, c, m);
+        }
+        let canon = canonical(req);
+        if let Some(approved) = self.approvals.approved_for(caller, &canon, now_ms) {
+            return self.run(eff, caller, req, Some(&approved), rid, now_ms);
+        }
+        let Some(shown) = summary(&canon).map(str::to_owned) else {
+            bump(&mut self.counters.summary_refusals, 1);
+            self.denied_outcome(rid, caller, req, ErrorCode::PolicyDenied, None, now_ms);
+            return failure(
+                id,
+                ErrorCode::PolicyDenied,
+                "the request is too long, or not plain ASCII, to be shown to an operator for approval",
+            );
+        };
+        match self.approvals.request(
+            &mut self.audit,
+            caller,
+            req.op,
+            req.vm.as_deref(),
+            canon,
+            shown.clone(),
+            rid,
+            now_ms,
+        ) {
+            Ok(approval) => {
+                bump(&mut self.counters.held, 1);
+                // A hold is repeated by asking again, so its record is limited like a refusal.
+                self.denied_outcome(
                     rid,
+                    caller,
+                    req,
+                    ErrorCode::ApprovalRequired,
+                    Some(&approval),
                     now_ms,
-                ) {
-                    Ok(approval) => {
-                        bump(&mut self.counters.held, 1);
-                        // A hold is repeated by asking again, so its record is limited like a refusal.
-                        self.denied_outcome(
-                            rid,
-                            caller,
-                            &req,
-                            ErrorCode::ApprovalRequired,
-                            Some(&approval),
-                            now_ms,
-                        );
-                        failure(
-                            id,
-                            ErrorCode::ApprovalRequired,
-                            &format!("approval {approval}: {}", summary(&req)),
-                        )
-                    }
-                    Err(e) => {
-                        self.denied_outcome(rid, caller, &req, e.code, None, now_ms);
-                        failure(id, e.code, e.message)
-                    }
-                }
+                );
+                failure(
+                    id,
+                    ErrorCode::ApprovalRequired,
+                    &format!("approval {approval}: {shown}"),
+                )
+            }
+            Err(e) => {
+                self.denied_outcome(rid, caller, req, e.code, None, now_ms);
+                failure(id, e.code, e.message)
             }
         }
     }
