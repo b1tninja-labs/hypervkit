@@ -1355,3 +1355,64 @@ offloads. Mutations tried by the agent: removed head/tail bound, removed address
 and tested against a replay of that reading, so a test that passes proves consistency with the reading, not with the driver. The first real test is a partition
 run of the installer against a wired model, which needs the wiring (I/O BAR routing in `PciHost`, a PCI bus and interrupt line the legacy path does not
 give today, an opt-in flag, goldens) and the owner's word for the run. The level-interrupt question of 16.30 (a level source on an 8259 pin) is still open.
+
+### 16.32 Plan: wiring the two cards into a legacy run (2026-12-21, a plan only: no code, no run)
+
+The models of 16.31 are not reachable by a guest. This section lists what stands between them and a Hurd `netdde`, from reading the tree
+(`vm/exits.rs`, `bus.rs`, `pci_host.rs`, `vm/config.rs`, `vm/monitor.rs`, `chipset_host.rs`, `hvworker-chipset/src/pic.rs`, `cli.rs`).
+
+**What a legacy run has today.** With no `PciHost` the monitor installs `EmptyPci` (`vm/monitor.rs`, `set_pci`): the configuration
+ports answer an empty bus with only a host bridge at slot 0, so `pci-arbiter` and `netdde` already enumerate something, and find no NIC.
+Port I/O goes through `vm/exits.rs`: a chipset claim first, then `PciHost::claims_port`, which is **only** `0xCF8..=0xCFF`, then
+`PortBus::handle`. `check_multiboot` refuses `PciDevices`, `PciExtras` and a network backend with Multiboot ("the guest is given no ACPI
+tables to find them"). The 8259 pair has an ELCR (`0x4D0`, `0x4D1`, level inputs; IRQ 11 is software-writable) and `ChipsetHost::sync`
+already drives IRQ 4 and IRQ 14 to **line levels**, so a level device has a pattern to copy.
+
+**Design choice.** Do not grow the virtio `PciHost`. Add a small `LegacyPci` in `hvworker-vm` (beside `empty_pci.rs`) that *replaces*
+`EmptyPci` when a card is configured: a `PciBus` with the host bridge at slot 0 and the card at slot 1, answering the same
+configuration ports. The virtio paths, `check_multiboot`'s PCI refusal and every existing golden stay as they are.
+
+**Steps, each with tests that run without a partition.**
+
+1. *BARs placed by the host.* A Multiboot guest gets no firmware, and `netdde`'s probe wants a non-zero I/O or memory range already in
+   the card's BARs (the NE2000 probe fails with `no I/O resource at PCI BAR #0`; 16.28). So `LegacyPci` programs the BARs and the command
+   register (I/O, memory, bus master) at construction, as a BIOS would: NE2000 I/O BAR in an unused port range (for example `0xC000`), e1000 BAR 0
+   (128 KiB) in the existing 32-bit window (`pci_host::MEM32_BASE = 0xC000_0000`) and BAR 2 (I/O) beside it. **Inferred, not read:** that
+   the Hurd's `pci-arbiter` reports what it finds in the BARs and does not assign them. The interrupt line register (offset `0x3c`) is preset
+   to the chosen PC IRQ (for example 11) for the same reason. RAM must then stay below `0xC000_0000` (`ram_limit`, the existing rule for a PCI device).
+   Tests: enumerate slots 0 to 31 as `pci-arbiter` would, size the BARs, check vendor/device/class and the preset BARs, the interrupt line and pin.
+2. *Port routing.* `LegacyPci` claims the ports of its I/O BAR(s) **as the BAR registers say now** (a guest that rewrites a BAR moves the
+   claim), in both places in `vm/exits.rs` (the single-port path and the string-port path that `answer_string_io` uses; the NE2000 driver
+   moves its data with dword string transfers). Tests: a write to the BAR moves the claim; `in`/`out`/`rep ins`/`rep outs` reach the model; a port outside the BAR
+   still reads as the bus reads it.
+3. *Memory routing (e1000).* BAR 0 accesses reach `mmio_read`/`mmio_write` through the existing MMIO bridge, with a `GuestMemory` adapter over
+   `hvworker_sys::GuestMemory` (the `VirtioMem` pattern) so a TDT or TCTL write can read the ring. Tests: a descriptor ring in a test memory is drained
+   through the bridge; a write outside the BAR is not claimed.
+4. *Interrupt.* `ChipsetHost::sync` drives the card's IRQ to `irq_asserted()` (level), with the ELCR bit for that IRQ forced to level or at
+   least set by the host (the guest may never write it; **not known**). Tests with the PIC model: assert, mask, EOI, deassert, re-assert; a
+   masked line is not lost; the e1000 handler sequence (read ICR, write IMC, later IMS) produces one vector per event. This is the open question of 16.30.
+5. *Frames.* A pump on the same cadence as the virtio pump moves frames both ways between the model and a host link: `take_tx` to the link,
+   link frames to `receive`, with a per-pump budget and counters (`RunReport` lines printed only when non-zero so the default report is byte-identical).
+   The link is the existing `hvworker-netport::SwitchPort` (and `hvworker-netpeer` for ARP, ICMP and DHCP) behind a tiny adapter trait, as virtio-net does
+   through `NetBackend`. Tests: ARP request out, peer reply in, through the model, with no guest.
+6. *Config and flags, all opt-in.* A `VmConfig` field (`legacy_nic: Option<LegacyNic>`, default `None`) with a `check_legacy_nic` that needs
+   `legacy_pc` (so `--legacy-irq` and `--multiboot-kernel`), and one flag, `--legacy-nic <ne2000|e1000>`, a usage error otherwise. The existing
+   `--net-switch`, `--net-peer` and `--net-dhcp` flags are refused with Multiboot today (a PCI/virtio option); they would be allowed only together with
+   `--legacy-nic`. **Every golden in `crates/hvworker/tests/golden/resolved_config/` changes with a new `VmConfig` field** (`resolved_config_snapshot`): regenerate them in the same
+   commit and read the diff; `linux_golden.rs` and `linux_golden_cli.rs` must stay byte-identical.
+7. *Gates.* The four gates and `cargo +1.85 check --workspace --all-targets` on a clean `git archive` copy, with the tree's other agents' edits out of it.
+8. *One run, the owner's word first.* The 16.20 boot (512 MiB, one CPU, 300 s) with `--legacy-nic ne2000` first (the smaller surface), then `e1000`. What to look for
+   is already printed by the drivers: `netdde`'s NE2000 path prints `RealTek RTL-8029 found at <io>, IRQ <n>, <mac>` (16.28), the e1000 prints
+   `(PCI:33MHz:32-bit) <mac>` and `Intel(R) PRO/1000 Network Connection` (16.29); then whether `netcfg` shows its interface or DHCP dialog.
+
+**Files touched** (so that a writer knows who else is in them): new `hvworker-vm/src/legacy_pci.rs` (+ `tests.rs`), `vm/exits.rs` (two arms), `vm/monitor.rs`
+(`set_pci`), `chipset_host.rs` (one more level line), `vm/config.rs` (field and check), `vm/run_report.rs`/`report.rs` (non-zero counters), `hvworker/src/cli.rs`
+and `main.rs` (flag, link construction), the golden files and `docs/layout.md`. Other agents edit `cli.rs`, `main.rs`, `vm/` and the goldens; at the time of this plan the tree was clean, but
+stage named files and read `git diff --cached`.
+
+**Risks.** (a) The PIC may deliver a level line differently from what the e1000 handler assumes (16.30). (b) `netdde` may need more than a NIC
+(ACPI or PCI interrupt routing tables; `pci-arbiter` is the only PCI path it uses, and the legacy path has no ACPI tables by design). (c) The
+card models are consistent with a reading of the driver, not with the driver (16.31). (d) The first run may show a different stall, as the rump banner did in 16.24.
+
+**Not decided (the owner's).** The names (`--legacy-nic`, the crate, the IRQ number), the fixed MAC, the I/O port range, whether two cards may coexist, and whether the run is
+allowed.
