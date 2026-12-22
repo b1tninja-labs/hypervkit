@@ -321,6 +321,46 @@ fn console_output_overflow_is_counted_and_an_attach_learns_dropped_before() {
 }
 
 #[test]
+fn the_report_carries_the_seams_counters_and_prints_them_only_when_one_is_set() {
+    let mut script: Vec<_> = b"0123456789"
+        .iter()
+        .zip(0x100..)
+        .map(|(&b, rip)| Ok(Run::Exited(out_byte(b, rip))))
+        .collect();
+    script.push(Ok(Run::Exited(exit(EXIT_HALT, 0x200))));
+    let hv = Rec::new(1, Arc::new(AtomicU32::new(0))).script(0, script);
+    let mut m = monitor(1);
+    let _handle = m.attach_control(ControlConfig { ring_bytes: 4 });
+    let ending = run_vps(&hv, &mut m, Instant::now(), Duration::from_secs(30));
+    let report = m.report(ending, Duration::ZERO);
+    assert_eq!(report.control.console_dropped, 6);
+    assert_eq!(
+        report.control_text(),
+        "control: console bytes dropped 6, events dropped 0, pauses 0\n"
+    );
+    assert!(
+        report
+            .diagnostics()
+            .contains("control: console bytes dropped 6")
+    );
+    // Without a seam, or with a quiet one, the field is zero and nothing is printed.
+    let quiet = crate::RunReport {
+        control: crate::ControlStats::default(),
+        ..report
+    };
+    assert_eq!(quiet.control_text(), "");
+    assert!(!quiet.diagnostics().contains("control:"));
+    let pauses_only = crate::RunReport {
+        control: crate::ControlStats {
+            pauses: 1,
+            ..crate::ControlStats::default()
+        },
+        ..quiet
+    };
+    assert!(pauses_only.control_text().contains("pauses 1"));
+}
+
+#[test]
 fn a_reader_that_keeps_up_misses_nothing() {
     let hv = Rec::new(1, Arc::new(AtomicU32::new(0))).script(0, three_exits());
     let (_, handle) = run_with_seam(&hv, 4, None, |_| {});

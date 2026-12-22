@@ -516,6 +516,9 @@ impl Monitor {
             // ---- mmio_string: begin (own block) ----
             mmio_string_elements: self.mmio_string_elements,
             // ---- mmio_string: end ----
+            // ---- control_stats: begin (own block) ----
+            control: self.control_stats(),
+            // ---- control_stats: end ----
             // ---- vmbus_host_stats: begin (own block) ----
             vmbus_late: self.host.late_stats(),
             vmbus_gpadl: self.host.gpadl_stats(),

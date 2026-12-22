@@ -321,6 +321,7 @@ mod tests {
             display: None,
             mmio_refusals: BTreeMap::new(),
             mmio_string_elements: 0,
+            control: ControlStats::default(),
             vmbus_late: hvmkit_vmbus::LateStats::default(),
             vmbus_gpadl: hvmkit_vmbus::GpadlStats::default(),
         };

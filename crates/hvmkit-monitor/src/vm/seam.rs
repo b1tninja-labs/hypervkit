@@ -395,6 +395,14 @@ impl Monitor {
         }
     }
 
+    /// The seam's counters for [`crate::RunReport::control`]; all zero when none is attached.
+    pub(super) fn control_stats(&self) -> ControlStats {
+        self.control
+            .as_ref()
+            .map(|c| c.shared.stats())
+            .unwrap_or_default()
+    }
+
     /// Copies what the devices wrote since the last call into the rings. The guest is never waited on: this is a copy under a
     /// lock the embedder holds only to read.
     pub(super) fn pump_tap(&mut self) {

@@ -47,8 +47,8 @@ pub use msr::UnknownMsrPolicy;
 pub use pci_host::{GpuConfig, PciDeviceReport, PciDevices, PciExtras, PciHost};
 pub use services::{IcChannel, IcKind, IcResults};
 pub use vm::{
-    BalloonControl, ConsoleInput, Ending, FrameSource, GuestDialect, MAX_CPUS, NetBackendFactory,
-    NetPump, OfferProfile, ProbeResponderFactory, ProbeSpec, RunReport, SerialInput,
-    ShutdownControl, Vm, VmConfig, VmError, WakeCounts, probe_report_text,
+    BalloonControl, ConsoleInput, ControlStats, Ending, FrameSource, GuestDialect, MAX_CPUS,
+    NetBackendFactory, NetPump, OfferProfile, ProbeResponderFactory, ProbeSpec, RunReport,
+    SerialInput, ShutdownControl, Vm, VmConfig, VmError, WakeCounts, probe_report_text,
 };
 pub use vm::{MultibootBoot, MultibootBootError, MultibootReport};

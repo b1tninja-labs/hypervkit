@@ -1213,6 +1213,7 @@ fn base_report(probe_log: Vec<ProbeRecord>, probe_stats: ProbeStats) -> RunRepor
         mmio_string_elements: 0,                              // @head-only
         vmbus_late: hvmkit_vmbus::LateStats::default(),       // @head-only
         vmbus_gpadl: hvmkit_vmbus::GpadlStats::default(),     // @head-only
+        control: hvmkit_vm::ControlStats::default(),          // @head-only
     }
 }
 
