@@ -1007,3 +1007,24 @@ once started is a separate question: none is emulated.
 **Next.** A run with more guest memory (the envelope allows 512 MiB; 1 GiB would be outside it and is the owner's call), or
 the installer's `Low memory` mode already chosen (it was: the first dialog), or skipping network setup from the installer's
 menu. No code change is implied by any of them.
+
+### 16.23 The same installer with 1 GiB: a different dialog sequence, and the run ended before `netcfg` (2026-12-21, one partition, owner's word in chat)
+
+The 16.22 boot with `--mem-mib 1024` instead of 512 (the owner's word for 1 GiB, given in chat for this one run), 300 s, the same driver.
+
+**Observed.** The boot log reports `DIRECTMAP 219136 pages (856M)` and `HIGHMEM 38912 pages (152M)`. The installer did **not** show the
+"Low memory" notice, so the first dialog was "Select a language" (list `C`, `English`), and three CRs were answered by
+140 s: the language, the country and the keyboard. The keyboard dialog was still the one on screen at 140 s; the run ended
+at its deadline (300 s) with the driver having sent only three CRs, so its step that opens window 2 (which waits for a
+fourth) never ran. `vm_page warning: unable to recycle any page` does not appear in this run's console stream, and neither
+does any line from `netcfg` or `netdde`, because the log window was not read. The end-of-run state shows processor 0 in user mode
+(cpl 3, paging on) with 20,462 legacy interrupts injected and 19,963 deferred.
+
+**Reading.** **Inconclusive** for the question of 16.22. The absence of the warning is not evidence that memory was the
+cause, since the run may not have reached `netdde`. What it does show is that the installer's path depends on the memory it
+is given (the low-memory mode is skipped), and that the dialogs took longer in wall time at 1 GiB: the keyboard dialog
+came at 140 s, against 38 s at 512 MiB.
+
+**Next.** The same run with the driver changed to expect three dialogs (not four) before opening window 2, and a longer
+deadline (it would be beyond the 300 s the owner approved, so the owner's word first); or accept 512 MiB and test `netdde`
+alone from window 2 with `ps` and the syslog.
