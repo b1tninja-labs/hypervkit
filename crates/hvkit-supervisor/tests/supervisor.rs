@@ -4,8 +4,8 @@ use hvkit_proto::error::ErrorCode;
 use hvkit_proto::frame::Channel;
 use hvkit_proto::handshake::hello_event;
 use hvkit_proto::limits::{
-    KILL_WAIT_MS, MAX_LIVE_WORKERS, MAX_PROCESS_SCAN, MAX_TERMINATE_ATTEMPTS, MAX_VIEWERS,
-    MAX_WORKERS,
+    KILL_WAIT_MS, MAX_LIVE_WORKERS, MAX_PROCESS_SCAN, MAX_SHUTDOWN_WAIT_MS, MAX_TERMINATE_ATTEMPTS,
+    MAX_VIEWERS, MAX_WORKERS,
 };
 use hvkit_proto::message::{
     Ending, Event, Message, P2_VERSIONS, Reply, ReplyBody, Request, StartSpec, State, Stats,
@@ -102,7 +102,7 @@ fn a_full_run_from_define_to_ended() {
     assert_eq!(sup.row(&vm).unwrap().vm_state(), VmState::Running);
     assert_eq!(sup.row(&vm).unwrap().started_ms, Some(100));
     let exit_pid = pid_of(&sup, &vm);
-    sup.stop(&vm, Some(1000)).unwrap();
+    sup.stop(&vm, Some(1000), 250).unwrap();
     assert_eq!(sup.row(&vm).unwrap().vm_state(), VmState::Transitioning);
     sup.on_message(
         &vm,
@@ -355,19 +355,19 @@ fn a_worker_that_ends_itself_after_a_forced_stop_is_left_alone() {
 fn stop_and_kill_need_the_right_state() {
     let (mut sup, host, vm) = one();
     assert_eq!(
-        sup.stop(&vm, None).unwrap_err().code,
+        sup.stop(&vm, None, 0).unwrap_err().code,
         ErrorCode::InvalidState
     );
     assert_eq!(sup.kill(&vm, 0).unwrap_err().code, ErrorCode::InvalidState);
     assert_eq!(
-        sup.stop("nope", None).unwrap_err().code,
+        sup.stop("nope", None, 0).unwrap_err().code,
         ErrorCode::NotFound
     );
     assert_eq!(sup.start("nope", 0).unwrap_err().code, ErrorCode::NotFound);
     sup.start(&vm, 0).unwrap();
     // No graceful stop before the handshake is done; a kill is allowed and ends the process at the deadline.
     assert_eq!(
-        sup.stop(&vm, None).unwrap_err().code,
+        sup.stop(&vm, None, 0).unwrap_err().code,
         ErrorCode::InvalidState
     );
     sup.kill(&vm, 0).unwrap();
@@ -625,6 +625,7 @@ fn orphans_are_found_in_a_fake_process_table_and_killed() {
             }, // a leak that will not die
         ],
         kill_fails: vec![Pid(9)],
+        kill_gone: vec![],
         killed: vec![],
     };
     let report = sup.reap_orphans(&mut table);
@@ -881,13 +882,23 @@ fn a_process_that_will_not_die_is_given_up_after_the_attempt_cap() {
         assert_eq!(sup.row(&vm).unwrap().state, State::Stopping);
     }
     assert_eq!(sup.counters().terminate_abandoned, 0);
+    let leaked = host.alive()[0];
     sup.on_message(&vm, &stats_event(), t);
     sup.tick(t);
-    // The row is released: it ended, holds no pid, no longer counts against the live cap, and the failure is
-    // counted once per refusal and once as an abandonment.
+    // The run is over and the row holds no pid, but the process may still be there: it was not terminated, so it
+    // is not counted as a forced termination, it still counts against the live cap, and the VM cannot start a
+    // second worker beside it.
     let row = sup.row(&vm).unwrap();
-    assert_eq!((row.state, row.pid), (State::Stopped, None));
-    assert_eq!(sup.live_count(), 0);
+    assert_eq!((row.state, row.pid), (State::Failed, None));
+    assert_eq!(row.detail, Some("process could not be ended"));
+    assert_eq!(sup.counters().forced_terminations, 0);
+    assert_eq!(sup.live_count(), 1);
+    assert_eq!(
+        sup.start(&vm, t + 1).unwrap_err().code,
+        ErrorCode::InvalidState
+    );
+    assert_eq!(sup.remove(&vm).unwrap_err().code, ErrorCode::InvalidState);
+    assert_eq!(host.alive().len(), 1);
     assert_eq!(sup.counters().terminate_abandoned, 1);
     assert_eq!(
         sup.counters().terminate_failures,
@@ -899,6 +910,9 @@ fn a_process_that_will_not_die_is_given_up_after_the_attempt_cap() {
         u64::from(MAX_TERMINATE_ATTEMPTS),
         "no more attempts"
     );
+    // The host sees the process go: the VM can start again.
+    sup.on_exit(&vm, leaked);
+    assert_eq!(sup.live_count(), 0);
     sup.start(&vm, t + 2).unwrap();
 }
 
@@ -914,4 +928,250 @@ fn a_process_that_is_already_gone_ends_the_run_at_once() {
     assert_eq!((row.state, row.pid), (State::Stopped, None));
     assert_eq!(sup.counters().terminate_failures, 0);
     assert_eq!(sup.counters().forced_terminations, 1);
+}
+
+/// A worker that completes the handshake but then only sends `Stats`, never `Running`.
+fn chatty_until_acked(sup: &mut Supervisor, host: &FakeHost, vm: &str, now: u64) {
+    let pid = pid_of(sup, vm);
+    sup.on_message(vm, &worker_hello(), now);
+    let (id, _) = last_request(host, pid);
+    sup.on_message(
+        vm,
+        &reply(
+            id,
+            ReplyBody::Hello {
+                proto: 1,
+                caps: vec![],
+            },
+        ),
+        now,
+    );
+    let (id, _) = last_request(host, pid);
+    sup.on_message(vm, &reply(id, ReplyBody::Ack), now);
+}
+
+#[test]
+fn a_worker_that_acks_the_start_but_never_runs_is_failed() {
+    let (mut sup, host, vm) = one();
+    sup.start(&vm, 0).unwrap();
+    chatty_until_acked(&mut sup, &host, &vm, 1);
+    for t in (2_000..=30_000).step_by(1_000) {
+        sup.on_message(&vm, &stats_event(), t);
+        sup.tick(t);
+        assert_eq!(sup.row(&vm).unwrap().state, State::Starting, "{t}");
+    }
+    sup.on_message(&vm, &stats_event(), 30_001);
+    sup.tick(30_001);
+    assert_eq!(sup.counters().start_timeouts, 1);
+    assert_eq!(sup.row(&vm).unwrap().state, State::Failed);
+    assert_eq!(host.alive().len(), 0);
+}
+
+#[test]
+fn a_state_reply_to_the_start_sets_the_row_state() {
+    let (mut sup, host, vm) = one();
+    sup.start(&vm, 0).unwrap();
+    let pid = pid_of(&sup, &vm);
+    sup.on_message(&vm, &worker_hello(), 1);
+    let (id, _) = last_request(&host, pid);
+    sup.on_message(
+        &vm,
+        &reply(
+            id,
+            ReplyBody::Hello {
+                proto: 1,
+                caps: vec![],
+            },
+        ),
+        1,
+    );
+    let (id, _) = last_request(&host, pid);
+    sup.on_message(&vm, &reply(id, ReplyBody::State(State::Running)), 2);
+    assert_eq!(sup.row(&vm).unwrap().state, State::Running);
+    // Running is not subject to the start timeout.
+    sup.on_message(&vm, &stats_event(), 40_000);
+    sup.tick(40_000);
+    assert_eq!(sup.counters().start_timeouts, 0);
+    assert_eq!(sup.row(&vm).unwrap().state, State::Running);
+}
+
+#[test]
+fn a_graceful_stop_has_a_deadline_whatever_the_worker_says() {
+    let (mut sup, host, vm) = one();
+    sup.start(&vm, 0).unwrap();
+    run_handshake(&mut sup, &host, &vm, 1);
+    sup.stop(&vm, Some(1_000), 100).unwrap();
+    let deadline = 100 + 1_000 + KILL_WAIT_MS;
+    for t in (2_000..deadline).step_by(1_000) {
+        sup.on_message(&vm, &stats_event(), t);
+        sup.tick(t);
+        assert_eq!(sup.row(&vm).unwrap().state, State::Stopping, "{t}");
+    }
+    sup.on_message(&vm, &stats_event(), deadline);
+    sup.tick(deadline);
+    let row = sup.row(&vm).unwrap();
+    assert_eq!(
+        (row.state, row.ending),
+        (State::Stopped, Some(Ending::HostStopped))
+    );
+    assert_eq!(sup.counters().forced_terminations, 1);
+    assert_eq!(host.alive().len(), 0);
+}
+
+#[test]
+fn a_stop_without_a_grace_waits_the_longest_and_a_longer_grace_is_refused() {
+    let (mut sup, host, vm) = one();
+    sup.start(&vm, 0).unwrap();
+    run_handshake(&mut sup, &host, &vm, 1);
+    assert_eq!(
+        sup.stop(&vm, Some(MAX_SHUTDOWN_WAIT_MS + 1), 0)
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(sup.row(&vm).unwrap().state, State::Running);
+    sup.stop(&vm, None, 0).unwrap();
+    let deadline = MAX_SHUTDOWN_WAIT_MS + KILL_WAIT_MS;
+    sup.on_message(&vm, &stats_event(), deadline - 1);
+    sup.tick(deadline - 1);
+    assert_eq!(sup.row(&vm).unwrap().state, State::Stopping);
+    sup.on_message(&vm, &stats_event(), deadline);
+    sup.tick(deadline);
+    assert_eq!(sup.row(&vm).unwrap().state, State::Stopped);
+}
+
+#[test]
+fn a_worker_that_says_it_is_stopping_gets_a_deadline_too() {
+    let (mut sup, host, vm) = one();
+    sup.start(&vm, 0).unwrap();
+    run_handshake(&mut sup, &host, &vm, 1);
+    sup.on_message(
+        &vm,
+        &Message::Event(Event::State {
+            state: State::Stopping,
+            reason: None,
+        }),
+        500,
+    );
+    let deadline = 500 + MAX_SHUTDOWN_WAIT_MS + KILL_WAIT_MS;
+    sup.on_message(&vm, &stats_event(), deadline - 1);
+    sup.tick(deadline - 1);
+    assert_eq!(sup.row(&vm).unwrap().state, State::Stopping);
+    sup.on_message(&vm, &stats_event(), deadline);
+    sup.tick(deadline);
+    assert_eq!(sup.row(&vm).unwrap().state, State::Stopped);
+}
+
+#[test]
+fn a_kill_after_a_graceful_stop_pulls_the_deadline_in() {
+    let (mut sup, host, vm) = one();
+    sup.start(&vm, 0).unwrap();
+    run_handshake(&mut sup, &host, &vm, 1);
+    sup.stop(&vm, Some(20_000), 0).unwrap();
+    sup.kill(&vm, 1_000).unwrap();
+    let t = 1_000 + KILL_WAIT_MS;
+    sup.on_message(&vm, &stats_event(), t);
+    sup.tick(t);
+    assert_eq!(sup.row(&vm).unwrap().state, State::Stopped);
+}
+
+#[test]
+fn a_kill_on_a_quiet_worker_ends_as_a_forced_stop_not_as_silence() {
+    let (mut sup, host, vm) = one();
+    sup.start(&vm, 0).unwrap();
+    run_handshake(&mut sup, &host, &vm, 1);
+    // Quiet since t=1; the kill comes after more than the silence timeout would allow.
+    sup.kill(&vm, 9_000).unwrap();
+    // Past the silence timeout, before the kill deadline: still waiting for the forced stop.
+    sup.tick(11_001);
+    assert_eq!(sup.row(&vm).unwrap().state, State::Stopping);
+    sup.tick(9_000 + KILL_WAIT_MS);
+    let row = sup.row(&vm).unwrap();
+    assert_eq!(
+        (row.state, row.ending),
+        (State::Stopped, Some(Ending::HostStopped))
+    );
+    assert_eq!(sup.counters().silent_workers, 0);
+    assert_eq!(sup.counters().forced_terminations, 1);
+}
+
+#[test]
+fn a_stale_attempt_count_does_not_carry_into_a_new_run() {
+    let (mut sup, host, vm) = one();
+    sup.start(&vm, 0).unwrap();
+    run_handshake(&mut sup, &host, &vm, 1);
+    host.set_fail_terminate(true);
+    sup.kill(&vm, 0).unwrap();
+    let mut t = KILL_WAIT_MS;
+    for _ in 0..MAX_TERMINATE_ATTEMPTS / 2 {
+        sup.on_message(&vm, &stats_event(), t);
+        sup.tick(t);
+        t += 1;
+    }
+    // The process then exits on its own, and a new run starts and has the same trouble.
+    let pid = pid_of(&sup, &vm);
+    sup.on_exit(&vm, pid);
+    sup.start(&vm, t).unwrap();
+    run_handshake(&mut sup, &host, &vm, t + 1);
+    sup.kill(&vm, t + 2).unwrap();
+    for u in (t + 2 + KILL_WAIT_MS..).take(MAX_TERMINATE_ATTEMPTS as usize - 1) {
+        sup.on_message(&vm, &stats_event(), u);
+        sup.tick(u);
+    }
+    assert_eq!(
+        sup.counters().terminate_abandoned,
+        0,
+        "the new run gets its full allowance of attempts"
+    );
+}
+
+#[test]
+fn an_orphan_that_is_gone_by_the_scan_counts_as_ended() {
+    let (mut sup, _host) = setup(Config::default());
+    let mut table = FakeProcessTable {
+        entries: vec![ProcEntry {
+            pid: Pid(7),
+            is_worker: true,
+        }],
+        kill_fails: vec![],
+        kill_gone: vec![Pid(7)],
+        killed: vec![],
+    };
+    let report = sup.reap_orphans(&mut table);
+    assert_eq!(
+        (report.found, report.killed, report.kill_failures),
+        (1, 1, 0)
+    );
+    assert_eq!(sup.counters().orphan_kill_failures, 0);
+}
+
+#[test]
+fn the_orphan_scan_clears_a_process_that_was_given_up_on() {
+    let (mut sup, host, vm) = one();
+    sup.start(&vm, 0).unwrap();
+    run_handshake(&mut sup, &host, &vm, 1);
+    host.set_fail_terminate(true);
+    sup.kill(&vm, 0).unwrap();
+    let mut t = KILL_WAIT_MS;
+    for _ in 0..MAX_TERMINATE_ATTEMPTS {
+        sup.on_message(&vm, &stats_event(), t);
+        sup.tick(t);
+        t += 1;
+    }
+    let leaked = host.alive()[0];
+    assert_eq!(sup.start(&vm, t).unwrap_err().code, ErrorCode::InvalidState);
+    let mut table = FakeProcessTable {
+        entries: vec![ProcEntry {
+            pid: leaked,
+            is_worker: true,
+        }],
+        kill_fails: vec![],
+        kill_gone: vec![],
+        killed: vec![],
+    };
+    let report = sup.reap_orphans(&mut table);
+    assert_eq!((report.found, report.killed), (1, 1));
+    assert_eq!(sup.live_count(), 0);
+    host.set_fail_terminate(false);
+    sup.start(&vm, t + 1).unwrap();
 }

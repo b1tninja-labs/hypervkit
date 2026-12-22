@@ -144,6 +144,8 @@ pub struct FakeProcessTable {
     pub entries: Vec<ProcEntry>,
     /// Pids whose `terminate` fails.
     pub kill_fails: Vec<Pid>,
+    /// Pids that are gone by the time `terminate` is called (it reports [`HostError::NoSuchProcess`]).
+    pub kill_gone: Vec<Pid>,
     /// Pids terminated, in order.
     pub killed: Vec<Pid>,
 }
@@ -155,6 +157,10 @@ impl ProcessTable for FakeProcessTable {
     fn terminate(&mut self, pid: Pid) -> Result<(), HostError> {
         if self.kill_fails.contains(&pid) {
             return Err(HostError::Failed);
+        }
+        if self.kill_gone.contains(&pid) {
+            self.entries.retain(|e| e.pid != pid);
+            return Err(HostError::NoSuchProcess);
         }
         self.entries.retain(|e| e.pid != pid);
         self.killed.push(pid);

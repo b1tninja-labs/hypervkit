@@ -550,7 +550,7 @@ impl Broker {
             "vm_power" => {
                 match arg_str(req, "action") {
                     Some("start") => self.sup.start(&vm, now_ms),
-                    _ => self.sup.stop(&vm, None),
+                    _ => self.sup.stop(&vm, None, now_ms),
                 }
                 .map_err(sup_err)?;
                 Ok(Value::object(vec![

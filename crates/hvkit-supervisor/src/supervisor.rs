@@ -7,8 +7,8 @@
 use hvkit_proto::error::ErrorCode;
 use hvkit_proto::handshake::choose_version;
 use hvkit_proto::limits::{
-    KILL_WAIT_MS, MAX_LIVE_WORKERS, MAX_PROCESS_SCAN, MAX_TERMINATE_ATTEMPTS, MAX_VIEWERS,
-    MAX_VM_NAME, MAX_WORKERS, SILENT_TIMEOUT_MS, START_TIMEOUT_MS, bump,
+    KILL_WAIT_MS, MAX_LIVE_WORKERS, MAX_PROCESS_SCAN, MAX_SHUTDOWN_WAIT_MS, MAX_TERMINATE_ATTEMPTS,
+    MAX_VIEWERS, MAX_VM_NAME, MAX_WORKERS, SILENT_TIMEOUT_MS, START_TIMEOUT_MS, bump,
 };
 use hvkit_proto::message::{
     Ending, Event, Message, OnTimeout, P2_VERSIONS, ReplyBody, Request, StartSpec, State, Stats,
@@ -153,6 +153,21 @@ pub struct Row {
     next_req: u64,
     kill_deadline_ms: Option<u64>,
     terminate_attempts: u32,
+    /// A process the supervisor gave up ending. The run is over, but the process may still be there, so the VM
+    /// keeps counting against the live cap and cannot start again until the process is gone (`on_exit`, or the
+    /// orphan scan ends it).
+    leaked: Option<Pid>,
+}
+
+/// How an attempt to end a worker's process went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    /// The process is gone (or there was none).
+    Gone,
+    /// The host refused; the pid stays and a later tick tries again.
+    Retry,
+    /// The host refused [`MAX_TERMINATE_ATTEMPTS`] times; the process is left to the orphan scan.
+    Abandoned,
 }
 
 impl Row {
@@ -250,7 +265,7 @@ impl Supervisor {
     pub fn live_count(&self) -> usize {
         self.rows
             .iter()
-            .filter(|r| is_live(r.state) || r.pid.is_some())
+            .filter(|r| is_live(r.state) || r.pid.is_some() || r.leaked.is_some())
             .count()
     }
 
@@ -298,6 +313,7 @@ impl Supervisor {
             next_req: 1,
             kill_deadline_ms: None,
             terminate_attempts: 0,
+            leaked: None,
         });
         Ok(id)
     }
@@ -308,7 +324,7 @@ impl Supervisor {
     /// `NOT_FOUND`, or `INVALID_STATE` while a worker is live or its process is still present.
     pub fn remove(&mut self, vm: &str) -> Result<(), SupError> {
         let row = self.row(vm).ok_or(err(ErrorCode::NotFound, "no such VM"))?;
-        if is_live(row.state) || row.pid.is_some() {
+        if is_live(row.state) || row.pid.is_some() || row.leaked.is_some() {
             return Err(err(ErrorCode::InvalidState, "VM has a worker"));
         }
         self.rows.retain(|r| r.id != vm);
@@ -323,7 +339,7 @@ impl Supervisor {
     /// token is unusable or the host cannot spawn or send (the row is then `Failed`).
     pub fn start(&mut self, vm: &str, now_ms: u64) -> Result<(), SupError> {
         let row = self.row(vm).ok_or(err(ErrorCode::NotFound, "no such VM"))?;
-        if is_live(row.state) || row.pid.is_some() {
+        if is_live(row.state) || row.pid.is_some() || row.leaked.is_some() {
             return Err(err(ErrorCode::InvalidState, "VM already has a worker"));
         }
         if self.live_count() >= self.config.live_cap {
@@ -361,15 +377,20 @@ impl Supervisor {
         ))
     }
 
-    /// Ask the guest to stop and wait for the worker to say it has (graceful path, design section 4). A worker
-    /// that does not answer is caught by the silence timeout.
+    /// Ask the guest to stop and wait for the worker to say it has (graceful path, design section 4). The wait has
+    /// a deadline: the grace (at most [`MAX_SHUTDOWN_WAIT_MS`], which is also the default) plus [`KILL_WAIT_MS`];
+    /// then the supervisor terminates the process, whatever the worker still says.
     ///
     /// # Errors
-    /// `NOT_FOUND`; `INVALID_STATE` unless the worker is running or paused.
-    pub fn stop(&mut self, vm: &str, grace_ms: Option<u64>) -> Result<(), SupError> {
+    /// `NOT_FOUND`; `INVALID_ARGUMENT` for a grace over [`MAX_SHUTDOWN_WAIT_MS`]; `INVALID_STATE` unless the worker
+    /// is running or paused.
+    pub fn stop(&mut self, vm: &str, grace_ms: Option<u64>, now_ms: u64) -> Result<(), SupError> {
         let row = self.row(vm).ok_or(err(ErrorCode::NotFound, "no such VM"))?;
         if !matches!(row.state, State::Running | State::Paused) || row.phase != Phase::Live {
             return Err(err(ErrorCode::InvalidState, "VM is not running"));
+        }
+        if grace_ms.is_some_and(|g| g > MAX_SHUTDOWN_WAIT_MS) {
+            return Err(err(ErrorCode::InvalidArgument, "grace is too long"));
         }
         let mode = StopMode::Graceful {
             grace_ms,
@@ -378,6 +399,9 @@ impl Supervisor {
         self.send(vm, Request::Stop(mode))?;
         if let Some(row) = self.row_mut(vm) {
             row.state = State::Stopping;
+            let wait = grace_ms.unwrap_or(MAX_SHUTDOWN_WAIT_MS);
+            let deadline = now_ms.saturating_add(wait).saturating_add(KILL_WAIT_MS);
+            row.kill_deadline_ms.get_or_insert(deadline);
         }
         Ok(())
     }
@@ -400,9 +424,9 @@ impl Supervisor {
         }
         if let Some(row) = self.row_mut(vm) {
             row.state = State::Stopping;
-            // A second kill does not push the deadline back.
-            row.kill_deadline_ms
-                .get_or_insert(now_ms.saturating_add(KILL_WAIT_MS));
+            // A second kill does not push the deadline back, and a kill after a graceful stop pulls it in.
+            let forced = now_ms.saturating_add(KILL_WAIT_MS);
+            row.kill_deadline_ms = Some(row.kill_deadline_ms.map_or(forced, |d| d.min(forced)));
         }
         Ok(())
     }
@@ -475,9 +499,9 @@ impl Supervisor {
         }
     }
 
-    fn end_process(&mut self, vm: &str) {
+    fn end_process(&mut self, vm: &str) -> End {
         let Some(pid) = self.row(vm).and_then(|r| r.pid) else {
-            return;
+            return End::Gone;
         };
         match self.host.terminate(pid) {
             // A process that is already gone is what was asked for.
@@ -486,6 +510,7 @@ impl Supervisor {
                     row.pid = None;
                     row.terminate_attempts = 0;
                 }
+                End::Gone
             }
             Err(HostError::Failed) => {
                 bump(&mut self.counters.terminate_failures, 1);
@@ -493,17 +518,21 @@ impl Supervisor {
                     row.terminate_attempts = row.terminate_attempts.saturating_add(1);
                     row.terminate_attempts >= MAX_TERMINATE_ATTEMPTS
                 });
-                if give_up {
-                    // Stop holding the row: the pid goes, so the row can end and the orphan scan reports the
-                    // process as a leak for the operator, instead of a retry that never ends.
-                    bump(&mut self.counters.terminate_abandoned, 1);
-                    if let Some(row) = self.row_mut(vm) {
-                        row.pid = None;
-                        row.terminate_attempts = 0;
-                    }
+                if !give_up {
+                    // The pid stays in the row, so a later tick retries and an orphan scan does not mistake it for
+                    // a leak.
+                    return End::Retry;
                 }
-                // Otherwise the pid stays in the row, so a later tick retries and an orphan scan does not mistake
-                // it for a leak.
+                // Stop retrying: the row can end, but the process may still be there, so it is kept as `leaked`
+                // (counted against the live cap, blocking a second worker for this VM) until it is seen to be
+                // gone, and the orphan scan reports it for the operator.
+                bump(&mut self.counters.terminate_abandoned, 1);
+                if let Some(row) = self.row_mut(vm) {
+                    row.pid = None;
+                    row.leaked = Some(pid);
+                    row.terminate_attempts = 0;
+                }
+                End::Abandoned
             }
         }
     }
@@ -565,9 +594,18 @@ impl Supervisor {
             }
             (Phase::StartSent { id }, Message::Reply(reply)) if reply.id == Some(id) => {
                 match &reply.outcome {
-                    Ok(ReplyBody::Ack | ReplyBody::State(_)) => {
+                    Ok(ReplyBody::Ack) => {
                         if let Some(row) = self.row_mut(vm) {
                             row.phase = Phase::Live;
+                        }
+                    }
+                    Ok(ReplyBody::State(state)) => {
+                        if let Some(row) = self.row_mut(vm) {
+                            row.phase = Phase::Live;
+                        }
+                        // The reply says where the worker is; `Starting` is where it already is.
+                        if *state != State::Starting {
+                            self.apply_state(vm, *state, now_ms);
                         }
                     }
                     Ok(_) => {
@@ -581,7 +619,7 @@ impl Supervisor {
                 }
             }
             (Phase::StartSent { .. } | Phase::Live, Message::Event(event)) => {
-                self.on_event(vm, event);
+                self.on_event(vm, event, now_ms);
             }
             (Phase::Live, Message::Reply(reply)) => {
                 if reply.outcome.is_err() {
@@ -595,24 +633,36 @@ impl Supervisor {
         }
     }
 
-    fn on_event(&mut self, vm: &str, event: &Event) {
-        match event {
-            Event::State { state, .. } => match state {
-                State::Failed => self.fail(vm, "worker reported failure"),
-                State::Idle | State::Starting => {
-                    // A live worker does not go back to waiting.
-                    bump(&mut self.counters.violations, 1);
-                    self.fail(vm, "state went backwards");
-                }
-                _ => {
-                    if let Some(row) = self.row_mut(vm) {
-                        row.state = *state;
-                        if row.phase != Phase::Live {
-                            row.phase = Phase::Live;
-                        }
+    /// The worker says it is in `state`.
+    fn apply_state(&mut self, vm: &str, state: State, now_ms: u64) {
+        match state {
+            State::Failed => self.fail(vm, "worker reported failure"),
+            State::Idle | State::Starting => {
+                // A live worker does not go back to waiting.
+                bump(&mut self.counters.violations, 1);
+                self.fail(vm, "state went backwards");
+            }
+            _ => {
+                if let Some(row) = self.row_mut(vm) {
+                    row.state = state;
+                    if row.phase != Phase::Live {
+                        row.phase = Phase::Live;
+                    }
+                    if state == State::Stopping {
+                        // A worker that says it is stopping gets the same wait a requested stop gets.
+                        let deadline = now_ms
+                            .saturating_add(MAX_SHUTDOWN_WAIT_MS)
+                            .saturating_add(KILL_WAIT_MS);
+                        row.kill_deadline_ms.get_or_insert(deadline);
                     }
                 }
-            },
+            }
+        }
+    }
+
+    fn on_event(&mut self, vm: &str, event: &Event, now_ms: u64) {
+        match event {
+            Event::State { state, .. } => self.apply_state(vm, *state, now_ms),
             Event::Stats(stats) => {
                 if let Some(row) = self.row_mut(vm) {
                     row.stats = Some(*stats);
@@ -637,11 +687,17 @@ impl Supervisor {
         let Some(row) = self.row_mut(vm) else {
             return;
         };
+        if row.leaked == Some(pid) {
+            // The process the supervisor gave up on has gone.
+            row.leaked = None;
+            return;
+        }
         if row.pid != Some(pid) {
             // A stale notice about an earlier worker of this VM.
             return;
         }
         row.pid = None;
+        row.terminate_attempts = 0;
         row.kill_deadline_ms = None;
         if is_live(row.state) {
             row.state = State::Failed;
@@ -658,27 +714,41 @@ impl Supervisor {
             let Some(row) = self.row(&id) else { continue };
             let (state, last, deadline, pid) =
                 (row.state, row.last_seen_ms, row.kill_deadline_ms, row.pid);
-            // A worker that keeps talking but never finishes the handshake is not alive in any useful sense.
-            let row_not_live_phase = row.state == State::Starting && row.phase != Phase::Live;
+            // A worker that keeps talking but never reaches `Running` is not alive in any useful sense, whatever
+            // else it says.
+            let still_starting = row.state == State::Starting;
             let started = row.started_ms.unwrap_or(now_ms);
             if is_live(state) {
                 if deadline.is_some_and(|d| now_ms >= d) {
-                    self.end_process(&id);
-                    // Only a process that is really gone ends the run; otherwise the deadline stays passed and the
-                    // next tick tries again.
-                    if let Some(row) = self.row_mut(&id).filter(|r| r.pid.is_none()) {
-                        row.state = State::Stopped;
-                        row.ending = Some(Ending::HostStopped);
-                        row.detail = Some("terminated after a forced stop");
-                        row.kill_deadline_ms = None;
-                        bump(&mut self.counters.forced_terminations, 1);
+                    // Only a process that is really gone ends the run as stopped; otherwise the deadline stays
+                    // passed and the next tick tries again, until the attempts run out.
+                    match self.end_process(&id) {
+                        End::Gone => {
+                            if let Some(row) = self.row_mut(&id) {
+                                row.state = State::Stopped;
+                                row.ending = Some(Ending::HostStopped);
+                                row.detail = Some("terminated after a forced stop");
+                                row.kill_deadline_ms = None;
+                                bump(&mut self.counters.forced_terminations, 1);
+                            }
+                        }
+                        End::Abandoned => {
+                            if let Some(row) = self.row_mut(&id) {
+                                row.state = State::Failed;
+                                row.detail = Some("process could not be ended");
+                                row.kill_deadline_ms = None;
+                            }
+                        }
+                        End::Retry => {}
                     }
-                } else if row_not_live_phase
+                } else if still_starting
                     && now_ms.saturating_sub(started) > self.config.start_timeout_ms
                 {
                     bump(&mut self.counters.start_timeouts, 1);
                     self.fail(&id, "worker did not finish starting");
-                } else if now_ms.saturating_sub(last) > self.config.silent_timeout_ms {
+                } else if deadline.is_none()
+                    && now_ms.saturating_sub(last) > self.config.silent_timeout_ms
+                {
                     bump(&mut self.counters.silent_workers, 1);
                     self.fail(&id, "worker went silent");
                 }
@@ -714,8 +784,16 @@ impl Supervisor {
             let owned = self.rows.iter().any(|r| r.pid == Some(entry.pid));
             if entry.is_worker && !owned {
                 bump(&mut report.found, 1);
-                if processes.terminate(entry.pid).is_ok() {
+                // A process that is gone by now is what was asked for.
+                if matches!(
+                    processes.terminate(entry.pid),
+                    Ok(()) | Err(HostError::NoSuchProcess)
+                ) {
                     bump(&mut report.killed, 1);
+                    // A process the supervisor had given up on is no longer a reason to refuse its VM.
+                    for row in self.rows.iter_mut().filter(|r| r.leaked == Some(entry.pid)) {
+                        row.leaked = None;
+                    }
                 } else {
                     bump(&mut report.kill_failures, 1);
                 }
