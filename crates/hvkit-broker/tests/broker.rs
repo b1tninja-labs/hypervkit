@@ -383,6 +383,54 @@ fn a_flood_of_refusals_cannot_fill_the_sink_or_stop_state_changes() {
 }
 
 #[test]
+fn a_flood_of_approval_holds_cannot_fill_the_sink() {
+    let mut h = harness();
+    let who = admin();
+    let vm = running(&mut h);
+    let kill = kill_line(&vm);
+    // The same held request again and again, in one instant: only the limited records are written.
+    for _ in 0..5_000 {
+        assert_eq!(
+            code(&call(&mut h, &who, &kill, 0)),
+            ErrorCode::ApprovalRequired
+        );
+    }
+    assert_eq!(h.sink.refused_full(), 0);
+    assert!(h.broker.audit().counters().suppressed >= 4_900);
+    assert!(h.sink.lines().len() < 200, "{}", h.sink.lines().len());
+    // Others' state changes still work.
+    ok(&call(
+        &mut h,
+        &free(),
+        r#"{"op":"create_vm","name":"after","kernel":"k"}"#,
+        0,
+    ));
+}
+
+#[test]
+fn a_granted_request_that_fails_after_started_writes_two_unlimited_records() {
+    // An accepted trust level, pinned: a state-changing request that is allowed and then fails (a delete with the
+    // wrong name) is recorded in full, `started` and its outcome, however often it is repeated. Limiting these
+    // would leave a `started` with no outcome, or an effect with no `started`; availability against a caller that
+    // holds the grant is for log rotation (H6) and the operator who gave the grant.
+    let mut h = harness();
+    let who = free();
+    let vm = create(&mut h, &who, "web");
+    let before = h.sink.lines().len();
+    for _ in 0..50 {
+        let r = call(
+            &mut h,
+            &who,
+            &format!(r#"{{"op":"delete_vm","vm":"{vm}","name":"x"}}"#),
+            0,
+        );
+        assert_eq!(code(&r), ErrorCode::InvalidArgument);
+    }
+    assert_eq!(h.sink.lines().len() - before, 100);
+    assert_eq!(h.broker.audit().counters().suppressed, 0);
+}
+
+#[test]
 fn a_flood_of_reads_leaves_the_reserve_for_state_changes() {
     let mut h = harness();
     let who = free();
@@ -701,6 +749,43 @@ fn approvals_lapse_and_a_deny_sticks_until_it_does() {
 }
 
 #[test]
+fn a_revoked_approval_names_no_approver_when_it_lapses_and_the_count_skips_lapsed_entries() {
+    let mut h = harness();
+    let who = admin();
+    let vm = running(&mut h);
+    let kill = kill_line(&vm);
+    let first = operator(OPERATOR, true);
+    let second = Operator {
+        name: "op2".to_owned(),
+        sid: "S-1-5-21-777".to_owned(),
+        elevated: true,
+    };
+    assert_eq!(
+        code(&call(&mut h, &who, &kill, 0)),
+        ErrorCode::ApprovalRequired
+    );
+    let id = h.broker.pending(0)[0].id.clone();
+    h.broker.approve(&first, &id, 1).unwrap();
+    h.broker.deny(&second, &id, 2).unwrap();
+    assert_eq!(h.broker.approvals().len(2), 1);
+    // The worker must stay alive for the lapse to be what is observed.
+    let lapse = 1_000_000;
+    h.broker
+        .supervisor()
+        .on_message(&vm, &Message::Event(Event::Stats(Stats::default())), lapse);
+    // Not yet ticked or handled, the lapsed entry is already not counted.
+    assert_eq!(h.broker.approvals().len(lapse), 0);
+    assert!(h.broker.approvals().is_empty(lapse));
+    h.broker.tick(lapse);
+    let expired: Vec<_> = audit_values(&h)
+        .into_iter()
+        .filter(|r| field(r, "event").as_deref() == Some("expired"))
+        .collect();
+    assert_eq!(expired.len(), 1);
+    assert_eq!(field(&expired[0], "approver"), None, "{:?}", expired[0]);
+}
+
+#[test]
 fn another_caller_is_not_served_by_an_approval() {
     let extra = format!(
         r#",{{"sid":"S-1-5-21-110",{ALL},"limits":{{"vms":1}},"approval":["destructive"]}}"#
@@ -761,7 +846,7 @@ fn the_approval_table_is_capped_per_caller_and_in_all() {
     let r = call(&mut h, &who(0), &del(MAX_APPROVALS_PER_CALLER), 0);
     assert_eq!(code(&r), ErrorCode::PolicyDenied);
     assert_eq!(h.broker.approvals().counters().table_full_refusals, 1);
-    assert_eq!(h.broker.approvals().len(), MAX_APPROVALS_PER_CALLER);
+    assert_eq!(h.broker.approvals().len(0), MAX_APPROVALS_PER_CALLER);
     // The same request again is the same held one: not a new entry and not a refusal.
     assert_eq!(
         code(&call(&mut h, &who(0), &del(0), 1)),
@@ -770,7 +855,7 @@ fn the_approval_table_is_capped_per_caller_and_in_all() {
     assert_eq!(h.broker.approvals().counters().table_full_refusals, 1);
     // Fill the table from other callers.
     let mut caller = 1;
-    while h.broker.approvals().len() < MAX_APPROVALS {
+    while h.broker.approvals().len(0) < MAX_APPROVALS {
         for i in 0..MAX_APPROVALS_PER_CALLER {
             assert_eq!(
                 code(&call(&mut h, &who(caller), &del(i), 0)),
@@ -779,7 +864,7 @@ fn the_approval_table_is_capped_per_caller_and_in_all() {
         }
         caller += 1;
     }
-    assert_eq!(h.broker.approvals().len(), MAX_APPROVALS);
+    assert_eq!(h.broker.approvals().len(0), MAX_APPROVALS);
     let before = h.broker.approvals().counters().table_full_refusals;
     assert_eq!(
         code(&call(&mut h, &who(caller), &del(0), 0)),
@@ -789,7 +874,14 @@ fn the_approval_table_is_capped_per_caller_and_in_all() {
         h.broker.approvals().counters().table_full_refusals,
         before + 1
     );
-    assert_eq!(h.broker.approvals().len(), MAX_APPROVALS);
+    assert_eq!(h.broker.approvals().len(0), MAX_APPROVALS);
+    // Asking for a sixth, over and over, is refused each time and recorded under the limiter, not each time.
+    for _ in 0..3_000 {
+        let r = call(&mut h, &who(caller), &del(0), 0);
+        assert_eq!(code(&r), ErrorCode::PolicyDenied);
+    }
+    assert_eq!(h.sink.refused_full(), 0);
+    assert!(h.broker.audit().counters().suppressed >= 2_900);
 }
 
 #[test]

@@ -8,7 +8,12 @@ pub struct Pid(pub u32);
 
 /// An operating-system failure, without detail (the detail would be host text).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HostError;
+pub enum HostError {
+    /// The call failed.
+    Failed,
+    /// `terminate` found no such process: it is already gone, which is what was wanted.
+    NoSuchProcess,
+}
 
 /// Starts, feeds and ends worker processes.
 pub trait WorkerHost {

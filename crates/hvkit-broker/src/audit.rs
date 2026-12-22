@@ -227,13 +227,17 @@ struct Bucket {
 
 /// The per-caller allowance for records about requests that were refused (a line that did not parse, an unknown
 /// operation, a caller with no entry, a denial by the policy): a token bucket of [`BAD_REQUESTS_PER_MINUTE`], as a
-/// burst and as a refill per minute. A bucket that has refilled to its full allowance and owes no dropped notice
-/// holds nothing a new caller would not start with, so it is reused when the table is full; when every slot is
-/// busy a new caller is treated as over its allowance (and counted).
+/// burst and as a refill per minute. A bucket that has refilled to its full allowance holds nothing a new caller
+/// would not start with, so it is reused when the table is full (a dropped count it still owes moves to the shared
+/// `lost` count, which the next record written carries); when every slot is busy a new caller is treated as over
+/// its allowance (and counted).
 #[derive(Debug, Default)]
 struct Limiter {
     buckets: Vec<Bucket>,
     full: u64,
+    /// Dropped records no bucket could carry (the caller had no slot, or its slot was reclaimed with a debt): the
+    /// next record written, of any caller, says how many (`suppressed_other`).
+    lost: u64,
 }
 
 impl Limiter {
@@ -260,12 +264,14 @@ impl Limiter {
                             elapsed.saturating_mul(u64::from(BAD_REQUESTS_PER_MINUTE)) / 60,
                         )
                         .min(cap);
-                    refilled >= cap && b.suppressed == 0
+                    refilled >= cap
                 });
                 let Some(i) = idle else {
                     bump(&mut self.full, 1);
                     return false;
                 };
+                // A debt moves to the shared count instead of pinning the slot.
+                bump(&mut self.lost, self.buckets[i].suppressed);
                 self.buckets[i] = fresh;
                 i
             }
@@ -378,6 +384,9 @@ impl AuditWriter {
         if self.suppressed_pending > 0 {
             let _ = write!(line, ",\"suppressed\":{}", self.suppressed_pending);
         }
+        if self.limiter.lost > 0 {
+            let _ = write!(line, ",\"suppressed_other\":{}", self.limiter.lost);
+        }
         line.push('}');
         bump(&mut self.counters.strings_cut, cut_count);
         debug_assert!(line.len() <= MAX_AUDIT_RECORD);
@@ -395,10 +404,12 @@ impl AuditWriter {
         self.suppressed_pending = self.limiter.bucket(r.sid).map_or(0, |b| b.suppressed);
         let line = self.render(seq, now_ms, r);
         let carried = std::mem::take(&mut self.suppressed_pending);
+        let carried_other = self.limiter.lost;
         match self.sink.append(&line) {
             Ok(()) => {
                 self.seq = seq;
                 bump(&mut self.counters.written, 1);
+                self.limiter.lost = self.limiter.lost.saturating_sub(carried_other);
                 if carried > 0 {
                     if let Some(b) = self.limiter.bucket(r.sid) {
                         b.suppressed = 0;
@@ -426,9 +437,24 @@ impl AuditWriter {
             .is_some_and(|f| f < AUDIT_RESERVE_BYTES)
         {
             bump(&mut self.counters.reserve_refused, 1);
+            self.note_dropped(r.sid);
             return Err(AuditError);
         }
-        self.write(r, now_ms)
+        let written = self.write(r, now_ms);
+        if written.is_err() {
+            self.note_dropped(r.sid);
+        }
+        written
+    }
+
+    /// A routine record was not written: the caller's next record says so, or, with no slot for the caller, the
+    /// next record of anyone does.
+    fn note_dropped(&mut self, sid: &str) {
+        if let Some(b) = self.limiter.bucket(sid) {
+            bump(&mut b.suppressed, 1);
+        } else {
+            bump(&mut self.limiter.lost, 1);
+        }
     }
 
     /// A record about a request that was refused. Limited per caller, and routine as to the reserve; over the
@@ -439,9 +465,7 @@ impl AuditWriter {
             let _ = self.write_routine(r, now_ms);
         } else {
             bump(&mut self.counters.suppressed, 1);
-            if let Some(b) = self.limiter.bucket(r.sid) {
-                bump(&mut b.suppressed, 1);
-            }
+            self.note_dropped(r.sid);
         }
     }
 }

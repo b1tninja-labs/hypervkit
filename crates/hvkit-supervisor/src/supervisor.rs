@@ -7,15 +7,15 @@
 use hvkit_proto::error::ErrorCode;
 use hvkit_proto::handshake::choose_version;
 use hvkit_proto::limits::{
-    KILL_WAIT_MS, MAX_LIVE_WORKERS, MAX_PROCESS_SCAN, MAX_VIEWERS, MAX_VM_NAME, MAX_WORKERS,
-    SILENT_TIMEOUT_MS, bump,
+    KILL_WAIT_MS, MAX_LIVE_WORKERS, MAX_PROCESS_SCAN, MAX_TERMINATE_ATTEMPTS, MAX_VIEWERS,
+    MAX_VM_NAME, MAX_WORKERS, SILENT_TIMEOUT_MS, START_TIMEOUT_MS, bump,
 };
 use hvkit_proto::message::{
     Ending, Event, Message, OnTimeout, P2_VERSIONS, ReplyBody, Request, StartSpec, State, Stats,
     StopMode, Token,
 };
 
-use crate::host::{Pid, ProcessTable, TokenSource, WorkerHost};
+use crate::host::{HostError, Pid, ProcessTable, TokenSource, WorkerHost};
 use crate::state::{VmState, is_live};
 
 /// A refusal: the P1 code and a fixed text (never worker or caller text).
@@ -50,6 +50,11 @@ pub struct Counters {
     pub forced_terminations: u64,
     /// `terminate` calls the host refused.
     pub terminate_failures: u64,
+    /// Processes the supervisor gave up ending after [`MAX_TERMINATE_ATTEMPTS`] refusals; the orphan scan finds
+    /// them.
+    pub terminate_abandoned: u64,
+    /// Workers failed for not finishing their start in time.
+    pub start_timeouts: u64,
     /// Starts refused because the live cap was reached.
     pub live_cap_refusals: u64,
     /// Defines refused because the table was full.
@@ -88,6 +93,9 @@ pub struct OrphanReport {
 pub struct Config {
     /// Silence after which a live worker is marked failed, in milliseconds ([`SILENT_TIMEOUT_MS`]).
     pub silent_timeout_ms: u64,
+    /// Time from spawn to a finished start after which the worker is failed, in milliseconds
+    /// ([`START_TIMEOUT_MS`]).
+    pub start_timeout_ms: u64,
     /// Workers alive at once (1 to [`MAX_LIVE_WORKERS`]). The approved envelope is one (decision Q12).
     pub live_cap: usize,
 }
@@ -96,6 +104,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             silent_timeout_ms: 10_000,
+            start_timeout_ms: 30_000,
             live_cap: 1,
         }
     }
@@ -143,6 +152,7 @@ pub struct Row {
     phase: Phase,
     next_req: u64,
     kill_deadline_ms: Option<u64>,
+    terminate_attempts: u32,
 }
 
 impl Row {
@@ -172,7 +182,13 @@ impl Supervisor {
             .silent_timeout_ms
             .clamp(*SILENT_TIMEOUT_MS.start(), *SILENT_TIMEOUT_MS.end());
         let live = config.live_cap.clamp(1, MAX_LIVE_WORKERS);
+        let start_to = config
+            .start_timeout_ms
+            .clamp(*START_TIMEOUT_MS.start(), *START_TIMEOUT_MS.end());
         if silent != config.silent_timeout_ms {
+            bump(&mut counters.config_clamped, 1);
+        }
+        if start_to != config.start_timeout_ms {
             bump(&mut counters.config_clamped, 1);
         }
         if live != config.live_cap {
@@ -181,6 +197,7 @@ impl Supervisor {
         Self {
             config: Config {
                 silent_timeout_ms: silent,
+                start_timeout_ms: start_to,
                 live_cap: live,
             },
             host,
@@ -280,6 +297,7 @@ impl Supervisor {
             phase: Phase::Spawned,
             next_req: 1,
             kill_deadline_ms: None,
+            terminate_attempts: 0,
         });
         Ok(id)
     }
@@ -461,13 +479,32 @@ impl Supervisor {
         let Some(pid) = self.row(vm).and_then(|r| r.pid) else {
             return;
         };
-        if self.host.terminate(pid).is_ok() {
-            if let Some(row) = self.row_mut(vm) {
-                row.pid = None;
+        match self.host.terminate(pid) {
+            // A process that is already gone is what was asked for.
+            Ok(()) | Err(HostError::NoSuchProcess) => {
+                if let Some(row) = self.row_mut(vm) {
+                    row.pid = None;
+                    row.terminate_attempts = 0;
+                }
             }
-        } else {
-            // The pid stays in the row so a later tick retries and an orphan scan does not mistake it for a leak.
-            bump(&mut self.counters.terminate_failures, 1);
+            Err(HostError::Failed) => {
+                bump(&mut self.counters.terminate_failures, 1);
+                let give_up = self.row_mut(vm).is_some_and(|row| {
+                    row.terminate_attempts = row.terminate_attempts.saturating_add(1);
+                    row.terminate_attempts >= MAX_TERMINATE_ATTEMPTS
+                });
+                if give_up {
+                    // Stop holding the row: the pid goes, so the row can end and the orphan scan reports the
+                    // process as a leak for the operator, instead of a retry that never ends.
+                    bump(&mut self.counters.terminate_abandoned, 1);
+                    if let Some(row) = self.row_mut(vm) {
+                        row.pid = None;
+                        row.terminate_attempts = 0;
+                    }
+                }
+                // Otherwise the pid stays in the row, so a later tick retries and an orphan scan does not mistake
+                // it for a leak.
+            }
         }
     }
 
@@ -637,9 +674,9 @@ impl Supervisor {
                         bump(&mut self.counters.forced_terminations, 1);
                     }
                 } else if row_not_live_phase
-                    && now_ms.saturating_sub(started) > self.config.silent_timeout_ms
+                    && now_ms.saturating_sub(started) > self.config.start_timeout_ms
                 {
-                    bump(&mut self.counters.silent_workers, 1);
+                    bump(&mut self.counters.start_timeouts, 1);
                     self.fail(&id, "worker did not finish starting");
                 } else if now_ms.saturating_sub(last) > self.config.silent_timeout_ms {
                     bump(&mut self.counters.silent_workers, 1);

@@ -48,6 +48,12 @@ pub const MAX_LIVE_WORKERS: usize = 16;
 /// Shortest and longest silence, in milliseconds, before a worker is marked failed; a configured value outside is
 /// clamped and counted.
 pub const SILENT_TIMEOUT_MS: std::ops::RangeInclusive<u64> = 1_000..=300_000;
+/// How long a worker may take from its spawn to a finished start, in milliseconds: the range a configured value is
+/// clamped into (an out-of-range value is counted, not refused). Separate from the silence timeout: a worker may be
+/// busy and talkative and still slow to start.
+pub const START_TIMEOUT_MS: std::ops::RangeInclusive<u64> = 5_000..=600_000;
+/// Consecutive failures to end one process before the supervisor stops trying and lets the orphan scan find it.
+pub const MAX_TERMINATE_ATTEMPTS: u32 = 10;
 /// How long after `Stop{Force}` the supervisor waits before it terminates the process, in milliseconds.
 pub const KILL_WAIT_MS: u64 = 5_000;
 /// Most processes a start-up scan looks at; the rest are counted and not examined.

@@ -4,7 +4,8 @@ use hvkit_proto::error::ErrorCode;
 use hvkit_proto::frame::Channel;
 use hvkit_proto::handshake::hello_event;
 use hvkit_proto::limits::{
-    KILL_WAIT_MS, MAX_LIVE_WORKERS, MAX_PROCESS_SCAN, MAX_VIEWERS, MAX_WORKERS,
+    KILL_WAIT_MS, MAX_LIVE_WORKERS, MAX_PROCESS_SCAN, MAX_TERMINATE_ATTEMPTS, MAX_VIEWERS,
+    MAX_WORKERS,
 };
 use hvkit_proto::message::{
     Ending, Event, Message, P2_VERSIONS, Reply, ReplyBody, Request, StartSpec, State, Stats,
@@ -186,6 +187,7 @@ fn configuration_is_clamped_and_counted() {
     let (sup, _h) = setup(Config {
         silent_timeout_ms: 1,
         live_cap: 0,
+        ..Config::default()
     });
     assert_eq!(
         (sup.config().silent_timeout_ms, sup.config().live_cap),
@@ -194,12 +196,15 @@ fn configuration_is_clamped_and_counted() {
     assert_eq!(sup.counters().config_clamped, 2);
     let (sup, _h) = setup(Config {
         silent_timeout_ms: u64::MAX,
+        start_timeout_ms: u64::MAX,
         live_cap: 1000,
     });
     assert_eq!(
         (sup.config().silent_timeout_ms, sup.config().live_cap),
         (300_000, MAX_LIVE_WORKERS)
     );
+    assert_eq!(sup.config().start_timeout_ms, 600_000);
+    assert_eq!(sup.counters().config_clamped, 3);
     let (sup, _h) = setup(Config::default());
     assert_eq!(sup.counters().config_clamped, 0);
 }
@@ -846,13 +851,67 @@ fn a_worker_that_talks_but_never_finishes_starting_is_failed() {
         2,
     );
     // `start` is never acknowledged, but the worker keeps sending stats.
-    for t in (3_000..=10_000).step_by(1_000) {
+    // It is not silent, so the silence timeout (10 s) does not fail it; only the start timeout (30 s) does.
+    for t in (3_000..=30_000).step_by(1_000) {
         sup.on_message(&vm, &stats_event(), t);
         sup.tick(t);
         assert_eq!(sup.row(&vm).unwrap().state, State::Starting, "{t}");
     }
-    sup.on_message(&vm, &stats_event(), 10_001);
-    sup.tick(10_001);
+    assert_eq!(sup.counters().silent_workers, 0);
+    sup.on_message(&vm, &stats_event(), 30_001);
+    sup.tick(30_001);
+    assert_eq!(sup.counters().start_timeouts, 1);
+    assert_eq!(sup.counters().silent_workers, 0);
     assert_eq!(sup.row(&vm).unwrap().state, State::Failed);
     assert_eq!(host.alive().len(), 0);
+}
+
+#[test]
+fn a_process_that_will_not_die_is_given_up_after_the_attempt_cap() {
+    let (mut sup, host, vm) = one();
+    sup.start(&vm, 0).unwrap();
+    run_handshake(&mut sup, &host, &vm, 1);
+    host.set_fail_terminate(true);
+    sup.kill(&vm, 0).unwrap();
+    let mut t = KILL_WAIT_MS;
+    for _ in 0..MAX_TERMINATE_ATTEMPTS - 1 {
+        sup.on_message(&vm, &stats_event(), t);
+        sup.tick(t);
+        t += 1;
+        assert_eq!(sup.row(&vm).unwrap().state, State::Stopping);
+    }
+    assert_eq!(sup.counters().terminate_abandoned, 0);
+    sup.on_message(&vm, &stats_event(), t);
+    sup.tick(t);
+    // The row is released: it ended, holds no pid, no longer counts against the live cap, and the failure is
+    // counted once per refusal and once as an abandonment.
+    let row = sup.row(&vm).unwrap();
+    assert_eq!((row.state, row.pid), (State::Stopped, None));
+    assert_eq!(sup.live_count(), 0);
+    assert_eq!(sup.counters().terminate_abandoned, 1);
+    assert_eq!(
+        sup.counters().terminate_failures,
+        u64::from(MAX_TERMINATE_ATTEMPTS)
+    );
+    sup.tick(t + 1);
+    assert_eq!(
+        sup.counters().terminate_failures,
+        u64::from(MAX_TERMINATE_ATTEMPTS),
+        "no more attempts"
+    );
+    sup.start(&vm, t + 2).unwrap();
+}
+
+#[test]
+fn a_process_that_is_already_gone_ends_the_run_at_once() {
+    let (mut sup, host, vm) = one();
+    sup.start(&vm, 0).unwrap();
+    run_handshake(&mut sup, &host, &vm, 1);
+    host.set_terminate_finds_no_process(true);
+    sup.kill(&vm, 0).unwrap();
+    sup.tick(KILL_WAIT_MS);
+    let row = sup.row(&vm).unwrap();
+    assert_eq!((row.state, row.pid), (State::Stopped, None));
+    assert_eq!(sup.counters().terminate_failures, 0);
+    assert_eq!(sup.counters().forced_terminations, 1);
 }

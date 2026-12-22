@@ -1,11 +1,14 @@
 //! The audit writer and its in-memory sink.
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use hvkit_broker::audit::{AuditSink, AuditWriter, MemorySink, Phase, Record};
 use hvkit_proto::error::ErrorCode;
 use hvkit_proto::json::{self, Value};
 use hvkit_proto::limits::{
-    BAD_REQUESTS_PER_MINUTE, MAX_AUDIT_RECORD, MAX_AUDIT_STRING, MAX_LIMITER_CALLERS,
-    MAX_MEMORY_SINK_BYTES,
+    AUDIT_RESERVE_BYTES, BAD_REQUESTS_PER_MINUTE, MAX_AUDIT_RECORD, MAX_AUDIT_STRING,
+    MAX_LIMITER_CALLERS, MAX_MEMORY_SINK_BYTES,
 };
 
 fn writer() -> (AuditWriter, MemorySink) {
@@ -259,7 +262,7 @@ fn an_idle_caller_is_forgotten_so_the_limiter_never_goes_blind() {
 }
 
 #[test]
-fn a_caller_that_owes_a_dropped_notice_keeps_its_slot() {
+fn a_debt_does_not_pin_a_slot_and_is_not_lost() {
     let (mut w, sink) = writer();
     for _ in 0..=BAD_REQUESTS_PER_MINUTE {
         w.write_bad_request(&Record::new(Phase::Outcome, 1, "a", "S-1-9-loud", "?"), 0);
@@ -268,21 +271,96 @@ fn a_caller_that_owes_a_dropped_notice_keeps_its_slot() {
         let sid = format!("S-1-9-{i}");
         w.write_bad_request(&Record::new(Phase::Outcome, 1, "a", &sid, "?"), 600_000);
     }
-    // Much later the loud caller has refilled but still owes its notice: it is not evicted for a newcomer.
+    // The loud caller has long since refilled but still owes one dropped record. Its slot is reused for a newcomer
+    // instead of staying pinned, and the debt moves to the shared count.
     w.write_bad_request(
         &Record::new(Phase::Outcome, 1, "a", "S-1-9-new", "?"),
         600_000,
     );
-    assert_eq!(
-        w.counters().limiter_full,
-        1,
-        "no slot was idle, so the newcomer was refused"
-    );
-    let mut r = Record::new(Phase::Outcome, 2, "a", "S-1-9-loud", "list_vms");
-    r.code = Some(ErrorCode::InvalidArgument);
-    assert!(w.write(&r, 600_001).is_ok());
+    assert_eq!(w.counters().limiter_full, 0);
     let line = sink.lines().pop().unwrap();
-    assert_eq!(get(&parse(&line), "suppressed"), Some(&Value::uint(1)));
+    assert_eq!(
+        get(&parse(&line), "suppressed_other"),
+        Some(&Value::uint(1))
+    );
+    // It is said once.
+    let ok = Record::new(Phase::Outcome, 2, "a", "S-1-9-elsewhere", "list_vms");
+    w.write(&ok, 600_001).unwrap();
+    assert_eq!(
+        get(&parse(&sink.lines().pop().unwrap()), "suppressed_other"),
+        None
+    );
+}
+
+#[test]
+fn a_caller_with_no_slot_is_counted_in_the_next_record_of_anyone() {
+    let (mut w, sink) = writer();
+    for i in 0..MAX_LIMITER_CALLERS {
+        let sid = format!("S-1-9-{i}");
+        w.write_bad_request(&Record::new(Phase::Outcome, 1, "a", &sid, "?"), 0);
+    }
+    for _ in 0..3 {
+        w.write_bad_request(&Record::new(Phase::Outcome, 1, "a", "S-1-9-none", "?"), 0);
+    }
+    let ok = Record::new(Phase::Outcome, 2, "a", "S-1-9-elsewhere", "list_vms");
+    w.write(&ok, 1).unwrap();
+    assert_eq!(
+        get(&parse(&sink.lines().pop().unwrap()), "suppressed_other"),
+        Some(&Value::uint(3))
+    );
+}
+
+#[test]
+fn a_record_lost_to_a_failed_write_is_said_on_the_callers_next_record() {
+    let (mut w, sink) = writer();
+    let sid = "S-1-9-flaky";
+    sink.set_fail(true);
+    w.write_bad_request(&Record::new(Phase::Outcome, 1, "a", sid, "?"), 0);
+    sink.set_fail(false);
+    let ok = Record::new(Phase::Outcome, 2, "a", sid, "list_vms");
+    w.write(&ok, 1).unwrap();
+    assert_eq!(
+        get(&parse(&sink.lines().pop().unwrap()), "suppressed"),
+        Some(&Value::uint(1))
+    );
+}
+
+/// A sink whose free space the test sets.
+struct Roomy {
+    free: Rc<Cell<usize>>,
+    lines: Rc<RefCell<Vec<String>>>,
+}
+
+impl AuditSink for Roomy {
+    fn append(&mut self, line: &str) -> Result<(), hvkit_broker::audit::AuditError> {
+        self.lines.borrow_mut().push(line.to_owned());
+        Ok(())
+    }
+    fn free_bytes(&self) -> Option<usize> {
+        Some(self.free.get())
+    }
+}
+
+#[test]
+fn a_record_lost_to_the_reserve_is_said_on_the_next_record() {
+    let free = Rc::new(Cell::new(0));
+    let lines = Rc::new(RefCell::new(Vec::new()));
+    let mut w = AuditWriter::new(Box::new(Roomy {
+        free: free.clone(),
+        lines: lines.clone(),
+    }));
+    let sid = "S-1-9-reader";
+    assert!(
+        w.write_routine(&Record::new(Phase::Outcome, 1, "a", sid, "list_vms"), 0)
+            .is_err()
+    );
+    assert_eq!(w.counters().reserve_refused, 1);
+    free.set(AUDIT_RESERVE_BYTES);
+    // Exactly the reserve is enough (the boundary), and the earlier loss is said.
+    w.write_routine(&Record::new(Phase::Outcome, 2, "a", sid, "list_vms"), 1)
+        .unwrap();
+    let last = lines.borrow().last().cloned().unwrap();
+    assert!(last.contains("\"suppressed_other\":1"), "{last}");
 }
 
 #[test]

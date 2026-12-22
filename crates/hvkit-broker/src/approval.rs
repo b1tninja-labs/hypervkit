@@ -166,16 +166,19 @@ impl ApprovalTable {
         self.counters
     }
 
-    /// Live entries.
+    /// Entries not lapsed at `now_ms`, as [`ApprovalTable::pending`] lists them.
     #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.len()
+    pub fn len(&self, now_ms: u64) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| e.expires_ms > now_ms)
+            .count()
     }
 
-    /// Whether there are none.
+    /// Whether there are none at `now_ms`.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+    pub fn is_empty(&self, now_ms: u64) -> bool {
+        self.len(now_ms) == 0
     }
 
     /// What is waiting.
@@ -456,6 +459,8 @@ impl ApprovalTable {
             ));
         }
         self.entries[idx].status = Status::Denied;
+        // A refused request has no approver: a later record of it (its lapse) must not name one.
+        self.entries[idx].approver = None;
         bump(&mut self.counters.denied, 1);
         Ok(())
     }

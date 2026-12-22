@@ -290,6 +290,7 @@ impl Broker {
         caller: &Caller,
         req: &Request,
         code: ErrorCode,
+        approval: Option<&str>,
         now_ms: u64,
     ) {
         let mut r = Record::new(
@@ -301,6 +302,7 @@ impl Broker {
         );
         r.vm = req.vm.as_deref();
         r.code = Some(code);
+        r.approval_id = approval;
         self.audit.write_bad_request(&r, now_ms);
     }
 
@@ -358,7 +360,7 @@ impl Broker {
         match decide(&eff, &req, &ctx) {
             Decision::Deny(d) => {
                 bump(&mut self.counters.denied, 1);
-                self.denied_outcome(rid, caller, &req, d.code, now_ms);
+                self.denied_outcome(rid, caller, &req, d.code, None, now_ms);
                 failure(id, d.code, &d.reason.text())
             }
             Decision::Allow => self.run(&eff, caller, &req, None, rid, now_ms),
@@ -379,7 +381,8 @@ impl Broker {
                 ) {
                     Ok(approval) => {
                         bump(&mut self.counters.held, 1);
-                        self.outcome(
+                        // A hold is repeated by asking again, so its record is limited like a refusal.
+                        self.denied_outcome(
                             rid,
                             caller,
                             &req,
@@ -394,7 +397,7 @@ impl Broker {
                         )
                     }
                     Err(e) => {
-                        self.outcome(rid, caller, &req, e.code, None, now_ms);
+                        self.denied_outcome(rid, caller, &req, e.code, None, now_ms);
                         failure(id, e.code, e.message)
                     }
                 }

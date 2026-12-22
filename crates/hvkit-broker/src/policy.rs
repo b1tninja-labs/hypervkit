@@ -729,22 +729,36 @@ pub fn decide(eff: &Effective, req: &Request, ctx: &Context) -> Decision {
             return d;
         }
     }
-    // 9. Launch limits.
+    // 9. Launch limits. They are reached only by an existing VM in a usable state, so a caller without `read` is
+    //    given the same hidden answer as for the earlier steps.
+    let sees_state = eff.grants.contains(Grant::Read);
+    let hide = |reason| {
+        if sees_state {
+            deny(ErrorCode::PolicyDenied, reason)
+        } else {
+            deny(ErrorCode::InvalidState, Reason::Hidden)
+        }
+    };
     if start {
         let (cpus, mem) = ctx.vm_spec.unwrap_or((u32::MAX, u32::MAX));
         if cpus > eff.limits.max_cpus {
-            return deny(ErrorCode::PolicyDenied, Reason::LimitCpus);
+            return hide(Reason::LimitCpus);
         }
         if mem > eff.limits.max_mem_mib {
-            return deny(ErrorCode::PolicyDenied, Reason::LimitMemory);
+            return hide(Reason::LimitMemory);
         }
         if ctx.live_vms >= eff.limits.max_vms as usize {
-            return deny(ErrorCode::PolicyDenied, Reason::LimitVms);
+            return hide(Reason::LimitVms);
         }
     }
-    // 10. Approval.
+    // 10. Approval. A hold on an operation that names a VM is given only to a VM that exists in a usable state, so
+    //     a caller without `read` is refused as above and cannot be held: it needs `read` to ask for an approval.
     if eff.needs_approval(op, action) {
-        Decision::RequireApproval
+        if op.names_vm && !sees_state {
+            deny(ErrorCode::InvalidState, Reason::Hidden)
+        } else {
+            Decision::RequireApproval
+        }
     } else {
         Decision::Allow
     }

@@ -353,7 +353,9 @@ fn a_caller_without_read_is_not_told_the_actual_state() {
 #[test]
 fn launch_limits_cpu_memory_and_vm_count() {
     let mut e = eff(
-        GrantSet::none().with(Grant::Operate).with(Grant::Launch),
+        GrantSet::read_only()
+            .with(Grant::Operate)
+            .with(Grant::Launch),
         None,
     );
     e.limits = Limits {
@@ -865,5 +867,53 @@ fn an_operation_with_no_grant_is_whoami_capabilities_or_a_refused_session_operat
             "guest_kill",
             "guest_close"
         ]
+    );
+}
+
+#[test]
+fn a_caller_without_read_cannot_tell_a_limit_or_a_hold_from_any_other_refusal() {
+    let ctx = |state, live| Context {
+        vm_state: state,
+        vm_spec: Some((8, 9999)),
+        live_vms: live,
+    };
+    let mut e = eff(
+        GrantSet::none()
+            .with(Grant::Operate)
+            .with(Grant::Launch)
+            .with(Grant::Destructive),
+        None,
+    );
+    e.limits = Limits {
+        max_cpus: 2,
+        max_mem_mib: 256,
+        max_vms: 1,
+    };
+    let start = request("vm_power", Some("start"), None);
+    let hidden = decide(&e, &start, &ctx(None, 0));
+    assert_eq!(hidden, denial(ErrorCode::InvalidState, Reason::Hidden));
+    // An existing Off VM over the limits looks the same as no VM at all.
+    assert_eq!(decide(&e, &start, &ctx(Some(VmState::Off), 0)), hidden);
+    assert_eq!(decide(&e, &start, &ctx(Some(VmState::Off), 1)), hidden);
+    // Each limit on its own: memory alone, and the VM count alone.
+    let one = |spec, live| Context {
+        vm_state: Some(VmState::Off),
+        vm_spec: Some(spec),
+        live_vms: live,
+    };
+    assert_eq!(decide(&e, &start, &one((1, 9999), 0)), hidden);
+    assert_eq!(decide(&e, &start, &one((1, 64), 1)), hidden);
+    assert_eq!(decide(&e, &start, &one((1, 64), 0)), Decision::Allow);
+    // So does an approval hold: such a caller is not held, it is refused as for a VM that is not there.
+    e.approval = vec![ApprovalRule::Grant(Grant::Destructive)];
+    let kill = request("vm_kill", None, None);
+    assert_eq!(decide(&e, &kill, &ctx(Some(VmState::Running), 0)), hidden);
+    assert_eq!(decide(&e, &kill, &ctx(None, 0)), hidden);
+    // A caller with `read` is held, and told.
+    let mut r = e.clone();
+    r.grants = r.grants.with(Grant::Read);
+    assert_eq!(
+        decide(&r, &kill, &ctx(Some(VmState::Running), 0)),
+        Decision::RequireApproval
     );
 }

@@ -17,7 +17,15 @@ struct HostState {
     terminated: Vec<Pid>,
     fail_spawn: bool,
     fail_send: bool,
-    fail_terminate: bool,
+    terminate: TerminateMode,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TerminateMode {
+    #[default]
+    Works,
+    Fails,
+    FindsNoProcess,
 }
 
 /// A host that records what it is told. No process exists.
@@ -42,7 +50,19 @@ impl FakeHost {
     }
     /// Make `terminate` fail (or stop failing).
     pub fn set_fail_terminate(&self, on: bool) {
-        self.0.borrow_mut().fail_terminate = on;
+        self.0.borrow_mut().terminate = if on {
+            TerminateMode::Fails
+        } else {
+            TerminateMode::Works
+        };
+    }
+    /// Make `terminate` answer that the process does not exist (it is removed, as if it had already gone).
+    pub fn set_terminate_finds_no_process(&self, on: bool) {
+        self.0.borrow_mut().terminate = if on {
+            TerminateMode::FindsNoProcess
+        } else {
+            TerminateMode::Works
+        };
     }
     /// Pids alive now.
     #[must_use]
@@ -85,7 +105,7 @@ impl WorkerHost for FakeHost {
     fn spawn(&mut self, instance: &str) -> Result<Pid, HostError> {
         let mut s = self.0.borrow_mut();
         if s.fail_spawn {
-            return Err(HostError);
+            return Err(HostError::Failed);
         }
         let pid = Pid(s.next_pid);
         s.next_pid += 1;
@@ -96,15 +116,20 @@ impl WorkerHost for FakeHost {
     fn send(&mut self, pid: Pid, message: &Message) -> Result<(), HostError> {
         let mut s = self.0.borrow_mut();
         if s.fail_send || !s.alive.contains(&pid) {
-            return Err(HostError);
+            return Err(HostError::Failed);
         }
         s.sent.push((pid, message.clone()));
         Ok(())
     }
     fn terminate(&mut self, pid: Pid) -> Result<(), HostError> {
         let mut s = self.0.borrow_mut();
-        if s.fail_terminate {
-            return Err(HostError);
+        match s.terminate {
+            TerminateMode::FindsNoProcess => {
+                s.alive.retain(|p| *p != pid);
+                return Err(HostError::NoSuchProcess);
+            }
+            TerminateMode::Fails => return Err(HostError::Failed),
+            TerminateMode::Works => {}
         }
         s.alive.retain(|p| *p != pid);
         s.terminated.push(pid);
@@ -129,7 +154,7 @@ impl ProcessTable for FakeProcessTable {
     }
     fn terminate(&mut self, pid: Pid) -> Result<(), HostError> {
         if self.kill_fails.contains(&pid) {
-            return Err(HostError);
+            return Err(HostError::Failed);
         }
         self.entries.retain(|e| e.pid != pid);
         self.killed.push(pid);
