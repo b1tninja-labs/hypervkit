@@ -985,3 +985,25 @@ on.
 
 **Next.** One more run with plain `ps` (no options) in window 2, and perhaps `cat /proc/net/dev`-style checks if that
 exists on Hurd; no code change. Otherwise the network-card question (new code, owner's decision).
+
+### 16.22 `netcfg` is waiting on `netdde`, which runs out of memory (2026-12-21, one partition, owner's word in chat)
+
+The same boot and answers as 16.20 and 16.21 (four CRs, 512 MiB, no disk, no network, 300 s), then in window 2 plain `ps`,
+`ls /dev` and `cat /proc/net/dev`.
+
+**Observed.** `ps` shows, besides the installer and its terminals, `udpkg --configure --force-configure netcfg`, `netcfg`,
+`/hurd/pfinet -6 /servers/socket/26`, `/hurd/devnode -M /dev/net eth0` and `/hurd/netdde`, all in state S. Then `ls /dev`
+(which looks at `eth0`) printed the start-up banner of a NetBSD rump kernel, `NetBSD 10.99.12 (RUMP-ROAST)` with
+`total memory = unlimited (host limit)`, and then `vm_page warning: unable to recycle any page` (gnumach's message). The shell
+did not return from `ls /dev` before the run ended, and the last command did not run. The clock in the window read Dec 22
+4:04, so it is not tied to the host's time.
+
+**Reading.** `netcfg` is not stuck on its own: it started `pfinet`, a device node for `eth0` and `netdde` (the Hurd's network
+drivers, taken from NetBSD), and `netdde` is where it waits. The page warning says gnumach has no page to give while the
+rump kernel starts; with 512 MiB and the installer's RAM disk (122,613,760 bytes) already resident that is plausible, but it is
+**not shown** that memory is the cause, only that the warning appears when `netdde` starts. Whether `netdde` would find a card
+once started is a separate question: none is emulated.
+
+**Next.** A run with more guest memory (the envelope allows 512 MiB; 1 GiB would be outside it and is the owner's call), or
+the installer's `Low memory` mode already chosen (it was: the first dialog), or skipping network setup from the installer's
+menu. No code change is implied by any of them.
