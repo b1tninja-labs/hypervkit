@@ -277,6 +277,10 @@ pub struct RunReport {
     /// Elements moved by emulated string MMIO (`movs` and `stos` between a device window and guest RAM); 0 in a run with none.
     pub mmio_string_elements: u64,
     // ---- mmio_string: end ----
+    // ---- control_stats: begin (own block) ----
+    /// The Control seam's counters ([`crate::Vm::control`]); all zero in a run that never attached one.
+    pub control: super::seam::ControlStats,
+    // ---- control_stats: end ----
     // ---- vmbus_host_stats: begin (own block) ----
     /// The VMBus host's counters of the late-offer and rescind paths (`Host::late_stats`); all zero in a run that used none.
     pub vmbus_late: LateStats,
@@ -560,6 +564,24 @@ impl RunReport {
 }
 // ---- mmio_string: end ----
 
+// ---- control_stats: begin (own block) ----
+impl RunReport {
+    /// The report line of the Control seam's counters, empty when all are zero (so that a run without a seam, or with a
+    /// quiet one, prints the same bytes as before).
+    #[must_use]
+    pub fn control_text(&self) -> String {
+        let c = &self.control;
+        if c.console_dropped == 0 && c.events_dropped == 0 && c.pauses == 0 {
+            return String::new();
+        }
+        format!(
+            "control: console bytes dropped {}, events dropped {}, pauses {}\n",
+            c.console_dropped, c.events_dropped, c.pauses
+        )
+    }
+}
+// ---- control_stats: end ----
+
 // ---- vmbus_host_stats: begin (own block) ----
 impl RunReport {
     /// One line with the VMBus host's late-offer, rescind and half-built-GPADL counters, and the empty string while every one
@@ -665,6 +687,9 @@ impl RunReport {
         // ---- mmio_string: begin (own block) ----
         out.push_str(&self.mmio_string_text());
         // ---- mmio_string: end ----
+        // ---- control_stats: begin (own block) ----
+        out.push_str(&self.control_text());
+        // ---- control_stats: end ----
         // ---- vmbus_host_stats: begin (own block) ----
         out.push_str(&self.vmbus_host_stats_text());
         // ---- vmbus_host_stats: end ----

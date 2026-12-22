@@ -59,7 +59,7 @@ pub(super) fn vp_loop(
     replies: &mpsc::Receiver<Reply>,
     stop: &AtomicBool,
     started: Instant,
-    deadline: Duration,
+    deadline: Option<Duration>,
 ) {
     run_vp(hv, vp, requests, replies, stop, started, deadline);
     let _ = requests.send(Request::Gone);
@@ -72,7 +72,7 @@ pub(super) fn run_vp(
     replies: &mpsc::Receiver<Reply>,
     stop: &AtomicBool,
     started: Instant,
-    deadline: Duration,
+    deadline: Option<Duration>,
 ) {
     let ask = |request: Request| {
         requests.send(request).is_ok() && matches!(replies.recv(), Ok(Reply::Go))
@@ -81,7 +81,7 @@ pub(super) fn run_vp(
         let carry_on = match hv.run_once(vp) {
             Ok(Run::Exited(exit)) => ask(Request::Exit(vp, exit)),
             Ok(Run::TimedOut(_)) => {
-                if started.elapsed() >= deadline {
+                if deadline.is_some_and(|limit| started.elapsed() >= limit) {
                     let _ = requests.send(Request::Finished(Ending::Deadline));
                     return;
                 }
@@ -105,11 +105,24 @@ pub(super) fn run_vp(
 /// deadline, or whatever [`Monitor::next_due`] names (an IC negotiation delay, a retry of a refused post, a poll for an
 /// unanswered IC request). With nothing due it waits for the deadline alone. It cancels the processors once, to end the
 /// run; a servicing pass needs no processor to leave `run_once`.
+#[cfg(test)]
 pub(super) fn run_vps(
     hv: &impl Hypervisor,
     monitor: &mut Monitor,
     started: Instant,
     deadline: Duration,
+) -> Ending {
+    run_vps_limited(hv, monitor, started, Some(deadline))
+}
+
+/// [`run_vps`] with an optional deadline: `None` is a run with no limit of its own, which ends only through an exit, a
+/// stop or a failure. No `Duration` is added to an `Instant` here, so there is no overflow to guard.
+#[allow(clippy::too_many_lines)] // one loop over the requests; the pause and the wait are already helpers
+pub(super) fn run_vps_limited(
+    hv: &impl Hypervisor,
+    monitor: &mut Monitor,
+    started: Instant,
+    deadline: Option<Duration>,
 ) -> Ending {
     // A legacy-irq run waits for the next PIT edge, 10 ms apart at 100 Hz: with the system's default 15.6 ms timer period the
     // wait overshoots and a halted guest gets about 65 Hz (`docs/pit-rate-2026-12-20.md`). The finer period is held for
@@ -121,6 +134,9 @@ pub(super) fn run_vps(
     let mut answers = Vec::new();
     let mut ending: Option<Ending> = None;
     let mut cancels = 0u32;
+    // Processors the monitor holds while the run is paused (`vm::seam`), by processor number.
+    let mut parked: Vec<u32> = Vec::new();
+    let mut paused = false;
     std::thread::scope(|scope| {
         for vp in 0..cpus {
             let (answer, replies) = mpsc::channel();
@@ -146,6 +162,18 @@ pub(super) fn run_vps(
         let mut live = cpus;
         while live > 0 {
             monitor.pump_follow();
+            let ctrl = monitor.control_poll();
+            if let Some(reason) = ctrl.end {
+                finish(reason, &mut ending);
+            }
+            hold_or_release(
+                hv,
+                ctrl.pause,
+                &mut paused,
+                &mut parked,
+                &answers,
+                stop.load(Ordering::Acquire),
+            );
             if !stop.load(Ordering::Acquire) && monitor.power_off_by_text() {
                 finish(Ending::GuestPoweredOff, &mut ending);
             }
@@ -156,12 +184,11 @@ pub(super) fn run_vps(
                     Err(_) => break,
                 }
             } else {
-                let left = deadline.saturating_sub(started.elapsed());
-                let wait = monitor.wait_for_due().map_or(left, |due| due.min(left));
-                match monitor.inbox.recv_timeout(wait) {
+                let received = receive(monitor, deadline, started);
+                match received {
                     Ok(request) => request,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if started.elapsed() >= deadline {
+                        if deadline.is_some_and(|limit| started.elapsed() >= limit) {
                             finish(Ending::Deadline, &mut ending);
                         } else {
                             monitor.wake_if_due(hv);
@@ -194,6 +221,11 @@ pub(super) fn run_vps(
                     send_reply(&answers, from, Reply::Stop);
                     continue;
                 }
+                Request::Cancelled(from) if paused => {
+                    // Held: no answer until resume (or a stop).
+                    parked.push(from);
+                    continue;
+                }
                 Request::Exit(from, exit) => (from, monitor.handle_exit(hv, from, &exit)),
                 Request::Cancelled(from) => {
                     monitor.service_parked(hv, WakeReason::Cancelled, Some(from));
@@ -201,6 +233,7 @@ pub(super) fn run_vps(
                 }
             };
             match outcome {
+                Step::Continue if paused => parked.push(from),
                 Step::Continue => send_reply(&answers, from, Reply::Go),
                 Step::End(reason) => {
                     finish(reason, &mut ending);
@@ -209,6 +242,9 @@ pub(super) fn run_vps(
             }
         }
         stop.store(true, Ordering::Release);
+        for vp in parked.drain(..) {
+            send_reply(&answers, vp, Reply::Stop);
+        }
     });
     monitor.cancels += cancels;
     // Every processor has stopped, so guest memory is quiet: take what the guest wrote since the last pass (a packet
@@ -217,6 +253,56 @@ pub(super) fn run_vps(
     monitor.pump_net();
     monitor.pump_follow();
     ending.unwrap_or(Ending::Deadline)
+}
+
+/// Waits for the next request for at most the time to the next thing that is due or to the deadline, whichever is first;
+/// with neither, until one arrives. The monitor holds a sender itself, so the channel does not close under it.
+fn receive(
+    monitor: &Monitor,
+    deadline: Option<Duration>,
+    started: Instant,
+) -> Result<Request, mpsc::RecvTimeoutError> {
+    let left = deadline.map(|limit| limit.saturating_sub(started.elapsed()));
+    let wait = match (monitor.wait_for_due(), left) {
+        (Some(due), Some(left)) => Some(due.min(left)),
+        (due, left) => due.or(left),
+    };
+    match wait {
+        Some(wait) => monitor.inbox.recv_timeout(wait),
+        None => monitor
+            .inbox
+            .recv()
+            .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+    }
+}
+
+/// Applies a pause or resume and, when the run is stopping, lets every held processor go to be stopped (a stop outranks a
+/// pause). A pause cancels every processor so that each one's next answer is held; a resume answers the ones held.
+fn hold_or_release(
+    hv: &impl Hypervisor,
+    change: Option<bool>,
+    paused: &mut bool,
+    parked: &mut Vec<u32>,
+    answers: &[mpsc::Sender<Reply>],
+    stopping: bool,
+) {
+    if let Some(hold) = change {
+        *paused = hold;
+        if hold {
+            for vp in 0..answers.len() {
+                hv.cancel(u32::try_from(vp).unwrap_or(u32::MAX));
+            }
+        } else {
+            for vp in parked.drain(..) {
+                send_reply(answers, vp, Reply::Go);
+            }
+        }
+    }
+    if stopping {
+        for vp in parked.drain(..) {
+            send_reply(answers, vp, Reply::Stop);
+        }
+    }
 }
 
 pub(super) fn send_reply(answers: &[mpsc::Sender<Reply>], vp: u32, reply: Reply) {

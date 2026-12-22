@@ -52,6 +52,7 @@ fn sample() -> RunReport {
         // ---- mmio_refusals: end ----
         // ---- mmio_string: begin (own block) ----
         mmio_string_elements: 0,
+        control: crate::ControlStats::default(),
         // ---- mmio_string: end ----
         // ---- vmbus_host_stats: begin (own block) ----
         vmbus_late: hvmkit_vmbus::LateStats::default(),

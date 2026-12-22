@@ -143,6 +143,10 @@ pub(super) struct Monitor {
     /// The clock time of the last cancel of processor 0 for an external interrupt (`vm::extint`).
     pub(super) extint_last_stop: Option<Duration>,
     // ---- extint: end ----
+    // ---- control: begin (own block) ----
+    /// The `Control` seam, when [`Vm::control`] attached it.
+    pub(super) control: Option<super::seam::ControlState>,
+    // ---- control: end ----
 }
 
 impl Monitor {
@@ -217,6 +221,9 @@ impl Monitor {
             // ---- extint: begin (own block) ----
             extint_last_stop: None,
             // ---- extint: end ----
+            // ---- control: begin (own block) ----
+            control: None,
+            // ---- control: end ----
         }
     }
 
@@ -509,6 +516,9 @@ impl Monitor {
             // ---- mmio_string: begin (own block) ----
             mmio_string_elements: self.mmio_string_elements,
             // ---- mmio_string: end ----
+            // ---- control_stats: begin (own block) ----
+            control: self.control_stats(),
+            // ---- control_stats: end ----
             // ---- vmbus_host_stats: begin (own block) ----
             vmbus_late: self.host.late_stats(),
             vmbus_gpadl: self.host.gpadl_stats(),
