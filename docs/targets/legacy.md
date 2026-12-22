@@ -1205,3 +1205,52 @@ filter writes are still **unknown**. They are the next reading, before step 2 of
 Hurd, Linux and Windows targets, where an NE2000 serves only the Hurd. The cost is a larger model (descriptor rings in guest
 memory, DMA, an EEPROM and a PHY) and no served datasheet (16.27); the same kind of reading of the driver would stand in for it.
 Which card is the owner's decision (`docs/hurd-plan.md` Q8).
+
+### 16.29 What `netdde`'s e1000 driver needs, read from the binary (first pass) (2026-12-21, static Ghidra reading, no run)
+
+The same imported program as 16.28 (`/hurd/netdde`; the current program was put back to `webauthn.dll` afterwards). The driver
+is the Linux 2.6 `e1000` (its own strings say `e1000_probe`, `e1000_sw_init`, `e1000_init_hw_struct`). Everything is **from
+decompile**; register names are mine from the usual Intel names and are **unconfirmed** without the datasheet, which is not
+served (16.27).
+
+**Matching.** The `pci_driver` is at `0x82458a0` (name `e1000` at `0x8245d84`, probe `FUN_0817ed99`, id table `0x8245940`).
+The table has 36 Intel (`8086`) device ids: `1000 1001 1004 1008 1009 100c 100d 100e 100f 1010 1011 1012 1013 1014 1015 1016
+1017 1018 1019 101a 101d 101e 1026 1027 1028 1075 1076 1077 1078 1079 107a 107b 107c 108a 1099 10b5`. The id to MAC-type map
+(`FUN_080889d0`) sends `100e` (the 82540EM that QEMU and VMware-style emulators present) to **type 5**, with `1015 1016 1017
+101e`; `100f` and `1011` to type 6; `1010 1012 101d` to type 8; `1076 1077 1078 107c` to 11 (`1075` to 13). Type 5 is the
+smallest family in the table that is not a first-generation part.
+
+**Probe, in order.**
+1. The ids in the set `{1008, 1009, 100c..., 1076..1078, 107c...}` select the *I/O and memory* BAR mask (`0x300`) and
+   `pci_enable_device`; the rest select memory only (`0x200`). By the bit test in the code (`0x61fff3` shifted by `id-0x1008`),
+   **`100e` is in the first group**, so it expects both an I/O BAR and a memory BAR.
+2. It maps the memory BAR (`FUN_08168cf0(dev, 0, ...)`, the register block) and, for the first group, takes the first BAR
+   with the I/O flag as its I/O base. DMA masks: it tries 64-bit then 32-bit (`No usable DMA configuration, aborting` if neither).
+3. It allocates its tables, reads the EEPROM parameters, resets the device, **validates the EEPROM checksum**
+   (the error text computes `0xBABA - sum` of the first 63 words, so a valid image sums to `0xBABA` over words 0..0x3f),
+   then reads the **MAC address from EEPROM words 0, 1, 2** (each word low byte first). A first byte with bit 0 set, or six
+   zero bytes, logs `Invalid MAC Address` but the probe continues. A bad checksum logs the long "EEPROM Checksum Is Not Valid"
+   block, **zeroes the MAC** and continues.
+4. It prints `(PCI:33MHz:32-bit) <mac>` and registers `eth0` (name pattern `eth%d`).
+
+**Reset (`FUN_08089840`).** Writes `0xffffffff` to register `0xd8` (interrupt mask clear), `0` to `0x100` (receive control),
+`8` to `0x400` (transmit control), sleeps 10 ms, then sets bit `0x04000000` of register `0x0` (the device reset bit), sleeps 5 ms
+and, for the older types, writes bit `0x2000` of `0x18` and sleeps again; it writes `0xd8` once more at the end. Reading: `0xd8`
+is the interrupt mask clear, `0x0` the device control, `0x18` the extended control.
+
+**The EEPROM interface the driver uses (type 5).** Not the EEPROM-read register (`0x14`) but **bit-banging**: `FUN_0808ad30`
+requests access (`FUN_080884c0`), then for each word shifts out two command groups and shifts in 16 bits
+(`FUN_08088570`, `FUN_080887a0`, `FUN_08088630`), then releases it (`FUN_08088700`). The size comes from register `0x10` bit
+`0x200`: **set means 256 words and 8 address bits, clear means 64 words and 6**. The bits of register `0x10` that the helpers
+toggle (clock, select, data in, data out and the request and grant bits) are **not read yet**.
+
+**Not read yet.** The EEPROM helper bit values; the PHY access (type 5 may use the MDIC register `0x20` or bit-banging);
+`e1000_configure` and `e1000_setup_*_resources` (the receive and transmit descriptor ring registers, buffer sizes and the
+receive control bits); the interrupt cause register and its bits (the guest's interrupt line comes from `pci_dev->irq` as
+with the NE2000); link status reporting (`STATUS`, `0x8`). These decide the size of a model; the size is not estimated here.
+
+**Comparison with the NE2000 of 16.28.** The e1000 needs a 128 KiB memory BAR of registers plus an I/O BAR for this id, a
+bit-banged EEPROM that the probe checksum-validates, a PHY, and descriptor rings in guest memory. Everything it does to the
+guest's memory is DMA, so an e1000 model needs guest-memory access and the bounds and counter discipline of
+`hvworker-virtio`; the NE2000 needs none. In return one model (the `1000..10b5` ids) would serve Linux, the Hurd and, if the
+owner's remark that Windows supports it holds, Windows. The choice stays the owner's (`docs/hurd-plan.md` Q8).
