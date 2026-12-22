@@ -91,7 +91,7 @@ Path E facts, all **from decompile** (`ntoskrnl.exe` 10.0.26100, `docs/ghidra-nt
 
 ### 1.5 Out of scope
 
-Needs the owner has ruled out of scope: out of scope per owner. Licensing and activation, Windows media, and any download remain the owner's acts (B-Q4, B-Q8, W13).
+A virtual-TPM capability is **in scope as a later feature, not in the MVP, with no stage chosen** (owner, relayed 2026-12-22; an open item for the owner, no design or behaviour here). Other needs the owner has ruled out of scope: out of scope per owner. Licensing and activation, Windows media, and any download remain the owner's acts (B-Q4, B-Q8, W13).
 
 ## 2. What exists, with evidence
 
