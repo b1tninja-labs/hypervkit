@@ -17,9 +17,13 @@ use crate::netsim::{DEFAULT_POOL, PeerOption};
 use hvmkit_monitor::UnknownMsrPolicy;
 use hvmkit_monitor::fb::{FbConfig, MAX_SNAPSHOT_FILES};
 use hvmkit_monitor::legacy_pci::{CARD_MAC, LegacyNic, LegacyNicKind};
-use hvmkit_monitor::pci_host::{GPU_MAX_HEIGHT, GPU_MAX_WIDTH, GPU_MIN_DIMENSION, GpuConfig, PciExtras};
+use hvmkit_monitor::pci_host::{
+    GPU_MAX_HEIGHT, GPU_MAX_WIDTH, GPU_MIN_DIMENSION, GpuConfig, PciExtras,
+};
 use hvmkit_monitor::vm::AtaCompat;
-use hvmkit_monitor::vm::multiboot_boot::{MAX_BOOT_CMDLINE, MAX_BOOT_MODULE_STRING, MAX_BOOT_MODULES};
+use hvmkit_monitor::vm::multiboot_boot::{
+    MAX_BOOT_CMDLINE, MAX_BOOT_MODULE_STRING, MAX_BOOT_MODULES,
+};
 use hvmkit_monitor::vm::{
     GuestDialect, VmConfig, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, ram_limit,
 };

@@ -9,10 +9,10 @@
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use hvmkit_netpeer::{DhcpConfig, Peer, PeerConfig};
-use hvmkit_netport::{SwitchBackend, SwitchHandle, SwitchPort};
 use hvmkit_monitor::legacy_pci::{LegacyLink, LegacyLinkFactory};
 use hvmkit_monitor::{NetBackendFactory, NetPump};
+use hvmkit_netpeer::{DhcpConfig, Peer, PeerConfig};
+use hvmkit_netport::{SwitchBackend, SwitchHandle, SwitchPort};
 
 /// The MAC of the peer (locally administered, unicast; the guest's is `hvmkit_monitor::pci_host::NET_MAC`, ending in 1).
 pub const PEER_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x02];

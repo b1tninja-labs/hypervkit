@@ -39,8 +39,6 @@ use std::time::Duration;
 
 use hvmkit_hv::ic::engine::{EngineConfig, GuestState, ShutdownOutcome};
 use hvmkit_hv::ic::{self, IcHeader, IcProfile, IcVersion};
-use hvmkit_netvsc::{NETWORK_CLASS, NetvscLink, NetvscStats};
-use hvmkit_virtio::blk::{BlkError, BlockBackend, ReadOnlyMemBackend};
 use hvmkit_monitor::services::{
     EngineHost, HEARTBEAT_CLASS, IcChannel, IcKind, IcResults, KVP_CLASS, SHUTDOWN_CLASS,
     TIMESYNC_CLASS, pipe_packet,
@@ -53,6 +51,8 @@ use hvmkit_monitor::vm::{
     GuestDialect, HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE,
     TIMESYNC_INSTANCE, VmConfig, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, WindowsDisk,
 };
+use hvmkit_netvsc::{NETWORK_CLASS, NetvscLink, NetvscStats};
+use hvmkit_virtio::blk::{BlkError, BlockBackend, ReadOnlyMemBackend};
 use hvmkit_vmbus::message::{GuestMessage, HostMessage, InitiateContact, Offer, Open};
 use hvmkit_vmbus::probe::{ChannelId, Packet, ProbeMemory, ProbeResponder, Reply};
 use hvmkit_vmbus::{Host, PageMemory, Ring, SparseMemory, message};

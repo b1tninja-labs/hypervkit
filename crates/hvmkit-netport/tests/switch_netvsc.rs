@@ -9,10 +9,10 @@
 mod common;
 
 use common::{BCAST, Guest, eth};
-use hvmkit_netport::{NetvscPort, Pump, SwitchHandle};
 use hvmkit_monitor::netvsc::{
     FrameSink, MAX_INJECT_FRAME, MAX_INJECT_QUEUE, NetvscLink, NetvscResponder,
 };
+use hvmkit_netport::{NetvscPort, Pump, SwitchHandle};
 
 const MAC_V: [u8; 6] = [0x02, 0, 0, 0, 0, 0x01];
 const MAC_N: [u8; 6] = [0x02, 0, 0, 0, 0, 0x02];

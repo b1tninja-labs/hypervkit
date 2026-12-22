@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 use hvmkit::cli::{self, Command, InitrdSource, RunOptions};
 use hvmkit::netsim;
 use hvmkit::serial_attach::{self, PumpEnd, ZeroRead};
-use hvmkit_sys::{RawConsole, RawModeError, VtConsole};
 use hvmkit_monitor::follow::terminal::TERMINAL_RESET;
 use hvmkit_monitor::initrd::{
     KVP_DAEMON_SECONDS, hvc_writer_initrd, kvp_daemon_initrd_for, sleeper_initrd,
@@ -18,6 +17,7 @@ use hvmkit_monitor::{
     Ending, FollowHandle, FrameSource, ProbeSpec, SystemClock, TerminalFollow, Vm, VmConfig,
     VmError,
 };
+use hvmkit_sys::{RawConsole, RawModeError, VtConsole};
 
 fn main() -> ExitCode {
     // `args_os`, not `args`: an argument that is not Unicode is a usage error, not a panic.
@@ -108,7 +108,10 @@ fn multiboot_boot(
 /// The in-process switch for `--net-switch`; a legacy card has its own MAC, which the peer must not share.
 fn build_sim(options: &RunOptions) -> Result<netsim::NetSim, String> {
     if options.legacy_nic.is_some() {
-        netsim::build_with_guest_mac(options.net_peer.as_ref(), hvmkit_monitor::legacy_pci::CARD_MAC)
+        netsim::build_with_guest_mac(
+            options.net_peer.as_ref(),
+            hvmkit_monitor::legacy_pci::CARD_MAC,
+        )
     } else {
         netsim::build(options.net_peer.as_ref())
     }

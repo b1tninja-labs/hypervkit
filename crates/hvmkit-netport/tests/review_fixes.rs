@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 
+use hvmkit_monitor::netvsc::NetvscLink;
 use hvmkit_netport::{MAX_TICK_STEP, NetvscPort, Pump, SwitchBackend, SwitchHandle};
 use hvmkit_netswitch::{MAX_PORTS, SendError};
 use hvmkit_virtio::net::NetBackend;
-use hvmkit_monitor::netvsc::NetvscLink;
 
 const A: [u8; 6] = [2, 0, 0, 0, 0, 1];
 const B: [u8; 6] = [2, 0, 0, 0, 0, 2];

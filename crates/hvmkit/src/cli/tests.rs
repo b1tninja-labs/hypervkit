@@ -2173,7 +2173,10 @@ fn each_card_reaches_the_configuration_with_the_fixed_mac_and_no_virtio_device()
         assert_eq!(o.legacy_nic, Some(kind));
         let c = device_config(&o);
         let nic = c.legacy_nic.unwrap();
-        assert_eq!((nic.kind, nic.mac), (kind, hvmkit_monitor::legacy_pci::CARD_MAC));
+        assert_eq!(
+            (nic.kind, nic.mac),
+            (kind, hvmkit_monitor::legacy_pci::CARD_MAC)
+        );
         assert!(nic.link.is_none(), "main attaches the switch's link");
         assert!(
             !c.net,

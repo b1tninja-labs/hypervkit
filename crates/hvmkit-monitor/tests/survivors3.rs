@@ -6,7 +6,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use hvmkit_virtio::blk::ReadOnlyMemBackend;
 use hvmkit_monitor::chipset_host::{HPET_BASE, IOAPIC_BASE, RTC_PIN};
 use hvmkit_monitor::services::{MAX_LOGGED_PACKETS, MAX_PACKET_BYTES, MAX_PACKETS_PER_PASS};
 use hvmkit_monitor::storvsc::disk::ReadOnlyDisk;
@@ -18,6 +17,7 @@ use hvmkit_monitor::vm::string_io::{
     StringPort, run_string_io,
 };
 use hvmkit_monitor::{ChipsetHost, ManualClock};
+use hvmkit_virtio::blk::ReadOnlyMemBackend;
 use hvmkit_vmbus::probe::{Packet, ProbeResponder};
 
 // ---- packets ------------------------------------------------------------------------------------------------------

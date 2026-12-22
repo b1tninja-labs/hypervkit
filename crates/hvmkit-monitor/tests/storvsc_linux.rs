@@ -37,8 +37,9 @@ fn run_guest(
     let kernel = std::fs::read(KERNEL).expect("kernel");
     let initrd = sleeper_initrd();
     let shared = Arc::new(Mutex::new(StorvscStats::default()));
-    let spec = hvmkit_monitor::ProbeSpec::new(hvmkit_monitor::storvsc::SCSI_CLASS, [0x5c; 16], name)
-        .with_responder(factory(Arc::clone(&shared)));
+    let spec =
+        hvmkit_monitor::ProbeSpec::new(hvmkit_monitor::storvsc::SCSI_CLASS, [0x5c; 16], name)
+            .with_responder(factory(Arc::clone(&shared)));
     let config = VmConfig {
         probe: vec![spec],
         ..VmConfig::default()

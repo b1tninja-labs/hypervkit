@@ -52,7 +52,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hvmkit_hv::ic::{self, IcHeader, IcVersion};
-use hvmkit_netvsc::{NETWORK_CLASS, NetvscResponder, NetvscStats};
 use hvmkit_monitor::bus::{IoAccess, PortBus};
 use hvmkit_monitor::chipset_host::ChipsetHost;
 use hvmkit_monitor::msr::MsrReport;
@@ -64,7 +63,10 @@ use hvmkit_monitor::vm::{
     ChannelSummary, HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE,
     TIMESYNC_INSTANCE,
 };
-use hvmkit_monitor::{ChipsetReport, Ending, ManualClock, RunReport, WakeCounts, probe_report_text};
+use hvmkit_monitor::{
+    ChipsetReport, Ending, ManualClock, RunReport, WakeCounts, probe_report_text,
+};
+use hvmkit_netvsc::{NETWORK_CLASS, NetvscResponder, NetvscStats};
 use hvmkit_vmbus::message::{self, InitiateContact, Offer, Open, gpadl_messages};
 use hvmkit_vmbus::probe::{ProbeRecord, ProbeResponder, ProbeStats};
 use hvmkit_vmbus::{Host, HvMessage, PageMemory, Ring, SparseMemory};
