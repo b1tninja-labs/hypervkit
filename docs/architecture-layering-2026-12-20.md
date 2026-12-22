@@ -175,7 +175,7 @@ argues for layering inside hvmkit first. Dependency direction is already enforce
 mechanical commit with a path map.
 
 **Amended 2026-12-20.** D7 is reversed, so this is now due when the supervisor design is accepted, with the answers to O8 and O9.
-Until then no code moves.
+Until then no code moves (superseded by the next amendment).
 
 **Amended 2026-12-22: decided by the owner (D12).** K1 (a separate repository for the control plane) is **not adopted**: the control
 plane lives in this repository, under the new base name `hypervkit`. The existing `hypervkit` repository (the Windows broker, crates
@@ -229,16 +229,17 @@ the "unresolved against rules 4 and 5" paragraph of section 6 (the profile's typ
 the section 8 row "Home of the profile and the L0 traits" (the profile is a crate from step P2; the traits crate is later); D3's "text form after the supervisor" and the M3b ordering (now before M2 and M3); and `windows.md` 7.10 item 1, which leaned to
 a `hypervkit-machine` crate. **What it leaves open:** the exact member names and the override syntax of the text form (decision 5);
 whether `ic_engine_config.profile` (ignored by the monitor) stays in the text form (the review kept it for a bit-for-bit round trip);
-how hypervkit's worker reaches `hvmkit-monitor` at all (K1); whether `hvmkit-proto` survives hypervkit's own protocol work (then the
-re-export of decision 6 is temporary); M2 and M3 themselves, which wait for P4.
+whether `hvmkit-proto` survives (**D12 settles the rest: one repository, so the worker reaches the monitor crate inside the workspace; the
+older protocol crate is folded into `hypervkit-protocol` at S5, which makes the re-export of decision 6 temporary, and the order of P3
+against S5 is open, see below**); M2 and M3 themselves, which wait for P4.
 
 **Does not start any code.** This decision records the order below; **P1 to P4 are not started** (another agent is working in the tree
-and the repository layout plan, which may rename things, is undecided). The crate `hvmkit-vm` was renamed `hvmkit-monitor` in
+and the repository layout plan, which may rename things, was undecided when this was written and has since been decided by D12). The crate `hvmkit-vm` was renamed `hvmkit-monitor` in
 `4d15232` after most of this note was written; where this note says `hvmkit-vm`, read the monitor crate.
 
 ### D12. One repository and one base name, `hypervkit` (owner-decided 2026-12-22)
 
-**Decided by the owner on 2026-12-22** ("accept hypervkit and the six defaults", given in the parent chat after the owner said they no
+**Decided by the owner on 2026-12-22** ("accept hypervkit and the six defaults", which listed seven numbered decisions, given in the parent chat after the owner said they no
 longer like the `hvm` prefix). Source: the layout plan at `D:\temp\claude\s\783438191693\scratchpad\repo-layout-plan.md` (a read-only
 review of 2026-12-22; its figures are from `git`, `ls`, `grep` and `wc` that day and were not re-measured here). The decisions:
 
@@ -280,24 +281,32 @@ directory first, because the target name was then free; plan step numbers are gi
 
 | Step | Change | Proves | Who |
 |---|---|---|---|
-| **S0** | Freeze: no new repository, no new copy into `hyperhurd/kits`, no new vendored code; record the layout in `PORTFOLIO.md` section 10 | none | the owner's yes (given in D12) |
+| **S0** | Freeze: no new repository, no new copy into `hyperhurd/kits`, no new vendored code; record the layout in `D:\code\PORTFOLIO.md` (its section 10 is a "corrections and assumptions log", not a layout section, and it records neither the layout nor the "kits before `hypervkit` is pushed" rule yet; where to put them is the executing step's choice) | none | the owner's yes (given in D12) |
 | **S1** (new) | Move the existing `D:\code\hypervkit` aside (rename it to a name that is not `hypervkit`, kept read-only; its choice is the executing step's) | the broker repository is intact (`git status`, `git log`) and nothing refers to the old path in a build | local; **its agent (`hypervkit-h1`) must be idle** |
 | **S2** (plan S2) | Bring that repository in **with history**: in a scratch clone, `git filter-repo` moves its docs under `docs/control/`; then in this repository `git fetch` the scratch clone and `git merge --allow-unrelated-histories` | all 13 commits reachable; the gate green with both workspaces' tests and the counts added up | local; revert the merge or reset (nothing is pushed) |
 | **S3** (plan S1) | Rename `D:\code\hvworker` to `D:\code\hypervkit`; `git worktree repair` for nested worktrees (or prune them first). **Only after S1 and S2** | the gate passes from the new path | local; **every session in that tree idle** (`hvworker-h4`, `hvw-legacy` and others) |
 | **S4** (plan S3) | Rename the crates in one rename-only commit (the name table); add the L5 rows to `layer_check.rs` | `git diff -M` shows only renames; the layer check is green | local |
 | **S5** (plan S4) | Fold the older protocol crate into `hypervkit-protocol` and delete it | its tests pass, ported unedited where possible | local |
 | **S6** (plan S5) | The profile track P1 to P4 (D11), then delete the vendored JSON reader of the broker repository: the supervisor uses the in-workspace crate | the M0 goldens are byte-identical; one reader is left (`grep`) | local |
-| **S7** (plan S6) | Retire `hyperhurd`: move the Hurd docs to `docs/targets/hurd/`, mark its README "retired, see hypervkit", leave the directory in place; do not touch another agent's uncommitted files there | `hyperhurd/crates/` has no diff from its fork commit `1afb0de` (the plan verified it), so no code is lost | local; the owner confirms the retirement |
+| **S7** (plan S6) | Retire `hyperhurd`: move the Hurd docs to `docs/targets/hurd/`, mark its README "retired, see hypervkit", leave the directory in place; do not touch another agent's uncommitted files there | `hyperhurd/crates/` has no diff from its first commit `4146e0c`, the fork point (the fork source `1afb0de` exists only in this repository, not in hyperhurd's history; verified 2026-12-22, and no later commit touched `crates/`), so no code is lost | local; the owner confirms the retirement |
 | **S8** (plan S7) | Take kits as crates.io dependencies where this repository has an in-house reader (`elfobjkit`, `bootkit`, `diskkit`, image readers), one reader per commit | the same tests pass against the kit | local; an unpublished kit needs a publish (owner) or a git pin |
 | **S9** (plan S8) | `symsrvkit`: replace its nine `../../../` path dependencies with versions or git pins; rename `D:\code\symkit` | the clean-archive gate passes without junctions | local; the rename needs that session idle |
 | **S10** (plan S9) | Docs and registry: `PORTFOLIO.md`, the projecthub registry, the root `AGENTS.md`, the hyperward docs that mention `hvworker`, memory notes | `grep -r hvworker` finds only history | local commits; pushing the workspace root and hyperward needs the owner |
 | **S11** (plan S10 and S11) | Create the private repository and push; add the Windows CI workflow with the push (decision 7); archive the old directories; later publish the kits first, then the crates | the remote matches local | **the owner**, each time (repository creation, push and publish) |
 
+**How the tracks fit the steps (flagged, not decided).** The profile track P1 to P4 is S6; M2 and M3 wait for P4; M4 to M7 and C1 to C4
+are not placed among S0 to S11 by the layout plan and are not placed here. Two orderings are **open for the owner or the executing
+step**: P3 re-exports from `hvmkit-proto`, which S5 deletes (so either P3 runs before S3 to S5 under the old names, or after S5 it
+re-exports from `hypervkit-protocol`); and the pins of section 6 name `hvmkit-*` paths, which S4's rename-only commit changes (the
+reading used here, **inferred**: "unedited" means no content edit, and the same commit renames the paths in the pinned test files).
+The plan also moves `AGENTS.md` and `README.md` of the merged repository under `docs/control/` at S2 and wants a single `AGENTS.md`;
+no step here merges the two files, which is left to S2. In `PLAN.md` these decisions are numbered D8 and D9, in this note D11 and D12.
+
 **Pins that gate every step** are those of section 6 (the golden pins, the four gates and `cargo +1.85 check` on a `git archive` copy
 with a fresh target directory, a quiet tree). **No step starts a partition.** The risks recorded by the plan: about 90 docs and 660 lines
 of the broker's design cite `hvkit-*`, `hvmkit-vm` and `hvworker-*`, so S4 needs a path map and a grep check; gate time for the
 single workspace is unmeasured; whether `hypervkit-sys` builds off Windows is unknown; and the C# hyperward remote is recorded as private
-while a memory note mentions a public one, to be checked before S10 touches it. **Where this note says `hvmkit-*` or `hvworker-*`
+while a memory note mentions a public one, to be checked before S10 touches it (the plan said before its S9, the docs step). **Where this note says `hvmkit-*` or `hvworker-*`
 elsewhere, read `hypervkit-*` once S4 lands;** it is not mass-renamed here because the names change again at that step.
 
 ## 2. The layers (text diagram)
@@ -481,9 +490,9 @@ or run there).
 | Step | Change | Must prove |
 |---|---|---|
 | **P1** (retype in place, in the monitor crate) | split `machine` into `machine/data.rs` (the profile, built-ins and spec types, with **no `crate::` or `hvmkit_` path**) and `machine.rs` (maps, `RunInputs`, conversions); retype the profile fields to the spec types | `linux_golden*` and the `resolved_config` goldens unedited and green; M1's round trips green (`VmConfig::default()` equals the `linux` profile converted; every M0 case equals its desugared profile); a new test that each built-in's interface maps to the same wire values as today (the two Windows built-ins cannot reach `VmConfig`, so the round trip does not cover them); a test that `data.rs` names no crate path; a mutation check (break one map arm, watch a test fail); the only test-file edit is two lines in `conversion.rs`, read in review |
-| **P2** (extract with a re-export shim) | `git mv` `machine/data.rs` to `crates/hypervkit-machine/src/lib.rs`; `pub use hvmkit_machine::*` shim in `machine.rs`; one `CRATES` row `("hypervkit-machine", Layer::Profile)` in `layer_check.rs` | the layer check green with **no allow-list change**; `cargo tree -p hypervkit-machine` shows no dependency; every test passes with no edit beyond the `CRATES` row; `git diff -M` shows a rename |
+| **P2** (extract with a re-export shim) | `git mv` `machine/data.rs` to `crates/hypervkit-machine/src/lib.rs`; `pub use hypervkit_machine::*` shim in `machine.rs` (the crate name of D11); one `CRATES` row `("hypervkit-machine", Layer::Profile)` in `layer_check.rs` | the layer check green with **no allow-list change**; `cargo tree -p hypervkit-machine` shows no dependency; every test passes with no edit beyond the `CRATES` row; `git diff -M` shows a rename |
 | **P3** (move the JSON reader) | move `hvmkit-proto/src/json.rs` into `hypervkit-machine::json` with a `Bounds` value; `hvmkit-proto` re-exports it and passes its current limits; port hypervkit's four extra bounds (member, item, string and key) as `Bounds` fields, recording the port both ways | `hvmkit-proto` tests unedited and green (same behaviour); new bound tests that fail first when a bound is broken |
-| **P4 = M3b** (the text form) | the printer emits full data with a version tag; the parser accepts full data and `base` plus partial slots; unknown members are refused | the hostile-input suite (line over the cap, depth, duplicate and unknown members, wrong types, huge numbers, invalid UTF-8, truncation, a seeded fuzz in the house style); every M0 command line round-trips profile to text to profile (in `crates/hvmkit/tests`, where the desugar is); a one-byte edit is refused or changes exactly that field; golden texts of the four built-ins committed as the conformance corpus that hypervkit's vendored copy is tested against; **the owner sees the form before it is treated as stable** |
+| **P4 = M3b** (the text form) | the printer emits full data with a version tag; the parser accepts full data and `base` plus partial slots; unknown members are refused | the hostile-input suite (line over the cap, depth, duplicate and unknown members, wrong types, huge numbers, invalid UTF-8, truncation, a seeded fuzz in the house style); every M0 command line round-trips profile to text to profile (in `crates/hvmkit/tests`, where the desugar is); a one-byte edit is refused or changes exactly that field; golden texts of the four built-ins committed as the profile's own conformance corpus (D12 retires the vendored copy it was first meant for); **the owner sees the form before it is treated as stable** |
 
 **Risks recorded by the review.** The spec crate duplicates defaults and bounds (the `EngineConfig::windows_host()` timings, the
 framebuffer and GPU bounds), guarded only by P1's constant-equality and per-built-in tests; two, then three, JSON readers exist across
@@ -496,10 +505,10 @@ once M3b is done, but C2 needs M4's `Control` seam (this dependency is **inferre
 
 | Step | Change | Needs the owner first |
 |---|---|---|
-| **C1** | a pure protocol crate (messages, framing, version, bounds) tested against a **fake worker**; every length and count is a stated cap with a counter and a test that fails first (the `AGENTS.md` rule). **`hvmkit-proto` already exists** (bounded NDJSON framing and codec, messages, a worker state machine and an in-memory fake worker; no dependencies), so C1 is its completion, not a new crate | none: O1 to O7 are decided (O5 gives the bounds as proposed, unmeasured values) |
+| **C1** | a pure protocol crate (messages, framing, version, bounds) tested against a **fake worker**; every length and count is a stated cap with a counter and a test that fails first (the `AGENTS.md` rule). **`hvmkit-proto` already exists** (bounded NDJSON framing and codec, messages, a worker state machine and an in-memory fake worker; no dependencies), so C1 is its completion, not a new crate; D12 folds it into `hypervkit-protocol` at S5, so after S5 read this row as that crate | none: O1 to O7 are decided (O5 gives the bounds as proposed, unmeasured values) |
 | **C2** | `serve`: a worker-side loop that answers C1 messages against a **fake VM** through the `Control` seam | none for the transport: O6 fixes it as the worker's standard input and output; O10 (console tier) before a console stream is exposed |
 | **C3** | one real partition driven through `serve`, within the standing envelope (one partition, at most 2 vCPUs, 60 s, no disk, no external network) | **the owner's word in chat in that session**, per partition run |
-| **C4** | the supervisor and the command line (D7), then the Rust front ends, broker, client library and viewer the owner asked for in D8's second amendment (not designed here) | O8 and O9 (repository, K1) |
+| **C4** | the supervisor and the command line (D7), then the Rust front ends, broker, client library and viewer the owner asked for in D8's second amendment (not designed here) | O8 (one service binary); the repository question (O9, K1) is closed by D12 |
 
 **Limits that stay.** Only Linux and Multiboot guests run today; a replacement cannot manage a Windows guest until that boot path
 exists (D7 amendment). Whether hyperward itself is retired for Hyper-V VMs is not decided and nothing here edits it (D8). Agents inside
@@ -539,7 +548,7 @@ none is fixed by a refactor.
 
 | Subject | Target documents | This note | Effect |
 |---|---|---|---|
-| Home of the profile and the L0 traits | `windows.md` 7.10 item 1 leans to a new `hvmkit-machine` crate; `windows.md` 7.6 proposes a `hvmkit-fw` and a `hvmkit-storage` crate; `linux.md` 7.5 and `legacy.md` 12.8 a module of `hvmkit-vm` | a module of `hvmkit-vm`; no new crate for M1 to M3 (D2); the D7 amendment extracted one low crate at M4, as `windows.md` 7.14 proposes; **D11 (2026-12-22) replaces that with two crates:** the profile in `hvmkit-machine` (steps P1 and P2) and the L0 traits crate after the D4 measurement | `windows.md` 7.6 rows marked "new crate" become "later, when forced" |
+| Home of the profile and the L0 traits | `windows.md` 7.10 item 1 leans to a new `hvmkit-machine` crate; `windows.md` 7.6 proposes a `hvmkit-fw` and a `hvmkit-storage` crate; `linux.md` 7.5 and `legacy.md` 12.8 a module of `hvmkit-vm` | a module of `hvmkit-vm`; no new crate for M1 to M3 (D2); the D7 amendment extracted one low crate at M4, as `windows.md` 7.14 proposes; **D11 (2026-12-22) replaces that with two crates:** the profile in `hypervkit-machine` (steps P1 and P2; named `hvmkit-machine` when decided, renamed by D12) and the L0 traits crate after the D4 measurement | `windows.md` 7.6 rows marked "new crate" become "later, when forced" |
 | Dialect as a field of the profile | `windows.md` 7.4: `interface.hv_surface.dialect`; `legacy.md` 12.8: `hyperv: Option<HypervProfile>` inside the interface set | a separate slot beside boot and platform (D1) | `windows.md` 7.4 already puts `hv_surface` in a slot beside boot and platform, so only `legacy.md` 12.8 nests it; see the reading below |
 | Serialised profile | `windows.md` 7.12 item 1: a text form is required once there is a supervisor | deferred with the supervisor when written (D3); **its own step M3b** after the D7 amendment; **before M2 and M3 as step P4** since D11 (2026-12-22) | follow the amendment |
 | The `Control` seam (a sixth seam) | `windows.md` 7.12 item 2 adds it | not added when written (D7); **reversed by the D7 amendment** (a hyperward replacement is in scope), so `windows.md` 7.12 item 2 and 7.14 stand | follow the amendment |
