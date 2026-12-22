@@ -69,6 +69,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hvworker-nic-legacy"
+version = "0.1.0"
+dependencies = [
+ "hvworker-pci",
+]
+
+[[package]]
 name = "hvworker-pci"
 version = "0.1.0"
 
