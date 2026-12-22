@@ -149,6 +149,31 @@ The design left these open; they are this stage's choices, not the owner's.
     run has ended or failed, takes the pid in `on_exit`, keeps the first kill deadline, counts a forced termination
     only when the process is gone, and fails a worker that never finishes starting.
 
+12. **Second review pass** (three more read-only reviews of the fixes, each fix again seen failing when broken).
+    *Correction*: decision 11 said a flood of refusals could no longer fill the sink; the first fix left two paths
+    open, an approval hold repeated by asking again, and the refusal of a hold when the table or the caller's share was
+    full or the operator had denied it. Both now go through the limiter and the reserve (`denied_outcome`).
+    *Accepted trust level, pinned by a test*: a request that is allowed, writes `started`, and then fails (a delete
+    with the wrong name) costs two full records every time, unlimited. Limiting them would leave a `started` with no
+    outcome or an effect with no `started`, and the caller holds a grant the operator gave; the answer to a caller
+    that abuses one is log rotation (H6, **unconfirmed**) and revoking the grant.
+    *Dropped counts*: a routine record lost to the reserve or to a failed write is added to the caller's debt; with no
+    slot for the caller, or when a slot with a debt is reused, the count moves to a shared one that the next record
+    written, of any caller, carries as `suppressed_other`. A slot is reclaimed once its caller has its whole allowance
+    back, debt or not.
+    *Hidden*: for a caller without `read` the launch-limit refusals and the approval hold on an operation that names a
+    VM give the same hidden answer as an unknown VM, so such a caller **cannot be held for approval and so cannot get
+    an approved operation on a VM**; it needs `read` to ask. The alternative (hold first, check on the retry) would
+    skip the state rule on the approved run.
+    *Supervisor*: `terminate` that finds no such process counts as gone (`HostError::NoSuchProcess`); a process that
+    keeps refusing is given up after `MAX_TERMINATE_ATTEMPTS` (10) tries, counted in `terminate_abandoned`, and the
+    orphan scan then reports it; the start has its own timeout `start_timeout_ms` (default 30 s, clamped to
+    `START_TIMEOUT_MS` 5 s to 600 s, counted in `start_timeouts`, not `silent_workers`). A start of another VM is
+    refused for the moment between a worker's `Ended` and the next `tick` that reaps its process: that is intended,
+    the live cap counts processes, and the test `a_lingering_process_still_counts_against_the_live_cap` pins it.
+    *Approvals*: `deny` clears the approver (a lapsed denied entry names none); `len` and `is_empty` take `now_ms`
+    and skip lapsed entries, as `pending` does.
+
 ## Caps and counters added at H3
 
 All in `hvkit-proto/src/limits.rs`, none measured. Each is refused past the cap with a counter and a test that
@@ -158,7 +183,7 @@ fails when the cap is off by one: `MAX_WORKERS` 64, `MAX_LIVE_WORKERS` 16, `SILE
 `MAX_APPROVAL_RULES` 16, `APPROVAL_TTL_SECONDS` 10 to 3600, `MAX_APPROVALS_PER_CALLER` 5, `MAX_APPROVALS` 100 (both
 `table_full_refusals`), `MAX_SUMMARY` 200, `MAX_AUDIT_STRING` 160 (`strings_cut`), `MAX_AUDIT_RECORD` 4096,
 `MAX_MEMORY_SINK_BYTES` 1 MiB (a failed write, `refused_full`), `BAD_REQUESTS_PER_MINUTE` 60 (`suppressed`),
-`MAX_LIMITER_CALLERS` 256 (`limiter_full`), `AUDIT_RESERVE_BYTES` 64 KiB (`reserve_refused`). Every counter is bumped with `hvkit_proto::limits::bump`, which saturates.
+`MAX_LIMITER_CALLERS` 256 (`limiter_full`), `AUDIT_RESERVE_BYTES` 64 KiB (`reserve_refused`), `START_TIMEOUT_MS` 5 s to 600 s (`start_timeouts`), `MAX_TERMINATE_ATTEMPTS` 10 (`terminate_abandoned`). Every counter is bumped with `hvkit_proto::limits::bump`, which saturates.
 
 ## Unconfirmed
 
