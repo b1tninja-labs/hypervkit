@@ -2,18 +2,18 @@
 //! The Multiboot entry state and information flags against the second-hand 0.6.96 reading of section 3.2
 //! (unconfirmed by this session): goldens of [`EntryState`], the flat GDT, a flag validation table and seeded fuzz.
 
-use hvworker_boot::bootinfo::{
+use hvmkit_boot::bootinfo::{
     BootInfo, INFO_AOUT_SYMS, INFO_APM, INFO_BOOT_DEVICE, INFO_CMDLINE, INFO_CONFIG_TABLE,
     INFO_DRIVES, INFO_ELF_SHDR, INFO_FRAMEBUFFER, INFO_LOADER_NAME, INFO_MEM_MAP, INFO_MEMORY,
     INFO_MODS, INFO_VBE, InfoFlagsError, MMAP_TYPE_RESERVED, RamKind, RamRegion,
     SUPPORTED_INFO_FLAGS, check_info_flags,
 };
-use hvworker_boot::elf::GuestMemory;
-use hvworker_boot::loader::{
+use hvmkit_boot::elf::GuestMemory;
+use hvmkit_boot::loader::{
     CODE_ATTRIBUTES, DATA_ATTRIBUTES, ENTRY_CR0, ENTRY_EFLAGS, EntryState, FLAT_LIMIT, LoadRequest,
     SegmentState, TableState, flat_gdt, load,
 };
-use hvworker_boot::multiboot::{FLAG_ADDRESS_FIELDS, FLAG_MEMORY_INFO, HEADER_MAGIC, checksum_for};
+use hvmkit_boot::multiboot::{FLAG_ADDRESS_FIELDS, FLAG_MEMORY_INFO, HEADER_MAGIC, checksum_for};
 
 const MIB: u64 = 1 << 20;
 
@@ -102,7 +102,7 @@ fn kernel(flags: u32, extra: &[u32]) -> Vec<u8> {
     v
 }
 
-fn run(k: &[u8], size: u64) -> hvworker_boot::loader::Placement {
+fn run(k: &[u8], size: u64) -> hvmkit_boot::loader::Placement {
     let l = layout(size);
     let mut mem = Ram(vec![0; size as usize]);
     load(
@@ -301,14 +301,14 @@ fn flag_words_fuzz_agrees_with_a_second_formulation() {
 fn the_flags_the_builder_writes_pass_the_check_and_type_2_is_the_hosts_choice() {
     let l = layout(8 * MIB);
     for with_mods in [false, true] {
-        let m = [hvworker_boot::bootinfo::ModuleEntry {
+        let m = [hvmkit_boot::bootinfo::ModuleEntry {
             start: 0x20_0000,
             end: 0x20_0010,
             string: "m",
         }];
         let b = BootInfo {
             cmdline: "x",
-            loader_name: "hvworker",
+            loader_name: "hvmkit",
             modules: if with_mods { &m } else { &[] },
             layout: &l,
         }

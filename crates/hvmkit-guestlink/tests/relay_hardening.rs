@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use hvworker_guestlink::frame::{self, FrameError, FrameReader, MAX_BUFFERED, TYPE_STDIN};
-use hvworker_guestlink::hvsock::{HvConfig, ServiceId};
-use hvworker_guestlink::hvsock_wire::{HvSockWire, Outbound};
-use hvworker_guestlink::{
+use hvmkit_guestlink::frame::{self, FrameError, FrameReader, MAX_BUFFERED, TYPE_STDIN};
+use hvmkit_guestlink::hvsock::{HvConfig, ServiceId};
+use hvmkit_guestlink::hvsock_wire::{HvSockWire, Outbound};
+use hvmkit_guestlink::{
     ChannelState, CloseCause, GuestLink, HvSockLink, HvSockPeer, HvSockRelay, HvSockRelayConfig,
     MAX_HVSOCK_CONNECTIONS, MIN_LINK_BYTES_PER_CONNECTION, PeerEvent, RELAY_TOTAL_MEMORY_CAP,
 };

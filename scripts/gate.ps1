@@ -1,20 +1,20 @@
 ﻿<#
 .SYNOPSIS
-  Runs the four hvworker gates in order and stops at the first failure.
+  Runs the four hvmkit gates in order and stops at the first failure.
 .DESCRIPTION
   cargo fmt --check; cargo clippy --all-targets -D warnings; cargo test (non-ignored only);
   cargo doc --no-deps with RUSTDOCFLAGS='-D warnings' for that child only.
   Never runs ignored (partition) tests. No network use beyond what cargo itself needs.
-  With -IncludeViewer, then the same four gates for crates/hvworker-viewer (excluded from the workspace,
+  With -IncludeViewer, then the same four gates for crates/hvmkit-viewer (excluded from the workspace,
   own Cargo.lock) through --manifest-path, plus a build of it.
 .PARAMETER Package
   Restrict every step to these packages (-p). Default: the whole workspace.
 .PARAMETER IncludeViewer
-  Also gate crates/hvworker-viewer, which is not a workspace member. The viewer steps always cover the
+  Also gate crates/hvmkit-viewer, which is not a workspace member. The viewer steps always cover the
   whole viewer crate, whatever -Package says.
 .EXAMPLE
   scripts\gate.ps1
-  scripts\gate.ps1 -Package hvworker-pci
+  scripts\gate.ps1 -Package hvmkit-pci
 #>
 [CmdletBinding()]
 param([string[]]$Package, [switch]$IncludeViewer)
@@ -27,7 +27,7 @@ if (-not (Test-Path $manifest) -or -not (Select-String -Path $manifest -Pattern 
 }
 $top = (& git -C $root rev-parse --show-toplevel 2>$null)
 if (-not $top -or ((Resolve-Path $top).Path.TrimEnd('\','/') -ne (Resolve-Path $root).Path.TrimEnd('\','/'))) {
-    Write-Error "gate: git toplevel '$top' is not the hvworker root '$root'; refusing."; exit 2
+    Write-Error "gate: git toplevel '$top' is not the hvmkit root '$root'; refusing."; exit 2
 }
 if ((Get-Location).Path.TrimEnd('\') -ne (Resolve-Path $root).Path.TrimEnd('\')) {
     Write-Error "gate: run from the repo root ($root); current directory is $((Get-Location).Path)."; exit 2
@@ -43,7 +43,7 @@ $steps = @(
 )
 
 if ($IncludeViewer) {
-    $vm = @('--manifest-path', 'crates/hvworker-viewer/Cargo.toml')
+    $vm = @('--manifest-path', 'crates/hvmkit-viewer/Cargo.toml')
     $steps += @(
         @{ Name = 'viewer fmt';    Args = @('fmt', '--check') + $vm },
         @{ Name = 'viewer clippy'; Args = @('clippy') + $vm + @('--all-targets', '--', '-D', 'warnings') },

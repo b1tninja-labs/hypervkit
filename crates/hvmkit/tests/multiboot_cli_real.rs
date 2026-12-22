@@ -1,10 +1,10 @@
-//! The built `hvworker` binary (not the library) booting a hand-assembled Multiboot kernel on a real partition:
+//! The built `hvmkit` binary (not the library) booting a hand-assembled Multiboot kernel on a real partition:
 //! `--multiboot-kernel`, `--multiboot-module`, `--multiboot-cmdline`, `--legacy-irq`, `--ide-disk` (a small image made under
 //! the temp directory), and `--cpus 2`.
 //!
 //! `#[ignore]`: each of these tests creates a hypervisor partition. The owner approved running the ignored partition tests
 //! on 2026-12-20. Run with `scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter multiboot_cli`, or one at a time
-//! with `cargo test -p hvworker --test multiboot_cli_real -- --ignored --nocapture <name>`. The kernel is built in
+//! with `cargo test -p hvmkit --test multiboot_cli_real -- --ignored --nocapture <name>`. The kernel is built in
 //! `stub_asm/mod.rs` (a local copy of the assembler of `common/mod.rs`); the disk image and the module are written under
 //! the temp directory by the test and removed afterwards. 64 MiB, one processor (two in one test), at most 20 s per guest;
 //! no network, no existing VM, no image of anyone else's.
@@ -16,7 +16,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use stub_asm::{Asm, EXPECTED_EAX, field, flat_prologue, newline, show_mem, subroutines, wrap};
 
-const BIN: &str = env!("CARGO_BIN_EXE_hvworker");
+const BIN: &str = env!("CARGO_BIN_EXE_hvmkit");
 const BUF: u32 = 0x20_0000;
 const IDENT: u32 = 0x20_0400;
 const TICKS: u32 = 0x20_0800;
@@ -28,7 +28,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("hvworker-mbcli-{}-{tag}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hvmkit-mbcli-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create the scratch directory");
         Self(dir)
     }
@@ -44,7 +44,7 @@ impl Drop for Scratch {
     }
 }
 
-/// A 4-sector image: sector `n` starts with `HVWORKER-SEC<n>`, the last two bytes of sector 0 are `55 AA`, the rest is a
+/// A 4-sector image: sector `n` starts with `HVMKIT-SEC<n>`, the last two bytes of sector 0 are `55 AA`, the rest is a
 /// counting pattern.
 fn disk_image() -> Vec<u8> {
     let mut v = vec![0u8; 512 * SECTORS];
@@ -52,7 +52,7 @@ fn disk_image() -> Vec<u8> {
         *b = u8::try_from(i % 251).unwrap();
     }
     for n in 0..SECTORS {
-        let tag = format!("HVWORKER-SEC{n}");
+        let tag = format!("HVMKIT-SEC{n}");
         v[512 * n..512 * n + tag.len()].copy_from_slice(tag.as_bytes());
     }
     v[510] = 0x55;
@@ -77,7 +77,7 @@ fn run_cli(dir: &Scratch, args: &[&str]) -> Outcome {
         .stdout(std::fs::File::create(&out).unwrap())
         .stderr(std::fs::File::create(&err).unwrap())
         .spawn()
-        .expect("start hvworker");
+        .expect("start hvmkit");
     let status = loop {
         if let Some(status) = child.try_wait().expect("wait") {
             break Some(status);
@@ -357,9 +357,9 @@ fn multiboot_cli_kernel_with_module_cmdline_legacy_irq_and_ide_disk() {
     assert_eq!(field(text, "mods="), Some(1), "{text:?}");
     assert!(text.contains("mstr=mod one\n"), "{text:?}");
     assert!(text.contains("mdat=hello module\n"), "{text:?}");
-    assert!(text.contains("sec0=HVWORKER-SEC0"), "{text:?}");
+    assert!(text.contains("sec0=HVMKIT-SEC0"), "{text:?}");
     assert_eq!(field(text, "sig0="), Some(0xAA55), "{text:?}");
-    assert!(text.contains("sec1=HVWORKER-SEC1"), "{text:?}");
+    assert!(text.contains("sec1=HVMKIT-SEC1"), "{text:?}");
     assert_eq!(field(text, "sig1="), Some(0x1312), "{text:?}");
     assert_eq!(field(text, "idsec="), Some(4), "{text:?}");
     assert!(text.contains("END\n"), "{text:?}");

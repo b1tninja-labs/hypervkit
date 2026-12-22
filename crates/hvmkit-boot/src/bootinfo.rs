@@ -97,7 +97,7 @@ pub const MAX_MODULE_STRING: usize = 255;
 /// The longest boot loader name in bytes, without its NUL (the host's choice).
 pub const MAX_LOADER_NAME: usize = 63;
 /// The boot loader name this crate reports.
-pub const LOADER_NAME: &str = "hvworker";
+pub const LOADER_NAME: &str = "hvmkit";
 /// Unconfirmed: end of conventional memory, the cap of `mem_lower`, in bytes.
 pub const LOWER_LIMIT: u64 = 640 * 1024;
 /// Unconfirmed: where `mem_upper` starts counting, in bytes.

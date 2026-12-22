@@ -25,13 +25,13 @@
 
 use std::sync::Arc;
 
-use hvworker_chipset::hpet::{Hpet, HpetConfig, MAX_PERIOD_FS, MAX_TIMERS, MMIO_SIZE};
-use hvworker_chipset::ioapic::{self, DeliveryMode, DestMode, IoApic, Trigger};
-use hvworker_chipset::pic::{
+use hvmkit_chipset::hpet::{Hpet, HpetConfig, MAX_PERIOD_FS, MAX_TIMERS, MMIO_SIZE};
+use hvmkit_chipset::ioapic::{self, DeliveryMode, DestMode, IoApic, Trigger};
+use hvmkit_chipset::pic::{
     ELCR_MASTER, ELCR_SLAVE, MASTER_CMD, MASTER_DATA, Pic8259, SLAVE_CMD, SLAVE_DATA,
 };
-use hvworker_chipset::rtc::{self, Civil};
-use hvworker_chipset::{Clock, ManualClock};
+use hvmkit_chipset::rtc::{self, Civil};
+use hvmkit_chipset::{Clock, ManualClock};
 
 struct Rng(u64);
 

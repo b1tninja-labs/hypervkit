@@ -3,7 +3,7 @@
 Status: 2026-12-19. Read-only analysis of the Windows guest driver with the Ghidra MCP (project `hyperv`, program
 `/guest/storvsc.sys`). Question: what does the Windows guest side of the synthetic SCSI channel
 (`ba6163d9-04a1-4d29-b605-72e2ffb1dc7f`) send, what does it accept as a reply, and where does that differ from what
-`crates/hvworker-vm/src/storvsc.rs` answers today (written from the Linux `hv_storvsc` driver,
+`crates/hvmkit-vm/src/storvsc.rs` answers today (written from the Linux `hv_storvsc` driver,
 `docs/storvsc-from-kernel-image.md`)?
 
 Tags: **observed** = read from the decompilation of the named function (constants, compares, stores); **inferred** = follows
@@ -176,7 +176,7 @@ fixed id; the responder echoes whatever it receives, so this is harmless).
 ## 5. Data in and out: the page-buffer descriptor - open
 
 Not decoded here: it is built inside `vmbkmcl.sys`. What this driver gives it: the SRB's MDL, a byte offset inside the MDL
-(section 4), the length, and the flags above. By the standard VMBus GPA-direct form (descriptor type 9; the layout hvworker
+(section 4), the length, and the flags above. By the standard VMBus GPA-direct form (descriptor type 9; the layout hvmkit
 already parses, `docs/storvsc-from-kernel-image.md` section 10.1: reserved, range count, `range.len`, `range.offset`, then one
 `u64` frame number per page) this is almost certainly what arrives, but **no observation of a Windows packet exists**. The
 risk worth testing: a Windows MDL for a disk read may cover many pages (`MaximumTransferLength` up to `max_transfer_bytes`)
@@ -217,9 +217,9 @@ request, `0x08` special (above), `0x21` locally for a bad target/LUN. The host's
 host may use any Windows `SRB_STATUS_*` (and `0x80` for autosense). Which of those the class drivers handle well is outside
 this binary.
 
-## 8. Mismatches with `crates/hvworker-vm/src/storvsc.rs`
+## 8. Mismatches with `crates/hvmkit-vm/src/storvsc.rs`
 
-| # | hvworker today | Windows guest (this work) | Effect | Confidence |
+| # | hvmkit today | Windows guest (this work) | Effect | Confidence |
 |---|---|---|---|---|
 | M1 | Drops any in-band packet whose payload is not exactly 64 bytes (`dropped_length`) | `BEGIN_INITIALIZATION` and every `QUERY_PROTOCOL_VERSION` are sent with a **48-byte** payload (initial negotiated size) | the very first Windows packet would be dropped; the guest times out and the init fails | high (store of `0x240030` at `ctx+0x70`, size used as send length) |
 | M2 | The version reply carries zero at offset 12 and the reply is accepted whatever was offered | The reply's `u16` at offset 12 **must equal the offered version** or the guest fast-fails (bugcheck) | a fast-fail instead of a clean handshake | high |
@@ -232,7 +232,7 @@ this binary.
 | M9 | Handles operations 7, 8, 9, 10, 3 | Same set (plus 13 only with sub-channels) | no gap | high |
 | M10 | Completion descriptor type 11, flags 0 (`inferred`) | This driver does not look at the type or flags; `vmbkmcl` decides | still unverified | open |
 | M11 | Counts `dropped_other_operation` for operations 4, 5, 6, 12 | Not sent by Windows (resets are local); operation 12 only for Fibre Channel | the counters stay 0 | high |
-| M12 | No host-initiated packets are sent | Windows honours `ENUMERATE_BUS` (0xB), operation `0xE`, `FCHBA_DATA` (0xC); ignores `REMOVE_DEVICE` (2) | when hvworker later needs to add a disk after boot it should send 0xB | high |
+| M12 | No host-initiated packets are sent | Windows honours `ENUMERATE_BUS` (0xB), operation `0xE`, `FCHBA_DATA` (0xC); ignores `REMOVE_DEVICE` (2) | when hvmkit later needs to add a disk after boot it should send 0xB | high |
 | M13 | The SRB timeout field is "60" in the notes | The field carries the class driver's `TimeOutValue` | do not assume 60 | high |
 
 ## 9. Minimal set for a read-only disk (what this binary supports, and what it does not)

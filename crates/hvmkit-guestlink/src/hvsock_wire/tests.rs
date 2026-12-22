@@ -10,7 +10,7 @@ use super::*;
 use crate::channel::{CarrierEnd, ChannelState, CloseCause, GuestChannel, GuestLink};
 use crate::hvsock::{HvConfig, HvConn, HvError, State};
 use crate::hvsock_link::HvSockLink;
-use hvworker_vmbus::message::kind;
+use hvmkit_vmbus::message::kind;
 
 const PORT: u32 = 0x4857;
 const V51: u32 = 5 << 16 | 1;

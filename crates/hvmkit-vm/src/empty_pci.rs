@@ -4,14 +4,14 @@
 //! back, and then (with no DMI date, as here) finding a host bridge or a VGA controller on bus 0
 //! (`pci_check_type1`, `pci_sanity_check`). With no PCI host the ports read all ones, so the kernel logged
 //! `PCI: Fatal: No config space access function found` and `PCI: System does not support PCI` (first real boot,
-//! 2026-12-19). This answers the same ports as an otherwise empty bus: [`hvworker_pci::PciBus`] with the host bridge of
+//! 2026-12-19). This answers the same ports as an otherwise empty bus: [`hvmkit_pci::PciBus`] with the host bridge of
 //! [`crate::pci_host`] at slot 0, every other function absent (reads all ones). It is not described to the guest in the
 //! ACPI tables and owns no memory window, so RAM limits and the tables are unchanged; with a PCI device configured the
 //! real [`crate::PciHost`] answers and this is not installed.
 
 use crate::bus::IoAccess;
 use crate::pci_host::{HOST_BRIDGE_SLOT, PciHost};
-use hvworker_pci::{Function, PciBus};
+use hvmkit_pci::{Function, PciBus};
 
 /// Vendor and device id of the bridge: the same as the one the PCI host carries.
 const VENDOR: u16 = 0x1B36;

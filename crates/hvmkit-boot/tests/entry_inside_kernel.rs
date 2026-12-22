@@ -1,7 +1,7 @@
 //! The 64-bit entry point is 0x200 past the load address: a plan must not start the guest where the image put nothing.
 
-use hvworker_boot::boot::{self, BootError};
-use hvworker_boot::setup::SetupError;
+use hvmkit_boot::boot::{self, BootError};
+use hvmkit_boot::setup::SetupError;
 
 const RAM: u64 = 256 << 20;
 

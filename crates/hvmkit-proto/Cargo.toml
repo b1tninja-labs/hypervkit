@@ -1,10 +1,10 @@
 [package]
-name = "hvworker-proto"
+name = "hvmkit-proto"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "hvworker-proto: the worker control protocol (bounded NDJSON framing and codec, messages, the worker state machine and an in-memory fake worker); std only, no partition, no threads, no I/O"
+description = "hvmkit-proto: the worker control protocol (bounded NDJSON framing and codec, messages, the worker state machine and an in-memory fake worker); std only, no partition, no threads, no I/O"
 publish = false
 
 [lints]

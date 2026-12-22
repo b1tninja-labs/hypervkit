@@ -19,13 +19,13 @@
 
 use std::collections::BTreeMap;
 
-use hvworker_netvsc::{
+use hvmkit_netvsc::{
     InjectRefused, MAX_INJECT_FRAME, MAX_INJECT_FRAME_WINDOWS, NetProfile, NetvscLink,
     NetvscResponder, NetvscStats, P5_MIN_TRAILING_PAD, RECV_SECTION_RING, RECV_SECTION_SIZE,
     SEND_SECTION_SIZE, parse_rndis_data,
 };
-use hvworker_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
-use hvworker_vmbus::{PageMemory, SparseMemory};
+use hvmkit_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
+use hvmkit_vmbus::{PageMemory, SparseMemory};
 
 const RECV_HANDLE: u32 = 0xe1e11;
 const RECV_PFN0: u64 = 0x2000;
@@ -897,7 +897,7 @@ fn received_message_length_equals_range_length() {
 }
 
 #[test]
-fn every_message_hvworker_publishes_passes_the_guest_validator() {
+fn every_message_hvmkit_publishes_passes_the_guest_validator() {
     let mut w = World::ready(NetProfile::WindowsShaped);
     for d in publish_everything(&mut w) {
         assert!(
@@ -1464,7 +1464,7 @@ fn unknown_ppi_type_is_skipped_by_size() {
     let mut m = with_spare(guest_msg(&f, &unknown), 0x24);
     put(&mut m, 0x1c, 0x21d);
     assert!(guest_validate(m.len(), &m).is_err());
-    // What hvworker publishes carries no PPI at all, which the guest accepts (G1).
+    // What hvmkit publishes carries no PPI at all, which the guest accepts (G1).
     let mut w = World::ready(NetProfile::WindowsShaped);
     w.r.inject_frame(&f).unwrap();
     let d = w.poll_deliveries().remove(0);

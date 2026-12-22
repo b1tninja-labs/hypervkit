@@ -27,10 +27,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use hvworker_virtio::blk::{BlkError, BlockBackend};
-use hvworker_vm::storvsc::disk::{DiskStats, ReadOnlyDisk};
-use hvworker_vm::storvsc::{StorProfile, StorvscResponder};
-use hvworker_vmbus::probe::{Packet, ProbeResponder};
+use hvmkit_virtio::blk::{BlkError, BlockBackend};
+use hvmkit_vm::storvsc::disk::{DiskStats, ReadOnlyDisk};
+use hvmkit_vm::storvsc::{StorProfile, StorvscResponder};
+use hvmkit_vmbus::probe::{Packet, ProbeResponder};
 
 struct Rng(u64);
 impl Rng {
@@ -578,7 +578,7 @@ fn standard_inquiry() -> Vec<u8> {
     d[2] = 5;
     d[3] = 2;
     d[4] = 0x1f;
-    d[8..16].copy_from_slice(b"HVWORKER");
+    d[8..16].copy_from_slice(b"HVMKIT  ");
     d[16..32].copy_from_slice(b"VIRTUAL DISK    ");
     d[32..36].copy_from_slice(b"0001");
     d
@@ -833,7 +833,7 @@ struct Tally {
     opcodes: Vec<u64>,
 }
 
-fn check_reply(i: u64, c: &Case, exp: &Exp, reps: &[hvworker_vmbus::probe::Reply]) {
+fn check_reply(i: u64, c: &Case, exp: &Exp, reps: &[hvmkit_vmbus::probe::Reply]) {
     match &exp.want {
         Want::Drop => assert!(reps.is_empty(), "case {i}: expected no reply for {c:?}"),
         want => {

@@ -64,8 +64,8 @@ Confidence words: **high** = constant or branch read directly in decompiled code
   (a failed open logs "Failed to open channel offering"). `vmbuspipe.dll` `FUN_180005db4` (`0x180005db4`) enumerates the
   device interfaces of the class GUID (SetupDi-style `DevObj*` calls), reads a registry value of each, and hands the callback
   the device path and a 16-byte value derived from the interface (that this value is the offer's instance id is inferred, medium).
-- **Consequence for hvworker (U15, narrowed strongly):** an offer with the right class GUID and an instance GUID that is
-  **not** the one in the guest table is enumerated and **ignored**; the channel never opens. hvworker's repeated-byte
+- **Consequence for hvmkit (U15, narrowed strongly):** an offer with the right class GUID and an instance GUID that is
+  **not** the one in the guest table is enumerated and **ignored**; the channel never opens. hvmkit's repeated-byte
   instance GUIDs (`[0x11;16]`, ...) would not match any of these services. Confidence medium-high; the open half is a live check.
   Closes U15 (code side) for both `icsvc.dll` and `icsvcvss.dll`.
 - On Windows 6.2 and later the enumeration is one pass (no polling); on older versions the framework retries until the

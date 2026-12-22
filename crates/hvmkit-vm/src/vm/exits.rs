@@ -11,7 +11,7 @@ use crate::hypercall::Effect;
 use crate::legacy_pci::LegacyMem;
 use crate::msr::MsrOutcome;
 use crate::pci_host::PciHost;
-use hvworker_sys::{
+use hvmkit_sys::{
     EXIT_HALT, EXIT_HYPERCALL, EXIT_INTERRUPT_WINDOW, EXIT_IO_PORT, EXIT_MEMORY_ACCESS,
     EXIT_MSR_ACCESS, ExitContext, GuestMemory, HResult, InterruptControl, IoPortContext,
     REG_PENDING_EVENT, RegisterValue, reg,
@@ -375,7 +375,7 @@ impl Monitor {
             // Not answered (outside the table under the `Fault` policy): the guest gets the `#GP` it would have had; `Rip`
             // stays on the instruction. Under `ReadZeroWriteIgnore` an unknown access comes back as `Read(0)` or `Written`.
             MsrOutcome::Fault => {
-                Some(hv.set_registers(vp, &[(REG_PENDING_EVENT, hvworker_sys::pending_gp_fault())]))
+                Some(hv.set_registers(vp, &[(REG_PENDING_EVENT, hvmkit_sys::pending_gp_fault())]))
             }
         }
     }

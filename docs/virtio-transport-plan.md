@@ -1,8 +1,8 @@
 # Plan: how a virtio device reaches the Linux guest (transport options)
 
 Written 2026-12-19. A research note. Nothing here was run: no partition, no VM, no Hyper-V script, no download. It compares three
-ways to attach `hvworker-virtio` devices to the Linux guest that already boots (`crates/hvworker-sys/tests/linux.rs`, the
-`hvworker-vm` runner), recommends one, and leaves the owner decisions open (section 8).
+ways to attach `hvmkit-virtio` devices to the Linux guest that already boots (`crates/hvmkit-sys/tests/linux.rs`, the
+`hvmkit-vm` runner), recommends one, and leaves the owner decisions open (section 8).
 
 ## 0. How to read the claims
 
@@ -24,13 +24,13 @@ catalogue either.
 
 ## 1. The facts everything else rests on
 
-**The guest today** `[repo]`: `crates/hvworker-boot/src/acpi.rs` builds RSDP, XSDT, FADT, MADT and a DSDT. The FADT sets
+**The guest today** `[repo]`: `crates/hvmkit-boot/src/acpi.rs` builds RSDP, XSDT, FADT, MADT and a DSDT. The FADT sets
 `HW_REDUCED_ACPI`; the MADT has flags 0 and one Processor Local APIC entry per CPU and **no I/O APIC entry**; the DSDT holds only
 `\_SB_.VMBS` (`_HID "VMBus"`, `_UID 0`, empty `_CRS`). `docs/linux-guest-plan.md` records that the kernel prints
-`No IOAPIC entries present` and `PCI: Fatal: No config space access function found`. `PortBus` (`hvworker-vm/src/bus.rs`) answers
+`No IOAPIC entries present` and `PCI: Fatal: No config space access function found`. `PortBus` (`hvmkit-vm/src/bus.rs`) answers
 only 0x3F8, 0x42/0x43/0x61 and 0x70/0x71; any other port reads as all ones and drops writes, so 0xCF8/0xCFC are unanswered.
 `Vm::run_loop` handles three exits (I/O port, hypercall, halt); anything else, including a memory-access exit, ends the run as
-`Ending::Unhandled`. `hvworker-sys` has no `WHvRequestInterrupt`; its only injection paths are `post_synic_message` and
+`Ending::Unhandled`. `hvmkit-sys` has no `WHvRequestInterrupt`; its only injection paths are `post_synic_message` and
 `signal_synic_event`.
 
 **The host kernel configuration** `[cfg]` (read from the IKCFG of the kernel image, 2026-12-19). This answers two open items and
@@ -163,11 +163,11 @@ I/O APIC to the MADT and emulate it.
 - No exit for the interrupt itself: `WHvRequestInterrupt` is a host call.
 - Possibly `WHvRunVpExitReasonX64ApicEoi` for level interrupts (U5).
 
-**Host code needed beyond `hvworker-virtio`**
+**Host code needed beyond `hvmkit-virtio`**
 
-1. `hvworker-sys`: `WHvRequestInterrupt` and the 16-byte control struct (the `unsafe` stays in that crate).
+1. `hvmkit-sys`: `WHvRequestInterrupt` and the 16-byte control struct (the `unsafe` stays in that crate).
 2. A memory-access exit path: a decoded `(gpa, size, read/write, value)` access routed by an address-range table. Either the
-   `WinHvEmulation` API through callbacks (extern "system" function pointers, again `unsafe` in `hvworker-sys`) or an own decoder
+   `WinHvEmulation` API through callbacks (extern "system" function pointers, again `unsafe` in `hvmkit-sys`) or an own decoder
    for a few `mov` forms (U12). This part is shared by option B.
 3. An I/O APIC model (pure: register file, redirection table with mask/vector/delivery/trigger/polarity, `assert(line)` /
    `deassert(line)` returning an interrupt request, level-retrigger logic) and its glue.
@@ -180,7 +180,7 @@ I/O APIC to the MADT and emulate it.
   `acpi.rs` tests); MADT length `44 + 8n + 12` and the I/O APIC entry fields; the I/O APIC register file (indirect access,
   mask bit, vector, trigger, edge versus level, re-fire on unmask while asserted); the router (width and alignment, unmapped
   address reads as all ones); the instruction decoder or the emulator callback adapter on canned instruction bytes; the existing
-  test driver (`hvworker-virtio`) running behind the router with a recording "interrupt sink" instead of `WHvRequestInterrupt`.
+  test driver (`hvmkit-virtio`) running behind the router with a recording "interrupt sink" instead of `WHvRequestInterrupt`.
 - One ignored partition test: boot with the new tables and assert that the guest (i) leaves `No IOAPIC entries present` out of
   the log, (ii) reads MagicValue/DeviceID of the window and writes Status with ACKNOWLEDGE (U13), and (iii) still completes the
   existing heartbeat exchange (regression of the VMBus path). A used-buffer interrupt is observable only through a device whose
@@ -201,7 +201,7 @@ I/O APIC to the MADT and emulate it.
 
 **Idea.** Present a PCI host bridge and bus 0 with virtio functions. The guest finds devices by scanning configuration space and
 learns, from the MSI-X table it writes, which vector and which APIC to interrupt. No I/O APIC and no change to the interrupt model
-of the rest of the guest. (A pure PCI model, `crates/hvworker-pci`, was an untracked directory in the working tree at the time of
+of the rest of the guest. (A pure PCI model, `crates/hvmkit-pci`, was an untracked directory in the working tree at the time of
 writing; it was not part of this reading beyond the first lines of its `lib.rs`, which describe mechanism #1, ECAM, BARs and
 MSI-X as a pure model.)
 
@@ -258,14 +258,14 @@ address asks for redirection), `DestinationMode` from the address, `TriggerMode`
 byte of the data. The bit layout of the x86 MSI address and data is architecture (Intel SDM), **not read** (U7). Masked entries
 and the pending-bit array need handling (U8).
 
-**Host code needed beyond `hvworker-virtio`**
+**Host code needed beyond `hvmkit-virtio`**
 
-1. `hvworker-sys`: `WHvRequestInterrupt` (as option A, item 1).
+1. `hvmkit-sys`: `WHvRequestInterrupt` (as option A, item 1).
 2. The memory-access exit path (as option A, item 2).
 3. Routing of ports 0xCF8..0xCFF to the PCI model in `PortBus` (the existing `claims` pattern).
 4. A PCI function model (config space, BAR probing and decode, capability list, MSI-X table/PBA): the pure model in
-   `crates/hvworker-pci` covers this; its fitness is for its owner to state.
-5. A virtio-pci register wrapper over `Queue`/the device trait of `hvworker-virtio`, and the interrupt step that turns a pending
+   `crates/hvmkit-pci` covers this; its fitness is for its owner to state.
+5. A virtio-pci register wrapper over `Queue`/the device trait of `hvmkit-virtio`, and the interrupt step that turns a pending
    used-buffer event into an MSI.
 6. The ACPI additions above.
 
@@ -289,7 +289,7 @@ and the pending-bit array need handling (U8).
   IRQ-remap and vPCI code `[cfg]`, which may alter MSI domain selection in a Hyper-V guest (U10). The one cheap probe in
   section 6 answers this before the larger work.
 - Configuration-space details (BAR probing, capability pointers, command register, MSI-X table offset/BIR encoding) come from a
-  specification not in the catalogue; every constant must be read from a source before use (U8; `hvworker-pci` records its own
+  specification not in the catalogue; every constant must be read from a source before use (U8; `hvmkit-pci` records its own
   sources in its README).
 - BAR placement and e820 (U11).
 - A new register model beside the MMIO one (more code than option A for the transport itself), repaid by enumeration: later
@@ -324,7 +324,7 @@ spec says a device MUST (`virtio:virtio-1.4§6.2`, cited by `mmio.rs` and not re
 a decoder-free enumeration probe; not worth a second register model.
 
 **C5. Skip virtio for the first devices.** The guest already has built-in VMBus drivers (`HYPERV_STORAGE`, `HYPERV_NET`,
-`HYPERV_VSOCKETS` `[cfg]`) and `hvworker-vmbus`/`hvworker-vm` already offer channels, exchange rings and signal events
+`HYPERV_VSOCKETS` `[cfg]`) and `hvmkit-vmbus`/`hvmkit-vm` already offer channels, exchange rings and signal events
 (`docs/linux-guest-plan.md`). Virtio is worth its transport cost only for devices where the VMBus device model is the larger job;
 that is an owner call (O1).
 
@@ -336,7 +336,7 @@ that is an owner call (O1).
    ISR/ACK exits occur.
 2. **Option A is the fallback**, chosen only if the cheap probe below shows the kernel will not use MSI-X without an I/O APIC
    (U10). Its transport is already written (`MmioDevice`), which is its one advantage; its interrupt model is its cost.
-3. **Shared first work (either option), no VM needed**: `WHvRequestInterrupt` in `hvworker-sys`; the memory-access exit path
+3. **Shared first work (either option), no VM needed**: `WHvRequestInterrupt` in `hvmkit-sys`; the memory-access exit path
    with its decoder or emulator adapter; the AML builder with multi-byte PkgLength; each with in-memory tests.
 4. **The partition proof must use a built-in guest driver**, not entropy (`HW_RANDOM_VIRTIO=m`). Candidates with built-in drivers
    `[cfg]`: `VIRTIO_BALLOON` (a config-change interrupt is the whole story: the host raises it and the guest writes back
@@ -356,10 +356,10 @@ that is an owner call (O1).
 | U5 | Whether `WHvRunVpExitReasonX64ApicEoi` arrives by default (the header lists it among standard exits, `:2817`, and no enabling property was found); how a level interrupt requested through `WHvRequestInterrupt` is retriggered | WHP Learn pages, small partition test |
 | U6 | `WHvRequestInterrupt` semantics beyond the header: `Destination` meaning (APIC ID in xApic mode), required partition setup, thread rules, error HRESULTs. The Learn page was not read here | Learn page for `WHvRequestInterrupt`, one test |
 | U7 | The x86 MSI address and data bit layout (destination ID, redirection hint, destination mode, vector, trigger) | Intel SDM |
-| U8 | All PCI facts: mechanism #1 layout, type-0 header, BAR probing, capability list, MSI-X capability and table/PBA layout, MSI-X table in a memory BAR, interrupt-pin 0 for no INTx | PCI Local Bus Specification, `pci_regs.h` (see `hvworker-pci` README for how it was read) |
+| U8 | All PCI facts: mechanism #1 layout, type-0 header, BAR probing, capability list, MSI-X capability and table/PBA layout, MSI-X table in a memory BAR, interrupt-pin 0 for no INTx | PCI Local Bus Specification, `pci_regs.h` (see `hvmkit-pci` README for how it was read) |
 | U9 | `PNP0A08`/`PNP0A03` formal meaning and what the kernel needs in `_CRS`, `_OSC`, `_PRT`; the MCFG layout; whether the kernel scans bus 0 by mechanism #1 without MCFG; the exact enumeration log lines | PCI Firmware Specification, `linuxdoc`, partition boot |
 | U10 | That the Linux kernel enables MSI/MSI-X with no I/O APIC, with `HYPERV_IOMMU`, `IRQ_REMAP` and `PCI_HYPERV` built in, and that INTx is not needed | partition boot (the probe in section 6) |
-| U11 | Whether the kernel keeps pre-programmed BARs or reassigns them; where the boot plan's e820 leaves holes for windows | `hvworker-boot` e820 code (not read in detail), partition boot |
+| U11 | Whether the kernel keeps pre-programmed BARs or reassigns them; where the boot plan's e820 leaves holes for windows | `hvmkit-boot` e820 code (not read in detail), partition boot |
 | U12 | That Linux's MMIO accessors use only decodable `mov` forms (so an own decoder is enough); that `WinHvEmulation` is present and usable on the host (the header declares it, the DLL was not checked) | read the DLL list on the host (read-only), canned-instruction tests |
 | U13 | What the Linux virtio core and the built-in console/balloon drivers do at probe (does the core set ACKNOWLEDGE with no matching driver; what the balloon writes back) | `linuxdoc` or the driver source |
 | U14 | Triggers, notification ports and VPCI calls (`WHvCreateTrigger`, `DeviceInterrupt` with MSI address/data, `WHvCreateVpciDevice`): what they do, what they need | WHP Learn pages |
@@ -379,14 +379,14 @@ that is an owner call (O1).
 | O7 | Where the BAR/MMIO windows live relative to RAM and the e820 map | high, above 3 GiB, subject to U11 |
 | O8 | Whether I/O-space BARs (C3) are an accepted later optimisation | later |
 | O9 | Whether the kick moves to a doorbell/trigger object once the exit path works (U14) | later |
-| O10 | Who owns `crates/hvworker-pci` and whether it is the PCI model for option B | the owner of that directory |
+| O10 | Who owns `crates/hvmkit-pci` and whether it is the PCI model for option B | the owner of that directory |
 
 ## 9. What was read, and how
 
 - `AGENTS.md`, `PLAN.md`, `ROADMAP.md` (rows `src.virtio`, `guest.linux`), `docs/linux-guest-plan.md`, `docs/sources.md`,
-  `crates/hvworker-boot/src/acpi.rs`, `crates/hvworker-virtio/src/*` (heads and public surface), `crates/hvworker-vm/src/bus.rs`
-  and `vm.rs` (the run loop), `crates/hvworker-sys` (the list of exported calls), and the first lines of the untracked
-  `crates/hvworker-pci/src/lib.rs`.
+  `crates/hvmkit-boot/src/acpi.rs`, `crates/hvmkit-virtio/src/*` (heads and public surface), `crates/hvmkit-vm/src/bus.rs`
+  and `vm.rs` (the run loop), `crates/hvmkit-sys` (the list of exported calls), and the first lines of the untracked
+  `crates/hvmkit-pci/src/lib.rs`.
 - `virtio_read` of `virtio:virtio-1.4§4.1.1`, `§4.1.2`, `§4.1.3`, `§4.1.4`, `§4.1.4.2`, `§4.1.4.4`, `§4.1.4.10`, `§4.1.5`, `§4.2`,
   `§4.2.2.2`, `§4.2.3.4`, `§5`. `uefi_read` of `uefi:acpi-6.6§5.2.12`, `§5.2.12.3`, `§5.2.12.4`, `§5.2.12.5`, `§5.2.13`,
   `§6.1`, `§6.4.3.4`, `§6.4.3.6`, `§6.5.5`, `§6.5.6`, `§6.5.11`, `§19.6.65`, `§19.6.151`, `§20.2.4`, `§21.1`. A `uefi_search` for

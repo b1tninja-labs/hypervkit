@@ -1,9 +1,9 @@
-//! Second review pass over `hvworker-netpeer`: the per-source DHCP budget, the known-client reserve, offer-cap and
+//! Second review pass over `hvmkit-netpeer`: the per-source DHCP budget, the known-client reserve, offer-cap and
 //! source-cap edges for small pools, and the clock's jump bound. The frame builders are the test's own.
 #![allow(clippy::cast_possible_truncation, clippy::too_many_lines)]
 
-use hvworker_netpeer::{DhcpConfig, MAX_NOW_STEP, Peer, PeerConfig, checksum};
-use hvworker_netport::{PortId, SwitchHandle, SwitchPort};
+use hvmkit_netpeer::{DhcpConfig, MAX_NOW_STEP, Peer, PeerConfig, checksum};
+use hvmkit_netport::{PortId, SwitchHandle, SwitchPort};
 
 const PEER_MAC: [u8; 6] = [0x02, 0, 0x5e, 0, 0, 0x01];
 const PEER_IP: [u8; 4] = [10, 0, 0, 1];

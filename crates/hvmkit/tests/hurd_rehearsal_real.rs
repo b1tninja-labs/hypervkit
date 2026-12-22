@@ -1,4 +1,4 @@
-//! The Hurd rehearsal: the built `hvworker` binary booting a hand-assembled Multiboot kernel that does, in order, what an early
+//! The Hurd rehearsal: the built `hvmkit` binary booting a hand-assembled Multiboot kernel that does, in order, what an early
 //! gnumach is believed to do at boot (`stub_asm_gnumach/mod.rs`): parse the Multiboot information, read the CMOS memory bytes,
 //! probe the 8042 and the A20 gate, reprogram both 8259s, program PIT channel 0, build a GDT, an IDT and paging with an
 //! identity map and a 0xC0000000 alias, take PIT interrupts through vector 0x20 with `sti` and `hlt`, probe PCI configuration
@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use stub_asm::field;
 use stub_asm_gnumach::{Mutation, STUB_SIZE, STUBS, kernel, kernel_rate};
 
-const BIN: &str = env!("CARGO_BIN_EXE_hvworker");
+const BIN: &str = env!("CARGO_BIN_EXE_hvmkit");
 const CMDLINE: &str = "console=com0 root=part:1:device:hd0";
 const MOD0_STRING: &str = "ext2fs --readonly -T typed ${root} $(task-create) $(task-resume)";
 const MOD1_STRING: &str = "exec /hurd/exec $(exec-task=task-create)";
@@ -64,8 +64,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(tag: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("hvworker-hurdreh-{}-{tag}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hvmkit-hurdreh-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create the scratch directory");
         Self(dir)
     }
@@ -100,7 +99,7 @@ fn run_cli(dir: &Scratch, args: &[&str]) -> Outcome {
         .stdout(std::fs::File::create(&out).unwrap())
         .stderr(std::fs::File::create(&err).unwrap())
         .spawn()
-        .expect("start hvworker");
+        .expect("start hvmkit");
     let status = loop {
         if let Some(status) = child.try_wait().expect("wait") {
             break Some(status);
@@ -412,7 +411,7 @@ fn pins(o: &Outcome) -> Vec<String> {
     if !s.contains("pci 00000000 00081B36 06000000\n") {
         p.push("the one PCI function is not 1B36:0008, class 06 00 00".into());
     }
-    if text(s, "loader=").as_deref() != Some("hvworker") {
+    if text(s, "loader=").as_deref() != Some("hvmkit") {
         p.push(format!("loader= {:?}", text(s, "loader=")));
     }
     p

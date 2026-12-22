@@ -1,4 +1,4 @@
-//! Seeded, deterministic, dependency-free fuzz of `hvworker_sys::mmio_decode::{MmioInsn, StringInsn}::decode` through
+//! Seeded, deterministic, dependency-free fuzz of `hvmkit_sys::mmio_decode::{MmioInsn, StringInsn}::decode` through
 //! the public API only, in all three code modes.
 //!
 //! Three kinds of check:
@@ -29,7 +29,7 @@
     clippy::struct_excessive_bools
 )]
 
-use hvworker_sys::mmio_decode::{
+use hvmkit_sys::mmio_decode::{
     CodeMode, Direction, Extend, Gpr, MAX_INSN_LEN, MmioInsn, Refusal, Segment, StringInsn,
     StringOp,
 };

@@ -115,7 +115,7 @@ shown by either image**. Do not offer two channels with the same ids until it is
   handlers in `vmrdvcore` do not see IC packets. Open (high that it is not handled here).
 - The only UTF-16 text this DLL sends on a pipe is the `0x0999` trace line above. If the IC ping string is meant as a liveness or
   diagnostic text from the host, it plausibly belongs to the same family, but nothing shows it (low).
-- Conclusion for hvworker: a host that answers the IC negotiation and sends type 6 pings satisfies `icsvcext`; the string content
+- Conclusion for hvmkit: a host that answers the IC negotiation and sends type 6 pings satisfies `icsvcext`; the string content
   is unconstrained (the guest only needs it NUL-terminated within `0x400` characters).
 
 ## 7. What this closes and what stays open

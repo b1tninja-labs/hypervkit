@@ -2,7 +2,7 @@
 //! the edges that break a rule today are in dated allow-lists that only shrink, and a new crate or module with no layer fails.
 //!
 //! Two checks. **Crate edges**: the normal and build dependencies `cargo metadata --no-deps` reports. **Module edges inside
-//! `hvworker-vm`**: a text check of the production code for `crate::<module>` and `hvworker_<crate>` paths (not only `use`
+//! `hvmkit-vm`**: a text check of the production code for `crate::<module>` and `hvmkit_<crate>` paths (not only `use`
 //! lines), with comments, `#[cfg(test)]` and `#[cfg(doc)]` items and test files left out. A module's submodules take its
 //! layer. What a text check cannot see: a path through `super::` that leaves the top-level module, a re-export under another
 //! name, and a macro. An entry says that an edge exists, not how often it is used.
@@ -50,30 +50,30 @@ impl Layer {
     }
 }
 
-/// Every crate of the workspace. `hvworker-vm` is split by module (below) and is not here.
+/// Every crate of the workspace. `hvmkit-vm` is split by module (below) and is not here.
 const CRATES: &[(&str, Layer)] = &[
-    ("hvworker-sys", Layer::Core),
-    ("hvworker-netswitch", Layer::Core),
-    ("hvworker-boot", Layer::Platform),
-    ("hvworker-chipset", Layer::Platform),
-    ("hvworker-pci", Layer::Platform),
-    ("hvworker-nic-legacy", Layer::Platform),
-    ("hvworker-hv", Layer::HyperV),
-    ("hvworker-vmbus", Layer::HyperV),
-    ("hvworker-netvsc", Layer::HyperV),
-    ("hvworker-guestlink", Layer::HyperV),
-    ("hvworker-virtio", Layer::Virtio),
-    ("hvworker-netport", Layer::Adapter),
-    ("hvworker-netpeer", Layer::Adapter),
-    ("hvworker", Layer::FrontEnd),
-    ("hvworker-proto", Layer::Control),
-    ("hvworker-testkit", Layer::TestSupport),
+    ("hvmkit-sys", Layer::Core),
+    ("hvmkit-netswitch", Layer::Core),
+    ("hvmkit-boot", Layer::Platform),
+    ("hvmkit-chipset", Layer::Platform),
+    ("hvmkit-pci", Layer::Platform),
+    ("hvmkit-nic-legacy", Layer::Platform),
+    ("hvmkit-hv", Layer::HyperV),
+    ("hvmkit-vmbus", Layer::HyperV),
+    ("hvmkit-netvsc", Layer::HyperV),
+    ("hvmkit-guestlink", Layer::HyperV),
+    ("hvmkit-virtio", Layer::Virtio),
+    ("hvmkit-netport", Layer::Adapter),
+    ("hvmkit-netpeer", Layer::Adapter),
+    ("hvmkit", Layer::FrontEnd),
+    ("hvmkit-proto", Layer::Control),
+    ("hvmkit-testkit", Layer::TestSupport),
 ];
 
 /// The assembly crate: its modules have layers of their own, so the crate as a whole may depend on L0 to L2.
-const ASSEMBLY: &str = "hvworker-vm";
+const ASSEMBLY: &str = "hvmkit-vm";
 
-/// Every top-level module of `hvworker-vm`.
+/// Every top-level module of `hvmkit-vm`.
 const MODULES: &[(&str, Layer)] = &[
     ("bus", Layer::Core),
     ("clock", Layer::Core),
@@ -101,46 +101,46 @@ const MODULES: &[(&str, Layer)] = &[
 /// Normal dependency edges that break a rule today: from, to, the date listed, why. It only shrinks.
 const CRATE_ALLOW: &[(&str, &str, &str, &str)] = &[
     (
-        "hvworker-guestlink",
-        "hvworker-virtio",
+        "hvmkit-guestlink",
+        "hvmkit-virtio",
         "2026-12-21",
         "the hvsock link carries virtio-vsock as well as VMBus",
     ),
     (
-        "hvworker-virtio",
-        "hvworker-pci",
+        "hvmkit-virtio",
+        "hvmkit-pci",
         "2026-12-21",
         "the virtio-pci transport is in the device crate",
     ),
 ];
 
-/// Upward dev-dependencies of L0 (section 4, "open check"; rule 9 allows them in tests). `hvworker-sys` has no normal edge to
+/// Upward dev-dependencies of L0 (section 4, "open check"; rule 9 allows them in tests). `hvmkit-sys` has no normal edge to
 /// any of them: `-boot` is compared with its register constants (`src/regs/tests.rs`) and drives `tests/linux.rs`, `-hv` gives
 /// CPUID overrides to `tests/apic.rs` and codecs to `tests/linux.rs`, `-vmbus` the host and ring of `tests/linux.rs`.
 const L0_DEV_UPWARD: &[(&str, &str)] = &[
-    ("hvworker-sys", "hvworker-boot"),
-    ("hvworker-sys", "hvworker-hv"),
-    ("hvworker-sys", "hvworker-vmbus"),
+    ("hvmkit-sys", "hvmkit-boot"),
+    ("hvmkit-sys", "hvmkit-hv"),
+    ("hvmkit-sys", "hvmkit-vmbus"),
 ];
 
-/// Module edges of `hvworker-vm` that break a rule, listed 2026-12-21. The monitor (`vm`) is the one assembly point (D2), so
+/// Module edges of `hvmkit-vm` that break a rule, listed 2026-12-21. The monitor (`vm`) is the one assembly point (D2), so
 /// most are its own, until the seams of M4 and the moves of M5. It only shrinks; a new entry needs its own dated line.
 const MODULE_ALLOW: &[(&str, &str)] = &[
     ("bus", "devices"),
     ("bus", "empty_pci"),
     // 2026-12-21: the port bus answers the legacy PCI bus beside the empty one (docs/targets/legacy.md 16.33).
     ("bus", "legacy_pci"),
-    ("chipset_host", "hvworker-virtio"),
-    ("pci_host", "hvworker-virtio"),
-    ("storvsc", "hvworker-virtio"),
+    ("chipset_host", "hvmkit-virtio"),
+    ("pci_host", "hvmkit-virtio"),
+    ("storvsc", "hvmkit-virtio"),
     ("vm", "chipset_host"),
     ("vm", "devices"),
     ("vm", "fb"),
-    ("vm", "hvworker-boot"),
-    ("vm", "hvworker-hv"),
-    ("vm", "hvworker-netvsc"),
-    ("vm", "hvworker-virtio"),
-    ("vm", "hvworker-vmbus"),
+    ("vm", "hvmkit-boot"),
+    ("vm", "hvmkit-hv"),
+    ("vm", "hvmkit-netvsc"),
+    ("vm", "hvmkit-virtio"),
+    ("vm", "hvmkit-vmbus"),
     ("vm", "hypercall"),
     // 2026-12-21: the monitor reaches the legacy card through memory and interrupt paths (docs/targets/legacy.md 16.34).
     ("vm", "legacy_pci"),
@@ -151,7 +151,7 @@ const MODULE_ALLOW: &[(&str, &str)] = &[
     ("vm", "synthdev"),
 ];
 
-/// The files of `hvworker-vm` that may name a `GuestDialect` variant, listed 2026-12-21: the preset table and the modules the
+/// The files of `hvmkit-vm` that may name a `GuestDialect` variant, listed 2026-12-21: the preset table and the modules the
 /// dialect selects.
 const DIALECT_FILES: &[&str] = &["machine.rs", "vm/config.rs", "vm/monitor.rs"];
 
@@ -359,13 +359,13 @@ fn the_upward_dev_edges_of_the_core_are_the_listed_ones() {
     assert!(
         !edges
             .iter()
-            .any(|(from, _, dev)| from == "hvworker-sys" && !dev),
-        "hvworker-sys has a normal dependency on a workspace crate"
+            .any(|(from, _, dev)| from == "hvmkit-sys" && !dev),
+        "hvmkit-sys has a normal dependency on a workspace crate"
     );
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Module edges inside hvworker-vm.
+// Module edges inside hvmkit-vm.
 // ---------------------------------------------------------------------------------------------------------------------
 
 fn source_dir() -> PathBuf {
@@ -409,7 +409,7 @@ fn production_code(text: &str) -> String {
     out
 }
 
-/// Every production file of `hvworker-vm` but `lib.rs`, as (path under `src` with `/`, its production code).
+/// Every production file of `hvmkit-vm` but `lib.rs`, as (path under `src` with `/`, its production code).
 fn production_files() -> Vec<(String, String)> {
     let root = source_dir();
     let mut pending = vec![root.clone()];
@@ -474,11 +474,11 @@ fn module_layer(name: &str) -> Option<Layer> {
     MODULES.iter().find(|(n, _)| *n == name).map(|(_, l)| *l)
 }
 
-/// What `code` names outside its own module: `hvworker-vm` modules and workspace crates, with their layers.
+/// What `code` names outside its own module: `hvmkit-vm` modules and workspace crates, with their layers.
 fn targets(code: &str, exports: &BTreeMap<String, String>) -> Vec<(String, Layer)> {
     let mut found = Vec::new();
     for (at, _) in code.match_indices("crate::") {
-        // `$crate::` and `pub(crate)` are not this; `hvworker_x::crate::` does not exist.
+        // `$crate::` and `pub(crate)` are not this; `hvmkit_x::crate::` does not exist.
         let rest = &code[at + "crate::".len()..];
         assert!(
             !rest.starts_with('{'),
@@ -500,7 +500,7 @@ fn targets(code: &str, exports: &BTreeMap<String, String>) -> Vec<(String, Layer
             found.push((krate, layer));
         }
     }
-    for (at, _) in code.match_indices("hvworker_") {
+    for (at, _) in code.match_indices("hvmkit_") {
         let name = identifier(&code[at..]).replace('_', "-");
         let layer = crate_layer(&name);
         found.push((name, layer));
@@ -552,7 +552,7 @@ fn a_guest_dialect_variant_is_named_only_where_listed() {
 #[test]
 fn the_machine_profile_is_pure() {
     let banned = [
-        "hvworker_sys",
+        "hvmkit_sys",
         "std::fs",
         "std::io",
         "std::net",

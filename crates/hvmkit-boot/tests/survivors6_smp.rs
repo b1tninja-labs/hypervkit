@@ -1,9 +1,9 @@
-//! Tests that kill the survivors of `docs/mutation-audit-round6-2026-12-20.md` for `hvworker_boot::smp_tables`: the
+//! Tests that kill the survivors of `docs/mutation-audit-round6-2026-12-20.md` for `hvmkit_boot::smp_tables`: the
 //! parameter limits (APIC base alignment, ISA override count, IRQ and pin bounds) and the end of the BIOS area. Public API
 //! only. Every limit here is the module's own, not a platform fact: the MP layout is **unconfirmed (from memory)**.
 #![allow(clippy::missing_panics_doc)]
 
-use hvworker_boot::smp_tables::{
+use hvmkit_boot::smp_tables::{
     self, AcpiAt, Area, BIOS_AREA_END, IsaOverride, Layout, MAX_ISA_OVERRIDES, MpAt, SmpError,
     SmpParams,
 };

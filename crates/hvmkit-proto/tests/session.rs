@@ -1,11 +1,11 @@
 //! Whole sessions against the fake worker.
 
-use hvworker_proto::fake::{Fake, values};
-use hvworker_proto::json::Value;
-use hvworker_proto::limits::{
+use hvmkit_proto::fake::{Fake, values};
+use hvmkit_proto::json::Value;
+use hvmkit_proto::limits::{
     MAX_LINE, MAX_SCROLLBACK, MAX_SHUTDOWN_WAIT_MS, MAX_VIEWER_QUEUE, MAX_VIEWERS,
 };
-use hvworker_proto::{Action, Capability, Config, Token};
+use hvmkit_proto::{Action, Capability, Config, Token};
 
 fn config() -> Config {
     Config {
@@ -54,7 +54,7 @@ fn a_whole_run() {
     let mut f = Fake::new(config());
     assert_eq!(
         f.worker.greeting(),
-        r#"{"event":"hello","proto":[1],"worker":"hvworker","build":"test"}"#
+        r#"{"event":"hello","proto":[1],"worker":"hvmkit","build":"test"}"#
     );
     assert_eq!(
         f.call(HELLO)[0].to_text(),

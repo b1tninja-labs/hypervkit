@@ -1,10 +1,10 @@
-//! Tests that kill the surviving mutants of `docs/mutation-audit-2026-12-19.md` for `hvworker-hv`.
+//! Tests that kill the surviving mutants of `docs/mutation-audit-2026-12-19.md` for `hvmkit-hv`.
 //!
 //! Equivalent, no test: the two `kvp.rs:237` rows (the validators repeat the checks) and `kvp.rs:70`
 //! `text.len() < 2 -> < 1` (a length of 0 is below 1 as well, a length of 1 is odd and refused by the parity check).
 
-use hvworker_hv::ic::IcError;
-use hvworker_hv::ic::kvp::{
+use hvmkit_hv::ic::IcError;
+use hvmkit_hv::ic::kvp::{
     TYPE_STRING, VALUE_BYTES, build_enumerate_reply, build_set, parse_enumerate_reply, parse_set,
     utf16z,
 };

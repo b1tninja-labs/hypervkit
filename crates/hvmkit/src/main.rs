@@ -1,4 +1,4 @@
-//! The `hvworker` program. See [`hvworker::cli`] for the arguments and exit codes.
+//! The `hvmkit` program. See [`hvmkit::cli`] for the arguments and exit codes.
 
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -6,15 +6,15 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hvworker::cli::{self, Command, InitrdSource, RunOptions};
-use hvworker::netsim;
-use hvworker::serial_attach::{self, PumpEnd, ZeroRead};
-use hvworker_sys::{RawConsole, RawModeError, VtConsole};
-use hvworker_vm::follow::terminal::TERMINAL_RESET;
-use hvworker_vm::initrd::{
+use hvmkit::cli::{self, Command, InitrdSource, RunOptions};
+use hvmkit::netsim;
+use hvmkit::serial_attach::{self, PumpEnd, ZeroRead};
+use hvmkit_sys::{RawConsole, RawModeError, VtConsole};
+use hvmkit_vm::follow::terminal::TERMINAL_RESET;
+use hvmkit_vm::initrd::{
     KVP_DAEMON_SECONDS, hvc_writer_initrd, kvp_daemon_initrd_for, sleeper_initrd,
 };
-use hvworker_vm::{
+use hvmkit_vm::{
     Ending, FollowHandle, FrameSource, ProbeSpec, SystemClock, TerminalFollow, Vm, VmConfig,
     VmError,
 };
@@ -26,7 +26,7 @@ fn main() -> ExitCode {
         if let Ok(text) = arg.into_string() {
             args.push(text);
         } else {
-            eprintln!("hvworker: argument {} is not valid Unicode", i + 1);
+            eprintln!("hvmkit: argument {} is not valid Unicode", i + 1);
             return ExitCode::from(cli::EXIT_USAGE);
         }
     }
@@ -41,15 +41,15 @@ fn main() -> ExitCode {
         }
         Ok(Command::Run(options)) => run(&options),
         Err(error) => {
-            eprintln!("hvworker: {error}");
+            eprintln!("hvmkit: {error}");
             ExitCode::from(cli::EXIT_USAGE)
         }
     }
 }
 
 fn info() {
-    println!("hvworker {}", env!("CARGO_PKG_VERSION"));
-    match hvworker_sys::hypervisor_present() {
+    println!("hvmkit {}", env!("CARGO_PKG_VERSION"));
+    match hvmkit_sys::hypervisor_present() {
         Ok(true) => println!("Windows Hypervisor Platform: present"),
         Ok(false) => println!("Windows Hypervisor Platform: not present"),
         Err(error) => println!("Windows Hypervisor Platform: unknown ({error:?})"),
@@ -60,7 +60,7 @@ fn info() {
 }
 
 fn usage_failure(error: &cli::UsageError) -> ExitCode {
-    eprintln!("hvworker: {error}");
+    eprintln!("hvmkit: {error}");
     ExitCode::from(cli::EXIT_USAGE)
 }
 
@@ -69,12 +69,12 @@ fn usage_failure(error: &cli::UsageError) -> ExitCode {
 fn multiboot_boot(
     options: &cli::MultibootOptions,
     mem_mib: u64,
-) -> Result<hvworker_vm::vm::MultibootBoot, cli::UsageError> {
-    use hvworker_vm::vm::multiboot_boot::{
+) -> Result<hvmkit_vm::vm::MultibootBoot, cli::UsageError> {
+    use hvmkit_vm::vm::multiboot_boot::{
         MAX_KERNEL_FILE_BYTES, MAX_MODULE_FILE_BYTES, check_input_path, read_file_capped,
         read_files_within,
     };
-    let fail = |what: String, e: hvworker_vm::vm::multiboot_boot::ReadCapError| {
+    let fail = |what: String, e: hvmkit_vm::vm::multiboot_boot::ReadCapError| {
         cli::UsageError(format!("{what} {e}"))
     };
     // Every path is judged by its text before any file is touched, so a network path is never contacted.
@@ -94,7 +94,7 @@ fn multiboot_boot(
         .zip(datas)
         .map(|(m, data)| (m.string.clone(), data))
         .collect();
-    let boot = hvworker_vm::vm::MultibootBoot {
+    let boot = hvmkit_vm::vm::MultibootBoot {
         kernel: kernel.into(),
         modules,
         cmdline: options.cmdline.clone(),
@@ -108,7 +108,7 @@ fn multiboot_boot(
 /// The in-process switch for `--net-switch`; a legacy card has its own MAC, which the peer must not share.
 fn build_sim(options: &RunOptions) -> Result<netsim::NetSim, String> {
     if options.legacy_nic.is_some() {
-        netsim::build_with_guest_mac(options.net_peer.as_ref(), hvworker_vm::legacy_pci::CARD_MAC)
+        netsim::build_with_guest_mac(options.net_peer.as_ref(), hvmkit_vm::legacy_pci::CARD_MAC)
     } else {
         netsim::build(options.net_peer.as_ref())
     }
@@ -124,7 +124,7 @@ fn run(options: &RunOptions) -> ExitCode {
         }
     };
     if let Some(path) = &options.fb_snapshot {
-        if let Err(error) = hvworker_vm::fb::check_snapshot_path(path, Path::is_dir) {
+        if let Err(error) = hvmkit_vm::fb::check_snapshot_path(path, Path::is_dir) {
             return usage_failure(&cli::UsageError(format!("--fb-snapshot {error}")));
         }
     }
@@ -144,7 +144,7 @@ fn run(options: &RunOptions) -> ExitCode {
     }
     if let Some(path) = &options.windows_disk {
         // Opened read-only here and nowhere else; the error names the kind of failure, not the path.
-        match hvworker_vm::vm::WindowsDisk::from_file(path) {
+        match hvmkit_vm::vm::WindowsDisk::from_file(path) {
             Ok(disk) => config.windows_disk = Some(disk),
             Err(error) => {
                 return usage_failure(&cli::UsageError(format!("--windows-disk: {error}")));
@@ -159,7 +159,7 @@ fn run(options: &RunOptions) -> ExitCode {
     }
     if let Some(path) = &options.ide_disk {
         // Read-only, and the error names the kind of failure, not the path.
-        match hvworker_vm::vm::multiboot_boot::ide_factory_from_file(path) {
+        match hvmkit_vm::vm::multiboot_boot::ide_factory_from_file(path) {
             Ok(factory) => config.ide = Some(factory),
             Err(error) => return usage_failure(&cli::UsageError(format!("--ide-disk: {error}"))),
         }
@@ -168,7 +168,7 @@ fn run(options: &RunOptions) -> ExitCode {
     let mut vm = match booted {
         Ok(vm) => vm,
         Err(error) => {
-            eprintln!("hvworker: boot failed: {error}");
+            eprintln!("hvmkit: boot failed: {error}");
             return ExitCode::from(cli::EXIT_BOOT);
         }
     };
@@ -210,8 +210,8 @@ fn run(options: &RunOptions) -> ExitCode {
         }
     }
     // The windows clock line: empty unless one of the two clock flags is set.
-    eprint!("{}", hvworker_vm::vm::windows_clock_text(&config));
-    eprint!("{}", hvworker_vm::vm::windows_tsc_hz_text(&config));
+    eprint!("{}", hvmkit_vm::vm::windows_clock_text(&config));
+    eprint!("{}", hvmkit_vm::vm::windows_tsc_hz_text(&config));
     if let Some(sim) = &sim {
         eprint!("{}", sim.summary(options.verbose));
     }
@@ -254,13 +254,13 @@ fn boot(
 fn start_serial_stdin(vm: &Vm) -> Option<RawConsole> {
     let (terminal, zero) = match RawConsole::enter() {
         Ok(terminal) => {
-            eprintln!("hvworker: serial stdin: raw terminal; Ctrl-] . ends the run");
+            eprintln!("hvmkit: serial stdin: raw terminal; Ctrl-] . ends the run");
             (Some(terminal), ZeroRead::CtrlZ)
         }
         Err(RawModeError::NotAConsole) => (None, ZeroRead::Eof),
         Err(error) => {
             eprintln!(
-                "hvworker: serial stdin: {error}; input is passed through as the console gives it"
+                "hvmkit: serial stdin: {error}; input is passed through as the console gives it"
             );
             (None, ZeroRead::Eof)
         }
@@ -274,17 +274,17 @@ fn start_serial_stdin(vm: &Vm) -> Option<RawConsole> {
         match end {
             PumpEnd::Quit => input.stop_run(),
             // Nothing reads any more, so give the keys (Ctrl-C included) back to the system.
-            PumpEnd::Eof => hvworker_sys::restore_now(),
+            PumpEnd::Eof => hvmkit_sys::restore_now(),
             PumpEnd::Failed(why) => {
-                hvworker_sys::restore_now();
-                eprintln!("hvworker: serial stdin: reading failed: {why}");
+                hvmkit_sys::restore_now();
+                eprintln!("hvmkit: serial stdin: reading failed: {why}");
             }
         }
     });
     terminal
 }
 
-/// The most the boot planner can place: it refuses RAM above 4 GiB (`hvworker_boot` `plan_core`), so no kernel or initramfs
+/// The most the boot planner can place: it refuses RAM above 4 GiB (`hvmkit_boot` `plan_core`), so no kernel or initramfs
 /// file larger than that can ever be loaded. The host's choice, not an observed value.
 const MAX_LINUX_INPUT_BYTES: u64 = 4 << 30;
 
@@ -297,7 +297,7 @@ fn linux_input_cap(options: &RunOptions) -> u64 {
 /// Reads the file at `path` under `cap` bytes (the length is checked first, and the read is bounded as well). The error names
 /// the flag, never the path.
 fn read_linux_file(path: &Path, cap: u64, flag: &str) -> Result<Vec<u8>, cli::UsageError> {
-    hvworker_vm::vm::multiboot_boot::read_file_capped(path, cap)
+    hvmkit_vm::vm::multiboot_boot::read_file_capped(path, cap)
         .map_err(|e| cli::UsageError(format!("{flag} {e}")))
 }
 
@@ -305,7 +305,7 @@ fn read_linux_file(path: &Path, cap: u64, flag: &str) -> Result<Vec<u8>, cli::Us
 fn read_linux_inputs(options: &RunOptions) -> Result<(Vec<u8>, Vec<u8>), ExitCode> {
     // The path policy first: `exists` below touches the file system, and a network path must not be contacted.
     let refuse = |path: &Path, flag: &str| -> Result<(), ExitCode> {
-        hvworker_vm::vm::multiboot_boot::check_input_path(path)
+        hvmkit_vm::vm::multiboot_boot::check_input_path(path)
             .map_err(|e| usage_failure(&cli::UsageError(format!("{flag} {e}"))))
     };
     if let cli::KernelSource::Path(path) = &options.kernel {
@@ -331,8 +331,8 @@ fn read_linux_inputs(options: &RunOptions) -> Result<(Vec<u8>, Vec<u8>), ExitCod
         InitrdSource::None => Vec::new(),
         InitrdSource::BuiltinSleeper => sleeper_initrd(),
         InitrdSource::BuiltinHvcWriter => hvc_writer_initrd(cli::HVC_WRITER_MESSAGE),
-        InitrdSource::BuiltinNetProbe => hvworker_vm::initrd_net::net_probe_initrd(),
-        InitrdSource::BuiltinSerialEcho => hvworker_vm::initrd_tty::serial_echo_initrd(),
+        InitrdSource::BuiltinNetProbe => hvmkit_vm::initrd_net::net_probe_initrd(),
+        InitrdSource::BuiltinSerialEcho => hvmkit_vm::initrd_tty::serial_echo_initrd(),
         InitrdSource::BuiltinKvpDaemon => {
             kvp_daemon_initrd_for(options.kvp_daemon_seconds.unwrap_or(KVP_DAEMON_SECONDS))
         }
@@ -393,7 +393,7 @@ fn start_screen(options: &RunOptions) -> Option<VtConsole> {
         Ok(screen) => Some(screen),
         Err(RawModeError::NotAConsole) => None,
         Err(error) => {
-            eprintln!("hvworker: serial stdin: standard output: {error}");
+            eprintln!("hvmkit: serial stdin: standard output: {error}");
             None
         }
     }
@@ -402,9 +402,9 @@ fn start_screen(options: &RunOptions) -> Option<VtConsole> {
 /// Runs the guest for `--timeout-secs`, writing the framebuffer snapshots: one numbered file every `--fb-every-secs` (the run is
 /// made in slices of that length; at most seven files) and the final one at the path itself when the run has ended, however
 /// it ended. The report is the last slice's, with the monitor's counters over the whole run and `elapsed` the whole run's.
-fn run_with_snapshots(vm: &mut Vm, options: &RunOptions) -> hvworker_vm::RunReport {
+fn run_with_snapshots(vm: &mut Vm, options: &RunOptions) -> hvmkit_vm::RunReport {
     let started = Instant::now();
-    let report = hvworker_vm::report::run_sliced(
+    let report = hvmkit_vm::report::run_sliced(
         vm,
         Duration::from_secs(options.timeout_secs),
         options.fb_every_secs.map(Duration::from_secs),
@@ -414,7 +414,7 @@ fn run_with_snapshots(vm: &mut Vm, options: &RunOptions) -> hvworker_vm::RunRepo
             let Some(base) = &options.fb_snapshot else {
                 return false;
             };
-            let Some(path) = hvworker_vm::fb::snapshot_path(base, index) else {
+            let Some(path) = hvmkit_vm::fb::snapshot_path(base, index) else {
                 return false;
             };
             write_snapshot(vm, &path);
@@ -431,7 +431,7 @@ fn run_with_snapshots(vm: &mut Vm, options: &RunOptions) -> hvworker_vm::RunRepo
 fn write_snapshot(vm: &Vm, path: &Path) {
     let Some((frame, source)) = vm.snapshot_frame() else {
         eprintln!(
-            "hvworker: no framebuffer to snapshot (no flushed GPU scanout, no boot framebuffer)"
+            "hvmkit: no framebuffer to snapshot (no flushed GPU scanout, no boot framebuffer)"
         );
         return;
     };
@@ -439,20 +439,20 @@ fn write_snapshot(vm: &Vm, path: &Path) {
         FrameSource::Gpu => "gpu scanout",
         FrameSource::BootFramebuffer => "boot framebuffer",
     };
-    match hvworker_vm::fb::write_ppm(path, &frame) {
+    match hvmkit_vm::fb::write_ppm(path, &frame) {
         Ok(()) => eprintln!(
-            "hvworker: {from} {}x{} written to {} ({} non-black pixels)",
+            "hvmkit: {from} {}x{} written to {} ({} non-black pixels)",
             frame.width(),
             frame.height(),
             path.display(),
             frame.non_black_pixels()
         ),
-        Err(error) => eprintln!("hvworker: framebuffer snapshot failed: {error}"),
+        Err(error) => eprintln!("hvmkit: framebuffer snapshot failed: {error}"),
     }
 }
 
 /// Prints the serial text and console output, or, with `--follow`, a note that they were streamed while the guest ran.
-fn print_streams(options: &RunOptions, report: &hvworker_vm::RunReport) {
+fn print_streams(options: &RunOptions, report: &hvmkit_vm::RunReport) {
     // Without `--follow`, `Vm::run` blocks and the report is the only place the output is, so it is printed here. With
     // it the same bytes were streamed (sanitised) while the guest ran, and a one-line note stands in for the repeat.
     if options.follow {
@@ -478,7 +478,7 @@ fn print_streams(options: &RunOptions, report: &hvworker_vm::RunReport) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hvworker_vm::UnknownMsrPolicy;
+    use hvmkit_vm::UnknownMsrPolicy;
 
     fn options(extra: &[&str]) -> RunOptions {
         let mut args = vec!["run", "--kernel", "k"];

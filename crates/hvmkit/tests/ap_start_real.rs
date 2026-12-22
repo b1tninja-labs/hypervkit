@@ -1,4 +1,4 @@
-//! A Multiboot kernel starts its own application processors through the library path (`hvworker_vm::Vm`), on a real partition.
+//! A Multiboot kernel starts its own application processors through the library path (`hvmkit_vm::Vm`), on a real partition.
 //!
 //! The boot processor copies a real-mode trampoline to 0x8000, writes the memory-mapped local APIC's interrupt command
 //! register for each other processor (INIT, then SIPI with vector 8 twice, with delay loops between), and waits, bounded, for
@@ -13,7 +13,7 @@
 
 mod stub_asm;
 
-use hvworker_vm::{Ending, MultibootBoot, RunReport, Vm, VmConfig};
+use hvmkit_vm::{Ending, MultibootBoot, RunReport, Vm, VmConfig};
 use std::time::{Duration, Instant};
 use stub_asm::{Asm, flat_prologue, show_mem, subroutines, wrap};
 

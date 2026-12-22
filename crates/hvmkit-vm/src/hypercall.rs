@@ -5,12 +5,12 @@
 //! +0xC and the payload from +0x10, at most 0xF0 bytes (`docs/vmbus-observed.md`). HvSignalEvent (0x5D) is issued in
 //! its fast form, with the connection id in RDX.
 
-use hvworker_hv::hypercall::{
+use hvmkit_hv::hypercall::{
     HV_POST_MESSAGE, HV_SIGNAL_EVENT, STATUS_INVALID_HYPERCALL_CODE, call_code, is_fast,
 };
-use hvworker_vmbus::message::{kind, message_kind};
-use hvworker_vmbus::synic::MAX_PAYLOAD;
-use hvworker_vmbus::{Host, HvMessage, PageMemory};
+use hvmkit_vmbus::message::{kind, message_kind};
+use hvmkit_vmbus::synic::MAX_PAYLOAD;
+use hvmkit_vmbus::{Host, HvMessage, PageMemory};
 use std::collections::BTreeMap;
 
 pub mod status;

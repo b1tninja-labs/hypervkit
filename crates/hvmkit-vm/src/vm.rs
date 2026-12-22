@@ -6,7 +6,7 @@
 //! exit to the *monitor* (the thread that called [`Vm::run`]) and waits for its answer. The monitor alone owns everything
 //! the exits touch: the port devices, the hypercall handler, the VMBus host, the integration-component channels, the
 //! per-processor outboxes and guest memory. It is a single owner behind a request channel rather than a `Mutex`, because
-//! `hvworker_sys::GuestMemory` is not `Send` and this crate contains no `unsafe` to make it so. The effect is the one a
+//! `hvmkit_sys::GuestMemory` is not `Send` and this crate contains no `unsafe` to make it so. The effect is the one a
 //! mutex that is never held across `run_once` gives: a processor inside `run_once` holds nothing, and exits are handled
 //! one at a time, in the order they arrive.
 
@@ -43,7 +43,7 @@ pub use config::{
 pub use controls::{BalloonControl, ConsoleInput, SerialInput, ShutdownControl};
 pub use error::VmError;
 pub use handle::{FrameSource, Vm};
-pub use hvworker_virtio::ata::AtaCompat;
+pub use hvmkit_virtio::ata::AtaCompat;
 use hypervisor::Hypervisor;
 use monitor::{Monitor, Step, WakeReason};
 pub use multiboot_boot::{MultibootBoot, MultibootBootError, MultibootReport};
@@ -136,9 +136,9 @@ mod tests {
     use crate::clock::SystemClock;
     use crate::msr::MsrReport;
     use crate::services::{IcKind, IcResults};
-    use hvworker_sys::HResult;
-    use hvworker_vmbus::HvMessage;
-    use hvworker_vmbus::probe::ProbeStats;
+    use hvmkit_sys::HResult;
+    use hvmkit_vmbus::HvMessage;
+    use hvmkit_vmbus::probe::ProbeStats;
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn a_slot_names_its_channel_message_type() {
-        let slot = HvMessage::channel(hvworker_vmbus::message::request_offers())
+        let slot = HvMessage::channel(hvmkit_vmbus::message::request_offers())
             .unwrap()
             .to_bytes();
         assert_eq!(slot_kind(&slot), 3);
@@ -316,8 +316,8 @@ mod tests {
             display: None,
             mmio_refusals: BTreeMap::new(),
             mmio_string_elements: 0,
-            vmbus_late: hvworker_vmbus::LateStats::default(),
-            vmbus_gpadl: hvworker_vmbus::GpadlStats::default(),
+            vmbus_late: hvmkit_vmbus::LateStats::default(),
+            vmbus_gpadl: hvmkit_vmbus::GpadlStats::default(),
         };
         assert_eq!(report.hypercalls(0x5d), 4);
         assert_eq!(report.hypercalls(0x5c), 0);

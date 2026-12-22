@@ -1,11 +1,11 @@
-//! The virtio-net specific helpers of the netport tests, built on the shared guest driver of `hvworker-testkit`.
+//! The virtio-net specific helpers of the netport tests, built on the shared guest driver of `hvmkit-testkit`.
 #![allow(clippy::cast_possible_truncation, dead_code)]
 
-use hvworker_testkit::World;
-use hvworker_virtio::mmio::F_VERSION_1;
-use hvworker_virtio::net;
-use hvworker_virtio::queue::DESC_F_WRITE;
-use hvworker_virtio::{GuestMemory, VirtioDevice};
+use hvmkit_testkit::World;
+use hvmkit_virtio::mmio::F_VERSION_1;
+use hvmkit_virtio::net;
+use hvmkit_virtio::queue::DESC_F_WRITE;
+use hvmkit_virtio::{GuestMemory, VirtioDevice};
 
 pub const RX: usize = net::RECEIVEQ as usize;
 pub const TX: usize = net::TRANSMITQ as usize;

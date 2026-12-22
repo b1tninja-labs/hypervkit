@@ -1,9 +1,9 @@
 //! Runs five bytes of our own code in one guest on one empty partition: `mov al,0x42; out 0x80,al; hlt`.
 //!
 //! `#[ignore]`: creates a hypervisor partition and a virtual processor. The owner approved this step in chat on
-//! 2026-12-17. Run on purpose: `cargo test -p hvworker-sys --test vp -- --ignored --nocapture`.
+//! 2026-12-17. Run on purpose: `cargo test -p hvmkit-sys --test vp -- --ignored --nocapture`.
 
-use hvworker_sys::{
+use hvmkit_sys::{
     EXIT_IO_PORT, GuestMemory, Partition, RegisterValue, Run, hypervisor_present, reg,
 };
 use std::time::Duration;

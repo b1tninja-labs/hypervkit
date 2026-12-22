@@ -5,19 +5,19 @@ Investigated 2026-12-19. Read-only on the live tree; the reproduction ran on a `
 
 ## Summary
 
-Not reproduced. `hvworker-guestlink` spawns no child process. `relay-<hash>.exe` is the cargo test binary built from
-`crates/hvworker-guestlink/tests/relay.rs`, so an orphan with that name is a test run that stayed alive after its
+Not reproduced. `hvmkit-guestlink` spawns no child process. `relay-<hash>.exe` is the cargo test binary built from
+`crates/hvmkit-guestlink/tests/relay.rs`, so an orphan with that name is a test run that stayed alive after its
 parent `cargo` was killed or timed out, not a helper that a test failed to reap.
 
 The one unbounded wait found, `Listener::stop`, was bounded afterwards in 4f875d9 (see "Resolution" at the end); the orphan itself was never reproduced.
 
 ## Evidence
 
-- `Command::new` appears nowhere under `crates/hvworker-guestlink` (src or tests). The only threads are the
+- `Command::new` appears nowhere under `crates/hvmkit-guestlink` (src or tests). The only threads are the
   relay's own (`guestlink-accept`, a reader and a writer per connection, in `src/relay.rs`), and the client sockets in
   the tests are in-process loopback `TcpStream`s.
-- `Get-Process` for `relay*` and `hvworker*` at the time of the check: none running.
-- Five runs of `cargo test -p hvworker-guestlink` on the clean copy, each under a 120 s wall limit: every run took 5 to
+- `Get-Process` for `relay*` and `hvmkit*` at the time of the check: none running.
+- Five runs of `cargo test -p hvmkit-guestlink` on the clean copy, each under a 120 s wall limit: every run took 5 to
   7 s (the first included a build) and every suite reported `ok` (unit 0, gaps 5, relay 20, slots 9, doc 0). No
   `relay*` process was left after any run. The wrapper's `ExitCode` read back empty (a `Start-Process -PassThru` quirk),
   so the verdict rests on the `test result: ok` lines, not on an exit code.
@@ -51,14 +51,14 @@ If the hang recurs, capture the pid and `Get-CimInstance Win32_Process` command 
 ## Resolution
 
 Fixed in 4f875d9 (2026-12-19), after this note was written; the analysis above is kept as it was. `Listener::stop` in
-`crates/hvworker-guestlink/src/relay.rs` no longer joins the accept thread unconditionally. It raises the stop flag, then
+`crates/hvmkit-guestlink/src/relay.rs` no longer joins the accept thread unconditionally. It raises the stop flag, then
 loops on `JoinHandle::is_finished()`: each pass it repeats the self-connect (250 ms timeout, `WAKE_CONNECT_TIMEOUT`) and
 sleeps 2 ms (`STOP_POLL`), and when a 2 s deadline (`STOP_DEADLINE`) passes it drops the handle, which detaches the thread (it
 exits by itself the next time `accept` returns). `stop` returns `true` when it joined and `false` when it detached, a second
 call is a no-op, and a counter of live accept threads (`ACCEPT_THREADS`) lets a test see growth. `Relay`'s `Drop` therefore
 cannot hang on it.
 
-Seven tests in `crates/hvworker-guestlink/src/relay/tests.rs` cover it: `stop_detaches_a_stuck_accept_thread_instead_of_joining_it`,
+Seven tests in `crates/hvmkit-guestlink/src/relay/tests.rs` cover it: `stop_detaches_a_stuck_accept_thread_instead_of_joining_it`,
 `stop_retries_the_wake_up_until_one_lands`, `stop_after_the_thread_already_ended_joins_at_once`,
 `relay_drop_does_not_hang_on_a_stuck_accept_thread`, `stop_listener_twice_and_after_shutdown_is_harmless`,
 `many_listeners_created_and_dropped_leave_no_thread_behind` and `stop_under_a_connection_flood_is_bounded`. They were listed

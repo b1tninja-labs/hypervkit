@@ -1,8 +1,8 @@
 # Guest reset through the legacy PC devices: real-partition run, 2026-12-20
 
 What was measured on this host (one partition at a time through `scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter guest_reset`,
-64 MiB, one processor, a hand-assembled Multiboot kernel from `crates/hvworker/tests/stub_asm`, no disk, no network, no existing VM). Source tree: a
-`git archive` of `38ccf54` plus the files named in the change, not a commit; the binary is the `hvworker` built from that tree.
+64 MiB, one processor, a hand-assembled Multiboot kernel from `crates/hvmkit/tests/stub_asm`, no disk, no network, no existing VM). Source tree: a
+`git archive` of `38ccf54` plus the files named in the change, not a commit; the binary is the `hvmkit` built from that tree.
 
 ## What changed
 
@@ -26,7 +26,7 @@ exit code is 0, like a power-off (`cli::exit_code`).
 
 The two reset runs saw exactly 14 exits (13 on COM1 for `LD OK\nbefore\n` and the one write); `pm1a power-off write seen false`. The four tests each ran in 0.3 to
 0.4 s, and the three `legacy_devices` tests still pass in the same run (1.3 s, 1.1 s, 0.7 s) after the `0xFE` write was moved out of their kernel into
-`crates/hvworker/tests/guest_reset_real.rs`.
+`crates/hvmkit/tests/guest_reset_real.rs`.
 
 ## Not covered
 

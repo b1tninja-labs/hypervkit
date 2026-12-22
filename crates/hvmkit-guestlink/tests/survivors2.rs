@@ -1,11 +1,11 @@
 //! Tests that kill the surviving mutants of `docs/mutation-audit-round2-2026-12-19.md` for the hvsock link of
-//! `hvworker-guestlink`. Public API only. Line numbers are those of audit base `4f875d9`.
+//! `hvmkit-guestlink`. Public API only. Line numbers are those of audit base `4f875d9`.
 #![allow(clippy::missing_panics_doc)]
 
 use std::io::ErrorKind;
 
-use hvworker_guestlink::hvsock::{HvConfig, ServiceId, State};
-use hvworker_guestlink::{GuestLink, HvSockLink, MAX_HVSOCK_CONNECTIONS, PeerEvent};
+use hvmkit_guestlink::hvsock::{HvConfig, ServiceId, State};
+use hvmkit_guestlink::{GuestLink, HvSockLink, MAX_HVSOCK_CONNECTIONS, PeerEvent};
 
 const PORT: u32 = 0x4857;
 

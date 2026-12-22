@@ -6,9 +6,9 @@
 
 #![allow(clippy::assert_is_empty)]
 
-use hvworker_sys::GuestMemory;
-use hvworker_vm::pci_host::MEM64_BASE;
-use hvworker_vm::{IoAccess, PciDevices, PciHost};
+use hvmkit_sys::GuestMemory;
+use hvmkit_vm::pci_host::MEM64_BASE;
+use hvmkit_vm::{IoAccess, PciDevices, PciHost};
 
 const RAM: usize = 1 << 20;
 const AVAIL_TX: u64 = 0x12000;

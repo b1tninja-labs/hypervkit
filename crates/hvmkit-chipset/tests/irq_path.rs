@@ -5,10 +5,10 @@
 
 use std::sync::Arc;
 
-use hvworker_chipset::pic::{MASTER_CMD, MASTER_DATA, Pic8259, SLAVE_CMD, SLAVE_DATA};
-use hvworker_chipset::pit::{self, Pit8254};
-use hvworker_chipset::uart::Uart16550Rx;
-use hvworker_chipset::{Clock, ManualClock};
+use hvmkit_chipset::pic::{MASTER_CMD, MASTER_DATA, Pic8259, SLAVE_CMD, SLAVE_DATA};
+use hvmkit_chipset::pit::{self, Pit8254};
+use hvmkit_chipset::uart::Uart16550Rx;
+use hvmkit_chipset::{Clock, ManualClock};
 
 struct Rng(u64);
 

@@ -162,7 +162,7 @@ fn every_service_disabled_offers_nothing_and_the_host_still_builds() {
         };
         let services = configured_services(&config);
         assert!(services.is_empty());
-        let _host = hvworker_vmbus::Host::new(services.iter().map(|(_, o)| o.clone()).collect());
+        let _host = hvmkit_vmbus::Host::new(services.iter().map(|(_, o)| o.clone()).collect());
     }
 }
 
@@ -188,7 +188,7 @@ fn a_probe_channel_follows_the_highest_relid_offered_whatever_is_disabled() {
         ..VmConfig::default()
     };
     let services = configured_services(&config);
-    let mut host = hvworker_vmbus::Host::new(services.iter().map(|(_, o)| o.clone()).collect());
+    let mut host = hvmkit_vmbus::Host::new(services.iter().map(|(_, o)| o.clone()).collect());
     let id = host.offer_probe([0x77; 16], [0x88; 16], "probe");
     assert_eq!(id.0, 3);
 }
@@ -325,7 +325,7 @@ fn the_rdv_offer_is_a_pipe_mode_offer_carrying_its_instance_in_the_user_data() {
 
 #[test]
 fn a_user_data_of_121_bytes_is_refused_and_120_is_not() {
-    use hvworker_vmbus::message::HvsockError;
+    use hvmkit_vmbus::message::HvsockError;
     assert_eq!(
         Offer::pipe_mode(RDV_CLASS, RDV_INSTANCE, RDV_RELID, &[0; 121]),
         Err(HvsockError::UserDataTooLong { got: 121 })
@@ -335,7 +335,7 @@ fn a_user_data_of_121_bytes_is_refused_and_120_is_not() {
 }
 
 fn contact(version: u32) -> Vec<u8> {
-    hvworker_vmbus::message::InitiateContact {
+    hvmkit_vmbus::message::InitiateContact {
         version,
         target_vcpu: 0,
         interrupt_page: 0,
@@ -393,7 +393,7 @@ fn a_probe_channel_follows_the_rdv_relid() {
 
 #[test]
 fn late_offers_beyond_the_table_limit_are_refused_with_the_rdv_offer_counted() {
-    use hvworker_vmbus::{LateOfferError, MAX_OFFERS};
+    use hvmkit_vmbus::{LateOfferError, MAX_OFFERS};
     let config = VmConfig {
         offer_rdv: true,
         ..windows()

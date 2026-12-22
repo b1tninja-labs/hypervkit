@@ -30,12 +30,12 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use hvworker_guestlink::hvsock::{Cause, Event, HvConfig, ServiceId, State};
-use hvworker_guestlink::hvsock_wire::{
+use hvmkit_guestlink::hvsock::{Cause, Event, HvConfig, ServiceId, State};
+use hvmkit_guestlink::hvsock_wire::{
     HvSockWire, MAX_WIRE_MESSAGE, Outbound, WireError, WireIds, decode_connect_request,
     decode_connect_result, encode_connect_request, encode_connect_result,
 };
-use hvworker_guestlink::{
+use hvmkit_guestlink::{
     ConnId, GuestChannel, GuestLink, HVSOCK_TOTAL_MEMORY_CAP, HvSockError, HvSockLink, HvSockPeer,
     HvSockStats, MAX_HVSOCK_CONNECTIONS,
 };
@@ -351,7 +351,7 @@ impl Session {
             let ch = r.expect("an allowed open under the caps succeeds");
             let id = self.next_id;
             self.next_id += 1;
-            assert_eq!(ch.state(), hvworker_guestlink::ChannelState::Connecting);
+            assert_eq!(ch.state(), hvmkit_guestlink::ChannelState::Connecting);
             self.chans.insert(id, ch);
             self.service_of.insert(id, sid(10 + port as u8));
             self.queue.push_back(Ev::Request(id));

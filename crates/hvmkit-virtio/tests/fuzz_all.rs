@@ -5,7 +5,7 @@
 //! (a known byte stream, with the 64 KiB cap), the network device (frames in and out, intact and in order, with the
 //! eviction counter of the echo peer) and the balloon (a set of page frame numbers).
 //!
-//! The shared PCI driver of `hvworker-testkit` is used as it is.
+//! The shared PCI driver of `hvmkit-testkit` is used as it is.
 //!
 //! No third-party dependencies: a xorshift generator with fixed seeds and bounded iteration counts.
 #![allow(
@@ -24,15 +24,15 @@
 
 use std::collections::BTreeSet;
 
-use hvworker_virtio::balloon::{self, BalloonDevice};
-use hvworker_virtio::blk::{self, BlkDevice, MemBackend};
-use hvworker_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
-use hvworker_virtio::net::{self, EchoBackend, LoopbackBackend, NetDevice};
-use hvworker_virtio::queue::DESC_F_WRITE;
-use hvworker_virtio::rng::MAX_BYTES_PER_REQUEST;
-use hvworker_virtio::{EntropyDevice, GuestMemory, VirtioDevice};
+use hvmkit_virtio::balloon::{self, BalloonDevice};
+use hvmkit_virtio::blk::{self, BlkDevice, MemBackend};
+use hvmkit_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
+use hvmkit_virtio::net::{self, EchoBackend, LoopbackBackend, NetDevice};
+use hvmkit_virtio::queue::DESC_F_WRITE;
+use hvmkit_virtio::rng::MAX_BYTES_PER_REQUEST;
+use hvmkit_virtio::{EntropyDevice, GuestMemory, VirtioDevice};
 
-use hvworker_testkit::{QSIZE, World};
+use hvmkit_testkit::{QSIZE, World};
 
 struct Rng(u64);
 

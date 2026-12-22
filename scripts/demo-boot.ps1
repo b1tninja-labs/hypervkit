@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
-  Boots the host's WSL2 kernel once under hvworker and shows the boot as it happens.
+  Boots the host's WSL2 kernel once under hvmkit and shows the boot as it happens.
 
 .DESCRIPTION
-  Runs `hvworker run --kernel wsl --initrd builtin-sleeper --follow --timestamps --mem-mib 256 --cpus 1 --timeout-secs 60 --shutdown-after 30`.
+  Runs `hvmkit run --kernel wsl --initrd builtin-sleeper --follow --timestamps --mem-mib 256 --cpus 1 --timeout-secs 60 --shutdown-after 30`.
   THIS STARTS A HYPERVISOR PARTITION on the machine (256 MiB, 1 vCPU, at most 60 s, no disk, no network), so it refuses
   to run unless -IUnderstand is given. Builds the release binary first if it is missing or older than the sources.
 
@@ -30,7 +30,7 @@ if (-not $IUnderstand) {
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-$exe = Join-Path $root 'target\release\hvworker.exe'
+$exe = Join-Path $root 'target\release\hvmkit.exe'
 $needBuild = -not (Test-Path $exe)
 if (-not $needBuild) {
     $built = (Get-Item $exe).LastWriteTimeUtc
@@ -39,8 +39,8 @@ if (-not $needBuild) {
     if ($newest -and $newest.LastWriteTimeUtc -gt $built) { $needBuild = $true }
 }
 if ($needBuild) {
-    Write-Host 'Building hvworker (release)...'
-    & cargo build --release -p hvworker
+    Write-Host 'Building hvmkit (release)...'
+    & cargo build --release -p hvmkit
     if ($LASTEXITCODE -ne 0) { Write-Host 'build failed'; exit 1 }
 }
 
@@ -49,7 +49,7 @@ New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $log = Join-Path $logDir ('boot-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
 
 $runArgs = 'run --kernel wsl --initrd builtin-sleeper --follow --timestamps --mem-mib 256 --cpus 1 --timeout-secs 60 --shutdown-after 30'
-Write-Host "Running: hvworker $runArgs"
+Write-Host "Running: hvmkit $runArgs"
 Write-Host "Log: $log"
 Write-Host '--------------------------------------------------'
 

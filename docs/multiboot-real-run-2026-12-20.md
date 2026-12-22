@@ -2,13 +2,13 @@
 
 The owner approved (in chat, 2026-12-20) running the ignored partition tests without asking and widening the envelope as needed.
 This is the first run of `VmConfig::multiboot` (`Vm::boot_multiboot_with_config`, `multiboot_boot.rs`, `multiboot_entry.rs`, the
-`hvworker-boot` loader, the `Entry32` register image of `hvworker-sys`) on a real partition. Before it, nothing in the Multiboot
+`hvmkit-boot` loader, the `Entry32` register image of `hvmkit-sys`) on a real partition. Before it, nothing in the Multiboot
 path had run against WHP.
 
 ## What ran
 
-- Tree: a clean `git archive HEAD` copy (`2feae5d`) with only the three new files overlaid (`crates/hvworker/tests/multiboot_real.rs`,
-  `crates/hvworker/tests/common/mod.rs`, `scripts/run-guest-tests.ps1`), `CARGO_TARGET_DIR` outside the repository.
+- Tree: a clean `git archive HEAD` copy (`2feae5d`) with only the three new files overlaid (`crates/hvmkit/tests/multiboot_real.rs`,
+  `crates/hvmkit/tests/common/mod.rs`, `scripts/run-guest-tests.ps1`), `CARGO_TARGET_DIR` outside the repository.
 - Command: `powershell -File scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter multiboot -TimeoutSeconds 60`
   (the script's lock file; one partition at a time).
 - Envelope used: 256 MiB, 1 vCPU, 30 s run deadline. No disk, no network, no PCI device, no VMBus service. No existing VM, no image
@@ -75,7 +75,7 @@ Reading of the values:
   about the required state remains **unconfirmed** against the text.
 - Not run: more than one vCPU, the `--legacy-irq` chipset (PIT, 8259, receive-capable COM1), the IDE disk, interrupts of any kind,
   a module of page-aligned size beyond 12 bytes, memory above 256 MiB, the CLI flags (`--multiboot-kernel`); only the library path
-  through `hvworker_vm::Vm` was exercised.
+  through `hvmkit_vm::Vm` was exercised.
 - The sleep-control power-off was the end signal; a `hlt` with interrupts off was not exercised (the monitor reports
   `Ending::Halt` for it only when the hypervisor produces the exit).
 

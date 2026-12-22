@@ -1,4 +1,4 @@
-//! Seeded, deterministic, dependency-free differential fuzz of `hvworker_vm::vm::string_io::run_string_io`
+//! Seeded, deterministic, dependency-free differential fuzz of `hvmkit_vm::vm::string_io::run_string_io`
 //! against a naive reference written with 128-bit signed arithmetic.
 //!
 //! Random requests (every address width, direction flag, `rep` or not, element sizes 1, 2, 4 and a bad one, counts
@@ -17,7 +17,7 @@
     clippy::doc_markdown
 )]
 
-use hvworker_vm::vm::string_io::{
+use hvmkit_vm::vm::string_io::{
     AddrWidth, MAX_STRING_ELEMENTS, MemFault, StringIoRequest, StringIoStatus, StringMemory,
     StringPort, run_string_io,
 };

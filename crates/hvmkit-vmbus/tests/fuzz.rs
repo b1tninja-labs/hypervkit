@@ -21,10 +21,10 @@
 
 use std::collections::VecDeque;
 
-use hvworker_vmbus::message::{self, GuestMessage, HostMessage, Offer, Open, gpadl_messages};
-use hvworker_vmbus::ring::{WriteOutcome, split_gpadl};
-use hvworker_vmbus::synic::{MAX_PAYLOAD, SLOT_SIZE};
-use hvworker_vmbus::{Host, HvMessage, PageMemory, Ring, SparseMemory};
+use hvmkit_vmbus::message::{self, GuestMessage, HostMessage, Offer, Open, gpadl_messages};
+use hvmkit_vmbus::ring::{WriteOutcome, split_gpadl};
+use hvmkit_vmbus::synic::{MAX_PAYLOAD, SLOT_SIZE};
+use hvmkit_vmbus::{Host, HvMessage, PageMemory, Ring, SparseMemory};
 
 struct Rng(u64);
 
@@ -520,7 +520,7 @@ fn random_sessions_over_a_small_alphabet_keep_the_host_consistent() {
                     }
                 }
             }
-            assert!(h.channels().len() <= hvworker_vmbus::host::MAX_CHANNELS);
+            assert!(h.channels().len() <= hvmkit_vmbus::host::MAX_CHANNELS);
             let mut relids: Vec<u32> = h.channels().iter().map(|c| c.open.relid).collect();
             relids.sort_unstable();
             relids.dedup();

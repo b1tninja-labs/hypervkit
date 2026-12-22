@@ -1,4 +1,4 @@
-# hvworker-pci
+# hvmkit-pci
 
 A pure model of a PCI function bus a guest enumerates through configuration mechanism #1 (ports `0xCF8`/`0xCFC`) or
 ECAM: `ConfigAddress`, `PciBus` (32 single-function slots), `Function` (type 0 header, BAR sizing, capability list,
@@ -32,7 +32,7 @@ Specification, no PCIe Base Specification and no `linuxdoc` collection. What was
 - Mechanism #1 itself: CONFIG_ADDRESS at 0xCF8 and CONFIG_DATA at 0xCFC..0xCFF, the dword layout (bit 31 enable,
   23:16 bus, 15:11 device, 10:8 function, 7:2 register, 1:0 zero), reserved bits 30:24 being ignored, byte-lane
   access of the data window, and that the address latch reads back as written. The 0xCF8 prototype in
-  `hvworker-sys/tests/linux.rs` shows Linux using those ports, which is evidence of the ports, not of the layout.
+  `hvmkit-sys/tests/linux.rs` shows Linux using those ports, which is evidence of the ports, not of the layout.
 - ECAM layout (bus 27:20, device 19:15, function 14:12, register 11:0) and the 4096-byte per-function space.
 - An absent function reading all-ones, and disabled-enable-bit reads returning all-ones.
 - Extended space (offset 0x100 up) reading zero for a present function.

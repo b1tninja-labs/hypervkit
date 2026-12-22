@@ -185,7 +185,7 @@ fn watch_detection_compares_length_and_mtime() {
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("hvworker-viewer-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hvmkit-viewer-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir.join(name)
 }

@@ -168,7 +168,7 @@ high.
   0xb0027 (device attributes, 0x20 bytes) (`FUN_1c00018a8`). high.
 - **The mouse report layout is not in this driver.** The report descriptor and the report bytes are opaque host data that
   the driver forwards to the HID class driver, so what a mouse event looks like on the wire is whatever descriptor the host
-  chooses to send in the type 2 message. For hvworker this means: choose a descriptor (for example a relative or an
+  chooses to send in the type 2 message. For hvmkit this means: choose a descriptor (for example a relative or an
   absolute pointer) and emit reports that match it. high for the forwarding behaviour; the descriptor the real host sends
   was not observed.
 - Host silence: `FUN_1c000a53c` waits on an event with no timeout after sending the request and reposting the read;

@@ -1,8 +1,8 @@
-//! Tests that kill the surviving mutants of `docs/mutation-audit-round2-2026-12-19.md` for `hvworker-boot`.
+//! Tests that kill the surviving mutants of `docs/mutation-audit-round2-2026-12-19.md` for `hvmkit-boot`.
 //! Line numbers are those of audit base `4f875d9`.
 #![allow(clippy::missing_panics_doc, clippy::cast_possible_truncation)]
 
-use hvworker_boot::elf::{self, ElfError};
+use hvmkit_boot::elf::{self, ElfError};
 
 /// (type, offset, paddr, filesz, memsz, align)
 type Ph = (u32, u32, u32, u32, u32, u32);

@@ -83,7 +83,7 @@ IOCTL struct of `vmbuspiper.dll`, not the wire message.
 
 ## Shutdown and KVP integration components on a real Linux guest (2026-12-19, WSL2 kernel, 1 vCPU, 256 MiB)
 
-Observed with `hvworker-vm` (`crates/hvworker-vm/tests/linux.rs`: `shutdown_request_powers_the_guest_off`,
+Observed with `hvmkit-vm` (`crates/hvmkit-vm/tests/linux.rs`: `shutdown_request_powers_the_guest_off`,
 `kvp_channel_opens_and_the_guest_never_answers_without_a_daemon`), kernel `C:\Program Files\WSL\tools\kernel` (Linux
 6.6.87.2 as in the earlier sections), no disk and no network. The values come from the guest's own console and from the
 host-side log; nothing here was read from a Microsoft binary.
@@ -99,7 +99,7 @@ message). The negotiation reply carries one frame and one message version, as th
 
 **Shutdown request.** Sent 2 s after the channel opened: pipe header, IC header (frame 3.0, message version as chosen,
 type 3, flags 3, transaction id 1), then the 2060-byte payload (reason code 0, timeout 30 s, flags 0, message
-"hvworker shutdown request"). The layout in `hvworker_hv::ic::shutdown` (reason u32, timeout u32, flags u32, 2048-byte
+"hvmkit shutdown request"). The layout in `hvmkit_hv::ic::shutdown` (reason u32, timeout u32, flags u32, 2048-byte
 message) was therefore accepted by a real guest, which closes the "unconfirmed" on the layout for this guest.
 
 - The guest answered at once with a reply of type 3, flags 5, **status 0**, payload size 2060 (the payload begins
@@ -111,11 +111,11 @@ message) was therefore accepted by a real guest, which closes the "unconfirmed" 
   printed `reboot: System halted`:
 
       [    3.249484] hv_utils: Shutdown request received - graceful shutdown initiated
-      [    3.250419] hvworker-helper: /sbin/poweroff ran
+      [    3.250419] hvmkit-helper: /sbin/poweroff ran
       [    3.372539] reboot: System halted
 
 - The helper calls `reboot(2)` with `LINUX_REBOOT_CMD_POWER_OFF`. The line is "System halted", not "Power down":
-  this machine has no ACPI power-off (the tables hvworker builds declare no `_S5`, no PM1 control block), and the
+  this machine has no ACPI power-off (the tables hvmkit builds declare no `_S5`, no PM1 control block), and the
   `reboot` system call turns a power-off into a halt when the kernel has no power-off handler. The kernel then stops
   every processor with `cli; hlt`.
 - **That halt produces no exit.** With the hypervisor's local APIC emulation a processor in `hlt` with interrupts off is
@@ -149,7 +149,7 @@ inside the guest, which this prototype does not have, is the first thing to try 
 
 ## ACPI soft-off on a real Linux guest (2026-12-19, WSL2 kernel 6.6.87.2, 1 vCPU, 256 MiB)
 
-Observed with `shutdown_request_powers_the_guest_off` after `hvworker-boot` gained `acpi::build_with_pm`. Specification
+Observed with `shutdown_request_powers_the_guest_off` after `hvmkit-boot` gained `acpi::build_with_pm`. Specification
 reads (ACPI 6.6 via `primarysource` `uefi_read`): §5.2.9 Tables 5.9 and 5.10 (FADT fields and flags), §4.8.3.2.1 Table 4.13
 (PM1 control: SCI_EN bit 0, SLP_TYP bits 12:10, SLP_EN bit 13), §4.8.3.1.1 Table 4.11, §4.8.3.7 Tables 4.19 and 4.20 (sleep
 control register: SLP_TYP bits 4:2, SLP_EN bit 5; status WAK_STS bit 7), §7.4.2 Table 7.11 (`_Sx` package), §20.2.5.4
@@ -203,9 +203,9 @@ unconfirmed candidate of `docs/vmbus-storage-plan.md`.
 
 ## KVP negotiation once a userspace daemon registers (2026-12-19, WSL2 kernel, 1 vCPU, 256 MiB)
 
-Observed with `crates/hvworker-vm/tests/kvp_linux.rs` (`kvp_negotiates_once_a_daemon_registers`,
+Observed with `crates/hvmkit-vm/tests/kvp_linux.rs` (`kvp_negotiates_once_a_daemon_registers`,
 `kvp_request_a_silent_daemon_leaves_unanswered_is_failed_by_the_driver`) and the initramfs of
-`hvworker_vm::initrd::kvp_daemon_initrd`, whose `/init` mounts devtmpfs, opens `/dev/vmbus/hv_kvp` and writes 7,432 bytes
+`hvmkit_vm::initrd::kvp_daemon_initrd`, whose `/init` mounts devtmpfs, opens `/dev/vmbus/hv_kvp` and writes 7,432 bytes
 with byte 0 = 100. Reasoning in `docs/kvp-investigation.md`, section 8.
 
 - The write was accepted (7,432), the driver returned a 7,432-byte message whose first byte is 100, and 90 ms later the
@@ -220,7 +220,7 @@ with byte 0 = 100. Reasoning in `docs/kvp-investigation.md`, section 8.
 
 ## 2026-12-19: probe channel offered with the candidate SCSI, network and shutdown classes (WSL2 6.6.87.2, 1 vCPU, 256 MiB, 60 s each, one partition at a time, no disk or network)
 
-Observed with `crates/hvworker-vm/tests/probe_linux.rs` (three `#[ignore]` tests, run once each). Instance id `5c5c...` for every probe. Logs: `D:\temp\claude\s\783438191693\scratchpad\probe-scsi.log`, `probe-net.log`, `probe-shutdown.log`. Each run ended at the 60 s deadline. A first network run used wrongly typed bytes (the last six bytes scrambled, my typing error); the guest printed `hv_vmbus: Unknown GUID: f8615163-df3e-46c5-913f-f2d965f20ed0` and recorded nothing; it is kept as `probe-net-wrongbytes.log` and not counted. The constants are now checked against the textual GUIDs by a non-ignored test.
+Observed with `crates/hvmkit-vm/tests/probe_linux.rs` (three `#[ignore]` tests, run once each). Instance id `5c5c...` for every probe. Logs: `D:\temp\claude\s\783438191693\scratchpad\probe-scsi.log`, `probe-net.log`, `probe-shutdown.log`. Each run ended at the 60 s deadline. A first network run used wrongly typed bytes (the last six bytes scrambled, my typing error); the guest printed `hv_vmbus: Unknown GUID: f8615163-df3e-46c5-913f-f2d965f20ed0` and recorded nothing; it is kept as `probe-net-wrongbytes.log` and not counted. The constants are now checked against the textual GUIDs by a non-ignored test.
 
 **SCSI candidate `ba6163d9-04a1-4d29-b605-72e2ffb1dc7f` (relid 3).** The guest bound `hv_storvsc` to it. Records: GPADL 0xe1e10 of 64 pages (256 KiB: upstream ring 32 pages including header page, `downstream=32` pages), then OPEN (`vcpu=0`, 120 bytes of user data, all zero), then exactly one packet and nothing else for the rest of the run: type 6 (inband), flags 0x0001, txid `0xfffffffffffffffd`, data offset 2, length 10 (80 bytes), payload 64 bytes:
 
@@ -246,8 +246,8 @@ Before the open the guest sent eight GPADL body messages (a 1 MiB table). **Diff
 
 Read from the existing host logs; no partition was started for this section and no code changed.
 
-- **The value.** -1070268391 is 0xC0350019, `STATUS_HV_OBJECT_IN_USE` (`Include/10.0.26100.0/shared/ntstatus.h:23300`, also `ERROR_HV_OBJECT_IN_USE` in `winerror.h:53100`), "the object or value was either already in use or being used for a purpose that would not permit completing the operation". The low word 0x19 follows the hypervisor status numbering of its neighbours in that header (0x14 `NOT_ACKNOWLEDGED`, 0x18 `INVALID_SYNIC_STATE`). I did not find a Microsoft page through `msdocs`/`openspecs` that ties it to `WHvPostVirtualProcessorSynicMessage` by name, so "the refusal of a post to an occupied message slot" is the reading that fits `crates/hvworker-hv/src/synic.rs` (`Delivery::SlotOccupied`, TLFS 6.0b 11.4) and the order below; it is not read from a page that says so.
-- **The call.** Only `post_next` in `crates/hvworker-vm/src/vm.rs` writes that text, from `hv.post_synic_message(vp, SINT, message)` (`WHvPostVirtualProcessorSynicMessage`, `WinHvPlatform.h:633`). Event-flag signals log their own result lines (`signal event flag N: Ok(true)`) and none failed.
+- **The value.** -1070268391 is 0xC0350019, `STATUS_HV_OBJECT_IN_USE` (`Include/10.0.26100.0/shared/ntstatus.h:23300`, also `ERROR_HV_OBJECT_IN_USE` in `winerror.h:53100`), "the object or value was either already in use or being used for a purpose that would not permit completing the operation". The low word 0x19 follows the hypervisor status numbering of its neighbours in that header (0x14 `NOT_ACKNOWLEDGED`, 0x18 `INVALID_SYNIC_STATE`). I did not find a Microsoft page through `msdocs`/`openspecs` that ties it to `WHvPostVirtualProcessorSynicMessage` by name, so "the refusal of a post to an occupied message slot" is the reading that fits `crates/hvmkit-hv/src/synic.rs` (`Delivery::SlotOccupied`, TLFS 6.0b 11.4) and the order below; it is not read from a page that says so.
+- **The call.** Only `post_next` in `crates/hvmkit-vm/src/vm.rs` writes that text, from `hv.post_synic_message(vp, SINT, message)` (`WHvPostVirtualProcessorSynicMessage`, `WinHvPlatform.h:633`). Event-flag signals log their own result lines (`signal event flag N: Ok(true)`) and none failed.
 - **Why.** The guest's SINT 2 message slot still holds the previous host message until the guest's end-of-message write; that write is handled by the hypervisor and produces no exit. `post_next` leaves the message at the front of the processor's outbox on a refusal and tries again at the next exit, after every hypercall and 10 ms after the last service pass (`OUTBOX_RETRY`, `next_due`). The guest's first reaction to an offer takes a while, so the second offer's post is refused repeatedly.
 - **Order in the logs (SCSI, network, shutdown-control and an IC-only run alike).** `host channel message 15` (version response), guest `Some(3)` (request offers), `host channel message 1` (offer), refusals, `host channel message 1` (second offer), refusals, then `host channel message 1` (third offer, in the probe runs) and `host channel message 4` (all offers delivered), after which the guest's `Some(8)` GPADL, `Some(9)` bodies and `Some(5)` open follow and `host channel message 10` (GPADL created) and `6` (open result) are delivered. Every message queued was posted, once, in order; none was dropped. This also happened in the IC-only run (`the_host_kernel_boots_and_answers_the_integration_components.log`: the same 54 lines) and in the shutdown control (`probe-shutdown.log`), so it is not specific to the SCSI and network probes.
 - **Why exactly 54.** It is not a count of refusals. `post_next` stops writing the line once `vmbus_log` holds 60 entries (`self.vmbus_log.len() < 60`), and 6 vmbus lines precede the first refusal, so the log fills at 6 + 54 = 60. Every log that has the line has 54 (55 in a few with one extra line); the true number of refusals is unknown, and the log cannot say how long the slot stayed occupied.

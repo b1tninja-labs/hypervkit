@@ -1,13 +1,13 @@
-//! Test-gap pass over `hvworker-chipset`: the manual clocks (they had no test of their own), the HPET comparator
+//! Test-gap pass over `hvmkit-chipset`: the manual clocks (they had no test of their own), the HPET comparator
 //! arming boundary at exactly half the counter range in both 32-bit and 64-bit mode, and every byte value written to
 //! every RTC time register in every data mode against an oracle.
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 
 use std::sync::Arc;
 
-use hvworker_chipset::hpet::{Hpet, HpetConfig};
-use hvworker_chipset::rtc::{self, PORT_DATA, PORT_INDEX, Rtc};
-use hvworker_chipset::{Clock, ManualClock, ManualTime, TimeSource};
+use hvmkit_chipset::hpet::{Hpet, HpetConfig};
+use hvmkit_chipset::rtc::{self, PORT_DATA, PORT_INDEX, Rtc};
+use hvmkit_chipset::{Clock, ManualClock, ManualTime, TimeSource};
 
 #[test]
 fn the_manual_clock_saturates_never_goes_back_and_loses_no_concurrent_advance() {
@@ -277,7 +277,7 @@ fn every_byte_written_to_every_time_register_is_accepted_or_refused_exactly_as_t
 
 // ---- PIC ----------------------------------------------------------------------------------------------------------
 
-use hvworker_chipset::pic::{MASTER_CMD, MASTER_DATA, Pic8259};
+use hvmkit_chipset::pic::{MASTER_CMD, MASTER_DATA, Pic8259};
 
 #[test]
 fn a_new_icw1_restarts_the_sequence_and_operation_words_do_not_advance_it() {

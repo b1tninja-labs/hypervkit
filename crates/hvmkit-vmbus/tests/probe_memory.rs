@@ -4,11 +4,11 @@
 mod common;
 
 use common::guest;
-use hvworker_vmbus::probe::{
+use hvmkit_vmbus::probe::{
     MAX_PROBE_MEMORY_BYTES, MAX_PROBE_MEMORY_OPS, MAX_PROBE_POLL_MEMORY_BYTES,
     MAX_PROBE_POLL_MEMORY_OPS, MemoryError,
 };
-use hvworker_vmbus::{
+use hvmkit_vmbus::{
     GpadlLookup, Packet, PageMemory, PollBudget, ProbeMemory, ProbeResponder, Reply, SparseMemory,
 };
 use std::collections::BTreeMap;
@@ -149,7 +149,7 @@ fn make_gpadl(g: &mut common::Guest, relid: u32, handle: u32, first_pfn: u64) {
     for p in &pfns {
         g.mem.map_page(*p);
     }
-    for m in hvworker_vmbus::message::gpadl_messages(relid, handle, &pfns).unwrap() {
+    for m in hvmkit_vmbus::message::gpadl_messages(relid, handle, &pfns).unwrap() {
         g.host.handle(&m);
     }
     assert!(

@@ -8,8 +8,8 @@
     clippy::assert_is_empty
 )]
 
-use hvworker_vmbus::message::{self, GuestMessage, HostMessage, InitiateContact, Offer, Open};
-use hvworker_vmbus::{
+use hvmkit_vmbus::message::{self, GuestMessage, HostMessage, InitiateContact, Offer, Open};
+use hvmkit_vmbus::{
     Host, HvMessage, LateOfferError, MAX_OFFERS, MAX_PENDING_HOST_MESSAGES, RescindError,
     SparseMemory,
 };

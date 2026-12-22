@@ -13,15 +13,15 @@ use std::path::Path;
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
-use hvworker::cli::DEFAULT_CMDLINE;
-use hvworker::netsim::{self, DEFAULT_POOL, NetSim, PeerOption};
-use hvworker_netport::{SwitchBackend, SwitchPort};
-use hvworker_vm::initrd::sleeper_initrd;
-use hvworker_vm::initrd_net::{
+use hvmkit::cli::DEFAULT_CMDLINE;
+use hvmkit::netsim::{self, DEFAULT_POOL, NetSim, PeerOption};
+use hvmkit_netport::{SwitchBackend, SwitchPort};
+use hvmkit_vm::initrd::sleeper_initrd;
+use hvmkit_vm::initrd_net::{
     NET_PROBE_ARP_REPLY, NET_PROBE_DHCP_OFFER, NET_PROBE_DONE, NET_PROBE_ECHO_REPLY,
     NET_PROBE_START, net_probe_initrd,
 };
-use hvworker_vm::{Ending, NetBackendFactory, PciExtras, Vm, VmConfig};
+use hvmkit_vm::{Ending, NetBackendFactory, PciExtras, Vm, VmConfig};
 
 const KERNEL: &str = r"C:\Program Files\WSL\tools\kernel";
 const MEM_BYTES: u64 = 256 * 1024 * 1024;
@@ -106,10 +106,10 @@ fn pair(
     config_b: VmConfig,
     deadline: Duration,
 ) -> (Outcome, Outcome) {
-    // `HVWORKER_TWO_GUESTS_STAGGER_MS` starts guest B that many milliseconds after guest A and drops the barrier, so that A
+    // `HVMKIT_TWO_GUESTS_STAGGER_MS` starts guest B that many milliseconds after guest A and drops the barrier, so that A
     // is already running when B is made. Unset or 0: both boot at once and wait for each other before running.
     let stagger = Duration::from_millis(
-        std::env::var("HVWORKER_TWO_GUESTS_STAGGER_MS")
+        std::env::var("HVMKIT_TWO_GUESTS_STAGGER_MS")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(0),
@@ -262,7 +262,7 @@ fn two_guests_on_one_switch_without_a_peer_see_each_others_broadcasts() {
 #[test]
 #[ignore = "creates two bare hypervisor partitions at once in one process, no virtual processor, no guest code (256 MiB and 1 MiB of memory); owner approved 2026-12-19; run on purpose"]
 fn two_bare_partitions_which_mapping_does_the_second_one_refuse() {
-    use hvworker_sys::{GuestMemory, Partition};
+    use hvmkit_sys::{GuestMemory, Partition};
     // Memory first: it is dropped after the partitions that map it.
     let mut mem_a = GuestMemory::new(256 * 1024 * 1024).expect("memory A");
     let mut mem_b_small = GuestMemory::new(4096).expect("memory B small");
@@ -299,7 +299,7 @@ fn two_bare_partitions_which_mapping_does_the_second_one_refuse() {
 #[test]
 #[ignore = "creates two bare hypervisor partitions at once in one process, no virtual processor, no guest code (4 KiB of memory each); owner approved 2026-12-19; run on purpose"]
 fn two_bare_partitions_does_the_order_of_the_mappings_matter() {
-    use hvworker_sys::{GuestMemory, Partition};
+    use hvmkit_sys::{GuestMemory, Partition};
     let mut mem_a = GuestMemory::new(4096).expect("memory A");
     let mut mem_b = GuestMemory::new(4096).expect("memory B");
     let make = |name: &str| {

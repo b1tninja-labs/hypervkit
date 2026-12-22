@@ -14,14 +14,14 @@ use crate::pci_host::{BoxedNetBackend, PciDevices, PciExtras};
 use crate::services::IcKind;
 use crate::storvsc::disk::{DiskError, DiskStats, ReadOnlyDisk};
 use crate::storvsc::{StorProfile, StorvscResponder, StorvscStats};
-use hvworker_hv::ic::IcProfile;
-use hvworker_hv::ic::engine::EngineConfig;
-use hvworker_hv::ic::timesync::ClockSource;
-use hvworker_netvsc::{NetProfile, NetvscLink, NetvscResponder, NetvscStats, RECV_SECTION_SIZE};
-use hvworker_virtio::ata::AtaCompat;
-use hvworker_virtio::blk::{BlkError, BlockBackend, ReadOnlyMemBackend, SECTOR};
-use hvworker_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
-pub use hvworker_vmbus::probe_spec::{ProbeResponderFactory, ProbeSpec};
+use hvmkit_hv::ic::IcProfile;
+use hvmkit_hv::ic::engine::EngineConfig;
+use hvmkit_hv::ic::timesync::ClockSource;
+use hvmkit_netvsc::{NetProfile, NetvscLink, NetvscResponder, NetvscStats, RECV_SECTION_SIZE};
+use hvmkit_virtio::ata::AtaCompat;
+use hvmkit_virtio::blk::{BlkError, BlockBackend, ReadOnlyMemBackend, SECTOR};
+use hvmkit_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
+pub use hvmkit_vmbus::probe_spec::{ProbeResponderFactory, ProbeSpec};
 use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -130,7 +130,7 @@ pub struct VmConfig {
     pub ide_compat: AtaCompat,
     /// VMBus probe channels to offer, after the integration components (relids from the next free one up, in this order).
     /// Each is a channel the host accepts and records and, without a responder, never writes to
-    /// (`hvworker_vmbus::probe`). Empty by default; empty, the offers and every other behaviour are as before.
+    /// (`hvmkit_vmbus::probe`). Empty by default; empty, the offers and every other behaviour are as before.
     pub probe: Vec<ProbeSpec>,
     /// Receives the serial port's and the console's output as it arrives, while [`Vm::run`] is running. The report holds
     /// the same bytes afterwards and its caps are unchanged. `None` by default.
@@ -150,7 +150,7 @@ pub struct VmConfig {
     /// What the monitor does with an MSR access its table does not cover: [`UnknownMsrPolicy::Fault`] (inject `#GP`, the
     /// default) or [`UnknownMsrPolicy::ReadZeroWriteIgnore`] (an experiment: the guest sees the MSR as present and zero).
     pub unknown_msr: UnknownMsrPolicy,
-    /// Drive the integration channels with the periodic engine ([`hvworker_hv::ic::engine::IcEngine`]) instead of the
+    /// Drive the integration channels with the periodic engine ([`hvmkit_hv::ic::engine::IcEngine`]) instead of the
     /// single request each channel sends once: heartbeats at a cadence with a liveness verdict, time samples (only with
     /// [`VmConfig::guest_clock`]), a KVP harvest and the shutdown request, with a counter for everything the engine drops.
     /// Off by default; [`GuestDialect::Windows`] turns it on (see [`VmConfig::ic_engine_enabled`]). With it off every byte
@@ -201,7 +201,7 @@ pub struct VmConfig {
     /// The processor (TSC) clock, in Hz, to set as partition property `ProcessorClockFrequency` (0x1007) when
     /// [`VmConfig::windows_frequency_msrs`] is set. `None` (the default) means the host's own value, read through
     /// `WHvGetCapability(ProcessorClockFrequency)`; the boot is refused if that cannot be read. **Needs
-    /// `windows_frequency_msrs`**, and must lie in `MIN_PROCESSOR_CLOCK_HZ` to `MAX_PROCESSOR_CLOCK_HZ` of `hvworker-sys`.
+    /// `windows_frequency_msrs`**, and must lie in `MIN_PROCESSOR_CLOCK_HZ` to `MAX_PROCESSOR_CLOCK_HZ` of `hvmkit-sys`.
     /// The unit (Hz) is **unconfirmed** by the header.
     pub tsc_hz: Option<u64>,
     // ---- windows_clock: end ----
@@ -491,7 +491,7 @@ pub(crate) fn open_judged(path: &Path) -> Result<std::fs::File, WindowsDiskError
             });
         }
     };
-    match hvworker_sys::final_path_of_file(&file) {
+    match hvmkit_sys::final_path_of_file(&file) {
         Ok(resolved) => path_policy(&resolved)?,
         Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {}
         Err(e) => return Err(WindowsDiskError::Io(e.kind())),
@@ -694,13 +694,13 @@ impl fmt::Debug for NetBackendFactory {
 }
 
 /// The hook that drives what a network backend is attached to, from the monitor's own thread and on its existing wake
-/// cadence (no thread is started for it). `hvworker-vm` cannot depend on the switch crate, so the caller closes over its own
+/// cadence (no thread is started for it). `hvmkit-vm` cannot depend on the switch crate, so the caller closes over its own
 /// `SwitchHandle` and peer and does the work in the closure: typically `handle.pump(secs, budget)`, `peer.poll(secs)`,
 /// `handle.pump(secs, budget)`.
 ///
 /// **Unit.** The closure is given *milliseconds*. The switch's ageing (300 ticks) and move hold-down (10 ticks) are tuned for
 /// seconds, so a closure that passes the argument to `SwitchHandle::pump` unchanged ages a MAC out after 300 ms: convert
-/// with `millis / 1000` first (`hvworker::netsim` does).
+/// with `millis / 1000` first (`hvmkit::netsim` does).
 ///
 /// The closure gets the monitor clock in milliseconds since the [`Vm`] was created (the clock of [`Vm::boot_linux_with_clock`], monotonic). It is
 /// called once per servicing pass (a wake-up with no exit, which with a hook installed happens at least every 50 ms) and once
@@ -896,11 +896,11 @@ impl VmConfig {
             if !self.windows_frequency_msrs {
                 return Err("tsc_hz needs windows_frequency_msrs".to_owned());
             }
-            if !hvworker_sys::processor_clock_hz_is_valid(hz) {
+            if !hvmkit_sys::processor_clock_hz_is_valid(hz) {
                 return Err(format!(
                     "tsc_hz {hz} is outside {} to {} Hz",
-                    hvworker_sys::MIN_PROCESSOR_CLOCK_HZ,
-                    hvworker_sys::MAX_PROCESSOR_CLOCK_HZ
+                    hvmkit_sys::MIN_PROCESSOR_CLOCK_HZ,
+                    hvmkit_sys::MAX_PROCESSOR_CLOCK_HZ
                 ));
             }
         }

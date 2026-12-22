@@ -6,11 +6,11 @@
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 #![allow(clippy::cast_possible_wrap, clippy::many_single_char_names)]
 
-use hvworker_chipset::hpet::{self, Hpet, HpetConfig};
-use hvworker_chipset::ioapic::{self, IoApic};
-use hvworker_chipset::pic::{self, Pic8259};
-use hvworker_chipset::rtc::{self, Rtc};
-use hvworker_chipset::{Clock, ManualClock, ManualTime};
+use hvmkit_chipset::hpet::{self, Hpet, HpetConfig};
+use hvmkit_chipset::ioapic::{self, IoApic};
+use hvmkit_chipset::pic::{self, Pic8259};
+use hvmkit_chipset::rtc::{self, Rtc};
+use hvmkit_chipset::{Clock, ManualClock, ManualTime};
 use std::sync::Arc;
 
 /// xorshift64*: small, fixed-seed, good enough to wander the input space.

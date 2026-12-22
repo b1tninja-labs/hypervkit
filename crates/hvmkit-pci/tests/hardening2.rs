@@ -20,7 +20,7 @@
     clippy::single_match_else
 )]
 
-use hvworker_pci::{
+use hvmkit_pci::{
     BarHandler, BarHit, BarKind, BarSpec, ConfigAddress, EcamAddress, Function, FunctionBuilder,
     HitTarget, MsixConfig, PciBus, PciError, Space, command, reg,
 };
@@ -979,7 +979,7 @@ fn msix_signalling_with_pending_bits_far_past_the_table_never_corrupts_the_pba()
                     .msix_table()
                     .unwrap()
                     .entry(n)
-                    .is_none_or(hvworker_pci::MsixEntry::masked);
+                    .is_none_or(hvmkit_pci::MsixEntry::masked);
                 let got = f.msix_signal(n);
                 if n < 70 && f.msix_enabled() {
                     if before && !masked {

@@ -70,7 +70,7 @@
 #![allow(clippy::cast_possible_truncation)]
 
 const OEM_ID: &[u8; 6] = b"HVWKR ";
-const OEM_TABLE_ID: &[u8; 8] = b"HVWORKER";
+const OEM_TABLE_ID: &[u8; 8] = b"HVMKIT  ";
 const CREATOR_ID: &[u8; 4] = b"HVWK";
 const HEADER_LEN: usize = 36;
 const FADT_LEN: usize = 276;
@@ -621,7 +621,7 @@ fn fadt(dsdt_address: u64, pm: Option<&PowerManagement>) -> Vec<u8> {
         table[148..160].copy_from_slice(&io_gas(pm.pm1a_evt_blk, 32, 2));
         table[172..184].copy_from_slice(&io_gas(pm.pm1a_cnt_blk, 16, 2));
     }
-    table[268..276].copy_from_slice(b"hvworker"); // Hypervisor Vendor Identity
+    table[268..276].copy_from_slice(b"hvmkit  "); // Hypervisor Vendor Identity
     checksum_fix(&mut table, 9);
     table
 }

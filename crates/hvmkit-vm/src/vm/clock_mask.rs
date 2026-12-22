@@ -1,7 +1,7 @@
 //! The synthetic processor feature mask of the partition, and the two Windows clock opt-ins that add one bit each.
 //!
 //! [`synthetic_mask`] is the only place the mask is decided; `Vm` setup passes its result to the platform call, so
-//! `hvworker-sys` never sees a [`VmConfig`]. With neither opt-in set the result is [`DEFAULT_MASK`], the constant
+//! `hvmkit-sys` never sees a [`VmConfig`]. With neither opt-in set the result is [`DEFAULT_MASK`], the constant
 //! the prototype settled on, and a Linux boot is byte-identical to the one before this module existed.
 //!
 //! **Provenance of the bit meanings.** Bit 9 (`AccessPartitionReferenceTsc`) and bit 11 (`AccessFrequencyRegs`) are named
@@ -14,7 +14,7 @@
 //! - K22: the frequency MSRs (`0x4000_0022`, `0x4000_0023`) are read only if leaf `0x4000_0003` **EDX bit 8** is set; the
 //!   kernel does not test the privilege bit 11 itself. That setting mask bit 11 makes WHP set EDX bit 8, and that WHP then
 //!   serves non-zero values, are **predictions**: the ignored test `the_windows_mask_leaf_values_are_recorded` in
-//!   `hvworker-sys/tests/cpuid.rs` would record them, and has not been run.
+//!   `hvmkit-sys/tests/cpuid.rs` would record them, and has not been run.
 //!
 //! **Recorded 2026-12-20** (`docs/partition-run-2026-12-20.md`): WHP does set EDX bit 8. The first recording said `rdmsr`
 //! `0x4000_0022` returned 0 with the mask alone; **that was a defect of the recording** (the test never stepped over its
@@ -63,7 +63,7 @@ pub struct ClockFrequencies {
 /// Decides the frequency properties for `config`: `None` unless [`VmConfig::windows_frequency_msrs`] (then nothing is set and
 /// the partition is as it always was). The TSC value is [`VmConfig::tsc_hz`] or else `host_tsc` (the host's
 /// `ProcessorClockFrequency` capability); the APIC value is always `host_apic` (the `InterruptClockFrequency` capability),
-/// there being no source here for a fixed one. Both are validated against the ranges of `hvworker-sys`.
+/// there being no source here for a fixed one. Both are validated against the ranges of `hvmkit-sys`.
 ///
 /// # Errors
 ///
@@ -71,8 +71,8 @@ pub struct ClockFrequencies {
 /// of range.
 pub fn resolve_frequencies(
     config: &VmConfig,
-    host_tsc: impl FnOnce() -> Result<u64, hvworker_sys::HResult>,
-    host_apic: impl FnOnce() -> Result<u64, hvworker_sys::HResult>,
+    host_tsc: impl FnOnce() -> Result<u64, hvmkit_sys::HResult>,
+    host_apic: impl FnOnce() -> Result<u64, hvmkit_sys::HResult>,
 ) -> Result<Option<ClockFrequencies>, String> {
     if !config.windows_frequency_msrs {
         return Ok(None);
@@ -85,20 +85,20 @@ pub fn resolve_frequencies(
             )
         })?,
     };
-    if !hvworker_sys::processor_clock_hz_is_valid(tsc_hz) {
+    if !hvmkit_sys::processor_clock_hz_is_valid(tsc_hz) {
         return Err(format!(
             "processor clock {tsc_hz} Hz is outside {} to {}; give tsc_hz (--tsc-hz)",
-            hvworker_sys::MIN_PROCESSOR_CLOCK_HZ,
-            hvworker_sys::MAX_PROCESSOR_CLOCK_HZ
+            hvmkit_sys::MIN_PROCESSOR_CLOCK_HZ,
+            hvmkit_sys::MAX_PROCESSOR_CLOCK_HZ
         ));
     }
     let apic_hz = host_apic()
         .map_err(|e| format!("the host's interrupt clock frequency could not be read ({e:?})"))?;
-    if !hvworker_sys::interrupt_clock_hz_is_valid(apic_hz) {
+    if !hvmkit_sys::interrupt_clock_hz_is_valid(apic_hz) {
         return Err(format!(
             "interrupt clock {apic_hz} Hz is outside {} to {}",
-            hvworker_sys::MIN_INTERRUPT_CLOCK_HZ,
-            hvworker_sys::MAX_INTERRUPT_CLOCK_HZ
+            hvmkit_sys::MIN_INTERRUPT_CLOCK_HZ,
+            hvmkit_sys::MAX_INTERRUPT_CLOCK_HZ
         ));
     }
     Ok(Some(ClockFrequencies { tsc_hz, apic_hz }))
@@ -167,12 +167,12 @@ mod tests {
         assert!(VmConfig::default().check_windows().is_ok());
     }
 
-    fn ok(hz: u64) -> impl FnOnce() -> Result<u64, hvworker_sys::HResult> {
+    fn ok(hz: u64) -> impl FnOnce() -> Result<u64, hvmkit_sys::HResult> {
         move || Ok(hz)
     }
 
-    fn fail() -> Result<u64, hvworker_sys::HResult> {
-        Err(hvworker_sys::HResult(-1))
+    fn fail() -> Result<u64, hvmkit_sys::HResult> {
+        Err(hvmkit_sys::HResult(-1))
     }
 
     #[test]

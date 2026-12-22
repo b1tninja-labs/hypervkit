@@ -6,12 +6,12 @@
 #![allow(clippy::assert_is_empty, clippy::doc_markdown, clippy::similar_names)]
 #![allow(clippy::range_plus_one, clippy::many_single_char_names)]
 
-use hvworker_vmbus::host::{
+use hvmkit_vmbus::host::{
     GPADL_FAILED, MAX_CHANNELS, MAX_GPADLS, OPEN_REFUSED, SUPPORTED_VERSIONS,
 };
-use hvworker_vmbus::message::{self, InitiateContact, Open, gpadl_messages};
-use hvworker_vmbus::ring::split_gpadl;
-use hvworker_vmbus::{GuestMessage, Host, HostMessage, HvMessage, PageMemory, Ring, SparseMemory};
+use hvmkit_vmbus::message::{self, InitiateContact, Open, gpadl_messages};
+use hvmkit_vmbus::ring::split_gpadl;
+use hvmkit_vmbus::{GuestMessage, Host, HostMessage, HvMessage, PageMemory, Ring, SparseMemory};
 
 /// xorshift64*: small, fixed-seed, good enough to wander the input space.
 struct Rng(u64);

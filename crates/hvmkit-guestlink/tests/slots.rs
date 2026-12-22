@@ -8,10 +8,10 @@ use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use common::{GUEST_BUF, Guest, Rd, Rig, client, nb_read, nb_write, pattern};
-use hvworker_guestlink::{
+use hvmkit_guestlink::{
     ChannelState, CloseCause, GuestLink, MAX_CONNECT_TIMEOUT, MIN_CONNECT_TIMEOUT, RelayConfig,
 };
-use hvworker_virtio::vsock::CloseReason;
+use hvmkit_virtio::vsock::CloseReason;
 
 const PORT: u32 = 5000;
 const SHORT: Duration = Duration::from_millis(150);
@@ -227,12 +227,12 @@ fn connect_timeout_is_clamped() {
         (Duration::ZERO, MIN_CONNECT_TIMEOUT),
         (Duration::from_secs(86_400), MAX_CONNECT_TIMEOUT),
     ] {
-        let (r, _h) = hvworker_guestlink::Relay::new(
+        let (r, _h) = hvmkit_guestlink::Relay::new(
             RelayConfig {
                 connect_timeout: given,
                 ..RelayConfig::default()
             },
-            std::sync::Arc::new(hvworker_guestlink::NoopWaker),
+            std::sync::Arc::new(hvmkit_guestlink::NoopWaker),
         );
         assert_eq!(r.config().connect_timeout, want);
     }

@@ -1,7 +1,7 @@
-# Plan: a UEFI guest, and eventually a Windows guest, on hvworker
+# Plan: a UEFI guest, and eventually a Windows guest, on hvmkit
 
 Written 2026-12-19. A research note. Nothing here was run: no partition, no VM, no Hyper-V script, no download, no build. It
-answers one question: what would it take for `hvworker` to boot a UEFI firmware image and, later, Windows? Linux stays first
+answers one question: what would it take for `hvmkit` to boot a UEFI firmware image and, later, Windows? Linux stays first
 (section 7 and the order of stages in section 8). Nothing in this note changes a ROADMAP row.
 
 ## 0. How to read the claims
@@ -13,19 +13,19 @@ answers one question: what would it take for `hvworker` to boot a UEFI firmware 
 | `[repo]` | read in this repository (`docs/layout.md`, `ROADMAP.md`, `docs/virtio-transport-plan.md`, `docs/smp-plan.md`, `docs/vmbus-observed.md`, crate sources) |
 | `[unc]` | **unconfirmed**: author's general knowledge or inference, no source read. Collected as U1.. in section 9 |
 
-## 1. Where hvworker stands (the base the plan builds on)
+## 1. Where hvmkit stands (the base the plan builds on)
 
 `[repo]`, `docs/layout.md` of 2026-12-19 and `ROADMAP.md`:
 
-- Boots Linux by the 64-bit boot protocol (`hvworker-boot::plan`), not through firmware. ACPI is built by us: RSDP rev 2, XSDT,
+- Boots Linux by the 64-bit boot protocol (`hvmkit-boot::plan`), not through firmware. ACPI is built by us: RSDP rev 2, XSDT,
   FADT reduced-hardware, MADT with local APICs only, DSDT with `Device(VMBS)` and an optional PCI host bridge with MCFG.
 - Port devices: 16550 on 0x3F8, a PIT channel 2 stub with port 0x61, a CMOS stub on 0x70/0x71 that reads zero. Everything else on the port
   bus reads all ones. No I/O APIC, no 8259, no HPET, no PM timer, no flash, no SMBIOS, no fw_cfg, no framebuffer, no keyboard
   controller.
 - WHP local APIC emulation (xApic) is on, 1 to 8 vCPUs, SynIC, hypercall exits, a Hyper-V CPUID surface up to leaf 0x40000006.
 - VMBus host with two IC channels (heartbeat, time sync) proven against an unmodified Linux `hv_utils`; KVP codec exists, no
-  guest run. Rings, GPADL, offers, open and close exist in `hvworker-vmbus`.
-- PCI: `hvworker-pci` (mechanism 1, ECAM, BARs, MSI-X) and `hvworker-virtio` models for console, net, balloon, blk, vsock, rng.
+  guest run. Rings, GPADL, offers, open and close exist in `hvmkit-vmbus`.
+- PCI: `hvmkit-pci` (mechanism 1, ECAM, BARs, MSI-X) and `hvmkit-virtio` models for console, net, balloon, blk, vsock, rng.
   **Attached to a guest and run: console over PCI is the first target (`dev.virtio.attach`, open); net, balloon, blk, vsock
   have models and in-memory tests only.** The ROADMAP rows `dev.block`, `dev.vsock` and `boot.linux` are `[open]`.
 
@@ -53,7 +53,7 @@ section 8: the Linux rows come first and double as the platform rehearsal.
 - Variable storage: the firmware tree documents two ways to supply it: the traditional flash (pflash) variable image, and, from QEMU
   10.0, a host-side variable-store device discovered on x64 through the `etc/hardware-info` fw_cfg file, built with a
   compile-time option (`QEMU_PV_VARS`) `[src: tianocore:edk2/ovmfpkg/qemu_pv_vars§1.2, §1.3]`. That doc says the second needs the QEMU
-  device to exist; it does not describe the wire protocol, so a hvworker version of it cannot be built from what was read (U3).
+  device to exist; it does not describe the wire protocol, so a hvmkit version of it cannot be built from what was read (U3).
 - No catalogue document describes the OVMF platform's *hardware contract* (which ports, which MMIO addresses, which fw_cfg files it
   insists on). The only `OvmfPkg` pages in the tree are the six listed by `tianocore_docs` (`inteltdx`, `loongarchvirt`,
   `qemu_pv_vars`, `runtime_config`, `riscvvirt`, `virthstidxe`); none is a platform-contract page. **That contract is therefore
@@ -64,7 +64,7 @@ section 8: the Linux rows come first and double as the platform rehearsal.
 | Option | What it is | What it costs us | Confirmed? |
 |---|---|---|---|
 | A. QEMU-shaped OVMF as published | A prebuilt `OVMF_CODE`/`OVMF_VARS` pair, expecting a QEMU-like machine | Emulate enough of the QEMU `i440fx`/`q35` platform and `fw_cfg` that it does not stop in its platform init (U1) | no |
-| B. An EDK2 platform built for hvworker | Our own `.dsc`/`.fdf` using the EDK2 build tools (the DSC/FDF/INF specs are in the catalogue and were not read for this note) | The owner takes on an EDK2 build toolchain on Windows; we choose the platform contract ourselves and pass tables in a form we design | the specs exist `[src: tianocore_status trees dsc, fdf, inf, build]`; the effort is U2 |
+| B. An EDK2 platform built for hvmkit | Our own `.dsc`/`.fdf` using the EDK2 build tools (the DSC/FDF/INF specs are in the catalogue and were not read for this note) | The owner takes on an EDK2 build toolchain on Windows; we choose the platform contract ourselves and pass tables in a form we design | the specs exist `[src: tianocore_status trees dsc, fdf, inf, build]`; the effort is U2 |
 | C. A different firmware that expects a VMM-built table set (the "cloud" style: tables from the VMM, direct-kernel boot) | A smaller firmware image | Need to find one that fits Windows; not searched | no (U4) |
 
 Recommendation: **B or C are the realistic ones for a hand-written VMM, A is the quickest first try**; but nothing in the
@@ -73,7 +73,7 @@ documentation, not a run (stage 3).
 
 ### 2.2 What the firmware will need, by device (from memory unless a ref is shown)
 
-| Need | Why | State in hvworker | Tag |
+| Need | Why | State in hvmkit | Tag |
 |---|---|---|---|
 | Reset vector at 0xFFFFF0 in the top 16 bytes of the 4 GiB space, code mapped read-only just below 4 GiB | x86 reset state | WHP resets a VP to the architectural state; mapping the image and starting in real mode is new (`Vm` starts 64-bit direct) | U5 |
 | Variable store: a writable region (flash-shaped, or the paravirtual store) persisted to a host file | `SetVariable` of boot options | none | `[src]` for the API, U3 for the contract |
@@ -81,7 +81,7 @@ documentation, not a run (stage 3).
 | fw_cfg (ports 0x510/0x511 or the MMIO variant, "etc/..." files: e820 map, ACPI table loader, SMBIOS, boot order) | how QEMU-shaped firmware learns RAM size, tables and CPUs | none | U1 |
 | 16550 console (OVMF prints on the first serial port) | the only output we can read | exists (0x3F8) | U7 |
 | RTC/CMOS: time, and the RAM-size bytes older platforms read | `GetTime`; memory sizing | CMOS stub reads zero, ignores writes | `[src]` GetTime, U8 |
-| PCI host bridge, ECAM/MCFG, 32-bit and 64-bit MMIO windows | device discovery, option ROMs not needed | built and proved only against unit tests; ECAM base and `_CRS` windows exist in `hvworker-boot` | `[repo]` |
+| PCI host bridge, ECAM/MCFG, 32-bit and 64-bit MMIO windows | device discovery, option ROMs not needed | built and proved only against unit tests; ECAM base and `_CRS` windows exist in `hvmkit-boot` | `[repo]` |
 | Legacy PIC/PIT/I/O APIC/HPET (see section 4) | firmware timer and interrupt protocol | PIT stub only | U9 |
 | Reset and power: a way for `ResetSystem` to reach the VMM (ACPI reset register in the FADT, port 0xCF9, or a keyboard-controller pulse) | warm reset and shutdown | FADT is reduced-hardware, no reset register | U10 |
 | SMBIOS entry point and structures | Windows setup reads system identity; OVMF builds its own if told | none | `[src]` GUIDs, U11 |
@@ -95,7 +95,7 @@ super I/O device** `[src: msdocs:hyperv-generation§whats-the-difference-in-devi
 a guest-visible contract: it does not say what a Windows guest does if those devices are absent and a non-Hyper-V platform is
 presented instead, and it does not name a VMBus offer, GUID or ring layout.
 
-| Path | Devices the guest sees | hvworker today | Missing | Needs the owner |
+| Path | Devices the guest sees | hvmkit today | Missing | Needs the owner |
 |---|---|---|---|---|
 | E (enlightened, Hyper-V gen-2 shaped) | UEFI, VMBus storvsc, netvsc, synthetic video and input, IC services | VMBus host, rings, GPADL, SynIC, hypercall exits, IC heartbeat and time sync, Hv CPUID to 0x40000006 | offers and **VSP protocols** for storage, network, video, input; CPUID leaves for synthetic timers and reference TSC page; firmware that boots such a machine | decisions; no download for the devices themselves |
 | V (virtio) | PCI bus with virtio-blk/net/console; ACPI; UEFI | virtio-pci models for blk/net/console/balloon/vsock, unit-tested | attach to a guest (ROADMAP `dev.virtio.attach` is `[open]`); **Windows needs signed drivers for virtio** | owner: the virtio-win driver ISO is an external download |
@@ -126,9 +126,9 @@ All `[hdr]` unless tagged. The partition already uses xApic (`Vm` sets `LocalApi
 | PIC (8259) | **no ExtINT type** in `WHV_INTERRUPT_TYPE`; an ExtINT is a pending-event register write `[hdr: 996, 1021-1033, 3442-3450]` per `docs/virtio-transport-plan.md` | the PIC if any firmware or guest insists | OVMF-style firmware is believed to need either PIC or APIC timer ticks (U9) |
 | PIT | none | channel 2 stub today; a real tick means a timer thread plus an interrupt | whether Windows needs it when an enlightened timer or LAPIC timer exists (U17) |
 | HPET | none (no `HPET` in the header) | an MMIO device at the conventional address, an ACPI `HPET` table, level or edge routing through the I/O APIC or FSB delivery | whether Windows demands it on a non-Hyper-V platform (U18) |
-| MSI/MSI-X | `WHvRequestInterrupt`, 16 bytes `[hdr: 3464-3475]` | MSI address and data decoding, already bound in `hvworker-sys` | the MSI layout is from memory (`ROADMAP sys.interrupt`), and no guest has used it |
-| CPUID/MSR surface | a CPUID result list and an exit list `[hdr: 2226-2227, 2240]`, an MSR exit bitmap (unhandled MSRs, TSC write/read, APIC base write, MISC_ENABLE read, microcode patch level read) `[hdr: 2327-2339]`, extended exits (CPUID, MSR, INIT/SIPI trap, APIC write traps) `[hdr: 1488-1509]` | the Hyper-V leaves through 0x40000006 (`hvworker-hv::minimal_leaf`); topology overrides added in 683cc20 | a Windows guest reads leaves 0x40000003 to 0x40000006 (features, recommendations, limits) and several more MSRs than Linux did; **the full list is unconfirmed and comes from the TLFS, which the catalogue does not hold** (S4, S10) |
-| Synthetic timers (STIMER0-3), reference TSC page, TIME_REF_COUNT | the privilege bits are settable (`feas.synic`: mask 0x7c adds SynIC, timers, interrupt control); constants exist in `hvworker-hv` | the STIMER MSR model: count expiry, deliver a SynIC message on a SINT | **timers are untested on a guest**; ROADMAP `hv.interface` lists them as open |
+| MSI/MSI-X | `WHvRequestInterrupt`, 16 bytes `[hdr: 3464-3475]` | MSI address and data decoding, already bound in `hvmkit-sys` | the MSI layout is from memory (`ROADMAP sys.interrupt`), and no guest has used it |
+| CPUID/MSR surface | a CPUID result list and an exit list `[hdr: 2226-2227, 2240]`, an MSR exit bitmap (unhandled MSRs, TSC write/read, APIC base write, MISC_ENABLE read, microcode patch level read) `[hdr: 2327-2339]`, extended exits (CPUID, MSR, INIT/SIPI trap, APIC write traps) `[hdr: 1488-1509]` | the Hyper-V leaves through 0x40000006 (`hvmkit-hv::minimal_leaf`); topology overrides added in 683cc20 | a Windows guest reads leaves 0x40000003 to 0x40000006 (features, recommendations, limits) and several more MSRs than Linux did; **the full list is unconfirmed and comes from the TLFS, which the catalogue does not hold** (S4, S10) |
+| Synthetic timers (STIMER0-3), reference TSC page, TIME_REF_COUNT | the privilege bits are settable (`feas.synic`: mask 0x7c adds SynIC, timers, interrupt control); constants exist in `hvmkit-hv` | the STIMER MSR model: count expiry, deliver a SynIC message on a SINT | **timers are untested on a guest**; ROADMAP `hv.interface` lists them as open |
 
 So: with xApic or x2Apic emulation the hypervisor owns the local APIC and its timer; **every other interrupt and timer source is
 ours**, as is the I/O APIC. Windows on a "legacy" machine description (firmware ACPI with an I/O APIC) will want those; Windows on the
@@ -180,7 +180,7 @@ partition needs the owner's word in chat that session (AGENTS.md; PLAN.md D3).
 | 0 | **Linux gates, unchanged**: `dev.virtio.attach` (console over PCI with MSI-X), `dev.block`, `boot.linux` to a shell, `vm.eventloop` | a guest log line `virtio_pci 0000:00:..: ...` is not predicted here; the proof is the ignored test in ROADMAP that asserts bytes in both directions, and a shell prompt on the console | MSI-X without an I/O APIC (virtio-transport-plan U10) | the owner's word to run partition tests |
 | 1 | **Platform completeness, still Linux**: an I/O APIC model and MADT entry; an HPET model and ACPI `HPET` table; a real RTC/CMOS (time, RAM-size bytes, update-in-progress); a PM timer or reset register; the 8259 as a stub or a real device; ECAM proved | the Linux log shows an IOAPIC, an HPET clocksource and an RTC read; `cat /proc/interrupts` on a shell shows IO-APIC lines; the reset and poweroff paths end the run cleanly | which Linux messages appear (U9, U17, U18); WHP delivery of level EOI (virtio-transport-plan U5) | decision D-W1 (which timer to build first) |
 | 2 | **Firmware loader and flash model**: map a firmware image read-only at the top of 4 GiB, a variable region as a host file with the write protocol the image uses, reset-vector start in real mode, serial console | the firmware's first banner line on 0x3F8 (its exact text is not confirmed, so the test asserts "some bytes appear before the 60 s limit", then the owner reads them) | reset state and entry (U5); flash write protocol (U6); variable region size and layout (U3, U21) | the firmware image: a download, choice in D-W3 |
-| 3 | **Table handoff**: pick the mechanism the chosen firmware uses (a minimal `fw_cfg`-style file store, or a different one) and feed it the tables `hvworker-boot` already builds, plus an SMBIOS table | in the firmware's own shell or setup (if enabled): the tables are listed; Linux booted from firmware prints the ACPI and SMBIOS banners it prints today | the contract (U1, U2, U4, U11); whether `HW_REDUCED_ACPI` is acceptable (U12) | choose A, B or C of section 2.1 (D-W3) |
+| 3 | **Table handoff**: pick the mechanism the chosen firmware uses (a minimal `fw_cfg`-style file store, or a different one) and feed it the tables `hvmkit-boot` already builds, plus an SMBIOS table | in the firmware's own shell or setup (if enabled): the tables are listed; Linux booted from firmware prints the ACPI and SMBIOS banners it prints today | the contract (U1, U2, U4, U11); whether `HW_REDUCED_ACPI` is acceptable (U12) | choose A, B or C of section 2.1 (D-W3) |
 | 4 | **Linux through UEFI**: boot a kernel image or EFI stub from a virtio-blk ESP (`dev.block`) and keep a boot variable across a reset | the console shows the firmware menu or loader messages and then the kernel's own; after a `reset` run, the boot entry is still there (read through a shell in the guest, not by trusting the file) | the kernel's EFI banner text; whether the WSL2 kernel (`CONFIG_EFI=y`) boots through firmware (linux-guest-plan step 1) | a small UEFI Linux image (download) |
 | 5 | **Rehearsal of the storage VSP, on Linux**: offer a synthetic SCSI channel and serve one disk to `hv_storvsc` | the Linux log shows a SCSI disk appearing through storvsc, with the capacity we served, and a read through the ring returns known bytes | the whole protocol (U13): it comes from the Linux driver's behaviour and a binary reading, not a Microsoft spec | none to run; owner decides the protocol-reading route (D-W2) |
 | 6 | **Windows PE or installer, emulated devices**: boot installation media from firmware on a device Windows has an inbox driver for (AHCI or NVMe model) or on virtio-blk with the driver ISO | the firmware menu offers the medium; the loader begins; a debug or serial line from the loader appears (U22: a boot debug transport is needed to see failures at all); Setup sees the disk | everything Windows-specific: CPUID/MSR demands, which timer, ACPI acceptance, display (U12, U14-U20, U22) | Windows media and virtio-win ISO (downloads, licence), an AHCI/NVMe/virtio decision |
@@ -196,7 +196,7 @@ value on its own (a synthetic disk for the Linux guest).
 |---|---|---|
 | U1 | OVMF in its published form expects QEMU's platform (fw_cfg, an i440fx/q35 chipset, a flash pair) and stops early without it | The catalogue's OVMF pages are runtime config and platform variants; none states the hardware contract |
 | U2 | Building an EDK2 platform for a new VMM is feasible without a QEMU model | The DSC/FDF/INF/build specs exist in the catalogue and were not read for this note |
-| U3 | The variable store contract (size, layout, write protocol), and that the paravirtual store would need a hvworker-side device | `qemu_pv_vars` says only that QEMU provides a device found through a fw_cfg file |
+| U3 | The variable store contract (size, layout, write protocol), and that the paravirtual store would need a hvmkit-side device | `qemu_pv_vars` says only that QEMU provides a device found through a fw_cfg file |
 | U4 | A smaller firmware that takes VMM-built tables exists and fits Windows | Not searched |
 | U5 | WHP resets a VP to the architectural reset state and the reset vector can be mapped by us | Not read; `Vm` only starts 64-bit direct |
 | U6 | The image's flash driver speaks a flash command set | From memory |
@@ -216,7 +216,7 @@ value on its own (a synthetic disk for the Linux guest).
 | U20 | A headless install via serial or an answer file is practical | From memory |
 | U21 | Every size in section 6 | From memory; nothing fetched or measured |
 | U22 | How to read a Windows loader's boot failures on this VMM (a debug transport) | From memory |
-| U23 | The Windows integration-service drivers bind to the channels hvworker offers with no extra offers | `ic.guestcheck` records only Linux |
+| U23 | The Windows integration-service drivers bind to the channels hvmkit offers with no extra offers | `ic.guestcheck` records only Linux |
 
 ## 10. Owner decisions this plan raises (none are taken)
 

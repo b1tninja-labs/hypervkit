@@ -1,22 +1,22 @@
 [package]
-name = "hvworker-vm"
+name = "hvmkit-vm"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "hvworker-vm: the reusable virtual machine monitor: port-I/O device models (16550, PIT, CMOS), a hypercall decoder, integration-component exchanges and a Vm runner over hvworker-sys; contains no unsafe"
+description = "hvmkit-vm: the reusable virtual machine monitor: port-I/O device models (16550, PIT, CMOS), a hypercall decoder, integration-component exchanges and a Vm runner over hvmkit-sys; contains no unsafe"
 publish = false
 
 [dependencies]
-hvworker-sys = { path = "../hvworker-sys" }
-hvworker-boot = { path = "../hvworker-boot" }
-hvworker-hv = { path = "../hvworker-hv" }
-hvworker-vmbus = { path = "../hvworker-vmbus" }
-hvworker-netvsc = { path = "../hvworker-netvsc" }
-hvworker-pci = { path = "../hvworker-pci" }
-hvworker-nic-legacy = { path = "../hvworker-nic-legacy" }
-hvworker-chipset = { path = "../hvworker-chipset" }
-hvworker-virtio = { path = "../hvworker-virtio" }
+hvmkit-sys = { path = "../hvmkit-sys" }
+hvmkit-boot = { path = "../hvmkit-boot" }
+hvmkit-hv = { path = "../hvmkit-hv" }
+hvmkit-vmbus = { path = "../hvmkit-vmbus" }
+hvmkit-netvsc = { path = "../hvmkit-netvsc" }
+hvmkit-pci = { path = "../hvmkit-pci" }
+hvmkit-nic-legacy = { path = "../hvmkit-nic-legacy" }
+hvmkit-chipset = { path = "../hvmkit-chipset" }
+hvmkit-virtio = { path = "../hvmkit-virtio" }
 
 [lints]
 workspace = true

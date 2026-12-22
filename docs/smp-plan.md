@@ -10,8 +10,8 @@ measured and fixed (section 8 item 6, the "Per-VP APIC id" section). The last se
 
 ## Question
 
-`hvworker-vm` refuses `cpus != 1` (`crates/hvworker-vm/src/vm.rs:271`, `VmError::UnsupportedProcessorCount`). The ACPI MADT
-builder already lists `cpus` local APICs with APIC id = processor UID = index (`crates/hvworker-boot/src/acpi.rs:103-118`,
+`hvmkit-vm` refuses `cpus != 1` (`crates/hvmkit-vm/src/vm.rs:271`, `VmError::UnsupportedProcessorCount`). The ACPI MADT
+builder already lists `cpus` local APICs with APIC id = processor UID = index (`crates/hvmkit-boot/src/acpi.rs:103-118`,
 test at `acpi.rs:253-267`). What must change to run the booting guest on 2 or more virtual processors (VPs) under WHP with
 `LocalApicEmulationMode` xApic, SynIC and the synthetic feature mask 0x4005ff?
 
@@ -38,7 +38,7 @@ here. The Learn pages for WHP are not in the catalogue (`docs/sources.md` S3, S6
    `vector << 12`. [U: architecture-manual facts, not in the local sources; the ICR layout and delivery-mode encodings are not
    restated here.]
 2. **The Hyper-V hypercall `HvStartVirtualProcessor`** (a TLFS hypercall that gives the AP a full register state). [U: the call
-   code and input layout are not recorded anywhere in this repository (`crates/hvworker-hv/src/hypercall.rs` knows codes 0x5C,
+   code and input layout are not recorded anywhere in this repository (`crates/hvmkit-hv/src/hypercall.rs` knows codes 0x5C,
    0x5D, 0x95, 0x96, 0xC1 only) and the TLFS is not served by `primarysource`.]
 
 ### Which one Linux uses on Hyper-V
@@ -59,10 +59,10 @@ enlightenment would be the fallback (name not verified).
 
 ### Danger already in our code
 
-`HypercallHandler::handle` answers **every** call with status 0 (`crates/hvworker-vm/src/hypercall.rs:49-52`, field comment "Every
+`HypercallHandler::handle` answers **every** call with status 0 (`crates/hvmkit-vm/src/hypercall.rs:49-52`, field comment "Every
 call is answered with zero") [R]. If the guest tried `HvStartVirtualProcessor` (or an IPI or flush hypercall), the call would
 report success and nothing would happen: the AP would never run and the BSP would wait for it. The only status code recorded in
-the repository is `STATUS_INVALID_HYPERCALL_CODE` = 0x0002 (`crates/hvworker-hv/src/hypercall.rs:35`) [R]. Plan: log unknown call
+the repository is `STATUS_INVALID_HYPERCALL_CODE` = 0x0002 (`crates/hvmkit-hv/src/hypercall.rs:35`) [R]. Plan: log unknown call
 codes loudly and answer an unimplemented one with 0x0002 once SMP runs, so a guest that probes with a fallback falls back
 [U: that Linux falls back].
 
@@ -75,7 +75,7 @@ Read in the headers:
 - Exit reasons (`:2805-2832`): `WHvRunVpExitReasonX64Halt` 0x8, `X64InterruptWindow` 0x7, `X64ApicEoi` 0x9,
   `SynicSintDeliverable` 0xA, `X64ApicSmiTrap` 0x1004, `Hypercall` 0x1005, **`X64ApicInitSipiTrap` 0x1006**,
   `X64ApicWriteTrap` 0x1007, `Canceled` 0x2001 [R]. The prototype's `run.rs` already uses 0x2, 0x8, 0x1005, 0x2001
-  (`crates/hvworker-sys/src/run.rs:44-51`).
+  (`crates/hvmkit-sys/src/run.rs:44-51`).
 - The INIT/SIPI exit is optional: `WHV_EXTENDED_VM_EXITS` has `X64ApicInitSipiExitTrap` ("WHvRunVpExitReasonX64ApicInitSipiTrap
   supported", `:1498`) [R]. Counting the bitfield (`:1488-1513`): CpuidExit 0, MsrExit 1, ExceptionExit 2, RdtscExit 3,
   ApicSmiExitTrap 4, HypercallExit 5, **ApicInitSipiExitTrap 6**, ApicWriteLint0 7, Lint1 8, Svr 9, UnknownSynicConnection 10 [I:
@@ -111,7 +111,7 @@ the result, not guessed here.
 
 **Answered 2026-12-19 (measured, `docs/apic-id-notes.md` section 10).** `InitialApicId` and `ApicId` read 0 for VP 0 and 1 for VP 1 with no
 write, so the MADT (APIC id = VP index) was right. What was wrong was WHP's topology CPUID leaves (HTT clear, no core count), which made
-the guest count two packages. The fix is a partition-wide CPUID override (`hvworker_hv::cpuid::topology_overrides`, property 0x100D,
+the guest count two packages. The fix is a partition-wide CPUID override (`hvmkit_hv::cpuid::topology_overrides`, property 0x100D,
 set before `WHvSetupPartition`); per-VP `VpSpecific` entries are rejected at setup with 0xC035000E. The text below is the original plan.
 
 - There is **no APIC-id partition property** and no per-VP creation parameter for it: `WHvCreateVirtualProcessor(Partition,
@@ -126,7 +126,7 @@ set before `WHvSetupPartition`); per-VP `VpSpecific` entries are rejected at set
 - Capability bits worth querying, not yet queried: `WHV_CAPABILITY_FEATURES.LocalApicEmulation` (`:1449`), `ApicRemoteRead`
   (`:1457`) and `VpHotAddRemove` (`:1464`) [R as declarations].
 - Partition property `ProcessorCount` is 0x1fff, a `UINT32` (`:2249`, `:2762`); `Partition::set_processor_count` already uses
-  it (`crates/hvworker-sys/src/lib.rs:127,161`), and `vm.rs:290` passes `cpus` [R]. Setting it twice returned E_INVALIDARG
+  it (`crates/hvmkit-sys/src/lib.rs:127,161`), and `vm.rs:290` passes `cpus` [R]. Setting it twice returned E_INVALIDARG
   (`ROADMAP.md` `sys.bindings`).
 
 ## 3. Threading model
@@ -156,7 +156,7 @@ owned by `Vm` and used through `&mut self`. `Partition` holds a raw pointer, `Gu
   pages can also be read through VP state types `WHvVirtualProcessorStateTypeSynicMessagePage` / `...EventFlagPage`
   (`WinHvPlatformDefs.h:3669-3689`) [R as declarations; use not tried].
 - **Which VP gets a message:** the VMBus connection has one message VP, given by the guest in INITIATE_CONTACT
-  (`InitiateContact.target_vcpu` at +0xC, `crates/hvworker-vmbus/src/message.rs:87-91`) [R]; `Host::handle` ignores it today.
+  (`InitiateContact.target_vcpu` at +0xC, `crates/hvmkit-vmbus/src/message.rs:87-91`) [R]; `Host::handle` ignores it today.
   Host-to-guest channel messages (version response, offers, GPADL created, open result) go to that VP's SINT 2 message slot.
   Whether the guest keeps using VP 0 for messages even on SMP is [U] (the Linux docs say one SINT per CPU, `ROADMAP.md`
   `src.vmbus-linux`; which CPU is the message CPU was not read).
@@ -182,11 +182,11 @@ Each item below is a place where today's code assumes one thread; all are [R] un
 | PIT / port 0x61 | `devices.rs:65-165` | stateful (`write_high`, `read_high`, `latched`, `toggle`); a two-byte count load or read must not interleave | behind the shared lock; calibration is done by the BSP only in practice [U] |
 | `PortBus` counters | `bus.rs:57-63,117-126` | `BTreeMap` counts | behind the same lock |
 | `HypercallHandler` | `hypercall.rs` | counts and log | behind the same lock |
-| VMBus `Host` | `hvworker-vmbus/src/host.rs:47-52,95` | `handle(&mut self)`; GPADL table and channel list | same lock; one connection |
+| VMBus `Host` | `hvmkit-vmbus/src/host.rs:47-52,95` | `handle(&mut self)`; GPADL table and channel list | same lock; one connection |
 | Outbox and `post_next` | `vm.rs:223,431-456` | **one** queue posted to VP 0 SINT 2; a post fails while the guest still holds the previous message in the slot (`docs/linux-guest-plan.md` "VMBus handshake result") | queue **per VP** (messages carry their target VP); retry on the VP's own exits; the message-slot-free signal (EOM) is the real retry trigger [U: EOM handling not built, `ROADMAP.md` `hv.interface`] |
 | `service_channels` | `vm.rs:458-476` | polls every channel's rings through `Mem(&mut self.memory)` | run only from the service thread, under the lock; signal each channel's own target VP |
-| Guest memory | `run.rs:67-131`: `read(&self)`, `write(&mut self)`, raw pointer | guest VPs write RAM concurrently with host reads anyway; the `&mut` API cannot be shared across threads | `unsafe impl Send/Sync` and `&self` copy methods **inside `hvworker-sys`** (the only crate allowed `unsafe`, `AGENTS.md`); ring reads are already tolerant of a moving guest because the prototype ran them while the VP was cancelled, which is no longer true: **a race the ring code must tolerate [I]**. Atomic-width reads of ring indices are advisable [U] |
-| `Partition` / `Canceller` | `lib.rs:134-136`, `run.rs:405-418` | raw handle, `!Send` | `unsafe impl Send + Sync` in `hvworker-sys` once WHP's thread rules are confirmed |
+| Guest memory | `run.rs:67-131`: `read(&self)`, `write(&mut self)`, raw pointer | guest VPs write RAM concurrently with host reads anyway; the `&mut` API cannot be shared across threads | `unsafe impl Send/Sync` and `&self` copy methods **inside `hvmkit-sys`** (the only crate allowed `unsafe`, `AGENTS.md`); ring reads are already tolerant of a moving guest because the prototype ran them while the VP was cancelled, which is no longer true: **a race the ring code must tolerate [I]**. Atomic-width reads of ring indices are advisable [U] |
+| `Partition` / `Canceller` | `lib.rs:134-136`, `run.rs:405-418` | raw handle, `!Send` | `unsafe impl Send + Sync` in `hvmkit-sys` once WHP's thread rules are confirmed |
 | Drop order | `vm.rs:213-215` | partition dropped before memory | join all VP threads first, then drop partition, then memory |
 
 Whether WHP allows calls such as `WHvPostVirtualProcessorSynicMessage`, `WHvSignalVirtualProcessorSynicEvent`, register
@@ -197,12 +197,12 @@ in a per-VP mailbox and cancel that VP; the VP's own thread posts it before its 
 
 ## 4. CPUID and MSR items that differ per VP
 
-- **`VP_INDEX` MSR 0x40000002**: "unique per virtual processor" (`crates/hvworker-hv/src/msr.rs:8`, citing HVREQ and TLFS 6.0b
+- **`VP_INDEX` MSR 0x40000002**: "unique per virtual processor" (`crates/hvmkit-hv/src/msr.rs:8`, citing HVREQ and TLFS 6.0b
   4.2.2: a project note, [R as the project's recorded reading], not re-read through `primarysource`). The hypervisor serves it; VP 0 reads 0
   (`ROADMAP.md` `feas.synic`). That VP 1 reads 1 is [U]; check it in the test with a guest read or from the Linux log (the guest
   uses it to map CPU to VP [U]). The synthetic feature bit "VP index" is in the mask (`vm.rs:29-31`, comment "VP index"); the
   mask's bits above 8 (0x4005ff has bit 10 and bit 22 set) are not named in the repository: [U].
-- **Synthetic privileges (leaf 0x40000003)** "must be the same on every virtual processor" (`hvworker-hv/src/cpuid.rs:108-110`,
+- **Synthetic privileges (leaf 0x40000003)** "must be the same on every virtual processor" (`hvmkit-hv/src/cpuid.rs:108-110`,
   HVREQ) [R as recorded]: the partition-wide feature property already guarantees it.
 - **`SCONTROL`, `SIMP`, `SIEFP`, `SINT0-15`, `EOM`, `STIMER0-3`** are per VP (`msr.rs:13-30`, TLFS 6.0b 11.8, 12.x as recorded) [R as
   recorded]. Linux programs them on each CPU as it comes up, with its own per-CPU pages; nothing in the host has to be
@@ -216,7 +216,7 @@ in a per-VP mailbox and cancel that VP; the VP's own thread posts it before its 
   flag `WHvX64CpuidResult2FlagVpSpecific` = 2 (and `...SubleafSpecific` = 1) (`:2624-2653`) [R]; or request CPUID exits
   (`X64CpuidExit`, bit 0, context `WHV_X64_CPUID_ACCESS_CONTEXT` with `DefaultResultRax/Rcx/Rdx/Rbx`, `:3014-3025`) [R] and patch the
   result per VP. Both cost an exit or setup per CPUID; ordering and bit 0 of the extended-exit mask are decisions for the first
-  run. `hvworker-sys/tests/cpuid.rs` already reads CPUID from a guest and is the model for a two-VP check.
+  run. `hvmkit-sys/tests/cpuid.rs` already reads CPUID from a guest and is the model for a two-VP check.
 - **Local APIC state** (`APIC_ID` 0x3002, `APIC_VERSION`, `LVT`, `INIT_COUNT`...) is per VP and lives in WHP when emulation is on
   (`WinHvPlatformDefs.h:230-274`) [R]. The guest's software-enable (SVR write, `ROADMAP.md` `hv.interface`) must be done by each AP,
   and by itself.
@@ -226,16 +226,16 @@ in a per-VP mailbox and cancel that VP; the VP's own thread posts it before its 
 
 ## 5. Changes by crate (order of work)
 
-1. `hvworker-sys` (the only `unsafe`): `&self` memory access and `Send + Sync` for `Partition`, `GuestMemory`, `Canceller`;
+1. `hvmkit-sys` (the only `unsafe`): `&self` memory access and `Send + Sync` for `Partition`, `GuestMemory`, `Canceller`;
    `cancel(vp)` already takes an index; a decoded `ApicInitSipi` exit (reason 0x1006) with the ICR; `request_interrupt` (WHvRequestInterrupt)
    only if the experiment needs it; constants `EXIT_APIC_INIT_SIPI = 0x1006`.
-2. `hvworker-boot`: no change expected; `acpi::build(base, cpus)` and `plan(..., cpus)` already take the count. Check
+2. `hvmkit-boot`: no change expected; `acpi::build(base, cpus)` and `plan(..., cpus)` already take the count. Check
    `InitialApicId` against the MADT first (section 2). The trampoline for the APs sits in low memory, which the e820 gives the
    guest as RAM from 0x1000 to 0x9F000 (`boot.rs:177`) [R]; whether the kernel finds a free page there under our boot structures
    (zero page, command line, GDT) is [U].
-3. `hvworker-vmbus`: carry `target_vcpu` from INITIATE_CONTACT into `Host` (a getter `message_vcpu()`); expose each channel's
+3. `hvmkit-vmbus`: carry `target_vcpu` from INITIATE_CONTACT into `Host` (a getter `message_vcpu()`); expose each channel's
    `target_vcpu` (exists). Every returned `HvMessage` is for the message VP. Pure code, unit-testable without a partition.
-4. `hvworker-vm`:
+4. `hvmkit-vm`:
    - `Vm::boot_linux*`: remove the `cpus != 1` refusal (`vm.rs:271-273`), keep a bound (for example `1..=8`, owner decision); create
      VPs `0..cpus` after `setup()` and `map_gpa` (`vm.rs:301-307` shows the order for VP 0); set the BSP registers as now; leave APs
      in WHP's reset state until started [U].
@@ -251,26 +251,26 @@ in a per-VP mailbox and cancel that VP; the VP's own thread posts it before its 
 
 In-memory unit tests (no partition, no thread of WHP), each of which must be broken once and seen to fail (`AGENTS.md`):
 
-1. `hvworker-boot`: `plan(..., cpus = 2)` gives a MADT with two enabled local APICs of ids 0 and 1 (extends `acpi.rs:253`), and an
+1. `hvmkit-boot`: `plan(..., cpus = 2)` gives a MADT with two enabled local APICs of ids 0 and 1 (extends `acpi.rs:253`), and an
    e820 whose low RAM covers the trampoline range.
-2. `hvworker-vmbus`: `Host` records the INITIATE_CONTACT target vCPU; an OPEN with `target_vcpu = 1` is visible in
+2. `hvmkit-vmbus`: `Host` records the INITIATE_CONTACT target vCPU; an OPEN with `target_vcpu = 1` is visible in
    `channels()`; the replies are addressed to the message VP.
-3. `hvworker-vm`: the refusal test (`vm.rs:588-595`) is replaced by one that `cpus = 2` is accepted by the constructor path that
+3. `hvmkit-vm`: the refusal test (`vm.rs:588-595`) is replaced by one that `cpus = 2` is accepted by the constructor path that
    needs no partition, and `cpus = 0` or `cpus > max` is refused (the constructor today checks `cpus` before the hypervisor test,
    `vm.rs:271-277`, so this stays partition-free). Hypercall tests: an unknown code returns 0x0002 and is logged; the post and
    signal paths are given a VP index and use it. Shared state: the lock-wrapped bus gets the existing UART, PIT and port tests
    run from two threads against a `ManualClock` (a test that cannot interleave a two-byte PIT load proves nothing, so use a
    barrier).
 4. Per-VP outbox: a message for VP 1 is not posted through VP 0 (a recording fake of the post call; the fake needs the post and
-   signal calls behind a small trait in `hvworker-vm`, an owner decision because it adds an abstraction to code that uses the
+   signal calls behind a small trait in `hvmkit-vm`, an owner decision because it adds an abstraction to code that uses the
    platform directly today).
 5. Exit decode: the ICR from an exit of reason 0x1006 is decoded from `union_words[0]` (a unit test on a hand-built exit
    buffer; extends the decode tests of `run.rs`).
 
-One `#[ignore]` partition test, in `crates/hvworker-vm/tests/smp.rs`, **only with the owner's word in chat** (`PLAN.md` D3):
+One `#[ignore]` partition test, in `crates/hvmkit-vm/tests/smp.rs`, **only with the owner's word in chat** (`PLAN.md` D3):
 
 - 2 vCPUs, 256 MiB, 60 s limit, the host's WSL kernel from `C:\Program Files\WSL\tools` read-only, the in-memory sleeper
-  initramfs, the prototype's command line (`crates/hvworker-vm/tests/linux.rs:15`) with no `nosmp` and no `maxcpus`, and exits
+  initramfs, the prototype's command line (`crates/hvmkit-vm/tests/linux.rs:15`) with no `nosmp` and no `maxcpus`, and exits
   0x420 or 0x460 per the experiment in section 2.
 - Before the run: `get_registers` of `InitialApicId` and `ApicId` for both VPs after setup; record them.
 - Assertions: the run does not end in `Failed` or `Unhandled`; the serial text contains the kernel's SMP bring-up line naming
@@ -279,7 +279,7 @@ One `#[ignore]` partition test, in `crates/hvworker-vm/tests/smp.rs`, **only wit
   (heartbeat reply 2, time sync status 0, four HvSignalEvents; the count may change if a second channel or the event path moves
   and then the assertion is rewritten from what is seen, not guessed); the report shows exits on VP 1 (per-VP counts) so a
   passing run cannot be the BSP alone.
-- Run it from `D:\code\hvworker` as `cargo test -p hvworker-vm --test smp -- --ignored --nocapture`, once, then compare the
+- Run it from `D:\code\hvmkit` as `cargo test -p hvmkit-vm --test smp -- --ignored --nocapture`, once, then compare the
   processes of the host's other VMs before and after, as every earlier run did (`docs/linux-guest-plan.md` "Host safety").
 
 ## 7. Decisions left to the owner
@@ -287,7 +287,7 @@ One `#[ignore]` partition test, in `crates/hvworker-vm/tests/smp.rs`, **only wit
 1. Go-ahead to run any SMP partition (D3) and to request the INIT/SIPI exit (0x460) rather than 0x420.
 2. The public `Clock` signature: `Rc<dyn Clock>` to `Arc<dyn Clock + Send + Sync>` (breaking for `boot_linux_with_clock`).
 3. Locking: one big mutex over all device and VMBus state (proposed, simplest) versus per-device locks.
-4. `unsafe impl Send + Sync` for `Partition`, `GuestMemory` and `Canceller` in `hvworker-sys`, and the `&self` memory API, which
+4. `unsafe impl Send + Sync` for `Partition`, `GuestMemory` and `Canceller` in `hvmkit-sys`, and the `&self` memory API, which
    changes a `pub` signature (`write(&mut self)`).
 5. The CPU ceiling (`1..=N`) and whether `cpus > 255` is in scope (xApic ids are 8 bits; this plan does not cover x2Apic).
 6. If a trait over the platform calls is wanted for the fake used in unit tests.
@@ -318,10 +318,10 @@ One `#[ignore]` partition test, in `crates/hvworker-vm/tests/smp.rs`, **only wit
 
 ## Result of the first two-processor run (2026-12-19)
 
-The owner told this session in chat to run partition tests without asking each time (2026-12-19). `crates/hvworker-sys/tests/linux.rs`
-now takes `HVWORKER_CPUS` (default 1), sets the partition's processor count, creates every VP, runs each application processor on its
-own host thread (devices behind one mutex) and cancels all VPs from the watchdog. `Partition` is now `Send + Sync` in `hvworker-sys`
-(the only crate that may use `unsafe`). With `HVWORKER_CPUS=2`, xApic emulation, feature mask 0x4005ff and extended exits 0x420 (no
+The owner told this session in chat to run partition tests without asking each time (2026-12-19). `crates/hvmkit-sys/tests/linux.rs`
+now takes `HVMKIT_CPUS` (default 1), sets the partition's processor count, creates every VP, runs each application processor on its
+own host thread (devices behind one mutex) and cancels all VPs from the watchdog. `Partition` is now `Send + Sync` in `hvmkit-sys`
+(the only crate that may use `unsafe`). With `HVMKIT_CPUS=2`, xApic emulation, feature mask 0x4005ff and extended exits 0x420 (no
 INIT/SIPI trap):
 
 - The guest printed `smpboot: x86: Booting SMP configuration: #1`, `smp: Brought up 1 node, 2 CPUs` and `Total of 2 processors
@@ -333,13 +333,13 @@ INIT/SIPI trap):
 - The kernel logged `smpboot: CPU 1 Converting physical 0 to logical die 1` and `Max logical packages: 2`: CPU 1's APIC id (or the
   topology leaves) read the same as CPU 0's, so the unconfirmed claim about per-VP APIC ids is a real problem to look at; the guest
   ran regardless. The AMD MSR error also appears once more, on CPU 1's hotplug callback.
-- Not changed yet: `hvworker-vm` still refuses more than one processor, VMBus messages and event flags still go to VP 0.
+- Not changed yet: `hvmkit-vm` still refuses more than one processor, VMBus messages and event flags still go to VP 0.
 
 ### Update (2026-12-19, later)
 
 - **The APIC id and topology problem above is resolved.** The cause was WHP's CPUID leaves, not the APIC ids (`docs/apic-id-notes.md`
-  section 10). With the topology overrides, `two_processors_boot_and_exchange_ic` (through `hvworker-vm`) passed with `Brought up 1 node,
+  section 10). With the topology overrides, `two_processors_boot_and_exchange_ic` (through `hvmkit-vm`) passed with `Brought up 1 node,
   2 CPUs` and `Max logical packages: 1`, with no `Converting physical` line; exits per vp [42989, 200].
-- **`hvworker-vm` now accepts 1 to 8 processors**, so the sentence "Not changed yet: `hvworker-vm` still refuses more than one
+- **`hvmkit-vm` now accepts 1 to 8 processors**, so the sentence "Not changed yet: `hvmkit-vm` still refuses more than one
   processor" no longer holds. VMBus messages and event flags still go to VP 0 (`vmbus: connection target vcpu 0`).
 - Section 7 item 1 (the INIT/SIPI exit, 0x460) was not needed for this kernel.

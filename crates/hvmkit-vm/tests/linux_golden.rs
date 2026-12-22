@@ -33,13 +33,13 @@
 //! | `NetvscResponder` | no media indication, no trailing pad | `set_link`, `with_trailing_pad` | the Linux responder transcript only |
 //! | `ChipsetHost` | RTC claim only | `claims_port_here` adds the legacy devices when `with_legacy` is used | with no `with_legacy`, claims equal `claims_port` |
 //! | `IcChannel` | single-stage only | `with_engine` (engine mode) | single-stage path only |
-//! | `hvworker --help` | (see `linux_golden_cli.rs`) | the new flags | every old help line still present, verbatim |
+//! | `hvmkit --help` | (see `linux_golden_cli.rs`) | the new flags | every old help line still present, verbatim |
 //!
 //! Any difference between the two trees that is not in this table is a regression candidate and was not found.
 //!
 //! # Regenerating
 //!
-//! `LINUX_GOLDEN_DUMP=<dir> cargo test -p hvworker-vm --test linux_golden` writes each transcript to `<dir>/<name>.txt`
+//! `LINUX_GOLDEN_DUMP=<dir> cargo test -p hvmkit-vm --test linux_golden` writes each transcript to `<dir>/<name>.txt`
 //! instead of comparing it. The old tree's copy of this file is this file with the single lines tagged head-only and
 //! the blocks bracketed by the head-begin and head-end comments (written with an at sign) removed.
 
@@ -51,23 +51,23 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hvworker_hv::ic::{self, IcHeader, IcVersion};
-use hvworker_netvsc::{NETWORK_CLASS, NetvscResponder, NetvscStats};
-use hvworker_vm::bus::{IoAccess, PortBus};
-use hvworker_vm::chipset_host::ChipsetHost;
-use hvworker_vm::msr::MsrReport;
-use hvworker_vm::services::{
+use hvmkit_hv::ic::{self, IcHeader, IcVersion};
+use hvmkit_netvsc::{NETWORK_CLASS, NetvscResponder, NetvscStats};
+use hvmkit_vm::bus::{IoAccess, PortBus};
+use hvmkit_vm::chipset_host::ChipsetHost;
+use hvmkit_vm::msr::MsrReport;
+use hvmkit_vm::services::{
     HEARTBEAT_CLASS, IcChannel, IcKind, IcResults, KVP_CLASS, SHUTDOWN_CLASS, TIMESYNC_CLASS,
 };
-use hvworker_vm::storvsc::{SCSI_CLASS, StorvscResponder, StorvscStats};
-use hvworker_vm::vm::{
+use hvmkit_vm::storvsc::{SCSI_CLASS, StorvscResponder, StorvscStats};
+use hvmkit_vm::vm::{
     ChannelSummary, HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE,
     TIMESYNC_INSTANCE,
 };
-use hvworker_vm::{ChipsetReport, Ending, ManualClock, RunReport, WakeCounts, probe_report_text};
-use hvworker_vmbus::message::{self, InitiateContact, Offer, Open, gpadl_messages};
-use hvworker_vmbus::probe::{ProbeRecord, ProbeResponder, ProbeStats};
-use hvworker_vmbus::{Host, HvMessage, PageMemory, Ring, SparseMemory};
+use hvmkit_vm::{ChipsetReport, Ending, ManualClock, RunReport, WakeCounts, probe_report_text};
+use hvmkit_vmbus::message::{self, InitiateContact, Offer, Open, gpadl_messages};
+use hvmkit_vmbus::probe::{ProbeRecord, ProbeResponder, ProbeStats};
+use hvmkit_vmbus::{Host, HvMessage, PageMemory, Ring, SparseMemory};
 
 // ---------------------------------------------------------------------------------------------------------------
 // Transcripts and the golden check
@@ -1209,8 +1209,8 @@ fn base_report(probe_log: Vec<ProbeRecord>, probe_stats: ProbeStats) -> RunRepor
         mmio_refusals: std::collections::BTreeMap::default(), // @head-only
         hypercall_dispositions: BTreeMap::new(),              // @head-only
         mmio_string_elements: 0,                              // @head-only
-        vmbus_late: hvworker_vmbus::LateStats::default(),     // @head-only
-        vmbus_gpadl: hvworker_vmbus::GpadlStats::default(),   // @head-only
+        vmbus_late: hvmkit_vmbus::LateStats::default(),       // @head-only
+        vmbus_gpadl: hvmkit_vmbus::GpadlStats::default(),     // @head-only
     }
 }
 
@@ -1265,17 +1265,14 @@ fn the_run_report_text_without_the_new_sections_is_the_golden_text() {
 // @head-begin
 #[test]
 fn the_default_configuration_has_every_windows_and_legacy_knob_off() {
-    use hvworker_vm::{GuestDialect, VmConfig};
+    use hvmkit_vm::{GuestDialect, VmConfig};
     let config = VmConfig::default();
     assert_eq!(config.dialect, GuestDialect::Linux);
     assert_eq!(
         config.effective_offer_profile(),
         OfferProfile::LinuxObserved
     );
-    assert_eq!(
-        config.ic_profile(),
-        hvworker_hv::ic::IcProfile::LinuxObserved
-    );
+    assert_eq!(config.ic_profile(), hvmkit_hv::ic::IcProfile::LinuxObserved);
     assert!(!config.ic_engine_enabled());
     assert!(!config.ic_engine);
     assert!(config.guest_clock.is_none());
@@ -1296,7 +1293,7 @@ fn the_default_configuration_has_every_windows_and_legacy_knob_off() {
 
 #[test]
 fn the_default_configuration_s_factories_play_the_linux_bytes() {
-    use hvworker_vm::VmConfig;
+    use hvmkit_vm::VmConfig;
     let config = VmConfig::default();
     let shared = Arc::new(Mutex::new(StorvscStats::default()));
     let responder = config.storvsc_factory(Arc::clone(&shared)).make();
@@ -1305,7 +1302,7 @@ fn the_default_configuration_s_factories_play_the_linux_bytes() {
     check("storvsc_handshake", &transcript, GOLDEN_STORVSC_HANDSHAKE);
 
     let shared = Arc::new(Mutex::new(NetvscStats::default()));
-    let link = hvworker_netvsc::NetvscLink::new();
+    let link = hvmkit_netvsc::NetvscLink::new();
     let responder = config.netvsc_factory(link, Arc::clone(&shared)).make();
     check(
         "netvsc",
@@ -1469,7 +1466,7 @@ host->guest idle: nothing
 step shutdown requested at 5s: stage 4 awaiting true due None request_due None
   log: ic shutdown written: true
   log: signal 3
-host->guest shutdown request #0 [2104] 060002000701000001000000000000000100000020080000030000000300030002000c080000000001030000000000001e000000000000006876776f726b65722073687574646f776e2072657175657374
+host->guest shutdown request #0 [2104] 060002000701000001000000000000000100000020080000030000000300030002000c080000000001030000000000001e0000000000000068766d6b69742073687574646f776e2072657175657374
 step shutdown answered at 6s: stage 5 awaiting false due None request_due None
   log: guest ring packet [06, 00, 02, 00, 07, 01, 00, 00, 01, 00, 00, 00, 00, 00, 00, 00, 01, 00, 00, 00, 20, 08, 00, 00, 03, 00, 00, 00, 03, 00, 03, 00, 02, 00, 0c, 08, 00, 00, 00, 00, 01, 05, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00]
   log: ic reply header IcHeader { frame: IcVersion { major: 3, minor: 0 }, msg_type: 3, message: IcVersion { major: 3, minor: 2 }, payload_size: 2060, status: 0, transaction_id: 1, flags: 5, reserved: 0 }

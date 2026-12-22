@@ -1,7 +1,7 @@
 //! Linux-style enumeration of a bus through mechanism #1 and ECAM.
 #![allow(clippy::cast_possible_truncation)]
 
-use hvworker_pci::{
+use hvmkit_pci::{
     BarHandler, BarHit, BarSpec, Function, HitTarget, MsixConfig, PciBus, PciError, Space,
     VirtioCap, command, reg,
 };

@@ -15,8 +15,8 @@
 
 use crate::bus::IoAccess;
 use crate::pci_host::{FIRST_DEVICE_SLOT, HOST_BRIDGE_SLOT, MEM32_BASE, PciHost};
-use hvworker_nic_legacy::{GuestMemory as NicMemory, VecMemory, e1000::E1000, ne2k::Ne2k};
-use hvworker_pci::{Function, PciBus, PciError, Space};
+use hvmkit_nic_legacy::{GuestMemory as NicMemory, VecMemory, e1000::E1000, ne2k::Ne2k};
+use hvmkit_pci::{Function, PciBus, PciError, Space};
 use std::sync::Arc;
 
 /// Vendor and device id of the host bridge, as in [`crate::empty_pci`].
@@ -52,7 +52,7 @@ pub trait LegacyLink: Send {
 }
 
 /// The partition's memory block as the NIC models' guest-memory trait.
-pub struct LegacyMem<'a>(pub &'a mut hvworker_sys::GuestMemory);
+pub struct LegacyMem<'a>(pub &'a mut hvmkit_sys::GuestMemory);
 
 impl NicMemory for LegacyMem<'_> {
     fn read(&self, gpa: u64, buf: &mut [u8]) -> bool {

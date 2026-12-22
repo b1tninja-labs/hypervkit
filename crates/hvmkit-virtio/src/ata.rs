@@ -324,7 +324,7 @@ const SIGNATURE: [[u8; 2]; 4] = [[1, 0], [1, 0], [0, 0], [0, 0]];
 impl<B: BlockBackend> AtaDisk<B> {
     /// A disk over `backend` with a fixed serial number and model string.
     pub fn new(backend: B) -> Self {
-        Self::with_identity(backend, "HVWORKER0001", "hvworker ATA disk")
+        Self::with_identity(backend, "HVMKIT0001", "hvmkit ATA disk")
     }
 
     /// A disk with the given serial number (at most 20 characters) and model (at most 40); longer strings are cut.
@@ -334,7 +334,7 @@ impl<B: BlockBackend> AtaDisk<B> {
 
     /// A disk with the default identity and the given [`AtaCompat`] level.
     pub fn with_compat(backend: B, compat: AtaCompat) -> Self {
-        Self::with_identity_compat(backend, "HVWORKER0001", "hvworker ATA disk", compat)
+        Self::with_identity_compat(backend, "HVMKIT0001", "hvmkit ATA disk", compat)
     }
 
     /// A disk with the given identity (see [`AtaDisk::with_identity`]) and [`AtaCompat`] level.

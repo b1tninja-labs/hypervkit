@@ -2,8 +2,8 @@
 //! interrupt in both compatibility levels. The command value is unconfirmed (from memory), as in `ata_compat.rs`.
 #![allow(clippy::missing_panics_doc)]
 
-use hvworker_virtio::MemBackend;
-use hvworker_virtio::ata::{
+use hvmkit_virtio::MemBackend;
+use hvmkit_virtio::ata::{
     AtaCompat, AtaDisk, CMD_SET_FEATURES, REG_ERROR, REG_STATUS, ST_DRDY, ST_DSC,
 };
 

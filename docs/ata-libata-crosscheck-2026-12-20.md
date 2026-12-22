@@ -1,8 +1,8 @@
 # ATA model cross-check against Linux libata and legacy IDE probing (2026-12-20)
 
-Scope: `crates/hvworker-virtio/src/ata.rs` (HEAD cab3d04) against how a Linux `drivers/ata` driver (libata core, the
+Scope: `crates/hvmkit-virtio/src/ata.rs` (HEAD cab3d04) against how a Linux `drivers/ata` driver (libata core, the
 SFF layer, `ata_piix`, `pata_legacy`) and a 2.x-era legacy IDE driver (also the Linux glue in gnumach) probe and
-drive a primary channel at 0x1F0 to 0x1F7 and 0x3F6. The tests are `crates/hvworker-virtio/tests/ata_libata_probe.rs`
+drive a primary channel at 0x1F0 to 0x1F7 and 0x3F6. The tests are `crates/hvmkit-virtio/tests/ata_libata_probe.rs`
 (35 tests, 2026-12-20). `ata.rs` was not changed.
 
 ## 1. What could and could not be read
@@ -26,7 +26,7 @@ that either is right. Nothing here may be cited as a source for a register fact.
 Legend: **match** (model equals the recollection), **mismatch** (they differ; severity in section 3), **unc**
 (unconfirmed: the recollection is too weak to call). Every row is unconfirmed in its libata column.
 
-| # | Behaviour | hvworker (`ata.rs`) | libata, from memory | Verdict | Test |
+| # | Behaviour | hvmkit (`ata.rs`) | libata, from memory | Verdict | Test |
 |---|---|---|---|---|---|
 | 1 | Device check: write 0x55 and 0xAA to count and LBA low, read back | stored and returned for device 0 | present if both read back | match | `device_check_writes_and_reads_back_...` |
 | 2 | Device 1 absent | every register, status and alt status read 0; commands dropped | zero registers read as no device | match (unc) | `device_check_finds_nothing_on_device_1` |

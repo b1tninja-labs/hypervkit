@@ -23,7 +23,7 @@ use crate::msr::UnknownMsrPolicy;
 use crate::pci_host::PciExtras;
 use crate::services::IcKind;
 use crate::vm::{AtaCompat, GuestDialect, OfferProfile};
-use hvworker_hv::ic::engine::EngineConfig;
+use hvmkit_hv::ic::engine::EngineConfig;
 
 /// The name of a built-in profile (D5). A profile edited by a flag keeps the name of the built-in it started from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

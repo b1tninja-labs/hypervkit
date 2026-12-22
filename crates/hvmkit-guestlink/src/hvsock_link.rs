@@ -3,7 +3,7 @@
 //!
 //! This is rung R7 of `docs/windows-guest-services-plan.md` without a partition. The link opens a connection by
 //! offering a channel and issuing a connect request (events [`Event::Offer`] and [`Event::ConnectRequest`]); the
-//! connect request and result message layouts belong to the `VMBus` side (another agent, `hvworker-vmbus`) and are
+//! connect request and result message layouts belong to the `VMBus` side (another agent, `hvmkit-vmbus`) and are
 //! not implemented here `[unc]`. A [`HvSockPeer`] is whatever answers: today a test double, later the `VMBus` glue.
 //! The link carries whatever bytes the caller writes; hyperward's frame layer ([`crate::frame`]) sits above it.
 //!
@@ -25,7 +25,7 @@ use std::fmt;
 use std::io::{self, Error, ErrorKind};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use hvworker_virtio::vsock::CloseReason;
+use hvmkit_virtio::vsock::CloseReason;
 
 use crate::channel::{CarrierEnd, ChannelState, CloseCause, GuestChannel, GuestLink};
 use crate::hvsock::{

@@ -1,7 +1,7 @@
 # Windows guest netvsc.sys: what the guest side sends and requires (Ghidra, read-only)
 
 Status: 2026-12-19. Read-only reverse engineering of the Windows guest network driver, compared with the Linux-verified
-responder in `crates/hvworker-netvsc/src` (`responder.rs`, `nvsp.rs`, `rndis.rs`, `lib.rs`, `messages.rs`). Nothing was run,
+responder in `crates/hvmkit-netvsc/src` (`responder.rs`, `nvsp.rs`, `rndis.rs`, `lib.rs`, `messages.rs`). Nothing was run,
 renamed, retyped, commented or saved; no PDB or symbol server was used; no trace of a live Windows guest was available.
 Wire facts only (numbers, offsets, orderings, timeouts); no pseudocode is reproduced.
 
@@ -53,7 +53,7 @@ Offsets into an NVSP message are from the start of the message (type at 0). `P` 
 | # | Fact | Address | Confidence |
 |---|---|---|---|
 | R1 | Guest packet `0x6b`: `P+0 = 0x6b`, `P+4 = channel type` (0 data, 1 control; the same split as Linux), `P+8 = send-buffer section index` or `0xffffffff` when the message travels in the GPA-direct ranges, `P+0xc = section size` or 0. Sent in a VMBus packet with flags `0x11` (the low bit is completion-requested; the meaning of bit 4 was not read) | `0x140006150` | high (fields), low (bit 4) |
-| R2 | Host-to-guest RNDIS goes by transfer-page packets (VMBus type 7). The guest takes the packet's ranges (count at packet `+0x14`, pairs of `{byte count, byte offset}` from `+0x18`), maps each offset to a section by `(offset - section start) / sub_alloc_size` and silently skips a range whose offset is outside the registered sections. **No comparison with a fixed set id was seen** (Linux compares with `0xcafe`); hvworker echoes the id it was sent, which is right under both | `0x140001440` | medium (absence of a set-id check is read from one function) |
+| R2 | Host-to-guest RNDIS goes by transfer-page packets (VMBus type 7). The guest takes the packet's ranges (count at packet `+0x14`, pairs of `{byte count, byte offset}` from `+0x18`), maps each offset to a section by `(offset - section start) / sub_alloc_size` and silently skips a range whose offset is outside the registered sections. **No comparison with a fixed set id was seen** (Linux compares with `0xcafe`); hvmkit echoes the id it was sent, which is right under both | `0x140001440` | medium (absence of a set-id check is read from one function) |
 | R3 | The guest completes each processed receive packet with a type-0xb completion carrying `{0x6c, 1}`; the completion send uses the row size | `0x140005880` | high |
 | R4 | Guest-to-host messages seen in the code that Linux never sends in probe: `0x85` (subchannel request, `P+4 = 1`, `P+8 = count`) only for NVSP 5 and above when the RSS capability query reports more than one queue; `0x81` (data-path switch, `P+4 = 1 when asked to use the VF path`) only with SR-IOV; `0x88` (a batched receive-return, only in a poll-mode path). None occurs if the supported-OID list (section 3) omits the receive-scale OIDs | `0x140017d7c`, `0x140013700`, `0x14001a468` | medium |
 | R5 | The guest completion routine accepts these completion types: `2`, `0x66`, `0x69`, `0x6c`, `0x84`, `0x85`, `0x87`; others are logged and dropped | `0x140001120` | high |
@@ -156,9 +156,9 @@ KEEPALIVE with `0x80000008` (`{type, 0x10, req id, status 0}`).
 
 Not found for link up: any vendor id or vendor description query (both are in the driver's own list, `0x1010c`/`0x1010d`), any capability that must be non-zero, any query of a maximum frame size other than `0x00010106`, a link-state indication message (the media state comes from the `0x00010114` query; RNDIS INDICATE handling was **not read**).
 
-## 5. Comparison with hvworker's responder (`crates/hvworker-netvsc/src`)
+## 5. Comparison with hvmkit's responder (`crates/hvmkit-netvsc/src`)
 
-| # | What Windows does | What hvworker does | Result | Severity |
+| # | What Windows does | What hvmkit does | Result | Severity |
 |---|---|---|---|---|
 | M1 | First query is `0x00010101` and needs a list; required OIDs must be in it | `query_answer` has no arm for `0x10101`: answers empty with `0xC00000BB` | Windows fails initialisation (`0xC0000001`) at the supported-list step | **blocking** |
 | M2 | Requires `0x01010102` (current address, 6 bytes) | no arm: not-supported | fails (and needs M1 first) | **blocking** |

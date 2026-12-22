@@ -2,5 +2,5 @@
 
 #[test]
 fn public_api_names_the_crate() {
-    assert_eq!(hvworker::name(), "hvworker");
+    assert_eq!(hvmkit::name(), "hvmkit");
 }

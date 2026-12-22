@@ -1,19 +1,19 @@
-# The `hvworker` binary booting a Multiboot kernel on a real partition, 2026-12-20
+# The `hvmkit` binary booting a Multiboot kernel on a real partition, 2026-12-20
 
 The owner approved (in chat, 2026-12-20) running the ignored partition tests without asking and widening the envelope as needed.
 `docs/multiboot-real-run-2026-12-20.md` ran the library path (`Vm::boot_multiboot_with_config`). This run drives the **built
-`hvworker` program** (`CARGO_BIN_EXE_hvworker`) through its command line: `--multiboot-kernel`, `--multiboot-module`,
+`hvmkit` program** (`CARGO_BIN_EXE_hvmkit`) through its command line: `--multiboot-kernel`, `--multiboot-module`,
 `--multiboot-cmdline`, `--legacy-irq`, `--ide-disk` and `--cpus 2`.
 
 ## What ran
 
-- Tree: a clean `git archive HEAD` copy (`0ce67e9`) with the new files overlaid (`crates/hvworker/tests/multiboot_cli_real.rs`,
-  `crates/hvworker/tests/stub_asm/mod.rs`, `scripts/run-guest-tests.ps1`), a `CARGO_TARGET_DIR` outside the repository.
+- Tree: a clean `git archive HEAD` copy (`0ce67e9`) with the new files overlaid (`crates/hvmkit/tests/multiboot_cli_real.rs`,
+  `crates/hvmkit/tests/stub_asm/mod.rs`, `scripts/run-guest-tests.ps1`), a `CARGO_TARGET_DIR` outside the repository.
 - Command: `powershell -File scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter multiboot_cli -TimeoutSeconds 150`.
-  Log directory of the final run: `D:\temp\hvworker-guest-logs-20261220-120933`. All four ignored tests **passed**.
+  Log directory of the final run: `D:\temp\hvmkit-guest-logs-20261220-120933`. All four ignored tests **passed**.
 - The test starts the binary with stdout and stderr redirected to files, waits (at most 90 s, then kills only its own child) and
   reads both. Files it writes under the temp directory, removed at the end: the kernel, a 12-byte module (`hello module`) and a
-  2048-byte disk image (4 sectors; sector n begins `HVWORKER-SEC<n>`, bytes 510 and 511 of sector 0 are `55 AA`, the rest a
+  2048-byte disk image (4 sectors; sector n begins `HVMKIT-SEC<n>`, bytes 510 and 511 of sector 0 are `55 AA`, the rest a
   counting pattern). The kernel is assembled in the test (`stub_asm/mod.rs`, a local copy of the assembler of `common/mod.rs`,
   which was not edited); no binary file is in the repository.
 - Envelope: 64 MiB, 1 vCPU (2 in one test), 20 s or 5 s guest timeout; no network, no existing VM, no image of anyone else's.
@@ -37,9 +37,9 @@ Arguments: `run --multiboot-kernel <k> --multiboot-module <m>=mod one --multiboo
     mods=00000001
     mstr=mod one
     mdat=hello module
-    sec0=HVWORKER-SEC0..
+    sec0=HVMKIT-SEC0..
     sig0=0000AA55
-    sec1=HVWORKER-SEC1...
+    sec1=HVMKIT-SEC1...
     sig1=00001312
     idsec=00000004
     END
@@ -165,13 +165,13 @@ registers read before an injection); the existing counters (`wakeups`, `io ports
    milliseconds on Windows, the edge has then elapsed but not been polled, so the deadline jumps one period into the future
    and `wake_if_due` finds nothing due, for ever. (The one wake-up of the earlier `pause` probe was a run in which the wait
    did not overshoot.) Mode 0 had the same flaw (an unpolled elapsed edge gave `None`). Fix: count from `edges_seen`, so an
-   unpolled edge is due at once (`hvworker-chipset/src/pit.rs`). Result alone: `wakeups 325 (timer 325)`.
+   unpolled edge is due at once (`hvmkit-chipset/src/pit.rs`). Result alone: `wakeups 325 (timer 325)`.
 2. **A fixed request to a disabled local APIC is dropped.** With the first fix only: 1 `request_interrupt` (Fixed, vector 32,
    edge, destination 0) returned `Ok(())`, the guest's handler never ran (`io ports` `20: 1`, no EOI), and the PIC kept IRQ 0
    in service, so no second request followed. A guest that never writes the APIC's spurious-vector register (a Multiboot
    kernel on the 8259) has its local APIC software-disabled, which drops a fixed interrupt silently. Fix: the 8259's vectors
    are no longer requested through the APIC; with `legacy_irq` they are queued (`ChipsetHost::with_extint_delivery`) and the
-   monitor writes `WHvRegisterPendingInterruption` (type 0, the vector) into processor 0 (`hvworker-vm/src/vm/extint.rs`).
+   monitor writes `WHvRegisterPendingInterruption` (type 0, the vector) into processor 0 (`hvmkit-vm/src/vm/extint.rs`).
 3. **An interruption written to a halted processor does not wake it.** With the second fix only, the registers read before
    the first injection were `RFLAGS` 0x212, `InterruptState` 0, `PendingInterruption` 0 and **`InternalActivityState` 2**
    (`HaltSuspend`); the write returned `Ok(())` and the handler still never ran (`io ports 20: 1`). Writing `InternalActivityState` with
@@ -198,18 +198,18 @@ processor, and the ExtInt pending-event route.
 
 ### What changed
 
-- `crates/hvworker-chipset/src/pit.rs` (+ `pit/tests.rs`, 2 tests): `next_deadline_ns` counts from `edges_seen`.
-- `crates/hvworker-sys/src/msr.rs`, `run.rs`, `lib.rs`: the register numbers and values above (`REG_PENDING_INTERRUPTION`,
+- `crates/hvmkit-chipset/src/pit.rs` (+ `pit/tests.rs`, 2 tests): `next_deadline_ns` counts from `edges_seen`.
+- `crates/hvmkit-sys/src/msr.rs`, `run.rs`, `lib.rs`: the register numbers and values above (`REG_PENDING_INTERRUPTION`,
   `REG_INTERRUPT_STATE`, `REG_DELIVERABILITY_NOTIFICATIONS`, `REG_INTERNAL_ACTIVITY_STATE`, `pending_external_interrupt`,
   `DELIVERABILITY_INTERRUPT_NOTIFICATION`, `INTERNAL_ACTIVITY_HALT_SUSPEND`) and `EXIT_INTERRUPT_WINDOW` (1 test).
-- `crates/hvworker-vm/src/chipset_host.rs` (+ `chipset_host/tests.rs`, 5 tests): `with_extint_delivery`, the queue
+- `crates/hvmkit-vm/src/chipset_host.rs` (+ `chipset_host/tests.rs`, 5 tests): `with_extint_delivery`, the queue
   (`EXTINT_QUEUE_CAP` = 16, the host's choice, overflow counted), `ExtIntReport`.
-- `crates/hvworker-vm/src/vm/extint.rs` (+ `extint/tests.rs`, 14 tests with a scripted hypervisor), `vm/exits.rs` (the
+- `crates/hvmkit-vm/src/vm/extint.rs` (+ `extint/tests.rs`, 14 tests with a scripted hypervisor), `vm/exits.rs` (the
   interrupt-window exit and the call after every exit), `vm/schedule.rs` (`service_parked`, the retry in `next_due`),
   `vm/run_loop.rs` (the `Cancelled` request is answered parked), `vm/handle.rs` (`legacy_irq` turns the route on),
   `vm/monitor.rs` (one field), `vm.rs`, `lib.rs`, `report.rs` and `vm/run_report.rs` (the `chipset legacy extint:` line, only
   with the route on).
-- `crates/hvworker/tests/multiboot_cli_real.rs`: the pinned test is gone; five ignored tests replace it (halted, running,
+- `crates/hvmkit/tests/multiboot_cli_real.rs`: the pinned test is gone; five ignored tests replace it (halted, running,
   interrupts off then `pause`, interrupts off then `hlt`; the kernel's wait is a `TickWait`), each expecting `ticks=00000003`, exit 0,
   no `ended: deadline`, and four writes to port 0x20.
 

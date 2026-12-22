@@ -1,7 +1,7 @@
-# hvworker-netpeer
+# hvmkit-netpeer
 
 A pure protocol peer for the in-process switch (milestone M1 of `docs/ethernet-nic-plan.md`, section 11). A `Peer` is one
-more `hvworker_netport::SwitchPort`. No partition, no socket, no thread, no clock read, no logging, no `unsafe`.
+more `hvmkit_netport::SwitchPort`. No partition, no socket, no thread, no clock read, no logging, no `unsafe`.
 
 ## API
 

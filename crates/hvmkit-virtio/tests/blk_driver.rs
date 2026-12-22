@@ -5,13 +5,13 @@
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 #![allow(clippy::assert_is_empty, clippy::doc_markdown, clippy::unused_self)]
 
-use hvworker_virtio::blk::{self, BlkDevice, BlockBackend, MemBackend, ReadOnlyMemBackend};
-use hvworker_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
-use hvworker_virtio::pci::common;
-use hvworker_virtio::queue::DESC_F_WRITE;
-use hvworker_virtio::{GuestMemory, VirtioDevice};
+use hvmkit_virtio::blk::{self, BlkDevice, BlockBackend, MemBackend, ReadOnlyMemBackend};
+use hvmkit_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
+use hvmkit_virtio::pci::common;
+use hvmkit_virtio::queue::DESC_F_WRITE;
+use hvmkit_virtio::{GuestMemory, VirtioDevice};
 
-use hvworker_testkit::{QSIZE, World};
+use hvmkit_testkit::{QSIZE, World};
 
 const Q: usize = blk::REQUESTQ as usize;
 const CAP: u64 = 64;
@@ -30,7 +30,7 @@ fn pattern(sectors: usize, seed: u8) -> Vec<u8> {
 
 fn world() -> W {
     let mut w =
-        World::new(BlkDevice::new(QSIZE, MemBackend::new(CAP)).with_serial("hvworker-disk-0001"));
+        World::new(BlkDevice::new(QSIZE, MemBackend::new(CAP)).with_serial("hvmkit-disk-0001"));
     w.enumerate(0x1042);
     w
 }
@@ -211,7 +211,7 @@ fn get_id_returns_the_nul_padded_serial() {
     );
     assert_eq!(w.take_used(Q), Some((0, 21)));
     assert_eq!(status(&w), blk::S_OK);
-    let mut expect = b"hvworker-disk-0001".to_vec();
+    let mut expect = b"hvmkit-disk-0001".to_vec();
     expect.resize(20, 0);
     assert_eq!(w.mem_bytes(0xC000, 20), expect);
 }

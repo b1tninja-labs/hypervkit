@@ -7,8 +7,8 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hvworker_guestlink::hvsock::{HvConfig, ServiceId};
-use hvworker_guestlink::{
+use hvmkit_guestlink::hvsock::{HvConfig, ServiceId};
+use hvmkit_guestlink::{
     DEFAULT_HVSOCK_CONNECTIONS, DEFAULT_RELAY_CONNECTIONS, GuestLink, HvSockLink, HvSockRelay,
     HvSockRelayConfig,
 };

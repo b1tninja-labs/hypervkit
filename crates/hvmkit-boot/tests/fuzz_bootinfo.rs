@@ -1,5 +1,5 @@
 //! Seeded, deterministic, dependency-free fuzz of the Multiboot information builder
-//! (`hvworker_boot::bootinfo::BootInfo::build`) and the layout helpers.
+//! (`hvmkit_boot::bootinfo::BootInfo::build`) and the layout helpers.
 //!
 //! Random layouts (valid and hostile), module tables, strings (with NUL bytes and over-long ones) and base
 //! addresses (including ones near 2^32). Each case must not panic; an accepted block must be no larger than the
@@ -16,7 +16,7 @@
     clippy::doc_markdown
 )]
 
-use hvworker_boot::bootinfo::{
+use hvmkit_boot::bootinfo::{
     BootInfo, BootInfoError, INFO_CMDLINE, INFO_LOADER_NAME, INFO_MEM_MAP, INFO_MEMORY, INFO_MODS,
     INFO_SIZE, LayoutError, MAX_CMDLINE, MAX_LOADER_NAME, MAX_MMAP_ENTRIES, MAX_MODULE_STRING,
     MAX_MODULES, MMAP_ENTRY_PAYLOAD, MMAP_ENTRY_SIZE, MODULE_ENTRY_SIZE, ModuleEntry, OFF_CMDLINE,

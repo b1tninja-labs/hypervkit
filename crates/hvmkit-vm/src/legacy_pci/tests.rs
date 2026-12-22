@@ -2,7 +2,7 @@
 use super::*;
 use crate::bus::PortBus;
 use crate::clock::ManualClock;
-use hvworker_nic_legacy::e1000::E1000;
+use hvmkit_nic_legacy::e1000::E1000;
 use std::sync::Arc;
 
 const MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
@@ -230,7 +230,7 @@ fn a_seeded_storm_of_port_accesses_does_not_panic() {
 
 mod datapath {
     use super::*;
-    use hvworker_nic_legacy::e1000 as e;
+    use hvmkit_nic_legacy::e1000 as e;
     use std::collections::VecDeque;
     use std::sync::Mutex;
 

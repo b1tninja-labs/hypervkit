@@ -1,5 +1,5 @@
 //! An initramfs whose `/init` talks on the guest's virtio-net: it brings `eth0` up, opens an `AF_PACKET` socket on it
-//! and runs three exchanges with the in-process peer of `hvworker run --net-switch --net-peer 10.0.2.2`: an ARP request
+//! and runs three exchanges with the in-process peer of `hvmkit run --net-switch --net-peer 10.0.2.2`: an ARP request
 //! for the peer's address, a DHCP DISCOVER (waiting for the OFFER) and an ICMP echo request to the peer. Each result is
 //! one line on the kernel log (`/dev/kmsg`, so on the serial console): fixed text, plus hexadecimal digits of the
 //! interface address, the offered address and a few return codes. Nothing the guest receives is copied into a line

@@ -1,4 +1,4 @@
-//! The built `hvworker` binary with `--serial-stdin`, driven through a pipe: a hand-assembled Multiboot kernel programs the
+//! The built `hvmkit` binary with `--serial-stdin`, driven through a pipe: a hand-assembled Multiboot kernel programs the
 //! 8259 (base 0x20, only IRQ 4 unmasked), turns the COM1 FIFO and receive interrupt on, prints `READY` and then, from the
 //! IRQ 4 handler, reads every byte COM1 holds and writes it back. A `Q` ends it (it prints its counters and powers off). The
 //! test writes into the child's stdin only after `READY`: enabling the FIFO clears what the receiver already held, as on a
@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use stub_asm::{Asm, EXPECTED_EAX, field, flat_prologue, newline, show_mem, subroutines, wrap};
 
-const BIN: &str = env!("CARGO_BIN_EXE_hvworker");
+const BIN: &str = env!("CARGO_BIN_EXE_hvmkit");
 const IRQS: u32 = 0x20_0000;
 const BYTES: u32 = 0x20_0004;
 const DONE: u32 = 0x20_0008;
@@ -120,7 +120,7 @@ struct Scratch(std::path::PathBuf);
 impl Scratch {
     fn new(tag: &str) -> Self {
         let dir =
-            std::env::temp_dir().join(format!("hvworker-serialin-{}-{tag}", std::process::id()));
+            std::env::temp_dir().join(format!("hvmkit-serialin-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create the scratch directory");
         Self(dir)
     }
@@ -164,7 +164,7 @@ impl Guest {
         Self::spawn(dir, &args)
     }
 
-    /// `hvworker run` with `args`, its stderr in `dir`.
+    /// `hvmkit run` with `args`, its stderr in `dir`.
     fn spawn(dir: Scratch, args: &[&str]) -> Self {
         let err = dir.0.join("err.txt");
         let mut child = Command::new(BIN)
@@ -174,7 +174,7 @@ impl Guest {
             .stdout(Stdio::piped())
             .stderr(std::fs::File::create(&err).unwrap())
             .spawn()
-            .expect("start hvworker");
+            .expect("start hvmkit");
         let stdin = child.stdin.take();
         let mut stdout = child.stdout.take().unwrap();
         let out = Arc::new(Mutex::new(Vec::new()));

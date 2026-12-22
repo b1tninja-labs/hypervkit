@@ -7,19 +7,19 @@
 //! First boot attempt of the host's WSL2 kernel in a partition: one processor, 256 MiB, a 16550 on port 0x3F8.
 //!
 //! `#[ignore]`: creates a hypervisor partition and runs a real kernel for up to a minute. The owner approved running it
-//! in chat on 2026-12-17. Run on purpose: `cargo test -p hvworker-sys --test linux -- --ignored --nocapture`.
+//! in chat on 2026-12-17. Run on purpose: `cargo test -p hvmkit-sys --test linux -- --ignored --nocapture`.
 //!
 //! The kernel and initramfs are read from `C:\Program Files\WSL\tools` and never copied anywhere. No disk, no network.
 //! Every exit is counted; the serial output is printed at the end. Unknown exits end the run and are printed.
 
-use hvworker_boot::boot::{self, BOOT_CS, BOOT_DS};
-use hvworker_hv::ic::{self, IcHeader, IcVersion};
-use hvworker_sys::{
+use hvmkit_boot::boot::{self, BOOT_CS, BOOT_DS};
+use hvmkit_hv::ic::{self, IcHeader, IcVersion};
+use hvmkit_sys::{
     EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, GuestMemory, Partition, RegisterValue, Run,
     hypervisor_present, reg,
 };
-use hvworker_vmbus::message::{Offer, message_kind};
-use hvworker_vmbus::{Host, PageMemory, Ring};
+use hvmkit_vmbus::message::{Offer, message_kind};
+use hvmkit_vmbus::{Host, PageMemory, Ring};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -144,7 +144,7 @@ fn the_host_kernel_boots_far_enough_to_print() {
     let kernel = std::fs::read(r"C:\Program Files\WSL\tools\kernel").expect("kernel");
     let initrd = tiny_initrd();
     let command_line = "earlycon=uart8250,io,0x3f8,115200 console=ttyS0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000 loglevel=8 rdinit=/init";
-    let cpus: u8 = std::env::var("HVWORKER_CPUS")
+    let cpus: u8 = std::env::var("HVMKIT_CPUS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1);

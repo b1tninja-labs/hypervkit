@@ -1,4 +1,4 @@
-//! A seeded pseudo-random fuzz in the style of `hvworker-virtio/tests/fuzz_all.rs`: fixed seeds, bounded
+//! A seeded pseudo-random fuzz in the style of `hvmkit-virtio/tests/fuzz_all.rs`: fixed seeds, bounded
 //! iteration counts, no third-party dependencies. It writes thousands of random register values, fills guest
 //! memory with random descriptors and offers random frames, and checks that nothing panics, that the work of
 //! one call is bounded, that the counters only grow and that no transmitted frame exceeds the cap.
@@ -13,8 +13,8 @@
 mod e1000_common;
 
 use e1000_common::*;
-use hvworker_nic_legacy::e1000::{self as e, E1000};
-use hvworker_nic_legacy::{GuestMemory, VecMemory};
+use hvmkit_nic_legacy::e1000::{self as e, E1000};
+use hvmkit_nic_legacy::{GuestMemory, VecMemory};
 
 /// Every counter value, in declaration order, read from the derived `Debug` output.
 fn counter_values(d: &E1000) -> Vec<u64> {

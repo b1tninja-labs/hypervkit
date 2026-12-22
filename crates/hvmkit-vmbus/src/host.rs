@@ -260,7 +260,7 @@ impl Host {
     /// exactly as for a version the host does not know, and the recorded version is not changed. A guest that walks
     /// down a version table (the decompiled Windows guest does, from 6.0; `docs/ghidra-vmbus-guest-findings.md`
     /// section 2) then proposes the next lower entry. With no ceiling (the default) only [`SUPPORTED_VERSIONS`]
-    /// applies. The Windows profile's value is 5.3 (`OfferProfile::version_ceiling` in `hvworker-vm`, which the
+    /// applies. The Windows profile's value is 5.3 (`OfferProfile::version_ceiling` in `hvmkit-vm`, which the
     /// monitor passes here for that profile only).
     #[must_use]
     pub fn with_version_ceiling(mut self, major: u16, minor: u16) -> Self {

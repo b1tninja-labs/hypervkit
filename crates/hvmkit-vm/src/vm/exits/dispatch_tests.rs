@@ -9,11 +9,11 @@ use crate::chipset_host::{ChipsetHost, HPET_BASE, IOAPIC_BASE};
 use crate::clock::ManualClock;
 use crate::devices::Pm1a;
 use crate::pci_host::{MEM64_BASE, PciDevices, PciHost};
-use hvworker_sys::{
+use hvmkit_sys::{
     EXIT_HALT, EXIT_IO_PORT, EXIT_MEMORY_ACCESS, ExitContext, GuestMemory, HResult,
     InterruptControl, RegisterValue, Run,
 };
-use hvworker_vmbus::{HvMessage, message};
+use hvmkit_vmbus::{HvMessage, message};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 

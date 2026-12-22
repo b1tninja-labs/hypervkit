@@ -197,7 +197,7 @@ fn golden_register_image() {
 
 #[test]
 fn selectors_fit_the_gdt_limit_and_describe_the_segments() {
-    use hvworker_boot::loader::flat_gdt;
+    use hvmkit_boot::loader::flat_gdt;
     let gdt = flat_gdt();
     assert_eq!(usize::from(GDT_LIMIT) + 1, gdt.len());
     for (selector, attributes) in [
@@ -225,7 +225,7 @@ fn selectors_fit_the_gdt_limit_and_describe_the_segments() {
 
 #[test]
 fn the_constants_agree_with_the_boot_crate() {
-    use hvworker_boot::loader as b;
+    use hvmkit_boot::loader as b;
     assert_eq!(CODE_SELECTOR, b::CODE_SELECTOR);
     assert_eq!(DATA_SELECTOR, b::DATA_SELECTOR);
     assert_eq!(CODE32_ATTRIBUTES, b::CODE_ATTRIBUTES);

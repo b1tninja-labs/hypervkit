@@ -1,14 +1,12 @@
 //! The memory-access arm of [`Monitor::handle_exit`], driven with fake exit contexts and a scripted register file: no
-//! partition is created. The 64-bit table uses the old decoder, [`hvworker_sys::mmio::decode`], as the oracle.
+//! partition is created. The 64-bit table uses the old decoder, [`hvmkit_sys::mmio::decode`], as the oracle.
 
 use super::super::{Ending, Hypervisor, Monitor, Step};
 use crate::chipset_host::{ChipsetHost, HPET_BASE, IOAPIC_BASE};
 use crate::clock::ManualClock;
-use hvworker_sys::mmio::{self, MmioKind};
-use hvworker_sys::mmio_decode::{CodeMode, MmioInsn, Refusal};
-use hvworker_sys::{
-    EXIT_MEMORY_ACCESS, ExitContext, GuestMemory, HResult, RegisterValue, Run, reg,
-};
+use hvmkit_sys::mmio::{self, MmioKind};
+use hvmkit_sys::mmio_decode::{CodeMode, MmioInsn, Refusal};
+use hvmkit_sys::{EXIT_MEMORY_ACCESS, ExitContext, GuestMemory, HResult, RegisterValue, Run, reg};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 

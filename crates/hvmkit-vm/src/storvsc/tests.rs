@@ -588,7 +588,7 @@ fn without_a_writer_a_gpa_direct_packet_is_still_dropped() {
 
 #[test]
 fn the_absent_target_responder_writes_through_the_probe_memory() {
-    use hvworker_vmbus::{PageMemory, SparseMemory};
+    use hvmkit_vmbus::{PageMemory, SparseMemory};
     use std::collections::BTreeMap;
     let mut ram = SparseMemory::new();
     ram.map_page(0x48ee);
@@ -1283,7 +1283,7 @@ fn duplicate_ids_garbage_flags_and_random_packets_keep_the_windows_rules() {
 // ---- A read-only disk (src/storvsc/disk.rs) ----
 
 fn tiny_disk() -> disk::ReadOnlyDisk {
-    let backend = hvworker_virtio::ReadOnlyMemBackend::from_bytes(vec![0x5a; 4096]);
+    let backend = hvmkit_virtio::ReadOnlyMemBackend::from_bytes(vec![0x5a; 4096]);
     disk::ReadOnlyDisk::new(Box::new(backend), [7; 16]).unwrap()
 }
 
@@ -1311,7 +1311,7 @@ fn a_disk_changes_nothing_under_the_linux_profile() {
 
 #[test]
 fn a_windows_responder_with_a_disk_answers_through_the_probe_memory() {
-    use hvworker_vmbus::{PageMemory, SparseMemory};
+    use hvmkit_vmbus::{PageMemory, SparseMemory};
     let mut ram = SparseMemory::new();
     ram.map_page(0x48ee);
     let gpadls: BTreeMap<u32, Vec<u64>> = BTreeMap::new();
@@ -1329,7 +1329,7 @@ fn a_windows_responder_with_a_disk_answers_through_the_probe_memory() {
     assert_eq!(replies[0].payload, completion_bytes(1, 36));
     let data = ram.read(0x48e_e000 + 0xe00, 36).unwrap();
     assert_eq!((data[0], data[4]), (0x00, 0x1f));
-    assert_eq!(&data[8..16], b"HVWORKER");
+    assert_eq!(&data[8..16], b"HVMKIT  ");
     let s = r.disk_stats().unwrap();
     assert_eq!(s.commands, 1);
     // Without a disk the same Windows responder keeps the absent-target answer.

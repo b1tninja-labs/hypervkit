@@ -43,7 +43,7 @@ type 3 (8 bytes, request offers), 5 (0x9c, open), 7 (0x0c, close), 11 (0x10, GPA
 
 | Fact | Address | Evidence | Confidence |
 |---|---|---|---|
-| The guest offers versions from a table of nine dwords (`major<<16 | minor`) at `0x14001af40`: **6.0, 5.3, 5.2, 4.1, 4.0, 3.0, 2.4, 1.1, 0x0000000d**. It **starts at 6.0**. This build has **no 5.1 and no 5.0** entry. The last dword equals the host's own last list entry in `hvworker-vmbus` (`13`). | table `0x14001af40`; walker `0x1400142dc` | bytes read with `read_memory`; loop bound 9 read in code | high (bytes), medium (that the ninth is deliberately probed) |
+| The guest offers versions from a table of nine dwords (`major<<16 | minor`) at `0x14001af40`: **6.0, 5.3, 5.2, 4.1, 4.0, 3.0, 2.4, 1.1, 0x0000000d**. It **starts at 6.0**. This build has **no 5.1 and no 5.0** entry. The last dword equals the host's own last list entry in `hvmkit-vmbus` (`13`). | table `0x14001af40`; walker `0x1400142dc` | bytes read with `read_memory`; loop bound 9 read in code | high (bytes), medium (that the ninth is deliberately probed) |
 | One INITIATE_CONTACT per attempt, size 0x28: version +8, target VP +0xc (0), interrupt page +0x10 **only below 3.0** (zero otherwise), **feature flags +0x14 only from 6.0**, monitor page physical addresses +0x18 and +0x20 | `0x1400144a8` | field stores read | high |
 | Requested feature flags are 0, except when a bus-wide mode byte at bus+0x142 is set: then only the **first three** versions (6.0, 5.3, 5.2) are tried and flags 0x10 are requested. What the mode byte means (restricted or isolated mode is my guess) is not established | `0x1400142dc` | read | low |
 | The guest waits for one reply per attempt (event). Reply with `version_supported == 0` (byte +8) maps to status `0xC0000059` (REVISION_MISMATCH) and **the walker moves to the next lower entry**. Any **other** failure ends negotiation with no further try | `0x1400144a8`, `0x1400142dc` | read | high |
@@ -202,7 +202,7 @@ no table entry at all was not tested and the transient-service finding of `ghidr
 | Open-failure and unload paths mark every channel stale; ALL_OFFERS_DELIVERED (type 4) after a reconnect reconciles: channels still stale are rescinded locally | `0x14001411c`, `0x140013904` | medium |
 | A late offer is processed like any other (section 3). A guest that has not yet sent REQUEST_OFFERS would see it in its list request; one that has gets it at once | `0x140013cd0` | high (no state gate) |
 
-Compared with `crates/hvworker-vmbus/src/host.rs` (read-only): the host's rule "a relid is not reused before RELID_RELEASED, a
+Compared with `crates/hvmkit-vmbus/src/host.rs` (read-only): the host's rule "a relid is not reused before RELID_RELEASED, a
 rescinded relid pins a slot, GPADL headers for a rescinded relid are refused, late offers follow ALL_OFFERS_DELIVERED" is
 **consistent with this guest**: the guest does answer rescind with a RELID_RELEASED once its teardown is done (medium, see above),
 refuses an offer with a duplicate instance GUID while the old one is live and releases its relid at once, and ignores a rescind
@@ -219,7 +219,7 @@ for a relid it does not know (so the host's counter for a never-seen offer is th
 | U15 | Partly: a duplicate instance GUID is refused; repeated-byte values are not examined by value in the offer path I read (medium) |
 | W3 | Evidence supports ceiling 5.3 (section 2) |
 
-## 9. Proposed tests for `hvworker-vmbus` (from these findings)
+## 9. Proposed tests for `hvmkit-vmbus` (from these findings)
 
 Tests marked `[unc]` encode a finding that is medium or lower and must carry the tag until a real guest run.
 

@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use hvworker_virtio::blk::{BlkError, ReadOnlyMemBackend};
-use hvworker_vmbus::probe::{Packet, ProbeResponder};
+use hvmkit_virtio::blk::{BlkError, ReadOnlyMemBackend};
+use hvmkit_vmbus::probe::{Packet, ProbeResponder};
 
 use super::*;
 use crate::storvsc::{StorvscResponder, check_condition_completion};
@@ -325,7 +325,7 @@ fn standard_inquiry_is_thirty_six_bytes_with_a_constant_identity() {
     let a = ask(&mut d, &inquiry_cdb(None, 0x24), 0x24);
     assert_eq!(a.status(), (1, 0));
     let mut e = vec![0x00, 0x00, 0x05, 0x02, 0x1f, 0, 0, 0];
-    e.extend_from_slice(b"HVWORKER");
+    e.extend_from_slice(b"HVMKIT  ");
     e.extend_from_slice(b"VIRTUAL DISK    ");
     e.extend_from_slice(b"0001");
     assert_eq!(a.data, e);

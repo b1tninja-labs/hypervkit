@@ -24,7 +24,7 @@
 //! Every counter is a saturating `u64`; the state each responder keeps is a handful of fixed-size fields, and nothing
 //! the guest sends makes it grow. No input panics.
 
-use hvworker_vmbus::probe::{Packet, PacketKind, Reply};
+use hvmkit_vmbus::probe::{Packet, PacketKind, Reply};
 
 pub mod hid;
 pub mod video;

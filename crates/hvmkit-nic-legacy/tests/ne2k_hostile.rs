@@ -1,7 +1,7 @@
 //! A hostile guest: every value it writes is checked before any copy.
 #![allow(clippy::cast_possible_truncation)]
 mod ne2k_common;
-use hvworker_nic_legacy::ne2k::{IO_SIZE, MAX_TX_FRAME};
+use hvmkit_nic_legacy::ne2k::{IO_SIZE, MAX_TX_FRAME};
 use ne2k_common::{Driver, frame};
 
 fn started() -> Driver {

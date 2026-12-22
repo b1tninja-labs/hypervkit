@@ -4,8 +4,8 @@
 use super::Vm;
 use super::VmConfig;
 use crate::services::{HEARTBEAT_CLASS, IcKind, KVP_CLASS, SHUTDOWN_CLASS, TIMESYNC_CLASS};
-use hvworker_vmbus::Host;
-use hvworker_vmbus::message::Offer;
+use hvmkit_vmbus::Host;
+use hvmkit_vmbus::message::Offer;
 
 /// The mixed-endian wire bytes of the GUID `d1-d2-d3-d4[0..2]-d4[2..8]`: the first three fields little-endian, the rest as
 /// written.

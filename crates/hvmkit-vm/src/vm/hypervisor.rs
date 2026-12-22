@@ -1,6 +1,6 @@
 //! [`Hypervisor`]: the seam between the monitor and the partition.
 
-use hvworker_sys::{
+use hvmkit_sys::{
     HResult, InterruptControl, Partition, RegisterValue, Run, TranslateFlags, Translation,
 };
 

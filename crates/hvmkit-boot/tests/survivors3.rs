@@ -1,14 +1,14 @@
-//! Tests that kill the surviving mutants of `docs/mutation-audit-round3-2026-12-20.md` for `hvworker-boot`.
+//! Tests that kill the surviving mutants of `docs/mutation-audit-round3-2026-12-20.md` for `hvmkit-boot`.
 //! Public API only. Line numbers are those of audit base `420ce88`. The Multiboot numbers (4, 28, 48, 56, 64 and the
 //! rest) are those of the reading recorded in the module documentation of `bootinfo.rs`.
 #![allow(clippy::missing_panics_doc, clippy::cast_possible_truncation)]
 
-use hvworker_boot::bootinfo::{
+use hvmkit_boot::bootinfo::{
     self, BootInfo, BootInfoError, LOADER_NAME, ModuleEntry, RamKind, RamRegion,
 };
-use hvworker_boot::elf::GuestMemory;
-use hvworker_boot::loader::{self, LoadError, LoadRequest, MAX_MODULE_BYTES, ModuleImage};
-use hvworker_boot::multiboot::{HEADER_MAGIC, checksum_for};
+use hvmkit_boot::elf::GuestMemory;
+use hvmkit_boot::loader::{self, LoadError, LoadRequest, MAX_MODULE_BYTES, ModuleImage};
+use hvmkit_boot::multiboot::{HEADER_MAGIC, checksum_for};
 
 const MIB: u64 = 1 << 20;
 const GIB4: u64 = 1 << 32;
@@ -259,7 +259,7 @@ fn the_information_structure_is_laid_out_at_the_multiboot_offsets() {
     assert_eq!(w32(&b, 64), base + 154, "boot_loader_name");
     assert!(b[68..88].iter().all(|&x| x == 0), "apm and the rest");
     assert_eq!(&b[152..154], b"c\0");
-    assert_eq!(&b[154..163], b"hvworker\0");
+    assert_eq!(&b[154..161], b"hvmkit\0");
 }
 
 // bootinfo.rs:93, :97 MAX_CMDLINE 4095 -> 4096, MAX_LOADER_NAME 63 -> 64: the figures, and a string of exactly the cap is

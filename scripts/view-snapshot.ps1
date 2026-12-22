@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Converts a PPM snapshot from `hvworker run --fb-snapshot` to PNG, optionally opening it.
+Converts a PPM snapshot from `hvmkit run --fb-snapshot` to PNG, optionally opening it.
 .DESCRIPTION
 Calls scripts\ppm2png.py (Python 3.12+, standard library only) with an argument array.
 Starts no partition and touches nothing but the output file. Refuses to replace an

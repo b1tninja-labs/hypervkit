@@ -1,4 +1,4 @@
-//! Second round of seeded hostile-guest tests for `hvworker-hv`. Round one (`hardening.rs`) fuzzed the parsers for
+//! Second round of seeded hostile-guest tests for `hvmkit-hv`. Round one (`hardening.rs`) fuzzed the parsers for
 //! panics; this round states invariants and checks them against oracles: exact-length acceptance of every IC payload,
 //! every truncation of a valid packet, the negotiation counts and version arrays, the oversized and odd-length KVP
 //! fields, the per-pool and total-memory caps under set and delete floods (against a model), hostile SynIC pages,
@@ -15,14 +15,14 @@
 
 use std::collections::BTreeMap;
 
-use hvworker_hv::cpuid::{self, CpuidResult2, RESULT2_SIZE};
-use hvworker_hv::hypercall;
-use hvworker_hv::ic::{
+use hvmkit_hv::cpuid::{self, CpuidResult2, RESULT2_SIZE};
+use hvmkit_hv::hypercall;
+use hvmkit_hv::ic::{
     self, HEADER_SIZE, IcError, IcHeader, IcVersion, IcVersions, MAX_PACKET, MAX_PAYLOAD,
     guest_service, heartbeat, kvp, negotiate, shutdown,
 };
-use hvworker_hv::msr;
-use hvworker_hv::synic::{
+use hvmkit_hv::msr;
+use hvmkit_hv::synic::{
     self, DeliverError, Delivery, EVENT_FLAGS_BYTES_PER_SINT, EVENT_FLAGS_PAGE_SIZE,
     EventFlagsPage, MESSAGE_PAGE_SIZE, MESSAGE_PAYLOAD_MAX, MESSAGE_SLOT_SIZE, MessagePage,
     SINT_COUNT,

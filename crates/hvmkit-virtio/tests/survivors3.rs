@@ -1,9 +1,9 @@
 //! Tests that kill the surviving mutants of `docs/mutation-audit-round3-2026-12-20.md` for the ATA disk of
-//! `hvworker-virtio`. Public API only. Line numbers are those of audit base `420ce88`.
+//! `hvmkit-virtio`. Public API only. Line numbers are those of audit base `420ce88`.
 #![allow(clippy::missing_panics_doc, clippy::cast_possible_truncation)]
 
-use hvworker_virtio::MemBackend;
-use hvworker_virtio::ata::{
+use hvmkit_virtio::MemBackend;
+use hvmkit_virtio::ata::{
     AtaDisk, CMD_READ, CMD_READ_EXT, ER_IDNF, MAX_SECTORS_PER_COMMAND, REG_ALT_STATUS, REG_COUNT,
     REG_DATA, REG_DRIVE, REG_ERROR, REG_LBA_HIGH, REG_LBA_LOW, REG_LBA_MID, REG_STATUS, ST_DRQ,
     ST_ERR,

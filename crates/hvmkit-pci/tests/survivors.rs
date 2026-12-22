@@ -1,9 +1,9 @@
-//! Tests that kill the surviving mutants of `docs/mutation-audit-2026-12-19.md` for `hvworker-pci`.
+//! Tests that kill the surviving mutants of `docs/mutation-audit-2026-12-19.md` for `hvmkit-pci`.
 //!
 //! `function.rs:610` (`body.len() > 252 -> >= 252`) is equivalent: a body of 252 bytes is refused by `build` with the
 //! same `CapabilityListFull`, because the capability area ends far below 252 bytes.
 
-use hvworker_pci::{BarSpec, Function, MsixConfig, PciError};
+use hvmkit_pci::{BarSpec, Function, MsixConfig, PciError};
 
 const BAR: u64 = 0x1000;
 

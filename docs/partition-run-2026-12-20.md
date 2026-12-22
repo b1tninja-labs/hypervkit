@@ -3,11 +3,11 @@
 The owner said (in chat, 2026-12-20) to run the ignored partition tests without asking and that the envelope may grow as needed. This
 run used the script `scripts/run-guest-tests.ps1 -IKnowThisStartsPartitions` on a clean `git archive` copy of commit `60b6a15`, one
 test at a time, with the host's WSL2 kernel for the Linux guests. No existing VM, no disk image and nothing under `D:\hurd` was touched.
-The output log was `D:\temp\hvworker-guest-logs-20261220-071402` (not kept in the repository).
+The output log was `D:\temp\hvmkit-guest-logs-20261220-071402` (not kept in the repository).
 
 ## Result: 30 of 33 passed, 3 failed
 
-All 28 tests of `hvworker-vm/linux`, `hvworker-sys/*` and `hvworker/real_net_probe`, plus the two `two_bare_partitions_*` tests, passed.
+All 28 tests of `hvmkit-vm/linux`, `hvmkit-sys/*` and `hvmkit/real_net_probe`, plus the two `two_bare_partitions_*` tests, passed.
 That includes the new `the_windows_mask_leaf_values_are_recorded`, `which_synthetic_feature_masks_setup_accepts` and the Linux
 integration, PCI, KVP, shutdown, two-processor and I/O APIC / HPET tests. This is the first run of the ignored set since the Windows
 profile work landed, so it is also a check that the default (Linux) path still boots a real guest with every Windows path off.
@@ -49,20 +49,20 @@ The fallback of the previous section was tried. `WinHvPlatformDefs.h` (SDK 10.0.
 `WHvPartitionPropertyCodeProcessorClockFrequency` = 0x00001007 (line 2231) and `WHvPartitionPropertyCodeInterruptClockFrequency` =
 0x00001008 (line 2233, x64); both members of `WHV_PARTITION_PROPERTY` are `UINT64`, and the header gives no unit. The same quantities
 are capabilities `WHvCapabilityCodeProcessorClockFrequency` 0x1004 and `WHvCapabilityCodeInterruptClockFrequency` 0x1005
-(`Capabilities::processor_clock_frequency` and `interrupt_clock_frequency` in `hvworker-sys`). `WHvGetPartitionProperty` is not bound in
-`hvworker-sys`, so the host's own values come from the capabilities, the documented source (the `tsc_early_khz=3000000` of the Linux
+(`Capabilities::processor_clock_frequency` and `interrupt_clock_frequency` in `hvmkit-sys`). `WHvGetPartitionProperty` is not bound in
+`hvmkit-sys`, so the host's own values come from the capabilities, the documented source (the `tsc_early_khz=3000000` of the Linux
 command line is a hint to a guest kernel, not a source). Hz is assumed and **unconfirmed**.
 
-What was built: `Partition::set_processor_clock_frequency` and `set_interrupt_clock_frequency` (`hvworker-sys/src/clock_frequency.rs`;
+What was built: `Partition::set_processor_clock_frequency` and `set_interrupt_clock_frequency` (`hvmkit-sys/src/clock_frequency.rs`;
 Hz, refused with `E_INVALIDARG` before any platform call outside 100 MHz to 10 GHz and 1 MHz to 10 GHz, bounds that are the host's
 choice), `VmConfig::tsc_hz` (default `None`: the host capability; needs `windows_frequency_msrs`; refused if unreadable, zero or out of
 range), the APIC value always from the host capability (no fixed value: there is no source for one), the properties set before
 `WHvSetupPartition` only when `windows_frequency_msrs` is set, `--tsc-hz <N>` (needs `--windows-frequency-msrs`) and a report line
 `windows clock: tsc hz N` printed only when `--tsc-hz` is given. With the flag off nothing is set and the report is unchanged.
 
-Run: the new ignored test `the_windows_mask_with_frequency_properties_is_recorded` (`hvworker-sys/tests/cpuid.rs`), mask 0x400fff, one
+Run: the new ignored test `the_windows_mask_with_frequency_properties_is_recorded` (`hvmkit-sys/tests/cpuid.rs`), mask 0x400fff, one
 partition at a time, through `scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter frequency`, from a `git archive` copy of
-HEAD 325f8f2 plus the working-tree files. Logs `D:\temp\hvworker-guest-logs-20261220-073409` and `-073437` (not kept in the repository).
+HEAD 325f8f2 plus the working-tree files. Logs `D:\temp\hvmkit-guest-logs-20261220-073409` and `-073437` (not kept in the repository).
 
 | Case | Property results | Leaf 3 EAX / EDX | `rdmsr 0x40000022` | `rdmsr 0x40000023` |
 |---|---|---|---|---|
@@ -96,13 +96,13 @@ MSR. Arbitrary MSRs are selected by `WHvPartitionPropertyCodeMsrActionList` = 0x
 The exit is `WHvRunVpExitReasonX64MsrAccess` with `WHV_X64_MSR_ACCESS_CONTEXT` (:3000-3009, 24 bytes): `AccessInfo` (u32, `IsWrite`
 bit 0), `MsrNumber` (u32), `Rax`, `Rdx`. The header names no completion call: the VMM writes `Rax` and `Rdx` (the low and high 32 bits of
 the value, for a read) and `Rip` (+ `InstructionLength`) with `WHvSetVirtualProcessorRegisters`, or writes `WHvRegisterPendingEvent` for
-a `#GP`. `hvworker-sys` (`msr.rs`) and the monitor's existing MSR table already do exactly this.
+a `#GP`. `hvmkit-sys` (`msr.rs`) and the monitor's existing MSR table already do exactly this.
 
 **Run** (the script `scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions`, one partition at a time, from a clean `git archive` copy of
 HEAD b6f46c1 plus the two changed files; `-Filter with_an_msr_exit`, `-Filter windows_mask`, `-Filter frequency`; logs
-`D:\temp\hvworker-guest-logs-20261220-080826`, `-080841`, `-080906` and `-080920`, not kept in the repository). New ignored tests
+`D:\temp\hvmkit-guest-logs-20261220-080826`, `-080841`, `-080906` and `-080920`, not kept in the repository). New ignored tests
 `the_frequency_msrs_with_an_msr_exit_are_recorded` and `the_frequency_msrs_with_an_msr_exit_and_properties_are_recorded`
-(`hvworker-sys/tests/cpuid.rs`): mask 0x400fff, xApic emulation, a real-mode guest at 0x400 that reads leaves 3 to 6, executes `rdmsr`
+(`hvmkit-sys/tests/cpuid.rs`): mask 0x400fff, xApic emulation, a real-mode guest at 0x400 that reads leaves 3 to 6, executes `rdmsr`
 0x40000022 and 0x40000023, then `wrmsr` 0x40000022 (eax 1, edx 0), with the real-mode `#GP` vector pointing at a stub that writes 3 to port
 0x80 and with every MSR exit that did occur to be answered with marker values (`0x1111222233334444` and `0x5555666677778888`).
 

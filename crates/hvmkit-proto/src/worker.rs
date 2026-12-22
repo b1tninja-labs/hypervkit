@@ -254,7 +254,7 @@ impl Worker {
         Value::object(vec![
             ("event", Value::str("hello")),
             ("proto", Value::Array(proto)),
-            ("worker", Value::str("hvworker")),
+            ("worker", Value::str("hvmkit")),
             ("build", Value::str(&self.config.build)),
         ])
         .to_text()

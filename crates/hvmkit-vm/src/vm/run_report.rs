@@ -14,13 +14,13 @@ use crate::storvsc::StorvscStats;
 use crate::storvsc::disk::DiskStats;
 use crate::synthdev::hid::InputStats;
 use crate::synthdev::video::{Mode, VideoStats};
-use hvworker_hv::ic::engine::{EngineStats, GuestState, ShutdownOutcome};
-use hvworker_hv::ic::kvp::EnumerateReply;
-use hvworker_netvsc::NetvscStats;
+use hvmkit_hv::ic::engine::{EngineStats, GuestState, ShutdownOutcome};
+use hvmkit_hv::ic::kvp::EnumerateReply;
+use hvmkit_netvsc::NetvscStats;
 #[cfg(doc)]
-use hvworker_vmbus::probe::{MAX_PROBE_BYTES, MAX_PROBE_EVENTS, MAX_PROBE_PACKETS};
-use hvworker_vmbus::probe::{ProbeRecord, ProbeStats};
-use hvworker_vmbus::{GpadlStats, LateStats};
+use hvmkit_vmbus::probe::{MAX_PROBE_BYTES, MAX_PROBE_EVENTS, MAX_PROBE_PACKETS};
+use hvmkit_vmbus::probe::{ProbeRecord, ProbeStats};
+use hvmkit_vmbus::{GpadlStats, LateStats};
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 use std::time::Duration;
@@ -745,7 +745,7 @@ impl RunReport {
             }
             // ---- ide_compat: begin ----
             if let Some(legacy) = &chipset.legacy {
-                if legacy.ide_compat == hvworker_virtio::ata::AtaCompat::Legacy {
+                if legacy.ide_compat == hvmkit_virtio::ata::AtaCompat::Legacy {
                     let _ = writeln!(
                         out,
                         "chipset ide: compat legacy (an older driver's probe commands also complete; unconfirmed)"

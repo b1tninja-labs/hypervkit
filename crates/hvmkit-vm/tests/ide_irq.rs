@@ -6,8 +6,8 @@
 
 use std::sync::Arc;
 
-use hvworker_virtio::blk::MemBackend;
-use hvworker_vm::{ChipsetHost, IdeBackend, IoAccess, ManualClock};
+use hvmkit_virtio::blk::MemBackend;
+use hvmkit_vm::{ChipsetHost, IdeBackend, IoAccess, ManualClock};
 
 const BASE: i64 = 1_800_000_000;
 

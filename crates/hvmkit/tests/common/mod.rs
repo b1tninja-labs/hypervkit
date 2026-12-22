@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-/// The bootloader magic a Multiboot kernel finds in EAX (`hvworker_boot::bootinfo::BOOTLOADER_MAGIC`), written out here
+/// The bootloader magic a Multiboot kernel finds in EAX (`hvmkit_boot::bootinfo::BOOTLOADER_MAGIC`), written out here
 /// so the kernel does not borrow its expectation from the code under test.
 pub const EXPECTED_EAX: u32 = 0x2BAD_B002;
 /// Load address of the single segment.

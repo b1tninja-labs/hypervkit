@@ -1,7 +1,7 @@
 # Integration components, host side: re-verification against the named host binaries (2026-12-20)
 
-Scope: our host-side IC responders (`crates/hvworker-hv/src/ic`, `IcProfile::WindowsShaped`, and the wiring in
-`crates/hvworker-vm/src/services.rs`) compared with what the **named** host implementation does: `vmiccore.dll`
+Scope: our host-side IC responders (`crates/hvmkit-hv/src/ic`, `IcProfile::WindowsShaped`, and the wiring in
+`crates/hvmkit-vm/src/services.rs`) compared with what the **named** host implementation does: `vmiccore.dll`
 (heartbeat, shutdown, time sync, guest interface, the `ICEndpoint` framing layer), `vmicvdev.dll` (KVP, VSS),
 `vmicrdv.dll` (RDV), `vmbuspiper.dll` (pipe layer). PDB names were applied on 2026-12-20
 (`docs/ghidra-symbols-2026-12-20.md`); every function below is a PDB public name, with its address in the Ghidra project
@@ -83,7 +83,7 @@ parent object is stored in its constructor, which settles the naming left open i
 | 0 and 8 | not constructed in the three IC DLLs read | `9722c3e7-8f86-456d-8b6c-6009da4ccd0b` (0) | `77b80a1a-c226-427b-b65b-dba0df85c812` (0) | n/a |
 
 All four GUIDs we offer are the type GUIDs of the matching feature (decompiled index use, not a remembered value).
-Whether our instance GUIDs equal the table-A defaults was not checked (grep the offer code in `hvworker-vm`); guests
+Whether our instance GUIDs equal the table-A defaults was not checked (grep the offer code in `hvmkit-vm`); guests
 bind by type, so a mismatch is cosmetic, but using the table-A values would make the offer indistinguishable.
 `OfferChannel` builds a `0xb0` struct with the pipe flag word `0x20110000` (`0x21110000` when no explicit GUID); the
 flag meaning is still not decoded.
@@ -214,19 +214,19 @@ the VM id and the RDV instance GUID. The payload protocol therefore lives in `vm
 
 Each item names the file, the change and a test idea. Keep `LinuxObserved` byte-for-byte unless an item says otherwise.
 
-1. `crates/hvworker-hv/src/ic/heartbeat.rs`
+1. `crates/hvmkit-hv/src/ic/heartbeat.rs`
    - `next_seq(WindowsShaped, None)` returns 2 (first value of a counter that adds 2 before sending); later values add 2.
      Keep the zero guard for wraparound. Tests: sequence 2, 4, 6; the guest-side rule from `ghidra-icsvc-findings.md`
      section 4 still accepts it (first request `2`, then previous reply plus one).
    - `is_valid_reply_for(WindowsShaped, ..)`: reject a reply payload longer than 16 bytes (the host buffer is 16). Test:
      a 40-byte reply with correct seq is refused under `WindowsShaped`, accepted under `LinuxObserved`.
    - Optionally expose `reply_state(payload) -> u32` mapping 0, 1, 2 to 1, 2, 3 and anything else to 1.
-2. `crates/hvworker-hv/src/ic/engine.rs`
+2. `crates/hvmkit-hv/src/ic/engine.rs`
    - Heartbeat per-request timeout with back-off: base 1 000 ms << n, n grows on failure up to `miss_limit - 1`, shrinks by
      one on a success after a clean cycle; a miss is a timeout, not "next tick". Keep `heartbeat_interval_ms` 2 000.
      Tests: five consecutive timeouts at 1, 2, 4, 8, 16 s declare `Unresponsive`; one valid reply resets.
    - Add `Event::Disconnect(Service)` (or a flag on `GuestState`) for "bad status or oversized reply": the host
-     disconnects and renegotiates; do not disconnect on timeout or wrong sequence. Wire to `hvworker-vm` so the channel
+     disconnects and renegotiates; do not disconnect on timeout or wrong sequence. Wire to `hvmkit-vm` so the channel
      returns to the negotiation stage.
    - Time sync default `timesync_interval_ms` 5 000; the first sample after negotiation carries `FLAG_SYNC` (as the host
      does) when a new config field `first_sample_syncs` is set, default off to keep `allow_clock_step` semantic: the
@@ -234,7 +234,7 @@ Each item names the file, the change and a test idea. Keep `LinuxObserved` byte-
    - KVP: replace the timer harvest by "push pool 0 then pool 3 after negotiation" plus on-demand enumerate (keep the
      harvest as an explicit API); `kvp_reply_timeout_ms` per operation: enumerate 750, set and delete 2 000.
    - First transaction id 1 (initialise `next_txn` to 1).
-3. `crates/hvworker-hv/src/ic/timesync.rs`
+3. `crates/hvmkit-hv/src/ic/timesync.rs`
    - Add the 28-byte (`0x1c`) sample for message versions below 4.0: u64 parent time `+0`, u64 child/probe time `+8`,
      u64 round trip `+0x10`, flags byte `+0x18`, padding to 28 (host reply buffer `0x1c`). Select by negotiated
      version (below 4.0 uses it, 4.0 uses the 24-byte form). Under `LinuxObserved` the 22-byte sample stays (a Linux guest
@@ -242,27 +242,27 @@ Each item names the file, the change and a test idea. Keep `LinuxObserved` byte-
    - `WINDOWS_OFFERED_MESSAGE_VERSIONS` and the Linux list: the host offers `1.0, 3.0, 4.0`; make a
      `HOST_OFFERED_MESSAGE_VERSIONS` constant with exactly that and use it in `services.rs` for the host-driven
      negotiation (keep the guest-side Windows list for guest-shaped tests).
-4. `crates/hvworker-hv/src/ic/shutdown.rs`
+4. `crates/hvmkit-hv/src/ic/shutdown.rs`
    - `to_packet_for` takes the negotiated message version: refuse (`IcError::Invalid`, or a new
      `IcError::Unsupported`) flag 2 below 3.1 and flag 4 below 3.2, mirroring the host's `0x80070032`.
    - `ShutdownRequest::host_default(message, flags)` with `reason_code = 0x8000_0000`, `timeout_seconds = 0`. Message
      limit 1023 units plus NUL (already enforced).
    - Reply: treat a non-zero non-negative status as `0x80004005` (`Refused(0x80004005)`), not as the raw value.
-5. `crates/hvworker-hv/src/ic/mod.rs`
+5. `crates/hvmkit-hv/src/ic/mod.rs`
    - `parse_packet`: add a strict mode (used under `WindowsShaped`) that rejects flags outside 1..=5, message type above
      8, and, when `negotiated` is `Some`, a non-negotiate message whose versions are zero. Add
      `split_packets(buf) -> impl Iterator<Item = &[u8]>` for several IC messages in one read, and use it in the engine's
      input path. Tests: zero-version heartbeat reply rejected strictly, accepted leniently; two concatenated replies are
      both delivered.
    - `negotiate::parse_reply` strict variant: counts must be 0 or 1 each; a count above 1 is `Invalid`.
-6. `crates/hvworker-hv/src/ic/negotiate.rs` and `crates/hvworker-vm/src/services.rs`
+6. `crates/hvmkit-hv/src/ic/negotiate.rs` and `crates/hvmkit-vm/src/services.rs`
    - Heartbeat offer: `3.0, 3.1` instead of `[(3,0),(4,0)]` for `WindowsShaped` (host list); check that the Linux guest
      still negotiates 3.0 (it should).
    - Negotiation at open: send immediately when the guest has opened the ring (drop the fixed 300 ms in the
      Windows-shaped path, keep it for Linux), and if no valid reply arrives within 60 s send it again (no counter
      bump needed beyond the transaction id).
    - Instance GUIDs for the four offers: use the table-A values in section 2.1.
-7. New (optional, only when VSS or the guest interface is wanted): `crates/hvworker-hv/src/ic/vss.rs` with the table in
+7. New (optional, only when VSS or the guest interface is wanted): `crates/hvmkit-hv/src/ic/vss.rs` with the table in
    section 4.5 (`VssOperation`, size constants `0x20`, `0x1874`, `0x30d4`, `0x1c90`, `0x1c98`, version gates, check-hot-backup
    reply `< 7`), versions `5.0/4.0` or `5.0/6.0/7.0`, frame `1.0/3.0`; and an engine `Service::Vss` with the 1 200 s freeze timeout.
    `guest_service.rs` already matches the host's layouts; add version 1.1 to its negotiation offer and a 60 s timeout.
@@ -333,7 +333,7 @@ Section 8 left two things open: nothing set the policy from the command line, an
 after the open with no retry. Both are now done, offline; **every behaviour is from decompile of the host binaries and no
 Windows guest has run**.
 
-**Flag.** `hvworker run --ic-host-shaped` (opt-in, off by default) sets `VmConfig::ic_engine_config` to
+**Flag.** `hvmkit run --ic-host-shaped` (opt-in, off by default) sets `VmConfig::ic_engine_config` to
 `EngineConfig::windows_host()` through `VmConfig::with_ic_host_shaped`, which `cli::device_config` calls. It needs
 `--guest-dialect windows` (the engine's profile is the dialect's, and the policy is ignored under the Linux profile): without it
 the parser refuses with `--ic-host-shaped needs --guest-dialect windows`, a second copy is refused as `given twice`, and a

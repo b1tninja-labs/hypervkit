@@ -1,16 +1,16 @@
-# What a Windows guest would need from hvworker (hypervisor interface, platform, VMBus devices)
+# What a Windows guest would need from hvmkit (hypervisor interface, platform, VMBus devices)
 
 Written 2026-12-19. A research note. Nothing was run: no partition, no VM, no Hyper-V script, no download, no build, no
 elevation. It adds one file and changes no code, no ROADMAP row and no other document. It complements
 `docs/windows-guest-plan.md` (UEFI and Windows stages) and `docs/vmbus-storage-plan.md` (storage and network VSPs): it asks
-only which requirements a Windows guest on a Gen2-shaped UEFI machine puts on hvworker, and how much of each is sourced.
+only which requirements a Windows guest on a Gen2-shaped UEFI machine puts on hvmkit, and how much of each is sourced.
 
 **The headline finding.** The `primarysource` catalogue holds no Hypervisor Top Level Functional Specification, no VMBus
 document, no storvsc, netvsc, RNDIS, synthetic video or synthetic input protocol and no ACPI identifier for the VMBus device
 (section 1 lists the searches). Part A is therefore almost entirely `unconfirmed: not in catalogue`, and parts B and C rest on
 three kinds of source: (i) ACPI and UEFI specification text, which is catalogue-backed but generic; (ii) one Microsoft Learn
 product page about Generation 2 VMs; (iii) the repository's own observations of a Linux guest, which say what *Linux* does and
-nothing about what *Windows* does. No source read for this note describes a Windows guest's behaviour on any hvworker-visible
+nothing about what *Windows* does. No source read for this note describes a Windows guest's behaviour on any hvmkit-visible
 interface.
 
 ## 0. How to read the claims
@@ -19,7 +19,7 @@ interface.
 |---|---|
 | `[tool: ref]` | read on 2026-12-19 through a `primarysource` tool; the ref is the one the tool printed |
 | `[repo: path§section]` | stated in a repository note, with the section; the note's own confidence label applies (confirmed, inferred, observed, chosen) |
-| `[crate: file]` | a comment in `crates/hvworker-hv` that cites TLFS 6.0b or HVREQ from **local copies not served by the catalogue** (`docs/sources.md` S10). Second-hand: the page numbers there were not checked against the PDF and are not tool refs |
+| `[crate: file]` | a comment in `crates/hvmkit-hv` that cites TLFS 6.0b or HVREQ from **local copies not served by the catalogue** (`docs/sources.md` S10). Second-hand: the page numbers there were not checked against the PDF and are not tool refs |
 | `unconfirmed: not in catalogue` | no tool returned a source and no repo note records one; author's memory or inference at most, and not asserted here |
 
 A claim in a table row without one of the first three tags is `unconfirmed`. Nothing here is a claim about Windows behaviour
@@ -39,11 +39,11 @@ unless a cite says so.
 | Collections this server does not serve | `primarysource_collections` | 14 are not served (`bbf`, `cavp`, `cfr`, `cve`, `debpolicy`, `dmtf`, `gitdocs`, `itur`, `kconfig`, `pep`, `pms`, `rpmdocs`, `usbids`, `zim`); none of those was searched for a Hyper-V source, so "not served" is not "does not exist" |
 
 So the TLFS pages the task asked about **are not in the catalogue**: `docs/sources.md` S4 and S10 already say so (local PDFs
-exist outside it, and the crate `hvworker-hv` cites them second-hand).
+exist outside it, and the crate `hvmkit-hv` cites them second-hand).
 
 ## 2. (A) The hypervisor interface a Windows guest sees
 
-No row of this table has a tool-returned TLFS section. The "repo state" column says what hvworker has already built
+No row of this table has a tool-returned TLFS section. The "repo state" column says what hvmkit has already built
 (`docs/layout.md` crate map; `ROADMAP.md` rows `feas.synic`, `hv.consts`, `hv.interface`). The "needed by Windows" column is
 `unconfirmed: not in catalogue` on every row unless noted, because no source read says what Windows checks; where the Linux
 observation is relevant it is cited, but it is Linux.
@@ -63,7 +63,7 @@ observation is relevant it is cited, but it is Linux.
 | Frequency MSRs (TSC and APIC frequency), reset MSR, guest idle MSR | none | no index recorded `[crate: msr.rs]` | unconfirmed (the Linux guest needed `tsc_early_khz` and `lpj` on the command line `[repo: docs/windows-guest-plan.md §4, from ROADMAP guest.linux]`; how Windows learns its TSC rate is unknown) |
 | Hypercalls other than HvPostMessage 0x5C and HvSignalEvent 0x5D (fast form, bit 16 of the input value); HvCallConnectPort 0x96, CreatePort 0x95, PostMessageDirect 0xC1 | none | codes recorded as observed in `winhvr.sys`, not catalogue-backed `[repo: docs/vmbus-observed.md "Hypercalls and SynIC"]` | unconfirmed: which of the rest (flush, rep calls, `HvCallNotifyLongSpinWait`, VP-assist related) Windows issues on boot |
 | Local APIC | none | WHP xApic or x2Apic emulation is on; the hypervisor owns the LAPIC and its timer `[repo: docs/windows-guest-plan.md §4]` | The ACPI MADT can carry local APICs and I/O APICs (`uefi:acpi-6.6§5.2.12`); whether Windows needs an I/O APIC is unconfirmed |
-| Topology CPUID (leaf 0xB and others) | none | overrides exist in `hvworker-hv` (`topology_overrides`) `[repo: docs/layout.md crate map]` | unconfirmed |
+| Topology CPUID (leaf 0xB and others) | none | overrides exist in `hvmkit-hv` (`topology_overrides`) `[repo: docs/layout.md crate map]` | unconfirmed |
 
 What the sources do establish for part A, and only that:
 
@@ -72,7 +72,7 @@ What the sources do establish for part A, and only that:
   guest that runs there does not need those devices *when the Hyper-V interface is present*. It does not say which
   enlightenments take their place, and it does not say Windows would run without them on a machine that lacks the Hyper-V
   interface. The mandatory list is the open question of part A.
-- hvworker can present the leaves and the SynIC registers to a guest (`feas.synic` and `hv.interface` above); it cannot yet present
+- hvmkit can present the leaves and the SynIC registers to a guest (`feas.synic` and `hv.interface` above); it cannot yet present
   the reference TSC page, the APIC assist MSRs, synthetic timers or the frequency MSRs, and none of those has an index in the
   repository.
 
@@ -82,10 +82,10 @@ What the sources do establish for part A, and only that:
 |---|---|---|---|
 | UEFI hands tables to the OS | The OS loader finds the RSDP through the EFI Configuration Table: ACPI 2.0 GUID first, then 1.0; SMBIOS and SMBIOS3 GUIDs are in the same list | `[repo: docs/windows-guest-plan.md §2]` citing `uefi:acpi-6.6§5.2.5.2`, `uefi:uefi-2.11§4.6.1.1` | none for the mechanism; which tables Windows insists on is unconfirmed |
 | Hardware-reduced ACPI is a defined, legal profile | "Platforms that are designed for the Hardware-reduced ACPI definition must implement Revision 5 or greater of the Fixed ACPI Descriptor Table, and must set the HW_REDUCED_ACPI flag"; no Global Lock, no SMI_CMD, no ACPI enable/disable, no GPE blocks; the OS always starts in ACPI mode | `[tool: uefi:acpi-6.6§4.1]`; and with the flag set OSPM ignores the FADT fields at offsets 46 to 108 and 148 to 232 and flag bits 1, 2, 3, 7, 8, 13, 14, 16, 17 `[tool: uefi:acpi-6.6§5.2.9]` | **Whether Windows boots on a hardware-reduced FADT is unconfirmed** (`docs/windows-guest-plan.md` U12). **Whether the Hyper-V Gen2 virtual firmware's FADT is hardware-reduced is unconfirmed: not in catalogue** |
-| What hvworker's own FADT is | Reduced hardware, `SLEEP_CONTROL_REG` at port 0x608, `\_S5_`; a legacy PM1 variant failed for want of an interrupt controller to allocate the SCI | `[repo: docs/vmbus-observed.md "ACPI soft-off"]` (Linux only) | none for Linux; no Windows run |
+| What hvmkit's own FADT is | Reduced hardware, `SLEEP_CONTROL_REG` at port 0x608, `\_S5_`; a legacy PM1 variant failed for want of an interrupt controller to allocate the SCI | `[repo: docs/vmbus-observed.md "ACPI soft-off"]` (Linux only) | none for Linux; no Windows run |
 | MADT | The ACPI interrupt model may be PC-AT dual 8259 or APIC; `PCAT_COMPAT` bit 0 says a dual-8259 is present and must be masked when the APIC is enabled; the OS picks one model and does not mix; processor objects are `Device()` with `_HID` ACPI0007 from ACPI 6.3 | `[tool: uefi:acpi-6.6§5.2.12]` | what a Gen2 MADT contains (local APICs only? an I/O APIC?) is unconfirmed: not in catalogue. The Gen2 page lists no PIC and no PIT `[tool: msdocs:hyperv-generation§whats-the-difference-in-device-support]` and says nothing about an I/O APIC |
-| DSDT with the VMBus device | The DSDT is the definition block that gives the OS "variable information ... concerning the base system design" | `[tool: uefi:acpi-6.6§5.2.9]`, `uefi:acpi-6.6§5.2.11.1` (DSDT) | **The ACPI object for VMBus (its `_HID`, `_CRS` interrupt and memory resources) is `unconfirmed: not in catalogue`.** hvworker already emits a `Device(VMBS)` for Linux `[repo: docs/layout.md crate map, hvworker-boot]`; the Linux guest bound the VMBus driver to it (shutdown, heartbeat, time sync and probe runs `[repo: docs/vmbus-observed.md]`). Nothing sourced says Windows' `vmbus.sys` matches the same `_HID`, or what resources it requires |
-| Boot firmware exists and is UEFI | Gen2 uses UEFI firmware "independent of the physical Hyper-V host's firmware" | `[tool: msdocs:hyperv-generation§use-uefi-firmware]` | the firmware image for hvworker is an owner decision (`docs/windows-guest-plan.md` D-W3) |
+| DSDT with the VMBus device | The DSDT is the definition block that gives the OS "variable information ... concerning the base system design" | `[tool: uefi:acpi-6.6§5.2.9]`, `uefi:acpi-6.6§5.2.11.1` (DSDT) | **The ACPI object for VMBus (its `_HID`, `_CRS` interrupt and memory resources) is `unconfirmed: not in catalogue`.** hvmkit already emits a `Device(VMBS)` for Linux `[repo: docs/layout.md crate map, hvmkit-boot]`; the Linux guest bound the VMBus driver to it (shutdown, heartbeat, time sync and probe runs `[repo: docs/vmbus-observed.md]`). Nothing sourced says Windows' `vmbus.sys` matches the same `_HID`, or what resources it requires |
+| Boot firmware exists and is UEFI | Gen2 uses UEFI firmware "independent of the physical Hyper-V host's firmware" | `[tool: msdocs:hyperv-generation§use-uefi-firmware]` | the firmware image for hvmkit is an owner decision (`docs/windows-guest-plan.md` D-W3) |
 | Windows versions on Gen2 | Windows 11 supported only on Gen2; Windows Server 2012 through 2025 and Windows 10 on both | `[tool: msdocs:hyperv-generation§windows-guest-operating-system-support]` | a product support matrix, not a statement of what the OS requires |
 | UEFI services the loader uses | `GetTime`, variables, `ResetSystem`, serial console, memory map | `[repo: docs/windows-guest-plan.md §2]` citing `uefi:uefi-2.11§8.3.1`, `§8.2.1`, `§8.2.3`, `§8.5.1.1`, `§12.8.3.5` | the exact set Windows' loader calls is unconfirmed |
 | Graphics at boot | The Graphics Output Protocol exists so firmware and "EFI OS loader" can draw to a linear frame buffer; "Graphics output may also be required as part of the startup of an operating system" | `[tool: uefi:uefi-2.11§12.9]` | whether Windows' loader requires a GOP on a Gen2 machine is unconfirmed |
@@ -98,8 +98,8 @@ What the sources do establish for part A, and only that:
 
 | Layer | Known from a Microsoft source | Known from the repository (Linux guest or Microsoft binaries) | Unknown |
 |---|---|---|---|
-| VMBus channel management (offers, GPADL, open, rings, packet types 6, 7, 9, 0xb) | none: no VMBus document | `[repo: docs/vmbus-observed.md]`: values read from `vmbus.sys`, `vmbusr.sys`, `vmbkmcl.sys`, `winhvr.sys` (one Windows build, not run); the Windows guest tries versions 6.0, 5.3, 5.2, 4.1, 4.0, 3.0, 2.4, 1.1, 0.13 in that order, the host accepts 6.0 to 5.0 as listed there; ring layout and signalling confirmed on Linux 6.6.87.2 | Windows' behaviour as a *guest* of hvworker (every Windows fact in `vmbus-observed.md` is from the host-side or guest-side binaries, with no run) |
-| Integration components (heartbeat, time sync, shutdown, KVP) | none | Linux `hv_utils` proven against hvworker `[repo: docs/vmbus-observed.md]` | `ic.guestcheck` says "Not checked: any Windows guest" `[repo: docs/windows-guest-plan.md §8 row 7, citing ROADMAP.md ic.guestcheck]` |
+| VMBus channel management (offers, GPADL, open, rings, packet types 6, 7, 9, 0xb) | none: no VMBus document | `[repo: docs/vmbus-observed.md]`: values read from `vmbus.sys`, `vmbusr.sys`, `vmbkmcl.sys`, `winhvr.sys` (one Windows build, not run); the Windows guest tries versions 6.0, 5.3, 5.2, 4.1, 4.0, 3.0, 2.4, 1.1, 0.13 in that order, the host accepts 6.0 to 5.0 as listed there; ring layout and signalling confirmed on Linux 6.6.87.2 | Windows' behaviour as a *guest* of hvmkit (every Windows fact in `vmbus-observed.md` is from the host-side or guest-side binaries, with no run) |
+| Integration components (heartbeat, time sync, shutdown, KVP) | none | Linux `hv_utils` proven against hvmkit `[repo: docs/vmbus-observed.md]` | `ic.guestcheck` says "Not checked: any Windows guest" `[repo: docs/windows-guest-plan.md §8 row 7, citing ROADMAP.md ic.guestcheck]` |
 | storvsc | Only SCSI-layer neighbours: SRB status 0x01 success, 0x02 aborted, 0x04 other error, 0x06 not supported, 0x08 device gone, 0x0A selection timeout, 0x12 overrun or underrun `[tool: openspecs:MS-RSVD§2.2.5]`, and SRB flags 0x40 and 0x80 for the two data directions, a 16-byte CDB buffer, a 20-byte sense size `[tool: openspecs:MS-RSVD§2.2.4.7]`. Both are the **SMB-tunnelled** shared-virtual-disk protocol, not VMBus (`openspecs:MS-RSVD§1.3`); the storvsc note already treats them as hints only | `[repo: docs/storvsc-from-kernel-image.md]` sections 3 to 7 and 10: the 64-byte `vstor_packet`, operations 1 to 13, the four-step handshake (versions 0x0602, 0x0600, 0x0501 tried in that order), the type-9 GPA-direct request, completion rules, INQUIRY and REPORT LUNS answers, all **from the Linux driver** | What a **Windows** `storvsc.sys` sends and requires: not in any source. `docs/storvsc-from-kernel-image.md` §8 item 10: "the sources here are the Linux driver only" |
 | netvsc / RNDIS | none (`MS-RNDIS` exists only as an archive pointer: `openspecs:MS-WINPROTLP§archive-documents`) | `[repo: docs/netvsc-from-kernel-image.md]` sections 3 to 8 and 10: NVSP numbers, RNDIS handshake and OID order, GPADL sizes (a 4096-page receive buffer), the observed nine-message sequence after INIT; all from the Linux driver; the host's real values are "chosen" | Windows' NVSP version choice, OID set and offload queries; whether it needs more than the Linux driver does |
 | Synthetic video, keyboard, mouse (Linux `hyperv_fb`, `hid-hyperv`) | the existence of "software-based video", "software-based keyboard" and "software-based mouse" in Gen2, replacing S3 video, PS/2 keyboard and mouse `[tool: msdocs:hyperv-generation§whats-the-difference-in-device-support]` | none: no note records a class GUID, a message layout or a probe run for them | everything: the protocol, the class GUIDs, whether Windows boots to a usable desktop without them |
@@ -123,7 +123,7 @@ What the sources do establish for part A, and only that:
   VMBus or Hyper-V hit, only the generic SCSI driver guide. The six OvmfPkg pages in the catalogue are not platform-contract
   pages (`docs/windows-guest-plan.md §2`). **Claim not made:** that OVMF cannot boot from VMBus, or that it can with a
   build option. The only statement supported is that the catalogue does not mention it.
-- **Consequence for hvworker.** A Windows boot from a VMBus SCSI disk needs either (a) a firmware image with a VMBus
+- **Consequence for hvmkit.** A Windows boot from a VMBus SCSI disk needs either (a) a firmware image with a VMBus
   client (source and licence not identified by any source read), or (b) a different boot device in the firmware's reach
   (`docs/windows-guest-plan.md §3` path H: an AHCI or NVMe model, or virtio-blk with firmware support), with VMBus storage
   taken up only after the OS is running. The AHCI and NVMe specifications are not in the catalogue families listed by
@@ -178,8 +178,8 @@ Each gap lists candidate documents as **suggestions only**. Nothing was fetched,
 | Id | Gap | Why it matters | Candidate source (a name, not checked today) |
 |---|---|---|---|
 | G1 | The Hypervisor Top Level Functional Specification: CPUID leaf layouts and bit names (0x40000003 to 0x40000006), the reference TSC page, synthetic timer, APIC-assist and frequency MSR indices, hypercall status values, "mandatory versus optional" for a guest | Part A is otherwise empty | The Microsoft TLFS PDFs (6.0b and later, published on GitHub and linked from Learn); the 2012 "Requirements for Implementing the Microsoft Hypervisor Interface". Local copies already exist outside the catalogue (`docs/sources.md` S10), so the first step is to have `primarysource` serve them (S10 says that is not yet done), not a new download |
-| G2 | The VMBus ACPI object: `_HID`, `_CRS` resources, and which tables Gen2 Windows sees (FADT profile, MADT contents, HPET and others) | decides whether Windows binds `vmbus.sys` to hvworker's `Device(VMBS)` | a DSDT dump from a Windows Gen2 guest (the owner's own VM, read-only, with the owner's word); the Linux `drivers/hv/vmbus_drv.c` (GPL, facts only: S5 is "not read yet") |
-| G3 | The Windows guest side of storvsc, netvsc, synthetic video, keyboard, mouse | the Linux notes do not say what Windows sends | Linux headers and driver sources for the shared protocol structures (`include/linux/hyperv.h`, `drivers/scsi/storvsc_drv.c`, `drivers/net/hyperv/*`, `drivers/hid/hid-hyperv.c`, `drivers/video/fbdev/hyperv_fb.c`; GPL, facts only, S5); the Windows side needs an observation of a real Windows guest on hvworker (stage 10) |
+| G2 | The VMBus ACPI object: `_HID`, `_CRS` resources, and which tables Gen2 Windows sees (FADT profile, MADT contents, HPET and others) | decides whether Windows binds `vmbus.sys` to hvmkit's `Device(VMBS)` | a DSDT dump from a Windows Gen2 guest (the owner's own VM, read-only, with the owner's word); the Linux `drivers/hv/vmbus_drv.c` (GPL, facts only: S5 is "not read yet") |
+| G3 | The Windows guest side of storvsc, netvsc, synthetic video, keyboard, mouse | the Linux notes do not say what Windows sends | Linux headers and driver sources for the shared protocol structures (`include/linux/hyperv.h`, `drivers/scsi/storvsc_drv.c`, `drivers/net/hyperv/*`, `drivers/hid/hid-hyperv.c`, `drivers/video/fbdev/hyperv_fb.c`; GPL, facts only, S5); the Windows side needs an observation of a real Windows guest on hvmkit (stage 10) |
 | G4 | SCSI SPC and SBC response layouts (INQUIRY, REPORT LUNS, READ CAPACITY, MODE SENSE, sense data) | needed to serve a present disk | the T10 SPC and SBC drafts (T10 is not a family in this catalogue); `docs/storvsc-from-kernel-image.md §10.8` item 1 says the same |
 | G5 | MS-RNDIS and the NDIS OID names | field and OID names in `docs/netvsc-from-kernel-image.md` are the author's | `[MS-RNDIS]` on Microsoft Learn as an archived open specification (listed in `openspecs:MS-WINPROTLP§archive-documents`; no pages held) |
 | G6 | UEFI-firmware platform contract (what an EDK2 image needs from a VMM) and any VMBus support in it | stage 8 and 9 | the EDK2 `OvmfPkg` and platform source; a Microsoft-maintained firmware project if any (not searched) |
@@ -209,7 +209,7 @@ Each gap lists candidate documents as **suggestions only**. Nothing was fetched,
 
 - Repository: `AGENTS.md`, `docs/layout.md`, `docs/sources.md`, `docs/windows-guest-plan.md`, `docs/vmbus-storage-plan.md` (sections 3.2 to 3.4,
   "Observed", the stage results), `docs/storvsc-from-kernel-image.md`, `docs/netvsc-from-kernel-image.md`, `docs/vmbus-observed.md`; and, to state what
-  exists, `ROADMAP.md` rows `feas.synic`, `hv.consts`, `hv.interface` and the headers of `crates/hvworker-hv/src/{lib,cpuid,msr,hypercall}.rs`.
+  exists, `ROADMAP.md` rows `feas.synic`, `hv.consts`, `hv.interface` and the headers of `crates/hvmkit-hv/src/{lib,cpuid,msr,hypercall}.rs`.
 - `primarysource`: `msdocs_info`, `msdocs_search` (several), `msdocs_outline` and `msdocs_read` of `hyperv-generation` (sections on advantages,
   Windows guests, boot, device support, UEFI firmware, COM port), `msdocs:msvm-syntheticethernetportsettingdata§syntax` (via a search hit);
   `openspecs_search` (VMBus, hypercall, synthetic interrupt controller, Hyper-V, RNDIS, SCSI INQUIRY), `openspecs_outline` of `MS-RSVD`,

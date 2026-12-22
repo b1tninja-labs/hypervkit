@@ -1,22 +1,22 @@
 [package]
-name = "hvworker-netport"
+name = "hvmkit-netport"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "hvworker-netport: wires the in-process Ethernet switch to the virtio-net backend trait and the netvsc frame sink and inject queue; no partition, no I/O, no unsafe"
+description = "hvmkit-netport: wires the in-process Ethernet switch to the virtio-net backend trait and the netvsc frame sink and inject queue; no partition, no I/O, no unsafe"
 publish = false
 
 [dependencies]
-hvworker-netswitch = { path = "../hvworker-netswitch" }
-hvworker-virtio = { path = "../hvworker-virtio" }
-hvworker-netvsc = { path = "../hvworker-netvsc" }
+hvmkit-netswitch = { path = "../hvmkit-netswitch" }
+hvmkit-virtio = { path = "../hvmkit-virtio" }
+hvmkit-netvsc = { path = "../hvmkit-netvsc" }
 
 [dev-dependencies]
-hvworker-testkit = { path = "../hvworker-testkit" }
-hvworker-pci = { path = "../hvworker-pci" }
-hvworker-sys = { path = "../hvworker-sys" }
-hvworker-vm = { path = "../hvworker-vm" }
+hvmkit-testkit = { path = "../hvmkit-testkit" }
+hvmkit-pci = { path = "../hvmkit-pci" }
+hvmkit-sys = { path = "../hvmkit-sys" }
+hvmkit-vm = { path = "../hvmkit-vm" }
 
 [lints]
 workspace = true

@@ -1,11 +1,11 @@
-//! Documented facts of the Hyper-V synthetic interface ("Hv#1"), as recorded for `hvworker`.
+//! Documented facts of the Hyper-V synthetic interface ("Hv#1"), as recorded for `hvmkit`.
 //!
 //! Sources, by short name (all read 2026-12-17 from local copies, not catalogue-backed; page numbers are printed
 //! page numbers taken from text extraction and unchecked against the PDF images):
 //!
-//! - **TLFS 6.0b**: Hypervisor Top Level Functional Specification v6.0b. Notes: `hvworker-src-tlfs.md`.
+//! - **TLFS 6.0b**: Hypervisor Top Level Functional Specification v6.0b. Notes: `hvmkit-src-tlfs.md`.
 //! - **HVREQ**: "Requirements for Implementing the Microsoft Hypervisor Interface", 13 June 2012. Notes:
-//!   `hvworker-src-hvif.md`. Older than the TLFS 6.0b; its bit names are the older ones.
+//!   `hvmkit-src-hvif.md`. Older than the TLFS 6.0b; its bit names are the older ones.
 //! - **observed in binary, not catalogue-backed**: `winhvr.sys` read in Ghidra (`ghidra-kernel-images.md`).
 //!
 //! The tests check this code against the cited notes, not against Microsoft. Nothing here calls the OS, WHP or a

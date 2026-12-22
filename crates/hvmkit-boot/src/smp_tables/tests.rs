@@ -153,7 +153,7 @@ fn offsets_and_signatures_of_a_two_vcpu_set() {
     let params = SmpParams::new(2);
     let placed = build(&params, &bios_layout()).unwrap();
     let mpc = find(&placed, 0xF_0010);
-    assert_eq!(&mpc[8..16], b"HVWORKER");
+    assert_eq!(&mpc[8..16], b"HVMKIT  ");
     assert_eq!(mpc[6], 4);
     assert_eq!(u16_at(mpc, 34), 2 + 1 + 1 + 15 + 1 + 2); // cpus, bus, ioapic, IRQ 0,1,3..15, ExtINT, two local
     // Processor entries at 44 and 64.

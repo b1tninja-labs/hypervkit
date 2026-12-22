@@ -4,7 +4,7 @@ A sixth hand-rolled mutation audit (rounds 1 to 5: `docs/mutation-audit-2026-12-
 `docs/mutation-audit-round2-2026-12-19.md`, `docs/mutation-audit-round3-2026-12-20.md`,
 `docs/mutation-audit-round4-2026-12-20.md`, `docs/mutation-audit-round5-2026-12-20.md`), scoped to code added after
 round 5 (`git diff 316ca80..HEAD --stat`): the legacy chipset modules (`cmos_map`, `i8042`, `dma`, `vga`, `pcmisc`), the
-MP and ACPI table builder `hvworker-boot/src/smp_tables.rs`, the tolerated-status table `hypercall/status.rs`, the strict
+MP and ACPI table builder `hvmkit-boot/src/smp_tables.rs`, the tolerated-status table `hypercall/status.rs`, the strict
 paths of the IC codecs (`heartbeat`, `timesync`, `shutdown`, `negotiate`, `ic/mod.rs`), the guest-reset branch of
 `vm/exits.rs`, the new blocks of `vm/run_report.rs` and the SMP placement in `vm/multiboot_boot.rs`. Written: this
 document and five new test files (below). No existing file was edited and nothing was committed, pushed or downloaded.
@@ -38,15 +38,15 @@ been audited, so the whole file was taken. The chipset modules are new and were 
 
 | files | crate | targets |
 |---|---|---|
-| `cmos_map.rs`, `i8042.rs`, `dma.rs`, `vga.rs`, `pcmisc.rs` | `hvworker-chipset` | `--tests` (every test target, the in-crate tests included, no doc tests) |
-| `smp_tables.rs` | `hvworker-boot` | `--tests` |
-| `heartbeat.rs`, `timesync.rs`, `shutdown.rs`, `negotiate.rs`, `ic/mod.rs` | `hvworker-hv` | `--tests` |
-| `status.rs`, `exits.rs`, `run_report.rs`, `multiboot_boot.rs` | `hvworker-vm` | `--lib`, `windows_guest_model`, `survivors3`, `survivors5_hypercall`, `input_policy` |
+| `cmos_map.rs`, `i8042.rs`, `dma.rs`, `vga.rs`, `pcmisc.rs` | `hvmkit-chipset` | `--tests` (every test target, the in-crate tests included, no doc tests) |
+| `smp_tables.rs` | `hvmkit-boot` | `--tests` |
+| `heartbeat.rs`, `timesync.rs`, `shutdown.rs`, `negotiate.rs`, `ic/mod.rs` | `hvmkit-hv` | `--tests` |
+| `status.rs`, `exits.rs`, `run_report.rs`, `multiboot_boot.rs` | `hvmkit-vm` | `--lib`, `windows_guest_model`, `survivors3`, `survivors5_hypercall`, `input_policy` |
 
 A failing test run is KILLED, a hang that ran into the 300 s timeout is KILLED (the process tree was stopped by its
 id), a green run SURVIVED, a build failure COMPILE (not counted). Five mutants hung (`ic/mod.rs:358`, `:367`, `:371`,
-`smp_tables.rs:76`, `:457`) and are counted killed. For `hvworker-vm` the other integration targets (`linux_golden`,
-`kvp_linux`, `netvsc_linux`, `fuzz_vm`, ...) were not run, so a `hvworker-vm` survivor count is an upper bound.
+`smp_tables.rs:76`, `:457`) and are counted killed. For `hvmkit-vm` the other integration targets (`linux_golden`,
+`kvp_linux`, `netvsc_linux`, `fuzz_vm`, ...) were not run, so a `hvmkit-vm` survivor count is an upper bound.
 Ignored (partition) tests were not run. Not mutated: `ic/engine.rs` (486 added lines, another agent is editing it),
 `ic/kvp.rs`, `chipset_host.rs`, `vm/exits/dispatch_tests.rs`.
 
@@ -57,21 +57,21 @@ mutant was killed already and the new files add tests, never remove one).
 
 | file | generated | compile (not counted) | counted | killed | survived | % killed | killed after | survived after | % after |
 |---|---|---|---|---|---|---|---|---|---|
-| `hvworker-chipset/src/cmos_map.rs` | 49 | 12 | 37 | 26 | 11 | 70.3 | 35 | 2 | 94.6 |
-| `hvworker-chipset/src/i8042.rs` | 78 | 7 | 71 | 54 | 17 | 76.1 | 67 | 4 | 94.4 |
-| `hvworker-chipset/src/dma.rs` | 67 | 4 | 63 | 45 | 18 | 71.4 | 57 | 6 | 90.5 |
-| `hvworker-chipset/src/vga.rs` | 90 | 2 | 88 | 66 | 22 | 75.0 | 86 | 2 | 97.7 |
-| `hvworker-chipset/src/pcmisc.rs` | 46 | 1 | 45 | 36 | 9 | 80.0 | 43 | 2 | 95.6 |
-| `hvworker-boot/src/smp_tables.rs` (120 sampled of 277) | 120 | 15 | 105 | 92 | 13 | 87.6 | 105 | 0 | 100.0 |
-| `hvworker-vm/src/hypercall/status.rs` | 24 | 8 | 16 | 15 | 1 | 93.8 | 16 | 0 | 100.0 |
-| `hvworker-hv/src/ic/heartbeat.rs` | 27 | 5 | 22 | 21 | 1 | 95.5 | 21 | 1 | 95.5 |
-| `hvworker-hv/src/ic/timesync.rs` | 43 | 3 | 40 | 36 | 4 | 90.0 | 40 | 0 | 100.0 |
-| `hvworker-hv/src/ic/shutdown.rs` | 30 | 6 | 24 | 24 | 0 | 100.0 | 24 | 0 | 100.0 |
-| `hvworker-hv/src/ic/negotiate.rs` | 5 | 0 | 5 | 5 | 0 | 100.0 | 5 | 0 | 100.0 |
-| `hvworker-hv/src/ic/mod.rs` | 26 | 2 | 24 | 23 | 1 | 95.8 | 23 | 1 | 95.8 |
-| `hvworker-vm/src/vm/exits.rs` | 2 | 0 | 2 | 2 | 0 | 100.0 | 2 | 0 | 100.0 |
-| `hvworker-vm/src/vm/run_report.rs` | 18 | 4 | 14 | 12 | 2 | 85.7 | 12 | 2 | 85.7 |
-| `hvworker-vm/src/vm/multiboot_boot.rs` | 35 | 5 | 30 | 23 | 7 | 76.7 | 26 | 4 | 86.7 |
+| `hvmkit-chipset/src/cmos_map.rs` | 49 | 12 | 37 | 26 | 11 | 70.3 | 35 | 2 | 94.6 |
+| `hvmkit-chipset/src/i8042.rs` | 78 | 7 | 71 | 54 | 17 | 76.1 | 67 | 4 | 94.4 |
+| `hvmkit-chipset/src/dma.rs` | 67 | 4 | 63 | 45 | 18 | 71.4 | 57 | 6 | 90.5 |
+| `hvmkit-chipset/src/vga.rs` | 90 | 2 | 88 | 66 | 22 | 75.0 | 86 | 2 | 97.7 |
+| `hvmkit-chipset/src/pcmisc.rs` | 46 | 1 | 45 | 36 | 9 | 80.0 | 43 | 2 | 95.6 |
+| `hvmkit-boot/src/smp_tables.rs` (120 sampled of 277) | 120 | 15 | 105 | 92 | 13 | 87.6 | 105 | 0 | 100.0 |
+| `hvmkit-vm/src/hypercall/status.rs` | 24 | 8 | 16 | 15 | 1 | 93.8 | 16 | 0 | 100.0 |
+| `hvmkit-hv/src/ic/heartbeat.rs` | 27 | 5 | 22 | 21 | 1 | 95.5 | 21 | 1 | 95.5 |
+| `hvmkit-hv/src/ic/timesync.rs` | 43 | 3 | 40 | 36 | 4 | 90.0 | 40 | 0 | 100.0 |
+| `hvmkit-hv/src/ic/shutdown.rs` | 30 | 6 | 24 | 24 | 0 | 100.0 | 24 | 0 | 100.0 |
+| `hvmkit-hv/src/ic/negotiate.rs` | 5 | 0 | 5 | 5 | 0 | 100.0 | 5 | 0 | 100.0 |
+| `hvmkit-hv/src/ic/mod.rs` | 26 | 2 | 24 | 23 | 1 | 95.8 | 23 | 1 | 95.8 |
+| `hvmkit-vm/src/vm/exits.rs` | 2 | 0 | 2 | 2 | 0 | 100.0 | 2 | 0 | 100.0 |
+| `hvmkit-vm/src/vm/run_report.rs` | 18 | 4 | 14 | 12 | 2 | 85.7 | 12 | 2 | 85.7 |
+| `hvmkit-vm/src/vm/multiboot_boot.rs` | 35 | 5 | 30 | 23 | 7 | 76.7 | 26 | 4 | 86.7 |
 | total | 660 | 74 | 586 | 480 | 106 | **81.9** | 562 | 24 | **95.9** |
 
 Of the 24 that still survive, 22 are suspected equivalent and 2 are real gaps that a new file cannot close (below).
@@ -153,22 +153,22 @@ round was not allowed to edit.
 
 | file | tests | kills |
 |---|---|---|
-| `crates/hvworker-chipset/tests/survivors6_chipset.rs` | 27 | rows 1, 3 to 7, 9 to 13, 16 to 18, 20, 21 |
-| `crates/hvworker-boot/tests/survivors6_smp.rs` | 8 | rows 23 to 26 |
-| `crates/hvworker-hv/tests/survivors6_ic.rs` | 2 | rows 29, 30 |
-| `crates/hvworker-vm/tests/survivors6_multiboot_smp.rs` | 3 | rows 34 to 36 |
-| `crates/hvworker-vm/tests/survivors6_status.rs` | 1 | row 27 |
+| `crates/hvmkit-chipset/tests/survivors6_chipset.rs` | 27 | rows 1, 3 to 7, 9 to 13, 16 to 18, 20, 21 |
+| `crates/hvmkit-boot/tests/survivors6_smp.rs` | 8 | rows 23 to 26 |
+| `crates/hvmkit-hv/tests/survivors6_ic.rs` | 2 | rows 29, 30 |
+| `crates/hvmkit-vm/tests/survivors6_multiboot_smp.rs` | 3 | rows 34 to 36 |
+| `crates/hvmkit-vm/tests/survivors6_status.rs` | 1 | row 27 |
 | `docs/mutation-audit-round6-2026-12-20.md` | | this document |
 
 The five test files pass, are `cargo fmt --check` clean and are clippy clean under `-D warnings` (`--all-targets`, stable) on
 the clean copy of `0c254d9` with only these files added. Every expected value is the value the module writes today; the
 platform facts behind the CMOS layout, the 8042 command set, the VGA ports and the MP table are **unconfirmed (from
 memory)**, as the modules say, so these tests pin behaviour, not the hardware. `survivors6_chipset.rs` and the other four
-are public-API only and do not depend on `hvworker-vm`'s private items.
+are public-API only and do not depend on `hvmkit-vm`'s private items.
 
 ## Caveats
 
-- `hvworker-vm` survivor counts are upper bounds (targets not run, above). The hung mutants were counted killed.
+- `hvmkit-vm` survivor counts are upper bounds (targets not run, above). The hung mutants were counted killed.
 - `smp_tables.rs` was sampled (120 of 277); the other files were taken whole (or whole in the added lines).
 - `ic/engine.rs`, `ic/kvp.rs` and `chipset_host.rs` were not audited this round.
 - The equivalence calls are inferred from the mutated code; none was proved by a differential run.

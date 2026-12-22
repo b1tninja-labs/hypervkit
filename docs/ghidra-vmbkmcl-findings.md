@@ -3,8 +3,8 @@
 Status: 2026-12-19. Read-only analysis with the Ghidra MCP (project `hyperv`, program `/vmbkmcl.sys`) of the Windows guest
 VMBus kernel-mode client library, the export driver that `storvsc.sys` and `netvsc.sys` import `Vmb*` functions from.
 Question: what packet formats does the library put on the ring (transfer-page set, GPA direct, in-band, completion), how
-does it accept packets from the host, and where does that differ from the packet codecs in `crates/hvworker-vmbus`
-(`ring.rs`, `probe.rs`) and their users (`hvworker-vm/src/storvsc.rs`, `hvworker-netvsc/src/responder.rs`)? Closes the
+does it accept packets from the host, and where does that differ from the packet codecs in `crates/hvmkit-vmbus`
+(`ring.rs`, `probe.rs`) and their users (`hvmkit-vm/src/storvsc.rs`, `hvmkit-netvsc/src/responder.rs`)? Closes the
 "page-buffer descriptor" and "reply descriptor type and flags" open items of `docs/ghidra-storvsc-findings.md`
 (sections 5, 8 M10, 11).
 
@@ -195,23 +195,23 @@ The descriptor of a type 6/7/9 host packet that wants a completion has flags bit
 | F14 | Reply payload length seen by the client includes padding; larger than the requester's buffer reads as length 0 | `0x140005dd0` | `len - offset` stored; test against buffer size | high | explains storvsc's equal-length check |
 | F15 | Maximum packet size: storvsc 0x40; netvsc passes `0x8008` in one channel setup | `0x140004530` and the callers | storvsc findings; netvsc call at its channel init | high (storvsc), medium (netvsc, two init sites, one decompiles without the size argument) | size limits |
 
-## 4. Mismatches with hvworker
+## 4. Mismatches with hvmkit
 
 Numbering continues the style of `docs/ghidra-storvsc-findings.md` section 8; "today" means the source read on 2026-12-19.
 
-| # | hvworker today | Windows guest library | Effect | Confidence |
+| # | hvmkit today | Windows guest library | Effect | Confidence |
 |---|---|---|---|---|
-| V1 | `hvworker-vm/src/storvsc.rs` answers the **handshake** (`BEGIN_INITIALIZATION`, `QUERY_PROTOCOL_VERSION`, `QUERY_PROPERTIES`, `END_INITIALIZATION`) with `Reply::inband`, a **type 6** packet (code at the end of `handle`; module notes say the guest "inspects neither the descriptor type nor the flags", which is the Linux reading) | A synchronous request is completed only by a **type 0xb** packet with the pending id; a type 6 packet goes to the unsolicited-packet callback (`FUN_140005dd0`) and the requester keeps waiting. The Windows `storvsc` handshake, which uses `VmbChannelSendSynchronousRequest`, would never complete | the Windows guest hangs at the first request | high |
+| V1 | `hvmkit-vm/src/storvsc.rs` answers the **handshake** (`BEGIN_INITIALIZATION`, `QUERY_PROTOCOL_VERSION`, `QUERY_PROPERTIES`, `END_INITIALIZATION`) with `Reply::inband`, a **type 6** packet (code at the end of `handle`; module notes say the guest "inspects neither the descriptor type nor the flags", which is the Linux reading) | A synchronous request is completed only by a **type 0xb** packet with the pending id; a type 6 packet goes to the unsolicited-packet callback (`FUN_140005dd0`) and the requester keeps waiting. The Windows `storvsc` handshake, which uses `VmbChannelSendSynchronousRequest`, would never complete | the Windows guest hangs at the first request | high |
 | V2 | `answer_srb` replies are type 0xb flags 0 | matches F8 | none | high |
 | V3 | The responder replies to every recognised request, "does not depend on the completion-requested flag" | A completion for a request that carried no completion flag has id 0 (or an id that is not pending); the guest treats it as protocol fault 2 | a reply to a request without bit 0 can put the channel in an error state | high for the guest rule, medium for the practical case (every storvsc and netvsc send I read sets the flag, so it needs a guest that sends otherwise) |
 | V4 | `ring.rs` `read_limited` accepts a guest packet whose data offset is below 16 | the guest never writes one, and rejects one from the host (offset below 0x10 is fault 0) | none for reading guest packets; relevant only if a test feeds the host's own packets back | high |
 | V5 | `write_packet_at` rejects `data_offset8 < 2`, offset past the padded payload, total `>= ring size`, `len8` above `u16::MAX` | the same rules, the same 0x7fff8 ceiling (one flat limit `len8 <= 0xffff`), 8-byte aligned write index, trailer unchecked | consistent | high |
 | V6 | `storvsc.rs` `answer_srb` requires exactly one range (`count == 1`), offset below 4096, `array_end <= data_start` | Windows storvsc: always one range (F6), `data_start == 32 + 8*pages` exactly, count at +0x14, `{len, offset}` at +0x18/+0x1c, PFNs at +0x20 | consistent for storvsc; **not** consistent as a general rule for netvsc | high |
 | V7 | `answer_srb` ignores the 4 reserved bytes at +0x10 | they are unwritten by the guest, so any value may be there | fine, keep ignoring them | high |
-| V8 | `hvworker-netvsc` `read_request` accepts many ranges, requires `len != 0` and `offset < 4096` | netvsc sends the whole MDL chain, one range per MDL, with those two guarantees (F4, F7) | consistent; the range count a real NDIS chain produces is bounded only by the 0x7fff8 packet ceiling | high |
+| V8 | `hvmkit-netvsc` `read_request` accepts many ranges, requires `len != 0` and `offset < 4096` | netvsc sends the whole MDL chain, one range per MDL, with those two guarantees (F4, F7) | consistent; the range count a real NDIS chain produces is bounded only by the 0x7fff8 packet ceiling | high |
 | V9 | `publish_section` writes a type-7 packet with `sender_owns_set = 1`, flags 1, offset8 4 | the guest's receive loop does not check the type-7 body; netvsc reads count and `{len, offset}` only | none; `sender_owns_set` is unread by the code I saw | medium |
 | V10 | Reply payloads: 48 bytes (Windows profile steps 1 to 2) and 64 bytes | payload length is reported with its padding, so the reply must have exactly the requested payload bytes (a multiple of 8, which 48 and 64 are) | consistent | high |
-| V11 | A host reply larger than the channel's maximum packet size has no hvworker guard | such a type 6/7/9 packet is fault 0; a completion over the limit is fault 2 | an oversized frame would break the channel; hvworker's packets are 48 to 64 bytes for storvsc | high |
+| V11 | A host reply larger than the channel's maximum packet size has no hvmkit guard | such a type 6/7/9 packet is fault 0; a completion over the limit is fault 2 | an oversized frame would break the channel; hvmkit's packets are 48 to 64 bytes for storvsc | high |
 
 ## 5. How storvsc and netvsc use these calls (read from their decompilations)
 
@@ -228,10 +228,10 @@ Numbering continues the style of `docs/ghidra-storvsc-findings.md` section 8; "t
 
 ## 6. Proposed tests
 
-1. **`windows_handshake_replies_are_completions`**: in `hvworker-vm`, assert that the `WindowsShaped` responder answers
+1. **`windows_handshake_replies_are_completions`**: in `hvmkit-vm`, assert that the `WindowsShaped` responder answers
    `BEGIN_INITIALIZATION`, `QUERY_PROTOCOL_VERSION`, `QUERY_PROPERTIES` and `END_INITIALIZATION` with `packet_type == 0xb`
    and the request's transaction id; keep a `LinuxObserved` case that documents type 6 (V1). Expected to fail today.
-2. **`completion_flags_are_ignored_by_the_model`** / a guest-library model in `hvworker-vmbus` tests: a completion with
+2. **`completion_flags_are_ignored_by_the_model`** / a guest-library model in `hvmkit-vmbus` tests: a completion with
    flags 0 and flags 1 for the same pending id both complete; a type 6 packet with that id does not (F8, F9).
 3. **`reply_without_completion_flag_is_not_sent`**: a request with flags 0 (txid 0) produces no completion from a
    `WindowsShaped` responder, or is counted as `dropped_no_completion` (V3).
@@ -244,7 +244,7 @@ Numbering continues the style of `docs/ghidra-storvsc-findings.md` section 8; "t
    +0x18, offset8 4, flags 1, NVSP message at +0x20 (F3, V9); parameterise `sender_owns_set` as unchecked.
 7. **`host_packet_limits_match_the_guest`**: a table test of the receive rules of section 2 against `Ring::try_write_packet_at`
    plus the callers: offset8 below 2, type outside `{6,7,9,0xb}`, payload above the channel maximum (0x40 for storvsc),
-   a write index that is not a multiple of 8 must all be refused or flagged by hvworker's encoders (V4, V5, V11).
+   a write index that is not a multiple of 8 must all be refused or flagged by hvmkit's encoders (V4, V5, V11).
 8. **`oversized_reply_is_refused_before_it_reaches_the_ring`**: a storvsc reply above 0x40 payload bytes is a programming
    error, not a packet (V11).
 9. **Real-guest capture** (needs a Windows guest and the ring dump): confirm the unwritten bytes +0x10..+0x13 of a type-9
@@ -268,4 +268,4 @@ Numbering continues the style of `docs/ghidra-storvsc-findings.md` section 8; "t
 - **Not done:** no symbol-server or PDB use, no rename, retype, comment or save, nothing run. The only project edits are
   the program being opened and one `run_analysis`.
 
-**Update 2026-12-20 (54c243a): V4 is closed.** `crates/hvworker-vmbus/src/ring.rs` `read_limited` now refuses a guest packet whose data offset is below 16 or past the packet's length (`!(16..=len).contains(&off)`, with the comment that a Windows guest refuses an offset below 0x10 from the host and neither guest writes one); the refusal is a sticky stop that leaves guest memory untouched. The test file is `crates/hvworker-vmbus/tests/ring_header_guard.rs` (5 tests, among them `boundary_table_of_offset_and_length`, passed 2026-12-20 on a `git archive` copy of 60b6a15). The finding's text above is kept as written. Closed against crafted headers only; no real guest was read through it.
+**Update 2026-12-20 (54c243a): V4 is closed.** `crates/hvmkit-vmbus/src/ring.rs` `read_limited` now refuses a guest packet whose data offset is below 16 or past the packet's length (`!(16..=len).contains(&off)`, with the comment that a Windows guest refuses an offset below 0x10 from the host and neither guest writes one); the refusal is a sticky stop that leaves guest memory untouched. The test file is `crates/hvmkit-vmbus/tests/ring_header_guard.rs` (5 tests, among them `boundary_table_of_offset_and_length`, passed 2026-12-20 on a `git archive` copy of 60b6a15). The finding's text above is kept as written. Closed against crafted headers only; no real guest was read through it.

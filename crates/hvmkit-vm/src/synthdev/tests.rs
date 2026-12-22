@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use hvworker_vmbus::probe::{Packet, ProbeResponder, Reply};
+use hvmkit_vmbus::probe::{Packet, ProbeResponder, Reply};
 
 use super::hid::MAX_MESSAGE_LEN;
 use super::hid::*;

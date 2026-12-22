@@ -6,14 +6,14 @@
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 #![allow(clippy::assert_is_empty, clippy::doc_markdown, clippy::similar_names)]
 
-use hvworker_hv::cpuid::{self, CpuidResult2, RESULT2_SIZE};
-use hvworker_hv::hypercall;
-use hvworker_hv::ic::{
+use hvmkit_hv::cpuid::{self, CpuidResult2, RESULT2_SIZE};
+use hvmkit_hv::hypercall;
+use hvmkit_hv::ic::{
     self, HEADER_SIZE, IcError, IcHeader, IcVersion, IcVersions, MAX_PACKET, MAX_PAYLOAD,
     guest_service, heartbeat, kvp, negotiate, shutdown,
 };
-use hvworker_hv::msr;
-use hvworker_hv::synic::{
+use hvmkit_hv::msr;
+use hvmkit_hv::synic::{
     DeliverError, EVENT_FLAGS_PAGE_SIZE, EventFlagsPage, MESSAGE_PAGE_SIZE, MessagePage, SINT_COUNT,
 };
 

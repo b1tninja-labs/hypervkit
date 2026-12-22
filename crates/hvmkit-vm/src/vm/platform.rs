@@ -4,8 +4,8 @@
 use super::{
     PM1A_CNT_PORT, PM1A_EVT_PORT, S5_SLP_TYP, SCI_INT, SLEEP_CONTROL_PORT, SLEEP_STATUS_PORT,
 };
-use hvworker_sys::GuestMemory;
-use hvworker_vmbus::PageMemory;
+use hvmkit_sys::GuestMemory;
+use hvmkit_vmbus::PageMemory;
 
 /// Guest memory as the VMBus ring code sees it.
 pub(super) struct Mem<'a>(pub(super) &'a mut GuestMemory);
@@ -22,8 +22,8 @@ impl PageMemory for Mem<'_> {
 
 /// The 16-byte `WHV_SYNTHETIC_PROCESSOR_FEATURES_BANKS` buffer: bank count 1, then bank 0.
 /// The power-management registers every guest of a [`Vm`] is told about.
-pub(super) fn power_management() -> hvworker_boot::acpi::PowerManagement {
-    hvworker_boot::acpi::PowerManagement {
+pub(super) fn power_management() -> hvmkit_boot::acpi::PowerManagement {
+    hvmkit_boot::acpi::PowerManagement {
         pm1a_evt_blk: PM1A_EVT_PORT,
         pm1a_cnt_blk: PM1A_CNT_PORT,
         sci_int: SCI_INT,
@@ -36,9 +36,9 @@ pub(super) fn power_management() -> hvworker_boot::acpi::PowerManagement {
 
 /// The MADT's description of the chipset: one I/O APIC whose ID is the processor count (so that it differs from every local
 /// APIC ID), at [`crate::chipset_host::IOAPIC_BASE`], GSI base 0, and no interrupt source override.
-pub(super) fn chipset_tables(cpus: u8) -> hvworker_boot::acpi::Chipset {
-    hvworker_boot::acpi::Chipset {
-        ioapic: hvworker_boot::acpi::IoApicEntry {
+pub(super) fn chipset_tables(cpus: u8) -> hvmkit_boot::acpi::Chipset {
+    hvmkit_boot::acpi::Chipset {
+        ioapic: hvmkit_boot::acpi::IoApicEntry {
             id: cpus,
             address: u32::try_from(crate::chipset_host::IOAPIC_BASE).unwrap_or(0xFEC0_0000),
             gsi_base: 0,

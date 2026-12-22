@@ -4,9 +4,9 @@
 //! interleave. Every file is a temporary one under a per-test directory; the refusal tests never touch the network or a
 //! device (the refusal is by the text of the path).
 
-use hvworker_virtio::blk::{BlockBackend, SECTOR};
-use hvworker_vm::vm::multiboot_boot::ide_factory_from_file;
-use hvworker_vm::vm::{WindowsDisk, WindowsDiskError};
+use hvmkit_virtio::blk::{BlockBackend, SECTOR};
+use hvmkit_vm::vm::multiboot_boot::ide_factory_from_file;
+use hvmkit_vm::vm::{WindowsDisk, WindowsDiskError};
 use std::path::{Path, PathBuf};
 
 /// A scratch directory for one test, removed on drop.

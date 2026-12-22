@@ -1,8 +1,8 @@
-# Plan: Ethernet devices for hvworker guests
+# Plan: Ethernet devices for hvmkit guests
 
 Written 2026-12-19. A research and planning note. Nothing was run: no partition, no VM, no ignored test, no download, no
-build, no commit. It adds this one file. It reads `crates/hvworker-virtio/src/net.rs`, `crates/hvworker-vm/src/netvsc.rs`,
-`crates/hvworker-vm/src/pci_host.rs`, `docs/netvsc-from-kernel-image.md`, `docs/windows-vmbus-needs.md`, `docs/layout.md` and
+build, no commit. It adds this one file. It reads `crates/hvmkit-virtio/src/net.rs`, `crates/hvmkit-vm/src/netvsc.rs`,
+`crates/hvmkit-vm/src/pci_host.rs`, `docs/netvsc-from-kernel-image.md`, `docs/windows-vmbus-needs.md`, `docs/layout.md` and
 `docs/windows-guest-plan.md`, and the `primarysource` `virtio_*`, `tianocore_*`, `uefi_*` and `msdocs_*` tools.
 
 Labels: `sourced (<where>)` means read on 2026-12-19 in the named file or through the named tool; `unconfirmed` means no source
@@ -12,20 +12,20 @@ Section 7 lists every claim with its label.
 **Not available yet.** An `ethernet` research session is building `nicdocs` and `nicsrc` collections for `primarysource`.
 `primarysource_collections` on 2026-12-19 lists 37 served collections and neither of those two, so nothing here cites them.
 Section 6 says what they would add. `netvsc stage 3, in progress` is a frame path being written by another agent in
-`crates/hvworker-vm/src/netvsc.rs`; this note does not duplicate it and does not edit that file.
+`crates/hvmkit-vm/src/netvsc.rs`; this note does not duplicate it and does not edit that file.
 
 ## 1. What exists today
 
 | Piece | State | Where |
 |---|---|---|
-| virtio-net device model | Device ID 1, receive queue 0 and transmit queue 1, no control queue, no multiqueue, no `MRG_RXBUF`; offers `VIRTIO_NET_F_MAC` and `VIRTIO_NET_F_STATUS`; 12-byte header both ways; `MAX_FRAME` 65589 on both sides. Unit-tested and driven by the `net_driver` tests (15) | `crates/hvworker-virtio/src/net.rs`, `docs/layout.md` |
+| virtio-net device model | Device ID 1, receive queue 0 and transmit queue 1, no control queue, no multiqueue, no `MRG_RXBUF`; offers `VIRTIO_NET_F_MAC` and `VIRTIO_NET_F_STATUS`; 12-byte header both ways; `MAX_FRAME` 65589 on both sides. Unit-tested and driven by the `net_driver` tests (15) | `crates/hvmkit-virtio/src/net.rs`, `docs/layout.md` |
 | Host side of virtio-net | the `NetBackend` trait (`transmit(&[u8])`, `poll_receive() -> Option<Vec<u8>>`), polled only while the guest has a receive buffer; implementations are `LoopbackBackend` and `EchoBackend`, both in memory | `net.rs` |
-| virtio over PCI | `VirtioPciDevice` plus the `hvworker-pci` bus (ECAM, BARs, MSI-X). `PciHost` can place a console, a net device and a balloon; the net device uses `EchoBackend` and the fixed MAC `NET_MAC` (`02:00:00:00:00:01`); `--net` on the command line enables it | `crates/hvworker-vm/src/pci_host.rs`, `crates/hvworker/src/cli.rs` |
-| What a real guest has shown | The virtio console over PCI was attached to a real Linux guest (`dev.virtio.attach` is `[ok]`). The net device has two ignored guest tests (`pci_net_and_balloon_bind`, `pci_net_carries_a_raw_frame_and_echoes_it`) in `crates/hvworker-vm/tests/linux.rs`; this note did not run them, so it makes no claim about their last result | `ROADMAP.md`, `tests/linux.rs` |
-| netvsc stage 1 and 2 | A probe responder: NVSP handshake, receive and send buffer registration, and the RNDIS control exchange (INITIALIZE, nine queries, offload SET, packet-filter SET) through bounded `ProbeMemory`. It is library-only, answers the guest's probe, **has no frame path and no host network backend**, and was observed against one Linux kernel (6.6.87.2, WSL2 image) | `crates/hvworker-vm/src/netvsc.rs`, `docs/netvsc-from-kernel-image.md` sections 5 and 10 |
+| virtio over PCI | `VirtioPciDevice` plus the `hvmkit-pci` bus (ECAM, BARs, MSI-X). `PciHost` can place a console, a net device and a balloon; the net device uses `EchoBackend` and the fixed MAC `NET_MAC` (`02:00:00:00:00:01`); `--net` on the command line enables it | `crates/hvmkit-vm/src/pci_host.rs`, `crates/hvmkit/src/cli.rs` |
+| What a real guest has shown | The virtio console over PCI was attached to a real Linux guest (`dev.virtio.attach` is `[ok]`). The net device has two ignored guest tests (`pci_net_and_balloon_bind`, `pci_net_carries_a_raw_frame_and_echoes_it`) in `crates/hvmkit-vm/tests/linux.rs`; this note did not run them, so it makes no claim about their last result | `ROADMAP.md`, `tests/linux.rs` |
+| netvsc stage 1 and 2 | A probe responder: NVSP handshake, receive and send buffer registration, and the RNDIS control exchange (INITIALIZE, nine queries, offload SET, packet-filter SET) through bounded `ProbeMemory`. It is library-only, answers the guest's probe, **has no frame path and no host network backend**, and was observed against one Linux kernel (6.6.87.2, WSL2 image) | `crates/hvmkit-vm/src/netvsc.rs`, `docs/netvsc-from-kernel-image.md` sections 5 and 10 |
 | netvsc stage 3 | in progress (another agent): RNDIS PACKET in both directions. After interface up the Linux guest was observed sending `SEND_RNDIS_PKT` frames (inband, channel type 0) that the responder only completes | `netvsc.rs` docs, `docs/netvsc-from-kernel-image.md` section 10 |
 | Host network backend | **none.** No code opens a socket, a tap or a switch. The only backends are in memory | grep of `crates/` |
-| Windows guest | `docs/windows-vmbus-needs.md` found nothing in the catalogue about what a Windows guest does on any hvworker interface; a network is not needed to install or boot Windows (the plan's own engineering inference) | `windows-vmbus-needs.md` section 4.4 |
+| Windows guest | `docs/windows-vmbus-needs.md` found nothing in the catalogue about what a Windows guest does on any hvmkit interface; a network is not needed to install or boot Windows (the plan's own engineering inference) | `windows-vmbus-needs.md` section 4.4 |
 
 The NIC model and the host backend are independent layers, and the design keeps them so: both the virtio-net device and the
 netvsc responder should talk to the same backend interface, a pair of bounded frame queues (section 3.4).
@@ -48,7 +48,7 @@ netvsc responder should talk to the same backend interface, a pair of bounded fr
 
 ### 3.1 Option A, in-process userspace switch between two partitions (recommended first)
 
-A `Switch` object in a new pure crate (or a module of `hvworker-virtio`) holds N ports, each a pair of bounded queues. A port
+A `Switch` object in a new pure crate (or a module of `hvmkit-virtio`) holds N ports, each a pair of bounded queues. A port
 is handed to a NIC model as its `NetBackend`. Forwarding: learn source MAC per port (bounded table), unicast to the learned
 port, flood broadcast and unknown unicast to the other ports, never back to the ingress port. No dependency on Windows
 networking at all, so no admin question arises. It is the only option that needs nothing unconfirmed. Cost: two partitions in
@@ -75,7 +75,7 @@ ranges by default, no listening sockets. Deferred past M5.
 Whether a non-elevated process can create or attach to an HNS network or a WinNAT, and whether doing so would touch an
 existing switch or NAT, is **unconfirmed**. The catalogue's `msdocs` pages that matched (`hyperv-create-vm`,
 `hyperv-add-vmnetworkadapter`) describe attaching a Hyper-V VM's adapter to a virtual switch, which is the Hyper-V product and
-not hvworker's partition (a WHP partition has no `Msvm_*` object); they say nothing about HNS or WinNAT. Not planned. If the
+not hvmkit's partition (a WHP partition has no `Msvm_*` object); they say nothing about HNS or WinNAT. Not planned. If the
 owner wants it, the first step is a read-only research note with a cited source, then a decision about admin rights.
 
 ### 3.5 Shared backend interface
@@ -112,7 +112,7 @@ once, watch it fail, revert (AGENTS.md).
 |---|---|---|---|
 | M0 | `Switch` and `Port` (Option A), pure, no partition | `NetBackend` trait, `LoopbackBackend` shape | unit tests: a frame from port 1 reaches port 2 only; a broadcast reaches every port but the ingress; an unknown unicast floods; a learned unicast does not; the MAC table never exceeds its cap and every eviction increments a counter; a frame shorter than `MIN_FRAME` (14) or longer than `MAX_FRAME` is counted and dropped. A deliberately broken learning rule makes one of them fail |
 | M1 | Protocol peer (Option B): ARP reply, ICMP echo reply | M0 port, `EchoBackend`'s test shape | test builds an ARP request and an ICMP echo as bytes and gets a well-formed reply; a malformed IPv4 header length is dropped and counted. No guest needed |
-| M2 | virtio-net on a `Switch` port, driver-model test | `hvworker-virtio` `net_driver` tests, `PciHost` | driver test sends a frame through the device model and reads it from the peer; a frame bigger than the receive buffer is refused and counted, not truncated silently |
+| M2 | virtio-net on a `Switch` port, driver-model test | `hvmkit-virtio` `net_driver` tests, `PciHost` | driver test sends a frame through the device model and reads it from the peer; a frame bigger than the receive buffer is refused and counted, not truncated silently |
 | M3 | Real Linux guest, one partition, virtio-net with the M1 peer | `--net`, `tests/linux.rs` net tests | **needs the owner's word and a network-enabled envelope.** the guest's `ip link` shows the MAC; a ping to the peer's address gets a reply; `RunReport` counters show frames in and out. Not run by this note |
 | M4 | netvsc data path with the M1 peer | netvsc stage 3, in progress; the RNDIS control layer of stages 1 and 2; `ProbeMemory` | needs stage 3 landed first. The guest's `SEND_RNDIS_PKT` data frame (channel type 0, send-buffer section) reaches the peer; a reply is delivered through the receive buffer and completed; same ping as M3 |
 | M5 | Two partitions, one switch (Option A) | M0, M2 or M4 per guest | **owner widens the envelope to two partitions.** guest A pings guest B through the switch with no host NIC involved. Not run by this note |
@@ -142,7 +142,7 @@ fails first; nothing guest-controlled is dropped silently):
 - A firmware network boot needs a NIC the firmware has a driver for. The OVMF runtime configuration pages in the catalogue say
   OVMF can switch IPv4 PXE (default enabled) and the edk2 virtio-net driver (default enabled) from the host
   `[tianocore:edk2/ovmfpkg/runtime_config@556dcfb466e9§1.6]`, `[...§1.8]`. That is the only sourced statement that a UEFI image
-  of this family carries a virtio-net driver; it describes a QEMU-fronted configuration channel (`fw_cfg`) that hvworker does
+  of this family carries a virtio-net driver; it describes a QEMU-fronted configuration channel (`fw_cfg`) that hvmkit does
   not provide (`docs/windows-guest-plan.md` section 2). Whether a given image contains the driver: unconfirmed.
 - UEFI defines the network interface identifier protocol and a PXE base-code / network-boot section
   `[uefi:uefi-2.11§24.2.1]`, `[uefi:uefi-2.11§24.3.18]` (titles read; the text was not read for this note, so the protocol
@@ -163,7 +163,7 @@ fails first; nothing guest-controlled is dropped silently):
 
 | # | Claim | Label |
 |---|---|---|
-| 1 | virtio-net model: queues 0/1, no control queue, no MRG_RXBUF, offers MAC and STATUS, 12-byte header | sourced (`crates/hvworker-virtio/src/net.rs` module comment; spec refs in it) |
+| 1 | virtio-net model: queues 0/1, no control queue, no MRG_RXBUF, offers MAC and STATUS, 12-byte header | sourced (`crates/hvmkit-virtio/src/net.rs` module comment; spec refs in it) |
 | 2 | Device ID 1, PCI Device ID 0x1041, transitional 0x1000 | sourced (`virtio_search`: virtio-1.4§4.1.2.1) |
 | 3 | With `VIRTIO_NET_F_MAC` the config `mac` is the device address | sourced (virtio-1.4§5.1.5) |
 | 4 | `MAX_FRAME` 65589 and `MIN_FRAME` 14 | sourced (`net.rs` constants citing virtio-1.4§5.1.9.3) |
@@ -197,9 +197,9 @@ fails first; nothing guest-controlled is dropped silently):
 
 ## 8. Switch crate
 
-`crates/hvworker-netswitch` implements milestone M0 (option A, section 3.1) as a pure library; its README has the API and the
+`crates/hvmkit-netswitch` implements milestone M0 (option A, section 3.1) as a pure library; its README has the API and the
 bounds table. Status measured 2026-12-19 on this tree: 21 unit tests and 3 fixed-seed property tests pass, `cargo clippy
--p hvworker-netswitch --all-targets -- -D warnings` is clean. Nothing uses it yet: no NIC model is wired to it and no
+-p hvmkit-netswitch --all-targets -- -D warnings` is clean. Nothing uses it yet: no NIC model is wired to it and no
 partition has run with it.
 
 Decisions that differ from or refine section 5:
@@ -220,7 +220,7 @@ Not done: the guest-facing adapters (M2, M4), the protocol peer (M1), any locall
 ## 9. virtio-net review fixes
 
 A read-only review of the virtio-net path found no guest-to-host-memory escape; it found denial-of-service and
-conformance issues. What was changed, in `hvworker-virtio` and `hvworker-vm::pci_host`, each with a test that fails
+conformance issues. What was changed, in `hvmkit-virtio` and `hvmkit-vm::pci_host`, each with a test that fails
 when the fix is disabled (done by hand once, 2026-12-19, and restored):
 
 | # | Change | Counter in the net device report | Tests |
@@ -246,12 +246,12 @@ and is not part of this change.
 
 ## 10. Switch wiring
 
-Written 2026-12-19. `crates/hvworker-netport` connects the section 8 switch to both NIC models with **no partition**; nothing in
+Written 2026-12-19. `crates/hvmkit-netport` connects the section 8 switch to both NIC models with **no partition**; nothing in
 it starts a guest, and the command line is unchanged (`--net` still means `EchoBackend`). `PciHost` does not use it yet.
 
-**Why a new crate.** `hvworker-netswitch` stays pure with no dependencies. The adapters need `hvworker_virtio::net::NetBackend`
-and `hvworker_vm::netvsc::FrameSink`; putting them in the switch crate would make it depend on the device crates, and
-putting them in `hvworker-virtio` or `hvworker-vm` would make the NIC models depend on the switch. `hvworker-netport` sits above
+**Why a new crate.** `hvmkit-netswitch` stays pure with no dependencies. The adapters need `hvmkit_virtio::net::NetBackend`
+and `hvmkit_vm::netvsc::FrameSink`; putting them in the switch crate would make it depend on the device crates, and
+putting them in `hvmkit-virtio` or `hvmkit-vm` would make the NIC models depend on the switch. `hvmkit-netport` sits above
 all three, so no cycle can form and either device crate can drop it without touching the switch.
 
 **API (what exists).**
@@ -269,7 +269,7 @@ all three, so no cycle can form and either device crate can drop it without touc
   `deliver` moves frames from the port into `NetvscLink::inject_frame`.
 - `Pump`: `pump(now, budget)` runs `Switch::poll` and then `deliver` for each registered netvsc port. virtio ports need no move.
 
-**One addition outside the new crate:** `NetvscLink::pop_injected` in `crates/hvworker-vm/src/netvsc.rs` (11 lines): takes back
+**One addition outside the new crate:** `NetvscLink::pop_injected` in `crates/hvmkit-vm/src/netvsc.rs` (11 lines): takes back
 the oldest frame still waiting for the guest. It is how a reset empties the inject queue and how the tests stand in for the
 guest. It changes no existing behaviour.
 
@@ -292,7 +292,7 @@ drop detaches and forgets the address; a stale entry floods, a backwards tick is
 across 100 frames and drops none; an over-section frame is refused and counted and the next arrives; a session reset empties
 port and queue; detach; two netvsc ports under a flood. The virtio tests use a copy of the `net_driver.rs` harness
 (`tests/common/driver.rs`). The netvsc side is simulated at the two seams of the responder (the sink and the inject queue); the
-responder's own framing is tested in `hvworker-vm`. One mutation was tried (`SwitchBackend::reset` doing nothing): the reset test
+responder's own framing is tested in `hvmkit-vm`. One mutation was tried (`SwitchBackend::reset` doing nothing): the reset test
 failed; restored.
 
 **Not done / before a real two-guest run.**
@@ -310,9 +310,9 @@ failed; restored.
 
 ## 11. Protocol peer
 
-Written 2026-12-19. `crates/hvworker-netpeer` is milestone M1 (section 5, option B of 3.2) as a pure library on top of the
+Written 2026-12-19. `crates/hvmkit-netpeer` is milestone M1 (section 5, option B of 3.2) as a pure library on top of the
 section 10 wiring: a `Peer` is one more `SwitchPort`. No partition, no socket, no logging; the caller supplies the time in
-seconds. API, protocol table with RFC refs, bounds and counters are in `crates/hvworker-netpeer/README.md`.
+seconds. API, protocol table with RFC refs, bounds and counters are in `crates/hvmkit-netpeer/README.md`.
 
 What it answers: ARP requests for its address (RFC 826), ICMPv4 echo (RFC 792, checksums verified, payload cap 1472, an
 oversize request is dropped and counted, never truncated), and a minimal DHCPv4 server (RFC 2131, RFC 2132: DISCOVER to OFFER,
@@ -324,7 +324,7 @@ Decisions that go beyond the plan text: 64 frames per poll (the plan's figure) w
 client key is `chaddr` and it must equal the Ethernet source; the ARP sender hardware address must equal the Ethernet source;
 every frame ends in exactly one reply counter or one drop counter (tested). ICMPv6 was not built (future).
 
-Tests (2026-12-19, `cargo test -p hvworker-netpeer`): 21 unit tests and 2 end-to-end tests through `hvworker-netport` with the
+Tests (2026-12-19, `cargo test -p hvmkit-netpeer`): 21 unit tests and 2 end-to-end tests through `hvmkit-netport` with the
 virtio-net test driver (ARP exchange; DHCP DISCOVER, OFFER, REQUEST, ACK, then a ping to the peer), including exact-byte ARP
 reply, OFFER and ACK, wrong checksums, truncated and inconsistent headers, lease reuse, the 17th client, lease expiry and offer
 expiry on the injected clock, the 64-frame limit, and three fixed-seed xorshift fuzz tests (random frames, mutated and truncated
@@ -334,9 +334,9 @@ guest's ARP, DHCP client or ping: that is M3 and needs the owner's word.
 
 ## 12. Switch review fixes
 
-Written 2026-12-19 after a read-only review of `hvworker-netswitch`, `hvworker-netport` and the netvsc inject queue. Every
+Written 2026-12-19 after a read-only review of `hvmkit-netswitch`, `hvmkit-netport` and the netvsc inject queue. Every
 bound below is **chosen**, none observed. Each fix has a test that was shown to fail with the fix disabled by hand (a one-line
-mutation, restored); the check was run with `cargo test` over the three net crates and `-p hvworker-vm --lib netvsc`.
+mutation, restored); the check was run with `cargo test` over the three net crates and `-p hvmkit-vm --lib netvsc`.
 
 | # | Finding | Change | Counter | Tests (all fail with the change disabled unless noted) |
 |---|---|---|---|---|
@@ -351,7 +351,7 @@ mutation, restored); the check was run with `cargo test` over the three net crat
 | 9 | Link-local group destinations and a zero source | Dropped at ingress and counted: destination 01-80-C2-00-00-00 to 01-80-C2-00-00-0F, and source 00-00-00-00-00-00. **Range partly unconfirmed**: IEEE 802.1Q is not imported in `primarysource` (only 802.1X-2020 and 802E-2020); 802.1X-2020 Table 11-1 (`ieee802_read` 802.1X-2020 section 11.1.1) shows 00, 03 and 0B filtered by bridges. The full 00..0F range is the implementer's reading of 802.1Q Table 8-1, implemented conservatively. | `dropped_link_local`, `dropped_zero_source` | `link_local_group_destinations_and_a_zero_source_are_dropped_and_counted` |
 | 10 | Tick jumps | The first tick is taken as given; later a step above `MAX_TICK_STEP` = 2^32 is applied as that step only. A step cap was chosen over refusing, so a caller on epoch milliseconds is not locked out. | `tick_jumps` (separate from `tick_regressions`) | `the_tick_guards_count_a_regression_and_a_forward_jump_separately` |
 | 11 | `reset` drained with a copy per frame under the global lock | `Switch::clear_egress(port) -> usize`. | | `clear_egress_counts_and_empties_without_touching_ingress` and every reset test |
-| 12 | Lock order undocumented | Documented in the `hvworker-netport` module header: responder, then switch; delivery lock before the switch lock; link queue lock and stats lock are leaves. `NetvscLink::popped` added. | `popped` | `the_wiring_and_the_link_reconcile_after_a_run`, `a_reset_on_the_link_while_frames_are_injected_keeps_the_counts_consistent` |
+| 12 | Lock order undocumented | Documented in the `hvmkit-netport` module header: responder, then switch; delivery lock before the switch lock; link queue lock and stats lock are leaves. `NetvscLink::popped` added. | `popped` | `the_wiring_and_the_link_reconcile_after_a_run`, `a_reset_on_the_link_while_frames_are_injected_keeps_the_counts_consistent` |
 
 **Assertions changed (honestly, each because the fix changes what the old test pinned):**
 
@@ -362,7 +362,7 @@ mutation, restored); the check was run with `cargo test` over the three net crat
 - `egress_overflow_is_counted_not_silent`: sends known unicast instead of broadcast (broadcast now stops at 64).
 - `poll_budget_is_capped_at_64`: drains the receiver before the last poll (its broadcasts had filled the 64 allowed).
 - `switch_virtio::a_flooding_port_cannot_starve_another_port_ingress_or_egress`: the stuck receiver holds 64 broadcasts and counts `storm_dropped` (was 256 and `egress_full`).
-- `hvworker-netpeer` `one_poll_takes_at_most_64_frames_and_the_rest_wait`: the 100 requests are unicast to the peer (after teaching the switch its address) because 100 broadcasts can no longer wait in one egress queue; `arp_replies` is 101 (one for the teaching request).
+- `hvmkit-netpeer` `one_poll_takes_at_most_64_frames_and_the_rest_wait`: the 100 requests are unicast to the peer (after teaching the switch its address) because 100 broadcasts can no longer wait in one egress queue; `arp_replies` is 101 (one for the teaching request).
 
 **Tests added without a fix of their own:** ageing boundary (`now - last_seen == age_ticks` is live; one more is not), poll budget below the port count, counter reconciliation
 (`tx + filtered + egress_full + storm_dropped` equals unicast frames plus flooded frames times ports minus one; a pure flood has `tx = rx * (ports - 1)`), virtio `SwitchBackend::reset`
@@ -372,18 +372,18 @@ mutation, restored); the check was run with `cargo test` over the three net crat
 
 ## 13. PciHost wiring of the switch (2026-12-19)
 
-A virtio-net device behind `hvworker_vm::PciHost` can use `hvworker_netport::SwitchBackend` instead of the echo. The dependency points one way only: `hvworker-netport` depends on `hvworker-vm`, so `hvworker-vm` cannot name `SwitchBackend`. The host therefore takes `Option<BoxedNetBackend>` (`Box<dyn NetBackend + Send>`) in `PciHost::with_extras(&PciDevices, &PciExtras, backend)`; a backend with `PciDevices::net` false is refused (`PciHostError::BackendWithoutNet`). `PciExtras::net_mac` replaces `NET_MAC`, because two ports with one MAC would confuse the switch's learning.
+A virtio-net device behind `hvmkit_vm::PciHost` can use `hvmkit_netport::SwitchBackend` instead of the echo. The dependency points one way only: `hvmkit-netport` depends on `hvmkit-vm`, so `hvmkit-vm` cannot name `SwitchBackend`. The host therefore takes `Option<BoxedNetBackend>` (`Box<dyn NetBackend + Send>`) in `PciHost::with_extras(&PciDevices, &PciExtras, backend)`; a backend with `PciDevices::net` false is refused (`PciHostError::BackendWithoutNet`). `PciExtras::net_mac` replaces `NET_MAC`, because two ports with one MAC would confuse the switch's learning.
 
 * **Pumping.** The host starts no thread and keeps no handle. The caller keeps a clone of its `SwitchHandle` and runs `SwitchHandle::pump(tick, budget)` (or `Pump`) between guest accesses; `PciHost::pump` then lets the device pull `poll_receive` into receive buffers. virtio ports need no other move (section 10).
 * **Record.** With a supplied backend `PciHost::net_frames()` is empty: the switch's counters and the port's `PortStats` are the record. A refusal by the switch (for example a frame over 9014 bytes) shows in the device report as `dropped_tx_backend`.
-* **Tests.** `crates/hvworker-netport/tests/pci_switch.rs` runs two `PciHost` values on one switch in one thread, no partition: a broadcast one way, a learned unicast back, a frame with no receive buffer across a device reset, a frame over the switch limit. `hvworker-netport` gained a dev-dependency on `hvworker-sys` for the test's guest memory. The host-side test of a supplied backend is in `hvworker-vm` (`pci_host::tests`).
+* **Tests.** `crates/hvmkit-netport/tests/pci_switch.rs` runs two `PciHost` values on one switch in one thread, no partition: a broadcast one way, a learned unicast back, a frame with no receive buffer across a device reset, a frame over the switch limit. `hvmkit-netport` gained a dev-dependency on `hvmkit-sys` for the test's guest memory. The host-side test of a supplied backend is in `hvmkit-vm` (`pci_host::tests`).
 * **Not done.** `VmConfig` and the command line cannot ask for it; `vm.rs` would need to hold the `SwitchHandle`, call `pump` on its tick and pass the backend to `PciHost::with_extras`. No guest has used it.
 
 ## 14. Monitor and command-line wiring (2026-12-19)
 
 - `VmConfig` gained `extras: PciExtras`, `net_backend: Option<NetBackendFactory>` and `net_pump: Option<NetPump>`; the monitor builds
-  the host with `PciHost::with_extras(&devices, &extras, backend)`. `hvworker-vm` cannot depend on the switch crates, so the
-  `hvworker` binary crate (`hvworker::netsim`) makes the `SwitchHandle`, the guest's port and the optional `Peer`, and passes the
+  the host with `PciHost::with_extras(&devices, &extras, backend)`. `hvmkit-vm` cannot depend on the switch crates, so the
+  `hvmkit` binary crate (`hvmkit::netsim`) makes the `SwitchHandle`, the guest's port and the optional `Peer`, and passes the
   backend factory (a clone of the guest port) and the pump hook.
 - The hook runs on the monitor's thread: once per servicing pass (`service`), once after each memory-access exit, and once after
   the processors stop. With a hook installed `next_due` adds a 50 ms poll (`NET_POLL`), so the peer is polled at least that often
@@ -394,7 +394,7 @@ A virtio-net device behind `hvworker_vm::PciHost` can use `hvworker_netport::Swi
 - Report: `RunReport::net_pump_calls`; the switch and peer counters are printed by the binary (`NetSim::summary`), non-zero only in
   the short report.
 - Tests: the hook's tick and call counts, the 50 ms poll and an idle run's bounded call count (`vm::monitor_tests`); the peer answering
-  an ARP request from a second port, a flood served in bounded batches and the ms/s unit (`hvworker::netsim`). The monitor's run loop
+  an ARP request from a second port, a flood served in bounded batches and the ms/s unit (`hvmkit::netsim`). The monitor's run loop
   and the peer are tested separately: there is no test with a partition, and none where the monitor loop drives the real peer.
 - Real guest (WSL kernel, builtin-sleeper, 25 s): `pci 0000:00:03.0: [1af4:1041] type 00 class 0x020000`, `virtio-pci 0000:00:03.0:
   enabling device (0000 -> 0002)`, report `pci device net slot 3: status 0xf driver_ok_seen true ... transmitted 0, received 0`,
@@ -415,8 +415,8 @@ Every cap is **chosen**, not observed.
   (`SwitchCounters::pinned_late_dropped`). A refused pin (group or zero address, another port holds it, port limit) is counted in
   `SwitchCounters::pin_refused`. A pin goes with its port. `SwitchPort::pin_mac` is the wiring; `Peer::new` pins its own MAC, and a
   second peer with the same MAC is refused (`ConfigError::MacPinRefused`). Guest NIC ports pin nothing. Tests:
-  `hvworker-netpeer/tests/hostile_guest.rs::guest_steals_peer_mac` (the review's probe), `a_second_peer_cannot_take_a_pinned_mac`;
-  `hvworker-netswitch/tests/pinned.rs`.
+  `hvmkit-netpeer/tests/hostile_guest.rs::guest_steals_peer_mac` (the review's probe), `a_second_peer_cannot_take_a_pinned_mac`;
+  `hvmkit-netswitch/tests/pinned.rs`.
 * **Peer defence in depth.** The peer drops a frame whose Ethernet source is its own MAC (`drop_self_source`) or whose IPv4 source is
   its own address (`drop_ip_self_source`).
 * **DHCP offer starvation (MED).** A repeat DISCOVER no longer extends an offer's hold (`OFFER_HOLD_SECS` runs from the first offer),
@@ -435,7 +435,7 @@ Every cap is **chosen**, not observed.
 * **Clock (LOW).** `now + hold` and `now + lease` saturate; the peer keeps the highest `now` it saw and uses it when given a lower one
   (`PeerCounters::now_regressions`). A lease or offer saturated at `u64::MAX` is expired at `now == u64::MAX` (`now < expires`).
 
-**Pinned assertion changed.** `hvworker-netpeer/src/tests.rs::the_seventeenth_client_is_refused_and_counted` asserted that sixteen
+**Pinned assertion changed.** `hvmkit-netpeer/src/tests.rs::the_seventeenth_client_is_refused_and_counted` asserted that sixteen
 DISCOVERs from sixteen clients fill the pool and the seventeenth gets no offer. With the offer cap only eight unanswered offers
 exist, so each client now completes its exchange (a SELECTING REQUEST, ACK checked) before the next; the pool-exhausted assertion,
 the sixteen distinct addresses and the 16 offers are unchanged.
@@ -445,9 +445,9 @@ the sixteen distinct addresses and the 16 offers are unchanged.
 
 A real guest (the host's WSL2 kernel) and the in-process peer exchanged an ARP request and reply, a DHCP DISCOVER and OFFER, and an
 ICMP echo request and reply, through the guest's `virtio-pci` network device and the switch. The tree was HEAD `164926c` plus the
-uncommitted files of this change (`crates/hvworker-vm/src/initrd_net.rs`, `--initrd builtin-net-probe`).
+uncommitted files of this change (`crates/hvmkit-vm/src/initrd_net.rs`, `--initrd builtin-net-probe`).
 
-**The guest program.** `--initrd builtin-net-probe` is `hvworker_vm::initrd_net::net_probe_initrd()`: a static, no-libc x86-64 `/init`
+**The guest program.** `--initrd builtin-net-probe` is `hvmkit_vm::initrd_net::net_probe_initrd()`: a static, no-libc x86-64 `/init`
 (about 2.7 KiB with its ELF headers of hand-assembled code and data, a read-write-execute segment) plus the `/dev/kmsg` node and `/sbin/poweroff` of the
 other helpers. It opens an `AF_PACKET`/`SOCK_RAW` socket (`ETH_P_ALL`, 400 ms receive timeout), waits for `eth0` (`SIOCGIFINDEX`, up to
 25 tries 100 ms apart), sets `IFF_UP`, reads the MAC (`SIOCGIFHWADDR`), binds, then sends and waits (8 receives or timeouts per
@@ -481,7 +481,7 @@ The report: `ended: guest powered off after 45392 exits, 3.31s`; `pci device net
 dhcp offer 1 ack 0 nak 0) drops 0`. The guest sent three frames and received three, one pair per exchange; nothing was refused or
 dropped on either side.
 
-**Runs 2 to 4** (the ignored test `crates/hvworker/tests/real_net_probe.rs`, which runs the same command line: the first two runs
+**Runs 2 to 4** (the ignored test `crates/hvmkit/tests/real_net_probe.rs`, which runs the same command line: the first two runs
 failed on a too strict frame-total assertion, the third passed; 3.4 to 5.1 s each): the same four console result lines. The report differed from run 1 in one
 way: `net switch: ... guest port sent 4 received 3` and `net peer: frames 4 replies 3 (arp 1, echo 1, dhcp offer 1 ack 0 nak 0) drops
 1`, with `drop_not_for_us: 1`. A fourth frame left the guest, addressed to neither the peer's MAC nor the broadcast address. What it
@@ -514,19 +514,19 @@ observed.
   frame given to `Peer::process_frame` without a source (the caller vouches for it and no share applies); a known-good MAC list that a
   hostile guest fills with its own MACs only widens the exemption from the offer cap, which the share still bounds. Section 15's
   statement that one guest "can still hold half the pool for 60 s at a time" is now: at most the share, bound or offered. Tests:
-  `hvworker-netpeer/tests/review2.rs`.
+  `hvmkit-netpeer/tests/review2.rs`.
 * **Clock bound (LOW).** `Peer::poll` and `Peer::process_frame` take the caller's `now` on trust within a bound: a forward step above
   `MAX_NOW_STEP` (2^32 s, the idea of the switch's `MAX_TICK_STEP`) is refused, counted in `PeerCounters::now_jumps_refused`, and the last
   accepted time is used, so one huge `now` can neither freeze the clock at `u64::MAX` nor expire every lease. The clock starts at 0, so
   the first accepted `now` must be below 2^32 (epoch seconds are until 2106). A caller that passed milliseconds would be refused on
-  every call and be visible in the counter. The `hvworker` binary passes seconds.
+  every call and be visible in the counter. The `hvmkit` binary passes seconds.
 * **NAK table evicts (LOW).** A new client takes the place of the oldest of the `NAK_TABLE` rows instead of being refused when the table
   is full, so a flood of chaddr values cannot keep a real client's NAK from being sent. Memory stays bounded; the number of NAKs per
   second is no longer capped at 16 but is bounded by the replies of one poll (64), as for every other reply, and a client whose row was
   evicted may be told again inside its second.
 * **Pin capability (LOW).** `SwitchPort::pin_mac` is no longer public. `SwitchHandle::attach_host()` returns a `HostPort`, the only type
   with `pin_mac`; `Peer::new` takes a `HostPort`, and the guest NIC backends (`SwitchBackend`, `NetvscPort`) take a plain `SwitchPort`, so a
-  guest-facing backend cannot pin (a `compile_fail` doctest on `HostPort`). `hvworker::netsim::build` refuses a guest NIC MAC equal to the
+  guest-facing backend cannot pin (a `compile_fail` doctest on `HostPort`). `hvmkit::netsim::build` refuses a guest NIC MAC equal to the
   peer's MAC with a message (`build_with_guest_mac`). That a holder of a `SwitchPort` could still be handed a `HostPort` by code in the
   wiring is not prevented: the type separates roles, it is not a security boundary against the host's own code.
 * **Late drops are counted per port (LOW).** A frame queued before its source was pinned elsewhere is dropped at forwarding. It is now
@@ -534,7 +534,7 @@ observed.
   the switch-wide `pinned_late_dropped`, so a port's `rx` closes against delivered, `egress_full`, filtered, late drops and what is still
   queued. A pinned destination whose egress queue is full counts `egress_full` and is never flooded.
 
-**Pinned assertions changed.** (1) `hvworker-netpeer/src/tests.rs::the_seventeenth_client_is_refused_and_counted`: sixteen clients can no
+**Pinned assertions changed.** (1) `hvmkit-netpeer/src/tests.rs::the_seventeenth_client_is_refused_and_counted`: sixteen clients can no
 longer come from one port (share 4), so they come from four ports, four each, and the seventeenth from a fifth; the sixteen distinct
 addresses, 16 offers and one `drop_dhcp_pool_exhausted` are unchanged, and `drop_dhcp_source_cap` is asserted zero. (2)
 `hostile_guest.rs::naks_are_limited_per_client_and_in_number`: forty NAKs in one second now all go out (`dhcp_naks` 2 + 40, was 2 + 16;
@@ -546,18 +546,18 @@ SELECTING at 101 binds to 3701. The regression half of the test is unchanged.
 ## 18. Not-for-us diagnostic table (2026-12-19)
 
 `docs/regression-2026-12-19.md` anomaly 1: in 5 of 7 net-switch runs the guest sent a fourth frame of 90 bytes that the switch flooded
-and the peer counted as `drop_not_for_us`; its destination MAC and ethertype were never captured. `hvworker-netpeer` now keeps a bounded
+and the peer counted as `drop_not_for_us`; its destination MAC and ethertype were never captured. `hvmkit-netpeer` now keeps a bounded
 table of those frames: `Peer::not_for_us()` returns a `NotForUsTable` of at most `NOT_FOR_US_KEYS` (8, **chosen**) distinct keys
 (destination MAC, ethertype, whole frame length) with a saturating count each, an `other` counter for frames of a ninth key and a
 `short` counter for frames under 14 bytes (these are counted as `drop_runt` by the peer and never reach the table in a run; the table
-accepts them so its own contract is total). No payload byte is stored. `hvworker::netsim` prints one extra line after `net peer:
+accepts them so its own contract is total). No payload byte is stored. `hvmkit::netsim` prints one extra line after `net peer:
 frames ...`, only when `drop_not_for_us` is above zero:
 
     net peer: not-for-us dst 33:33:00:00:00:02 type 0x86dd len 90 x1; other 0 short 0
 
 (the example values are illustrative, not observed). The line is built from hex digits, decimal numbers and fixed words only. Tests:
-`crates/hvworker-netpeer/src/tests.rs` (`the_not_for_us_*`, `a_frame_shorter_than_an_ethernet_header_*`, `the_table_prints_hex_*`) and
-`crates/hvworker/src/netsim.rs` (`the_report_names_frames_dropped_as_not_for_us_*`). Next real-guest run: the same command as the
+`crates/hvmkit-netpeer/src/tests.rs` (`the_not_for_us_*`, `a_frame_shorter_than_an_ethernet_header_*`, `the_table_prints_hex_*`) and
+`crates/hvmkit/src/netsim.rs` (`the_report_names_frames_dropped_as_not_for_us_*`). Next real-guest run: the same command as the
 regression run (`--net-switch --net-peer <ip>`; the owner starts it); read the `net peer: not-for-us` line, where a `0x86dd` type to a
 `33:33:..` destination would be IPv6 multicast (neighbor or router discovery) and `0x0806` a unicast ARP to another MAC. Unconfirmed
 until a run prints it.

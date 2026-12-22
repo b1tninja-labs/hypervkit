@@ -20,9 +20,9 @@ OS-visible-workaround length because CPUID tells it OSVW exists (the guest sees 
 `0x0000400000000000` (bit 46) in `amd_bus_cpu_online`: the kernel enables extended configuration addressing through port 0xCF8.
 
 **Cause.** WHP implements neither the OSVW registers nor a writable `0xC001001F`; the guest got `#GP`. Before this change the
-monitor had no MSR exit at all (`ExtendedVmExits` held only the hypercall and SynIC exits, `crates/hvworker-vm/src/vm.rs`).
+monitor had no MSR exit at all (`ExtendedVmExits` held only the hypercall and SynIC exits, `crates/hvmkit-vm/src/vm.rs`).
 
-**Fix.** `crates/hvworker-vm/src/msr.rs` is the one table of MSRs the monitor answers; `crates/hvworker-sys/src/msr.rs` is the
+**Fix.** `crates/hvmkit-vm/src/msr.rs` is the one table of MSRs the monitor answers; `crates/hvmkit-sys/src/msr.rs` is the
 WHP side (action list, exit decoding, the `#GP` event).
 
 | MSR | Name (kernel) | Read | Write | Reached through |
@@ -46,11 +46,11 @@ Observed on this host, 2026-12-19 (a scratch partition that set the properties a
   the platform used to answer silently would now fault**. In the fixed runs three reads reached the fault path
   (`0xC0011029` twice, `0xC0010000`), all from kernel code that tolerates a fault (no guest message appeared). A future guest that
   does an unchecked read of such an MSR will see a `#GP` where it may have seen 0 before; the report names the MSR so the table can
-  be extended on evidence. This is a decision for the owner: the table is the whole policy, and `crates/hvworker-vm/src/msr.rs`
+  be extended on evidence. This is a decision for the owner: the table is the whole policy, and `crates/hvmkit-vm/src/msr.rs`
   is where to change it.
 
-**Tests.** `hvworker-vm` `msr::tests` (every table row and direction, the action list against the table, the fault log bound,
-per-processor registers), `hvworker-sys` `msr::tests` (entry encoding, exit decoding, the injected `#GP` bits).
+**Tests.** `hvmkit-vm` `msr::tests` (every table row and direction, the action list against the table, the fault log bound,
+per-processor registers), `hvmkit-sys` `msr::tests` (entry encoding, exit decoding, the injected `#GP` bits).
 **Real run.** `boot-fix-5.log`: no `unchecked MSR access error` line; report line
 `msr: OSVW_ID_LENGTH 0xc0010140 r2 w0, NB_CFG 0xc001001f r1 w1, HWCR 0xc0010015 r1 w0`.
 
@@ -71,7 +71,7 @@ PCI device there was no PCI host in the monitor, so ports 0xCF8 to 0xCFF read al
 device attached the host already carried a host bridge at slot 0 for exactly this reason, `pci_host.rs`.) The first log shows
 ports `0xCF8` 95 times, `0xCFB` to `0xCFE` a few times.
 
-**Fix.** With no PCI device, `crates/hvworker-vm/src/empty_pci.rs` answers those ports as an empty bus: the `hvworker-pci`
+**Fix.** With no PCI device, `crates/hvmkit-vm/src/empty_pci.rs` answers those ports as an empty bus: the `hvmkit-pci`
 `PciBus` with the same host bridge at slot 0 and nothing else (absent functions read all ones). It is not described in the ACPI tables and
 owns no memory window, so the tables, the RAM limit (`0xFEC00000` without a PCI device) and every device-attached boot are
 unchanged; with a device the real `PciHost` answers and the empty bus is not installed.
@@ -104,7 +104,7 @@ per-interval exit-rate sample (not built).
 ## E. and F. The end-of-run report
 
 `--follow` no longer prints the serial text a second time: `RunReport::summary` and `RunReport::verbose_summary`
-(`crates/hvworker-vm/src/report.rs`) never contain it (the program prints it, or streamed it). The default report is the outcome,
+(`crates/hvmkit-vm/src/report.rs`) never contain it (the program prints it, or streamed it). The default report is the outcome,
 exits per processor, wake-ups, the VMBus channel summary, the counters (port accesses, hypercalls, MSRs answered, the PM1a power-off
 write), the `msr:` and `msr faults` lines when non-zero, and a `limits:` line when a cap or a refused post is non-zero; probe
 records and PCI/chipset counters appear when those devices were configured. `--verbose` adds the per-port counts, the hypercall
@@ -128,7 +128,7 @@ codes and log, the VMBus log, the PCI log, the console line and the chipset deta
 
 ## Unknown MSR policy option
 
-`VmConfig::unknown_msr` (`crates/hvworker-vm/src/msr.rs`, `UnknownMsrPolicy`) chooses what the monitor does with an MSR access the
+`VmConfig::unknown_msr` (`crates/hvmkit-vm/src/msr.rs`, `UnknownMsrPolicy`) chooses what the monitor does with an MSR access the
 explicit table (`OSVW_ID_LENGTH`, `NB_CFG`, `HWCR`) does not answer. The table keeps precedence under both policies; only an
 access outside it, or a direction the table leaves to the platform (a write to `OSVW_ID_LENGTH`), reaches the policy.
 

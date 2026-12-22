@@ -1,14 +1,14 @@
-//! Boots hand-assembled Multiboot-1 kernels through `hvworker_vm::Vm` on a real partition.
+//! Boots hand-assembled Multiboot-1 kernels through `hvmkit_vm::Vm` on a real partition.
 //!
 //! `#[ignore]`: each test creates a hypervisor partition. The owner approved running the ignored partition tests on
 //! 2026-12-20. Run with `scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter multiboot`, or one at a time with
-//! `cargo test -p hvworker --test multiboot_real -- --ignored --nocapture <name>`. The kernels are built in
+//! `cargo test -p hvmkit --test multiboot_real -- --ignored --nocapture <name>`. The kernels are built in
 //! `common/mod.rs`; no kernel, module or disk image of anyone else's is read. 256 MiB, one processor, 30 s.
 
 mod common;
 
 use common::{field, minimal_kernel, reporting_kernel};
-use hvworker_vm::{Ending, MultibootBoot, RunReport, Vm, VmConfig};
+use hvmkit_vm::{Ending, MultibootBoot, RunReport, Vm, VmConfig};
 use std::time::Duration;
 
 const RAM_MIB: u64 = 256;

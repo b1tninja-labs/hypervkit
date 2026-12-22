@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 
-use hvworker_netport::{MAX_TICK_STEP, NetvscPort, Pump, SwitchBackend, SwitchHandle};
-use hvworker_netswitch::{MAX_PORTS, SendError};
-use hvworker_virtio::net::NetBackend;
-use hvworker_vm::netvsc::NetvscLink;
+use hvmkit_netport::{MAX_TICK_STEP, NetvscPort, Pump, SwitchBackend, SwitchHandle};
+use hvmkit_netswitch::{MAX_PORTS, SendError};
+use hvmkit_virtio::net::NetBackend;
+use hvmkit_vm::netvsc::NetvscLink;
 
 const A: [u8; 6] = [2, 0, 0, 0, 0, 1];
 const B: [u8; 6] = [2, 0, 0, 0, 0, 2];
@@ -30,7 +30,7 @@ fn tag(f: &[u8]) -> u32 {
 }
 
 /// A sender port and a netvsc port whose address (`B`) the switch has learned.
-fn pair(h: &SwitchHandle) -> (hvworker_netport::SwitchPort, NetvscPort, NetvscLink) {
+fn pair(h: &SwitchHandle) -> (hvmkit_netport::SwitchPort, NetvscPort, NetvscLink) {
     let sender = h.attach().unwrap();
     let link = NetvscLink::new();
     let np = NetvscPort::new(h.attach().unwrap(), link.clone());
@@ -221,7 +221,7 @@ fn a_detached_ports_stale_clone_of_its_id_cannot_send_on_the_new_port() {
     let second = h.attach().unwrap();
     assert_eq!(second.id().index(), old.index());
     assert_ne!(second.id(), old);
-    let mut sw = hvworker_netswitch::Switch::new();
+    let mut sw = hvmkit_netswitch::Switch::new();
     let a = sw.add_port().unwrap();
     assert!(sw.remove_port(a));
     assert_eq!(sw.send(a, &frame(A, B, 0)), Err(SendError::NoSuchPort));

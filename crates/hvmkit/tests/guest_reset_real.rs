@@ -1,4 +1,4 @@
-//! The built `hvworker` binary booting a hand-assembled Multiboot kernel that asks the legacy PC platform for a reset: the
+//! The built `hvmkit` binary booting a hand-assembled Multiboot kernel that asks the legacy PC platform for a reset: the
 //! 8042 command 0xFE, and bit 0 of system control port A (0x92). With `--legacy-irq` (which attaches the small PC devices)
 //! the run ends as `Ending::GuestReset` at the exit that wrote the request: the text after the write never appears, the
 //! report says `ended: guest reset` and the program prints `guest reset`. Without `--legacy-irq`, and for a write to port
@@ -16,14 +16,14 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use stub_asm::{Asm, flat_prologue, subroutines, wrap};
 
-const BIN: &str = env!("CARGO_BIN_EXE_hvworker");
+const BIN: &str = env!("CARGO_BIN_EXE_hvmkit");
 
 /// A scratch directory under the temp directory, removed on drop.
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("hvworker-reset-{}-{tag}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hvmkit-reset-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create the scratch directory");
         Self(dir)
     }
@@ -51,7 +51,7 @@ fn run_cli(dir: &Scratch, args: &[&str]) -> Outcome {
         .stdout(std::fs::File::create(&out).unwrap())
         .stderr(std::fs::File::create(&err).unwrap())
         .spawn()
-        .expect("start hvworker");
+        .expect("start hvmkit");
     let status = loop {
         if let Some(status) = child.try_wait().expect("wait") {
             break Some(status);

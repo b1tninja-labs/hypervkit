@@ -6,13 +6,13 @@
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 #![allow(clippy::assert_is_empty, clippy::doc_markdown, clippy::unused_self)]
 
-use hvworker_virtio::GuestMemory;
-use hvworker_virtio::balloon::{self, BalloonDevice, stat};
-use hvworker_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
-use hvworker_virtio::pci::common;
-use hvworker_virtio::queue::DESC_F_WRITE;
+use hvmkit_virtio::GuestMemory;
+use hvmkit_virtio::balloon::{self, BalloonDevice, stat};
+use hvmkit_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
+use hvmkit_virtio::pci::common;
+use hvmkit_virtio::queue::DESC_F_WRITE;
 
-use hvworker_testkit::{QSIZE, World};
+use hvmkit_testkit::{QSIZE, World};
 
 const INFLATE: usize = balloon::INFLATEQ as usize;
 const DEFLATE: usize = balloon::DEFLATEQ as usize;

@@ -9,7 +9,7 @@
 //! Windows guest has run against any of it.**
 //!
 //! What is observed and what is not (Linux). The sample layout and the request headers below are exactly the bytes the
-//! monitor's inline builder has sent since the first Linux run (`hvworker-vm` `services.rs`, `hvworker-sys`
+//! monitor's inline builder has sent since the first Linux run (`hvmkit-vm` `services.rs`, `hvmkit-sys`
 //! `tests/linux.rs`): frame 3.0, message 4.0, a 22-byte payload of parent time, reference time, flags 1, leap 0,
 //! stratum 1 and three zero bytes. A real Linux guest answered that request with status 0 and reply flags 5
 //! (`docs/vmbus-observed.md`, ROADMAP `ic.guestcheck`). Everything else is **unconfirmed**: the field names, the flag

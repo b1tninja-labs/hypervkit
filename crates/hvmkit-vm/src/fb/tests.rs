@@ -158,7 +158,7 @@ fn a_snapshot_path_must_be_a_new_or_existing_ppm_file_in_an_existing_directory()
 
 #[test]
 fn write_ppm_refuses_a_directory_and_writes_a_file() {
-    let dir = std::env::temp_dir().join(format!("hvworker-fb-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hvmkit-fb-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let frame = small();
     assert!(

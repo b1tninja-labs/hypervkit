@@ -1,7 +1,7 @@
 //! Tests that kill the CLI survivors of `docs/mutation-audit-round4-2026-12-20.md` (rows 28 and 29). Public API only.
 #![allow(clippy::missing_panics_doc)]
 
-use hvworker::cli::{self, Command};
+use hvmkit::cli::{self, Command};
 
 fn refusal(args: &[&str]) -> String {
     let mut all = vec!["run"];

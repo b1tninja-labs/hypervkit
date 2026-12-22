@@ -16,10 +16,10 @@
 #![allow(clippy::doc_markdown, clippy::similar_names, clippy::too_many_lines)]
 #![allow(clippy::many_single_char_names)]
 
-use hvworker_pci::PciBus;
-use hvworker_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
-use hvworker_virtio::pci::{NO_VECTOR, VirtioPciDevice, common, layout};
-use hvworker_virtio::{
+use hvmkit_pci::PciBus;
+use hvmkit_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
+use hvmkit_virtio::pci::{NO_VECTOR, VirtioPciDevice, common, layout};
+use hvmkit_virtio::{
     BalloonDevice, BlkDevice, ConsoleDevice, EntropyDevice, GuestMemory, MemBackend, NetDevice,
     VecMemory, VirtioDevice, VsockDevice, net::LoopbackBackend,
 };
@@ -133,7 +133,7 @@ struct Plan {
 
 struct Driver<D: VirtioDevice> {
     dev: VirtioPciDevice<D>,
-    func: hvworker_pci::Function,
+    func: hvmkit_pci::Function,
     mem: Counted,
     rng: Rng,
     plans: Vec<Plan>,
@@ -651,7 +651,7 @@ fn vsock_under_a_hostile_driver() {
 /// accesses decoded by the bus.
 #[test]
 fn a_hostile_driver_through_the_pci_bus() {
-    use hvworker_pci::{BarHandler, BarHit, Space};
+    use hvmkit_pci::{BarHandler, BarHit, Space};
     struct H<'a, D> {
         dev: &'a mut VirtioPciDevice<D>,
         mem: &'a mut Counted,

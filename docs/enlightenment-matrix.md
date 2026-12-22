@@ -1,4 +1,4 @@
-# Enlightenment coverage matrix: every Hyper-V CPUID leaf and feature bit, synthetic MSR and hypercall against hvworker (2026-12-19)
+# Enlightenment coverage matrix: every Hyper-V CPUID leaf and feature bit, synthetic MSR and hypercall against hvmkit (2026-12-19)
 
 Row `hv.enlightenments.matrix` of `docs/architecture-review-2026-12-19.md` (section 3, item 3; section 4.1). Documents only: nothing was
 run, no partition was started, nothing was downloaded, no code was changed. The table is built by reading the code and the documents
@@ -7,14 +7,14 @@ except as stated).
 
 ## 0. How to read it
 
-**Revised 2026-12-20 from `docs/ghidra-ntoskrnl-hv-findings.md`** (Ghidra, read-only, `ntoskrnl.exe` 10.0.26100.10248 of this host, committed 46b8c2c; nothing run). A row whose Source cell names `[decomp]` and whose Who-needs-it, Index or hvworker-today cell says **from decompile** was corrected or filled from that reading: C01 to C07, C10, C12, C14 to C16, C18, C21 to C23 and M01 to M22, and the hypercall rows H08 and H11 to H13. The reading is one build of the Windows kernel, host side of the guest only; a bit or MSR name in it is from memory unless the finding says otherwise, an MSR index is read from an immediate in the code, and "not found" means no 5-byte `mov` immediate for it was seen, not "never used". C08 to C09, C11, C13, C17, C19, C20, C24 to C29 were not touched. The rows that are not corrected keep their 2026-12-19 text. The counts of section 7 and the row counts in `ROADMAP.md` `hv.enlightenments.matrix` were re-counted for the three new hypercall rows.
+**Revised 2026-12-20 from `docs/ghidra-ntoskrnl-hv-findings.md`** (Ghidra, read-only, `ntoskrnl.exe` 10.0.26100.10248 of this host, committed 46b8c2c; nothing run). A row whose Source cell names `[decomp]` and whose Who-needs-it, Index or hvmkit-today cell says **from decompile** was corrected or filled from that reading: C01 to C07, C10, C12, C14 to C16, C18, C21 to C23 and M01 to M22, and the hypercall rows H08 and H11 to H13. The reading is one build of the Windows kernel, host side of the guest only; a bit or MSR name in it is from memory unless the finding says otherwise, an MSR index is read from an immediate in the code, and "not found" means no 5-byte `mov` immediate for it was seen, not "never used". C08 to C09, C11, C13, C17, C19, C20, C24 to C29 were not touched. The rows that are not corrected keep their 2026-12-19 text. The counts of section 7 and the row counts in `ROADMAP.md` `hv.enlightenments.matrix` were re-counted for the three new hypercall rows.
 
 **Tags used in the "source" and "who needs it" columns.**
 
 | Tag | Meaning |
 |---|---|
 | `[hdr]` | Windows SDK 10.0.26100.0 `WinHvPlatformDefs.h`, read raw (`docs/sources.md` S9). The one first-hand Microsoft source in this project for the synthetic-feature bits. Line numbers are of that file |
-| `[crate]` | a comment in `crates/hvworker-hv` that cites TLFS 6.0b or HVREQ from local copies the catalogue does not serve (`docs/sources.md` S10). **Second-hand**: not re-read for this note; the TLFS notes (`hvworker-src-tlfs.md`) are outside the repository |
+| `[crate]` | a comment in `crates/hvmkit-hv` that cites TLFS 6.0b or HVREQ from local copies the catalogue does not serve (`docs/sources.md` S10). **Second-hand**: not re-read for this note; the TLFS notes (`hvmkit-src-tlfs.md`) are outside the repository |
 | `[obs]` | read from Microsoft binaries in Ghidra, `docs/vmbus-observed.md` (`docs/sources.md` S11), one Windows build, host side |
 | `[run: ...]` | a recorded real-guest run: `ROADMAP.md` rows `feas.synic`, `hv.interface`, `guest.linux`; `docs/boot-log-notes.md`; `docs/regression-2026-12-19.md` (sections named). All Linux 6.6.87.2 (the host's WSL2 kernel) on this AMD host |
 | `[decomp]` | `ntoskrnl.exe` 10.0.26100.10248 read in Ghidra (`docs/ghidra-ntoskrnl-hv-findings.md`, 46b8c2c, 2026-12-19; `K<n>` is that document's fact number). **Windows side only, one build**; read from code, so a value or a branch is **observed in code**, a name is from memory unless stated. Marked `from decompile` in the row |
@@ -24,37 +24,37 @@ except as stated).
 No TLFS section is available through the `primarysource` catalogue (`docs/windows-vmbus-needs.md` section 1: searched and empty), so
 no row has a catalogue ref. A row whose only citation is `[crate]` is a recorded reading, not a verified one.
 
-**"hvworker today" vocabulary** (the first word of the cell, used for the counts in section 7).
+**"hvmkit today" vocabulary** (the first word of the cell, used for the counts in section 7).
 
 | Word | Meaning |
 |---|---|
-| `answered (platform)` | WHP (the hypervisor) serves it; hvworker only sets a feature bit or a partition property. No hvworker code reads or writes it |
-| `answered (monitor)` | hvworker's own code answers it (the MSR table, the hypercall handler, the CPUID result list) |
+| `answered (platform)` | WHP (the hypervisor) serves it; hvmkit only sets a feature bit or a partition property. No hvmkit code reads or writes it |
+| `answered (monitor)` | hvmkit's own code answers it (the MSR table, the hypercall handler, the CPUID result list) |
 | `faulted` | the guest got `#GP(0)` from the monitor's policy |
 | `refused` | a hypercall answered with an error status (0x0002) |
 | `stubbed` | answered with success and no effect |
 | `not offered` | the feature bit that would make the platform serve it is clear, so the guest is told it is absent |
-| `unmodelled` | nothing in hvworker handles it and no run has shown whether the platform does |
+| `unmodelled` | nothing in hvmkit handles it and no run has shown whether the platform does |
 
 **"Verified by a real-guest run?"** says `yes` only when a recorded run exercised that row; `partly` when a run shows something near it
 (for example a log line) and the row says what; `no` otherwise. Every `yes` is a Linux guest. There is no Windows guest run of any row.
 
 ## 1. Who answers what (the finding that shapes the whole table)
 
-1. **The hypervisor, not hvworker, builds the Hyper-V CPUID leaves and serves the synthetic MSRs.** `Vm` sets one partition property,
-   `SyntheticProcessorFeaturesBanks` (0x100C), to `SYNTHETIC_MASK = 0x0040_05ff` (`crates/hvworker-vm/src/vm.rs:56`,
+1. **The hypervisor, not hvmkit, builds the Hyper-V CPUID leaves and serves the synthetic MSRs.** `Vm` sets one partition property,
+   `SyntheticProcessorFeaturesBanks` (0x100C), to `SYNTHETIC_MASK = 0x0040_05ff` (`crates/hvmkit-vm/src/vm.rs:56`,
    `vm/handle.rs:208`), plus `LocalApicEmulationMode` = 1 (xApic) and `ExtendedVmExits` = `EXITS` = bits 1, 5 and 10 = 0x422
-   (`vm.rs:44-52`). `hvworker_hv::cpuid::minimal_leaf` is **not installed anywhere in the product**: a search of `crates/` finds it
-   only in `hvworker-hv/tests/hardening.rs` and `hardening2.rs`. `docs/windows-guest-plan.md` section 4 ("the Hyper-V leaves through
-   0x40000006 (`hvworker-hv::minimal_leaf`)") describes it as if it were the source of the guest's leaves; it is not. The guest's leaves
+   (`vm.rs:44-52`). `hvmkit_hv::cpuid::minimal_leaf` is **not installed anywhere in the product**: a search of `crates/` finds it
+   only in `hvmkit-hv/tests/hardening.rs` and `hardening2.rs`. `docs/windows-guest-plan.md` section 4 ("the Hyper-V leaves through
+   0x40000006 (`hvmkit-hv::minimal_leaf`)") describes it as if it were the source of the guest's leaves; it is not. The guest's leaves
    are WHP's.
-2. **The monitor's own MSR table has three rows, all AMD** (`crates/hvworker-vm/src/msr.rs`, `RULES`). No Hyper-V synthetic MSR is
+2. **The monitor's own MSR table has three rows, all AMD** (`crates/hvmkit-vm/src/msr.rs`, `RULES`). No Hyper-V synthetic MSR is
    in it, and `X64MsrExitBitmap.UnhandledMsrs` is on, so any MSR WHP does not serve comes to the monitor and is counted by index in the
    report. **In every recorded run the only MSRs in that report are the AMD ones of section 5** (`docs/regression-2026-12-19.md`
    section 3 item 4 "in every run"; section 5.2 row c). So every `0x4000_00xx` MSR the Linux guest touched was served by WHP, and the
    others were never touched. This is an inference from the absence of a report line, not an observation of each access.
 3. **Hypercalls reach the monitor** because `ExtendedVmExits` has the hypercall exit (bit 5). The handler
-   (`crates/hvworker-vm/src/hypercall.rs`) implements two codes.
+   (`crates/hvmkit-vm/src/hypercall.rs`) implements two codes.
 4. **Decode of the mask 0x0040_05ff** against `[hdr]` `WHV_SYNTHETIC_PROCESSOR_FEATURES` (`WinHvPlatformDefs.h:1893-2048`). The comment
    in `vm.rs:54-55` names bits 0 to 8 only; the mask also has **bit 10 (`AccessGuestIdleReg`) and bit 22 (`DirectSyntheticTimers`)**,
    which `docs/smp-plan.md` section 4 records as "not named in the repository". They are named by the header:
@@ -82,9 +82,9 @@ no row has a catalogue ref. A row whose only citation is `[crate]` is a recorded
 
 ## 2. CPUID leaves and feature bits
 
-| ID | Item | Index / value | Source | Who needs it | hvworker today | Real-guest run? | Gap / work |
+| ID | Item | Index / value | Source | Who needs it | hvmkit today | Real-guest run? | Gap / work |
 |---|---|---|---|---|---|---|---|
-| C01 | Hypervisor present (leaf 1 ECX bit 31) | leaf 1, ECX bit 31 | `[crate]` cpuid.rs `HYPERVISOR_PRESENT_*` (TLFS 6.0b 2.2 p.4, HVREQ); `[hdr]` mask bit 0; `[decomp]` K1 | Linux detects Hyper-V from it (`Hypervisor detected: Microsoft Hyper-V`, `[run: regression 2a]`). Windows: tests it, and also treats a leaf 0x40000001 EAX of 0x766E6258 ("Xbnv") as no hypervisor (from decompile, K1) | answered (platform): mask bit 0; a default partition shows 0 (`[run: ROADMAP feas.synic]`) | yes (`crates/hvworker-sys/tests/cpuid.rs`, ignored; regression 2a) | none |
+| C01 | Hypervisor present (leaf 1 ECX bit 31) | leaf 1, ECX bit 31 | `[crate]` cpuid.rs `HYPERVISOR_PRESENT_*` (TLFS 6.0b 2.2 p.4, HVREQ); `[hdr]` mask bit 0; `[decomp]` K1 | Linux detects Hyper-V from it (`Hypervisor detected: Microsoft Hyper-V`, `[run: regression 2a]`). Windows: tests it, and also treats a leaf 0x40000001 EAX of 0x766E6258 ("Xbnv") as no hypervisor (from decompile, K1) | answered (platform): mask bit 0; a default partition shows 0 (`[run: ROADMAP feas.synic]`) | yes (`crates/hvmkit-sys/tests/cpuid.rs`, ignored; regression 2a) | none |
 | C02 | Max hypervisor leaf and vendor "Microsoft Hv" | leaf 0x40000000; EAX = max leaf; EBX/ECX/EDX = "Micr","osof","t Hv" | `[crate]` cpuid.rs (TLFS 6.0b 2.2-2.4, HVREQ); constants tested by `cpuid::tests::vendor_is_microsoft_hv`; `[decomp]` K2, K4 | Linux: yes (detection). Windows: yes, vendor "Micr","osof","t Hv" tested in a helper that is not the init gate, and the max-leaf EAX is not tested there; a max leaf below an optional leaf it wants skips that read and is not an error (from decompile, K2, K4) | answered (platform): mask bit 1 (Hv1). `minimal_leaf` (max 0x40000005) is a model that is not installed | partly: max leaf read as 0x40000006 with mask 0x183 on 2026-12-17 (`[run: ROADMAP feas.synic]`); not re-recorded for 0x4005ff | record leaves 0x40000000 to 0x40000006 raw for the current mask (needs an ignored test run, owner's word) |
 | C03 | Interface signature `Hv#1` | leaf 0x40000001 EAX = 0x31237648 | `[crate]` cpuid.rs `SIGNATURE_HV1` (TLFS 6.0b 2.3-2.4, HVREQ); `[decomp]` K3 | Linux: yes. Windows: yes, and **a signature other than `Hv#1` makes every feature getter return zero**, the hypercall page init report "not present" and the kernel run with no enlightenment, though it still boots (from decompile, K3, K15) | answered (platform) | yes (`feas.synic`, mask 0x183) | none |
 | C04 | System identity | leaf 0x40000002 (build, version; zero until GUEST_OS_ID is set per cpuid.rs) | `[crate]` cpuid.rs `LEAF_SYSTEM_IDENTITY` (TLFS 6.0b 2.4); `[decomp]` K5 | unconfirmed (from memory: Linux prints it). Windows: reads it once at start-up and stores it, and no decision depends on it (from decompile, K5) | answered (platform); value not recorded | no | record the value; it would show which Hyper-V build WHP imitates |
@@ -95,7 +95,7 @@ no row has a catalogue ref. A row whose only citation is `[crate]` is a recorded
 | C09 | Privilege `AccessSynicRegs` (mask bit 4) | see M14 to M19 | `[hdr]`; `[crate]` | Linux VMBus: yes | answered (platform); needs `LocalApicEmulationMode` != none, else `WHvSetupPartition` fails 0xC0350005 (`[run: ROADMAP feas.synic]`) | yes | none |
 | C10 | Privilege `AccessSyntheticTimerRegs` (mask bit 5) | see M20 | `[hdr]`; `[crate]`; `[decomp]` K19, K23 | Linux clock event: unconfirmed (from memory). Windows: the Hyper-V time source and synthetic timers are used only if leaf 3 EAX bits 1, 2 and 3 are all set and leaf 6 EAX bit 9 is clear, in message mode on SINT3, with no direct mode (from decompile, K19, K23) | answered (platform): bit set | no (**timers untested on a guest**, `docs/windows-guest-plan.md` section 4) | section 6 gap G4 |
 | C11 | Privilege `AccessIntrCtrlRegs` (mask bit 6): EOI, ICR, TPR and the VP assist page | see M10 to M13 | `[hdr]` comment at the bit | Linux: `Hyper-V: Using enlightened APIC (xapic mode)` (`[run: regression 2a]`) | answered (platform) | partly (log line; the MSR indices Linux wrote are not recorded) | none |
-| C12 | Privilege `AccessHypercallRegs` (mask bit 7) | see M01, M02 | `[hdr]`; `[crate]` "must be set" (HVREQ); `[decomp]` K12, K15 | Linux: yes. Windows: yes, and without it there is no hypercall page and the kernel runs with no enlightenment but still boots (from decompile, K12, K15) | answered (platform) | yes (`crates/hvworker-sys/tests/hypercall.rs`) | none |
+| C12 | Privilege `AccessHypercallRegs` (mask bit 7) | see M01, M02 | `[hdr]`; `[crate]` "must be set" (HVREQ); `[decomp]` K12, K15 | Linux: yes. Windows: yes, and without it there is no hypercall page and the kernel runs with no enlightenment but still boots (from decompile, K12, K15) | answered (platform) | yes (`crates/hvmkit-sys/tests/hypercall.rs`) | none |
 | C13 | Privilege `AccessVpIndex` (mask bit 8) | see M03 | `[hdr]`; `[crate]` "must be set" | Linux: yes | answered (platform) | yes (VP 0 reads 0) | none |
 | C14 | Privilege `AccessPartitionReferenceTsc` (mask bit 9) | see M07 | `[hdr]`; `[decomp]` K20 | Windows: enabled only if leaf 3 EAX bits 1 **and** 9 are both set; without it the kernel reads the MSR counter (M06) and boots (from decompile, K20). Linux uses it when offered: unconfirmed (from memory) | **not offered** | yes, by absence: the clocksource is the MSR one | G3 |
 | C15 | Privilege `AccessGuestIdleReg` (mask bit 10; leaf 3 EAX bit 10 of 0x47f) | see M21 | `[hdr]`; `[decomp]` K28 | unconfirmed. Windows: reads MSR 0x400000F0 to idle when leaf 3 EDX bit 5 is set, so the gate is the EDX bit and not only the privilege bit (from decompile, K28) | answered (platform): bit set | no | name it in `vm.rs:54-55` comment and in `docs/smp-plan.md` |
@@ -116,12 +116,12 @@ no row has a catalogue ref. A row whose only citation is `[crate]` is a recorded
 
 ## 3. Synthetic MSRs
 
-Indices are labelled by source in the second column: the ones in `crates/hvworker-hv/src/msr.rs` carry `[crate]`; the others are
+Indices are labelled by source in the second column: the ones in `crates/hvmkit-hv/src/msr.rs` carry `[crate]`; the others are
 `unconfirmed (from memory)` and are listed so the table is complete, **not** to be copied into code.
 
-| ID | Item | Index / value | Source | Who needs it | hvworker today | Real-guest run? | Gap / work |
+| ID | Item | Index / value | Source | Who needs it | hvmkit today | Real-guest run? | Gap / work |
 |---|---|---|---|---|---|---|---|
-| M01 | `HV_X64_MSR_GUEST_OS_ID` | 0x40000000; partition-wide; must be non-zero before the hypercall page is enabled | `[crate]` msr.rs (TLFS 6.0b 2.6 pp.13-14, HVREQ); test `msr::tests::indices_match_the_notes`; `[decomp]` K11 | Linux writes it. Windows writes it **first**, before the hypercall MSR: a 64-bit value with bits 15:0 the low 16 bits of the build number, bits 23:16 one kernel global byte (zero in the image), bits 47:32 = 0x040A and bits 63:48 = 1, so 0x0001_040A_00BB_BBBB (vendor 1, OS id 4, major 10, minor 0; field names from memory) (from decompile, K11) | answered (platform) | yes (`hvworker-sys/tests/hypercall.rs`, guest wrote it and the page appeared) | none |
+| M01 | `HV_X64_MSR_GUEST_OS_ID` | 0x40000000; partition-wide; must be non-zero before the hypercall page is enabled | `[crate]` msr.rs (TLFS 6.0b 2.6 pp.13-14, HVREQ); test `msr::tests::indices_match_the_notes`; `[decomp]` K11 | Linux writes it. Windows writes it **first**, before the hypercall MSR: a 64-bit value with bits 15:0 the low 16 bits of the build number, bits 23:16 one kernel global byte (zero in the image), bits 47:32 = 0x040A and bits 63:48 = 1, so 0x0001_040A_00BB_BBBB (vendor 1, OS id 4, major 10, minor 0; field names from memory) (from decompile, K11) | answered (platform) | yes (`hvmkit-sys/tests/hypercall.rs`, guest wrote it and the page appeared) | none |
 | M02 | `HV_X64_MSR_HYPERCALL` | 0x40000001; PFN in bits 63:12, bit 1 Locked (bit 0 = enable and bit 1 = lock, both from decompile, K12, K13; `msr.rs` records only the lock) | `[crate]` msr.rs (TLFS 6.0b 3.13 pp.26-27); `[decomp]` K12, K13 | Linux: yes. Windows: reads, then writes bit 0 set with bits 11:1 kept, after the guest OS id and only if leaf 3 EAX bit 5 is set; if leaf 3 EDX bit 18 is set it then ORs bit 1 (lock), which the platform must accept, and `misc 0x60030` has bit 18, so that write happens (from decompile, K12, K13) | answered (platform): the hypervisor fills an overlay page, `0F 01 D9 C3` (vmmcall; ret) on this AMD host; the host's mapping stays zero | yes (`ROADMAP hv.interface`, 2026-12-17) | an Intel host would show a different page body: unconfirmed |
 | M03 | `HV_X64_MSR_VP_INDEX` | 0x40000002 | `[crate]` msr.rs (HVREQ, TLFS 6.0b 4.2.2); `[decomp]` K30 | Linux maps CPU to VP: unconfirmed (from memory). Windows reads it on every processor and compares it with its own processor number, so **VP 1 must read 1** (from decompile, K30) | answered (platform) | partly: VP 0 reads 0 (`feas.synic`); VP 1 reading 1 is not recorded (`docs/smp-plan.md` section 4 marks it unconfirmed) | record VP 1 in the 2 vCPU run |
 | M04 | `HV_X64_MSR_RESET` | 0x40000003 (confirmed, from decompile, K29) | none (`msr.rs` `TODO(src)`: "reset ... MSRs have no number in the notes"); `[decomp]` K29 for the index | Windows: writes 1 in its restart path after the keyboard-controller and CMOS reset attempts, only if a kernel flag is set; the flag's source (probably a leaf 4 EAX bit) was not traced (from decompile, K29) | not offered (no mask bit in `[hdr]`; the recommendation "use reset MSR" is clear in C21 per the memory decode) | no | none |
@@ -140,17 +140,17 @@ Indices are labelled by source in the second column: the ones in `crates/hvworke
 | M17 | `SIMP` | 0x40000083; per VP | `[crate]` msr.rs; `[decomp]` K23 | Linux VMBus messages. Windows: reads it for the synthetic timer; if bit 0 is clear writes a 4 KB per-processor page frame with bit 0 set, and reads the SINT3 slot at +0x300 (from decompile, K23, K24) | answered (platform); host posts with `WHvPostVirtualProcessorSynicMessage` | yes (`hv.interface`; every Linux run) | none |
 | M18 | `EOM` | 0x40000084; a write makes the hypervisor rescan the VP's queue; reads 0 | `[crate]` msr.rs (TLFS 6.0b 11.8 p.117); `[decomp]` K24 | Linux. Windows: writes 0 after a timer message whose "pending" flag (byte +5 bit 0 of the slot) is set (from decompile, K24) | answered (platform); the guest's EOM produces no exit, so the monitor retries a refused post on a 10 ms timer (`OUTBOX_RETRY`) | yes (`post to vp N failed: HResult(-1070268391)` benign retry, `AGENTS.md`) | none |
 | M19 | `SINT0` to `SINT15` | 0x40000090 + n; reset 0x10000 (masked); bits: vector 7:0, mask 16, AutoEOI 17, polling 18 | `[crate]` msr.rs (TLFS 6.0b 11.8 pp.116-117), `[obs]` (`winhvr.sys` writes SINT n at 0x40000090 + n); `[hdr]` `WHvRegisterSint0..15`; `[decomp]` K23 | Linux VMBus uses SINT 2 (`vm.rs` `SINT` = 2). Windows: SINT3 (0x40000093) is the synthetic timer's, written with the vector in bits 7:0 only (not masked, no AutoEOI); SINT0 and SINT4 use is root-side (from decompile, K23) | answered (platform) | yes for SINT2 on VP 0 (every Linux run); the other SINTs and VP 1 are not recorded | none |
-| M20 | `STIMER0_CONFIG`/`COUNT` to `STIMER3` | 0x400000B0 + 2n and + 1; expiry is a message of type 0x80000010 | `[crate]` msr.rs (TLFS 6.0b 12.1-12.5 pp.133-138), synic.rs `MESSAGE_TYPE_TIMER_EXPIRED`; `[decomp]` K23 | Linux clock event device: unconfirmed (from memory). Windows: indices confirmed (from decompile, K23): config is written 0x00030008 (auto-enable, SINT 3, **no direct mode, no periodic bit**), a timer is armed by writing the count with an **absolute** reference-time value, and stopped by clearing bit 0 of the config | answered (platform) as far as the mask goes: bits 5 and 22 set; **no hvworker code**; `[hdr]` has no register name for them | no. No `0x4000_00B0` access appears in any report, which means WHP served it or the guest never wrote it; the guest log line for the clock event device is not recorded | G4; the roadmap row `hv.stimer` assumes the monitor must model it, which the platform may make unnecessary |
+| M20 | `STIMER0_CONFIG`/`COUNT` to `STIMER3` | 0x400000B0 + 2n and + 1; expiry is a message of type 0x80000010 | `[crate]` msr.rs (TLFS 6.0b 12.1-12.5 pp.133-138), synic.rs `MESSAGE_TYPE_TIMER_EXPIRED`; `[decomp]` K23 | Linux clock event device: unconfirmed (from memory). Windows: indices confirmed (from decompile, K23): config is written 0x00030008 (auto-enable, SINT 3, **no direct mode, no periodic bit**), a timer is armed by writing the count with an **absolute** reference-time value, and stopped by clearing bit 0 of the config | answered (platform) as far as the mask goes: bits 5 and 22 set; **no hvmkit code**; `[hdr]` has no register name for them | no. No `0x4000_00B0` access appears in any report, which means WHP served it or the guest never wrote it; the guest log line for the clock event device is not recorded | G4; the roadmap row `hv.stimer` assumes the monitor must model it, which the platform may make unnecessary |
 | M21 | `HV_X64_MSR_GUEST_IDLE` | 0x400000F0 (confirmed, from decompile, K28: a read enters idle) | none in `msr.rs`; `[decomp]` K28 | Windows: reads it to idle instead of `HalProcessorIdle` when the caller asks and leaf 3 EDX bit 5 is set (from decompile, K28) | answered (platform): bit 10 set | no | none |
 | M22 | `HV_X64_MSR_STATS_*`, debug and other 0x4000_0xxx MSRs a Windows guest may read | not enumerated by the TLFS notes; from decompile (K31 to K33) adds: 0x40000040 (NPIEP configuration, written 0xF if leaf 3 EDX bit 12 is set); the range 0x40000100 to 0x40000105 and 0x40000116 (written only by the failure-reporting path); and touched but **unidentified**: 0x40000030 and 0x40000031 (read low dword, written back, root-side timer registration), 0x40000074 (a context page address and a byte), 0x40000110 to 0x40000112 (the last a watchdog-style check of 100,000,000 ticks) and 0x400000C2 (written 0xFFFFFFFE in many switch paths); none of them is read in the guest init chain | none (`msr.rs` leaves them out); `[decomp]` K31 to K33 | Windows: unconfirmed | unmodelled; WHP's answer, or `#GP` through the catch-all (counted) | no | read the TLFS copy for the full list, then compare with a Windows boot report (R9) |
 
 ## 4. Hypercalls
 
-| ID | Item | Code / form | Source | Who needs it | hvworker today | Real-guest run? | Gap / work |
+| ID | Item | Code / form | Source | Who needs it | hvmkit today | Real-guest run? | Gap / work |
 |---|---|---|---|---|---|---|---|
-| H01 | `HvPostMessage`, slow form | 0x005C; RCX control, RDX input GPA; input: connection id u32 at +0, type u32 at +8, size u32 at +0xC, payload from +0x10, at most 240 bytes | `[crate]` hypercall.rs (TLFS 6.0b 11.11 pp.128-132) and `[obs]` (`winhvr.sys` `WinHvPostMessage2`) | Linux VMBus (every channel message); Windows guest uses connection id 1 on SINT 2 (`[obs]`, not run) | answered (monitor): `hypercall.rs::post_message`, replies come from `hvworker_vmbus::Host` | yes: every Linux run (`hypercalls 14 of 2 codes`, regression 2a); tests `a_slow_post_message_reaches_the_host_and_the_replies_come_back`, `a_declared_size_over_240_is_cut_to_the_slot` | none |
+| H01 | `HvPostMessage`, slow form | 0x005C; RCX control, RDX input GPA; input: connection id u32 at +0, type u32 at +8, size u32 at +0xC, payload from +0x10, at most 240 bytes | `[crate]` hypercall.rs (TLFS 6.0b 11.11 pp.128-132) and `[obs]` (`winhvr.sys` `WinHvPostMessage2`) | Linux VMBus (every channel message); Windows guest uses connection id 1 on SINT 2 (`[obs]`, not run) | answered (monitor): `hypercall.rs::post_message`, replies come from `hvmkit_vmbus::Host` | yes: every Linux run (`hypercalls 14 of 2 codes`, regression 2a); tests `a_slow_post_message_reaches_the_host_and_the_replies_come_back`, `a_declared_size_over_240_is_cut_to_the_slot` | none |
 | H02 | `HvPostMessage`, fast form | 0x005C with bit 16 | `[crate]` hypercall.rs `INPUT_FAST` | unconfirmed whether any guest issues it | stubbed: success, no effect (`hypercall.rs`: `HV_POST_MESSAGE if fast => Effect::None`); test `a_fast_post_message_and_an_unreadable_page_do_nothing_but_succeed` | no | a real guest that sent it would believe the message was delivered. Decide: refuse it or implement it |
-| H03 | `HvSignalEvent`, fast form | 0x005D, connection id in RDX | `[crate]` hypercall.rs (TLFS 6.0b 11.11), `[obs]` (`winhvr.sys` issues it fast) | Linux VMBus: one per IC reply (RDX = 0x11, 0x12 in the test) | answered (monitor): `Effect::SignalEvent`; test `a_fast_signal_event_takes_the_connection_id_from_rdx` | yes (`hvworker-sys/tests/hypercall.rs`; `hvworker-vm/tests/linux.rs` asserts `hypercalls(0x5d)`) | none |
+| H03 | `HvSignalEvent`, fast form | 0x005D, connection id in RDX | `[crate]` hypercall.rs (TLFS 6.0b 11.11), `[obs]` (`winhvr.sys` issues it fast) | Linux VMBus: one per IC reply (RDX = 0x11, 0x12 in the test) | answered (monitor): `Effect::SignalEvent`; test `a_fast_signal_event_takes_the_connection_id_from_rdx` | yes (`hvmkit-sys/tests/hypercall.rs`; `hvmkit-vm/tests/linux.rs` asserts `hypercalls(0x5d)`) | none |
 | H04 | `HvSignalEvent`, slow form | 0x005D, connection id at +0 of the input page | same | unconfirmed | answered (monitor); test `a_slow_signal_event_reads_the_connection_id_from_the_input_page` | no (unit test only) | none |
 | H05 | `HvCallCreatePort` | 0x0095 | `[crate]` hypercall.rs ("Learn page per the TLFS notes"), `[obs]` (`WinHvCreatePort`) | host-side call in `winhvr.sys`; a guest is unlikely to issue it: unconfirmed | refused: status 0x0002 (`STATUS_INVALID_HYPERCALL_CODE`); test `an_unknown_call_is_answered_invalid_hypercall_code_and_logged` | no | none |
 | H06 | `HvCallConnectPort` | 0x0096 (the TLFS PDF text is garbled; Learn says 0x0096 per the notes) | same | same | refused (0x0002) | no | none |
@@ -164,11 +164,11 @@ Indices are labelled by source in the second column: the ones in `crates/hvworke
 
 ## 5. What the Linux guest asked for and got `#GP` or zero
 
-These are **not Hyper-V MSRs**: every index below is in the `0xC001_xxxx` range, outside the `0x4000_00xx` range of `crates/hvworker-hv/src/msr.rs`.
-Their names and meanings are from the Linux kernel's names as remembered (`docs/boot-log-notes.md` source-status paragraph, `crates/hvworker-vm/src/msr.rs`
+These are **not Hyper-V MSRs**: every index below is in the `0xC001_xxxx` range, outside the `0x4000_00xx` range of `crates/hvmkit-hv/src/msr.rs`.
+Their names and meanings are from the Linux kernel's names as remembered (`docs/boot-log-notes.md` source-status paragraph, `crates/hvmkit-vm/src/msr.rs`
 module comment) and are **AMD-specific, unconfirmed**: no AMD document is in the catalogue. The kernel is the host's WSL2 6.6.87.2 on an AMD Ryzen 9 9950X3D host.
 
-| ID | MSR | Name (kernel, from memory) | What the guest did, and what it got | Source and run | hvworker today |
+| ID | MSR | Name (kernel, from memory) | What the guest did, and what it got | Source and run | hvmkit today |
 |---|---|---|---|---|---|
 | A01 | 0xC0010140 | OSVW_ID_LENGTH | `rdmsr` in `early_init_amd`: first run `#GP` (`unchecked MSR access error`); now 0 | `boot-log-notes.md` A; `msr::tests` (`the_table_decides_every_listed_access_and_nothing_else`); `boot-fix-5.log`, regression 2a (`r2` to `r3`) | answered (monitor): `Rule::ReadZero`, listed in the action list |
 | A02 | 0xC001001F | NB_CFG | `wrmsr` of bit 46 and a `rdmsr` in `amd_bus_cpu_online`: the platform answered the read 0 and faulted the write | same | answered (monitor): a per-processor register, reset 0; reached through the catch-all because the action list refuses it (setup fails 0xC0350006) |
@@ -186,14 +186,14 @@ the absent features of C14 and C16 (the TSC page and the frequency MSRs), which 
 ## 6. The Windows time-sync rung: what exists and what is missing
 
 The rung is `R1` to `R3` and `R9` of `docs/windows-guest-services-plan.md` section 8 and U3, U4 and U15 to U18 of `docs/windows-guest-plan.md`. Everything about
-what Windows does is **unconfirmed**; the rows below say what hvworker offers it.
+what Windows does is **unconfirmed**; the rows below say what hvmkit offers it.
 
 | Piece | State today | Citation | Gap |
 |---|---|---|---|
-| IC time-sync sample | The monitor sends a fixed sample: parent time `134_100_000_000_000_000` (a constant), reference time 0, flags 1, leap 0, stratum 1 (`crates/hvworker-vm/src/services.rs:369-371`, also `hvworker-sys/tests/linux.rs:624`). Linux answered status 0, flags 5 (`ROADMAP ic.guestcheck`). `hvworker_hv::ic::timesync` has a `ClockSource` trait and a `SystemClock`; the monitor does not use them yet | `crates/hvworker-hv/src/ic/timesync.rs` (header comment: layout "from memory of the public Linux headers") | R1: the field meanings and the time base are unconfirmed (U3); Windows' accepted versions unconfirmed (U4) |
-| Reference time source (the guest reads `TIME_REF_COUNT`) | Served by WHP (M06). The platform's `WHvPartitionPropertyCodeReferenceTime` (0x100B, `[hdr]` `WinHvPlatformDefs.h:2237`) is **not used** by any hvworker crate (a search of `crates/` finds no use) and its meaning is not read | `[hdr]` | decide whether the IC sample's reference time should equal the MSR's value, and what base WHP uses |
+| IC time-sync sample | The monitor sends a fixed sample: parent time `134_100_000_000_000_000` (a constant), reference time 0, flags 1, leap 0, stratum 1 (`crates/hvmkit-vm/src/services.rs:369-371`, also `hvmkit-sys/tests/linux.rs:624`). Linux answered status 0, flags 5 (`ROADMAP ic.guestcheck`). `hvmkit_hv::ic::timesync` has a `ClockSource` trait and a `SystemClock`; the monitor does not use them yet | `crates/hvmkit-hv/src/ic/timesync.rs` (header comment: layout "from memory of the public Linux headers") | R1: the field meanings and the time base are unconfirmed (U3); Windows' accepted versions unconfirmed (U4) |
+| Reference time source (the guest reads `TIME_REF_COUNT`) | Served by WHP (M06). The platform's `WHvPartitionPropertyCodeReferenceTime` (0x100B, `[hdr]` `WinHvPlatformDefs.h:2237`) is **not used** by any hvmkit crate (a search of `crates/` finds no use) and its meaning is not read | `[hdr]` | decide whether the IC sample's reference time should equal the MSR's value, and what base WHP uses |
 | Reference TSC page | not offered (mask bit 9, C14, M07). `[hdr]` has the register names so WHP can serve it | `[hdr]` :304-305 | G3 |
-| Frequency MSRs | not offered (mask bit 11, C16, M08, M09). The host can read `processor_clock_frequency()` and `interrupt_clock_frequency()` (`hvworker-sys/src/capabilities.rs:368,377`; the header gives no unit), and has a partition property `ProcessorClockFrequency` (0x1007) and `InterruptClockFrequency` (0x1008); neither is set. Whether setting the mask bit makes WHP serve the MSRs and with which values is untested | `[hdr]` :1404-1406, :2231-2233 | G2 |
+| Frequency MSRs | not offered (mask bit 11, C16, M08, M09). The host can read `processor_clock_frequency()` and `interrupt_clock_frequency()` (`hvmkit-sys/src/capabilities.rs:368,377`; the header gives no unit), and has a partition property `ProcessorClockFrequency` (0x1007) and `InterruptClockFrequency` (0x1008); neither is set. Whether setting the mask bit makes WHP serve the MSRs and with which values is untested | `[hdr]` :1404-1406, :2231-2233 | G2 |
 | STIMER0 to 3 | Offered by mask bits 5 and 22; no model; untested (M20) | `[hdr]`, `docs/windows-guest-plan.md` section 4 | G4 |
 | Local APIC timer, TSC deadline | WHP's emulation (`LocalApicEmulationMode` 1). The CPUID bit for TSC-deadline and TSC invariance have not been read from a guest (C29) | `docs/windows-guest-plan.md` section 4, U16 | read the bits |
 | Guest TSC handling | Linux reported `tsc: Marking TSC unstable due to running on Hyper-V` and `Fast TSC calibration failed`, and used the command-line values (`boot-log-notes.md` G) | same | a Windows guest has no command line; what it does without frequency MSRs is unknown (U15) |
@@ -201,9 +201,9 @@ what Windows does is **unconfirmed**; the rows below say what hvworker offers it
 
 ## 7. Counts
 
-Counted by script over the rows of sections 2 to 4 (re-counted 2026-12-20 after the three rows H11 to H13 were added; the first word of the "hvworker today" column; section 5 rows are listed separately).
+Counted by script over the rows of sections 2 to 4 (re-counted 2026-12-20 after the three rows H11 to H13 were added; the first word of the "hvmkit today" column; section 5 rows are listed separately).
 
-| hvworker today | Section 2 (CPUID, 29 rows) | Section 3 (MSRs, 22 rows) | Section 4 (hypercalls, 13 rows) | Total (64) |
+| hvmkit today | Section 2 (CPUID, 29 rows) | Section 3 (MSRs, 22 rows) | Section 4 (hypercalls, 13 rows) | Total (64) |
 |---|---|---|---|---|
 | answered (platform) | 18 | 17 | 0 | 35 |
 | answered (monitor) | 2 | 0 | 5 | 7 |
@@ -237,7 +237,7 @@ Rank is by what it blocks first, then by cost. Each gap is a work item for a row
 
 ## 9. What could not be confirmed
 
-- **The TLFS 6.0b and HVREQ text.** Their notes are outside the repository (`docs/sources.md` S10: "findings in the shared notes folder, files `hvworker-src-*.md`") and were not read for this note. Every `[crate]` citation is second-hand, and the page numbers were never checked against the PDF (`hvworker-hv/src/lib.rs` header).
+- **The TLFS 6.0b and HVREQ text.** Their notes are outside the repository (`docs/sources.md` S10: "findings in the shared notes folder, files `hvmkit-src-*.md`") and were not read for this note. Every `[crate]` citation is second-hand, and the page numbers were never checked against the PDF (`hvmkit-hv/src/lib.rs` header).
 - **No catalogue ref exists** for any row: the `primarysource` catalogue holds no TLFS, VMBus or hypervisor-interface document (`docs/windows-vmbus-needs.md` section 1).
 - **Every Hyper-V index marked `unconfirmed (from memory)`** (since 2026-12-20 M04, M07 to M11, M13 and M21 are confirmed `from decompile` for the Windows kernel's use of them; M05 and M12 were not found in that kernel and stay unconfirmed) and the decode of leaf 3 EDX and leaf 4 EAX (C06, C21).
 - **Which MSRs the Linux guest actually wrote or read among the Hyper-V ones.** The report counts only the MSRs that came to the monitor, so the matrix's "read by Linux" column is an inference from absence for every `0x4000_00xx` MSR (section 1, item 2). A full list needs a CPUID/MSR trace, which needs the owner's word to run a partition (`AGENTS.md`).

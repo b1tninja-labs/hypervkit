@@ -1,6 +1,6 @@
 //! A scripted Windows guest model driven against the public pieces the monitor is made of.
 //!
-//! **What this is.** `Monitor` and its `Hypervisor` seam are private to `hvworker-vm`, so the monitor itself cannot be
+//! **What this is.** `Monitor` and its `Hypervisor` seam are private to `hvmkit-vm`, so the monitor itself cannot be
 //! driven from an integration test. This file therefore composes, from public items only, what the monitor composes: the
 //! real [`Host`] (version ceiling, offers, GPADLs, OPEN, probe polling), real [`IcChannel`]s under the real
 //! [`EngineHost`], the real Windows-shaped storage responder over a [`ReadOnlyDisk`], and the real Windows-shaped netvsc
@@ -37,25 +37,25 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hvworker_hv::ic::engine::{EngineConfig, GuestState, ShutdownOutcome};
-use hvworker_hv::ic::{self, IcHeader, IcProfile, IcVersion};
-use hvworker_netvsc::{NETWORK_CLASS, NetvscLink, NetvscStats};
-use hvworker_virtio::blk::{BlkError, BlockBackend, ReadOnlyMemBackend};
-use hvworker_vm::services::{
+use hvmkit_hv::ic::engine::{EngineConfig, GuestState, ShutdownOutcome};
+use hvmkit_hv::ic::{self, IcHeader, IcProfile, IcVersion};
+use hvmkit_netvsc::{NETWORK_CLASS, NetvscLink, NetvscStats};
+use hvmkit_virtio::blk::{BlkError, BlockBackend, ReadOnlyMemBackend};
+use hvmkit_vm::services::{
     EngineHost, HEARTBEAT_CLASS, IcChannel, IcKind, IcResults, KVP_CLASS, SHUTDOWN_CLASS,
     TIMESYNC_CLASS, pipe_packet,
 };
-use hvworker_vm::storvsc::disk;
-use hvworker_vm::storvsc::{
+use hvmkit_vm::storvsc::disk;
+use hvmkit_vm::storvsc::{
     MAX_PACKET_LEN, SCSI_CLASS, STATUS_REVISION_MISMATCH, StorvscResponder, StorvscStats, op,
 };
-use hvworker_vm::vm::{
+use hvmkit_vm::vm::{
     GuestDialect, HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE,
     TIMESYNC_INSTANCE, VmConfig, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, WindowsDisk,
 };
-use hvworker_vmbus::message::{GuestMessage, HostMessage, InitiateContact, Offer, Open};
-use hvworker_vmbus::probe::{ChannelId, Packet, ProbeMemory, ProbeResponder, Reply};
-use hvworker_vmbus::{Host, PageMemory, Ring, SparseMemory, message};
+use hvmkit_vmbus::message::{GuestMessage, HostMessage, InitiateContact, Offer, Open};
+use hvmkit_vmbus::probe::{ChannelId, Packet, ProbeMemory, ProbeResponder, Reply};
+use hvmkit_vmbus::{Host, PageMemory, Ring, SparseMemory, message};
 
 // ---- wire helpers ----------------------------------------------------------------------------------------------------
 
@@ -166,7 +166,7 @@ const OID_SUPPORTED: u32 = 0x0001_0101;
 const OID_PERM_MAC: u32 = 0x0101_0101;
 const OID_CUR_MAC: u32 = 0x0101_0102;
 
-/// The six-byte address the netvsc model serves (`hvworker_netvsc::MAC`), spelled out so a change shows here.
+/// The six-byte address the netvsc model serves (`hvmkit_netvsc::MAC`), spelled out so a change shows here.
 const MAC: [u8; 6] = [0x02, 0x48, 0x57, 0x00, 0x00, 0x01];
 
 struct Rng(u64);
@@ -857,7 +857,7 @@ impl Rig {
         let max = match role {
             Role::Ic(_) => ic::MAX_PACKET + 8,
             Role::Disk => MAX_PACKET_LEN,
-            Role::Net => hvworker_netvsc::NETVSC_MAX_PACKET_UNCONFIRMED,
+            Role::Net => hvmkit_netvsc::NETVSC_MAX_PACKET_UNCONFIRMED,
         };
         if let Role::Ic(kind) = role {
             let mut channel = IcChannel::new(relid, kind, send.clone(), recv.clone(), self.now)
@@ -1603,7 +1603,7 @@ impl Rig {
         assert_eq!(stats.replies_deferred, 0, "channel {relid}");
     }
 
-    fn engine_report(&self) -> hvworker_vm::vm::EngineReport {
+    fn engine_report(&self) -> hvmkit_vm::vm::EngineReport {
         self.engine.as_ref().expect("the engine ran").report()
     }
 
@@ -1976,7 +1976,7 @@ fn under_the_default_dialect_no_windows_channel_is_offered_and_the_bytes_are_the
     );
 }
 
-/// `(length, FNV-1a)` of the Linux transcript. Measured 2026-12-20 on a `git archive` copy of 9aa07b6 with this file (`cargo test -p hvworker-vm --test windows_guest_model`).
+/// `(length, FNV-1a)` of the Linux transcript. Measured 2026-12-20 on a `git archive` copy of 9aa07b6 with this file (`cargo test -p hvmkit-vm --test windows_guest_model`).
 const LINUX_GOLDEN: (usize, u64) = (904, 5_790_994_745_403_663_559);
 
 #[test]
@@ -2009,7 +2009,7 @@ fn only_the_windows_dialect_carries_a_version_ceiling_and_the_other_offers_are_r
         let replies = rig.post(&Rig::open_message(relid, gpadl, 16));
         assert_eq!(
             Rig::open_status(&replies, relid),
-            hvworker_vmbus::host::OPEN_REFUSED
+            hvmkit_vmbus::host::OPEN_REFUSED
         );
     }
     assert!(rig.host.channels().is_empty());
@@ -2108,7 +2108,7 @@ fn a_refused_feature_is_not_granted_and_the_guest_goes_on_without_it() {
     let r = rig.completion(NET, "RECV_BUF bad", txid);
     assert_eq!(
         (le32(&r, 0), le32(&r, 4)),
-        (0x66, hvworker_netvsc::NVSP_STATUS_FAIL)
+        (0x66, hvmkit_netvsc::NVSP_STATUS_FAIL)
     );
     // A storage protocol version the host does not serve is refused with the mismatch status and the next is served.
     assert_eq!(rig.storvsc_handshake(), 0x0602);

@@ -2,14 +2,14 @@
 //! Sets up the hypercall page in a guest and calls HvSignalEvent through it.
 //!
 //! `#[ignore]`: creates a hypervisor partition and a virtual processor. The owner approved this in chat on 2026-12-17.
-//! Run on purpose: `cargo test -p hvworker-sys --test hypercall -- --ignored --nocapture`.
+//! Run on purpose: `cargo test -p hvmkit-sys --test hypercall -- --ignored --nocapture`.
 //!
 //! The guest writes GUEST_OS_ID and the HYPERCALL MSR (page at GPA 0x1000), copies the first dword of that page to
 //! 0x100, signals "ready" on port 0x80, then calls the page with a fast HvSignalEvent (0x1005D) for connection 0x77,
 //! stores EAX at 0x120 and signals port 0x81. The host enables hypercall and unknown-SynIC-connection exits, so a
 //! hypercall may reach the host as an exit instead of being answered by the hypervisor.
 
-use hvworker_sys::{
+use hvmkit_sys::{
     EXIT_HYPERCALL, EXIT_IO_PORT, GuestMemory, Partition, RegisterValue, Run, hypervisor_present,
     reg,
 };

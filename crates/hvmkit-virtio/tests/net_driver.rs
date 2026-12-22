@@ -6,13 +6,13 @@
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 #![allow(clippy::assert_is_empty, clippy::doc_markdown, clippy::unused_self)]
 
-use hvworker_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
-use hvworker_virtio::net::{self, EchoBackend, LoopbackBackend, NetDevice};
-use hvworker_virtio::pci::{NO_VECTOR, common};
-use hvworker_virtio::queue::DESC_F_WRITE;
-use hvworker_virtio::{GuestMemory, VirtioDevice};
+use hvmkit_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
+use hvmkit_virtio::net::{self, EchoBackend, LoopbackBackend, NetDevice};
+use hvmkit_virtio::pci::{NO_VECTOR, common};
+use hvmkit_virtio::queue::DESC_F_WRITE;
+use hvmkit_virtio::{GuestMemory, VirtioDevice};
 
-use hvworker_testkit::{QSIZE, World, q_avail, q_used};
+use hvmkit_testkit::{QSIZE, World, q_avail, q_used};
 
 const RX: usize = net::RECEIVEQ as usize;
 const TX: usize = net::TRANSMITQ as usize;
@@ -710,14 +710,14 @@ impl VirtioDevice for Greedy {
     fn service(
         &mut self,
         _: u16,
-        _: &mut hvworker_virtio::Queue,
+        _: &mut hvmkit_virtio::Queue,
         _: &mut dyn GuestMemory,
-    ) -> hvworker_virtio::Served {
+    ) -> hvmkit_virtio::Served {
         let more_work = self.left > 0;
         self.left = self.left.saturating_sub(1);
-        hvworker_virtio::Served {
+        hvmkit_virtio::Served {
             more_work,
-            ..hvworker_virtio::Served::default()
+            ..hvmkit_virtio::Served::default()
         }
     }
 }

@@ -21,12 +21,12 @@
 mod common;
 
 use common::{INSTANCE, SCSI_LIKE, guest};
-use hvworker_vmbus::host::{GPADL_FAILED, MAX_GPADLS};
-use hvworker_vmbus::message::{self, Open};
-use hvworker_vmbus::probe::{
+use hvmkit_vmbus::host::{GPADL_FAILED, MAX_GPADLS};
+use hvmkit_vmbus::message::{self, Open};
+use hvmkit_vmbus::probe::{
     MAX_PROBE_BYTES, MAX_PROBE_EVENTS, MAX_PROBE_PACKETS, MAX_PROBE_PACKETS_PER_POLL, ProbeEvent,
 };
-use hvworker_vmbus::{Host, Packet, PageMemory, ProbeResponder, Reply, SparseMemory};
+use hvmkit_vmbus::{Host, Packet, PageMemory, ProbeResponder, Reply, SparseMemory};
 
 struct Rng(u64);
 
@@ -61,7 +61,7 @@ impl Rng {
 }
 
 /// Everything a probe may hold, checked after each step.
-fn check(h: &mut Host, id: hvworker_vmbus::ChannelId, last_seq: &mut Option<u64>) {
+fn check(h: &mut Host, id: hvmkit_vmbus::ChannelId, last_seq: &mut Option<u64>) {
     let recs = h.drain_probe(id);
     let mut packets = 0;
     let mut bytes = 0;

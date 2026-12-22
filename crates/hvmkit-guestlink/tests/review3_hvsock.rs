@@ -1,8 +1,8 @@
 //! Security review 3 (`docs/security-review-3-2026-12-20.md`): the lossless close of the hvsock link under a peer that never
 //! drains, and the relay's memory charge. Public API only, no partition. Every test passes today.
 
-use hvworker_guestlink::hvsock::{HvConfig, ServiceId};
-use hvworker_guestlink::{
+use hvmkit_guestlink::hvsock::{HvConfig, ServiceId};
+use hvmkit_guestlink::{
     GuestLink, HvSockLink, HvSockRelayConfig, MIN_LINK_BYTES_PER_CONNECTION, PeerEvent,
     RELAY_TOTAL_MEMORY_CAP,
 };

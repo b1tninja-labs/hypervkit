@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use hvworker_guestlink::{LinkHandle, PumpReport, Relay, RelayConfig};
-use hvworker_virtio::vsock::{
+use hvmkit_guestlink::{LinkHandle, PumpReport, Relay, RelayConfig};
+use hvmkit_virtio::vsock::{
     HOST_CID, OP_CREDIT_REQUEST, OP_CREDIT_UPDATE, OP_REQUEST, OP_RESPONSE, OP_RST, OP_RW,
     OP_SHUTDOWN, SHUTDOWN_RECEIVE, SHUTDOWN_SEND, TYPE_STREAM, VsockBackend, VsockHdr,
 };

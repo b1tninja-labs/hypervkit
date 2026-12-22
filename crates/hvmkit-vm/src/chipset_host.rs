@@ -1,9 +1,9 @@
 //! The legacy chipset a [`crate::Vm`] can be given (`VmConfig::chipset`): an I/O APIC, an HPET and a CMOS RTC from
-//! `hvworker-chipset`, wired together and to the monitor. Plain data and logic, no partition: the unit tests drive it the way
+//! `hvmkit-chipset`, wired together and to the monitor. Plain data and logic, no partition: the unit tests drive it the way
 //! the monitor does.
 //!
-//! **Every register fact lives in `hvworker-chipset` and is unconfirmed** (that crate's README says why); the only
-//! confirmed facts here are the ACPI ones (`hvworker_boot::acpi`: the I/O APIC structure and the source override). What this
+//! **Every register fact lives in `hvmkit-chipset` and is unconfirmed** (that crate's README says why); the only
+//! confirmed facts here are the ACPI ones (`hvmkit_boot::acpi`: the I/O APIC structure and the source override). What this
 //! module adds is the wiring, and it is the author's own choices:
 //!
 //! - ISA interrupt *n* is I/O APIC pin *n* and GSI *n* (no source override, which ACPI 6.6 §5.2.12.5 allows: "It is assumed
@@ -21,7 +21,7 @@
 //!
 //! # The legacy interrupt devices (opt-in)
 //!
-//! [`ChipsetHost::with_legacy`] adds, beside the three devices above, the 8254 channel 0 (`hvworker_chipset::pit`), the
+//! [`ChipsetHost::with_legacy`] adds, beside the three devices above, the 8254 channel 0 (`hvmkit_chipset::pit`), the
 //! 8259 pair, a receive-capable 16550 at COM1 (ports 0x3F8 to 0x3FF, IRQ 4) and, when a backend is given, an ATA PIO disk
 //! on the legacy primary channel (ports 0x1F0 to 0x1F7 and 0x3F6, IRQ 14). Without the call nothing here changes: the ports
 //! stay with [`crate::PortBus`], [`ChipsetHost::claims_port_here`] is exactly [`ChipsetHost::claims_port`], and
@@ -41,7 +41,7 @@
 //!   PIC (0x20 or 0xA0), which the next sync follows. **These lines do not reach the I/O APIC pins**, and a delivery as a
 //!   fixed interrupt is a stand-in: a guest that stays in 8259 mode never writes the local APIC's EOI, so whether the
 //!   platform delivers the second interrupt of a vector is **unconfirmed** (the proper route is an `ExtINT` pending event,
-//!   which `hvworker-sys` has no type for).
+//!   which `hvmkit-sys` has no type for).
 //!   **That stand-in does not work for a guest that never enables its local APIC** (a Multiboot kernel on the 8259 normally
 //!   does not): the platform accepts the request (`Ok`) and the emulated APIC, software-disabled, drops it, while the PIC
 //!   already holds the vector in service, so no second one follows (measured 2026-12-20,
@@ -68,23 +68,23 @@
 use crate::bus::{IoAccess, PortBus, merge_read};
 use crate::clock::Clock;
 use crate::devices::Uart16550;
-use hvworker_chipset::cmos_map;
-use hvworker_chipset::hpet::{self, Hpet, HpetConfig, Route};
-use hvworker_chipset::ioapic::{self, Delivery, DeliveryMode, DestMode, IoApic, PINS, Trigger};
-use hvworker_chipset::pcmisc::LegacyPc;
-use hvworker_chipset::pic::Pic8259;
-use hvworker_chipset::pit::{self, Pit8254};
-use hvworker_chipset::rtc::Rtc;
-use hvworker_chipset::uart::Uart16550Rx;
-use hvworker_chipset::{Clock as ChipsetClock, TimeSource};
-use hvworker_sys::{DestinationMode, InterruptControl, InterruptType, TriggerMode};
-use hvworker_virtio::ata::{self, AtaCompat, AtaDisk, AtaStats};
-use hvworker_virtio::blk::{BlkError, BlockBackend};
+use hvmkit_chipset::cmos_map;
+use hvmkit_chipset::hpet::{self, Hpet, HpetConfig, Route};
+use hvmkit_chipset::ioapic::{self, Delivery, DeliveryMode, DestMode, IoApic, PINS, Trigger};
+use hvmkit_chipset::pcmisc::LegacyPc;
+use hvmkit_chipset::pic::Pic8259;
+use hvmkit_chipset::pit::{self, Pit8254};
+use hvmkit_chipset::rtc::Rtc;
+use hvmkit_chipset::uart::Uart16550Rx;
+use hvmkit_chipset::{Clock as ChipsetClock, TimeSource};
+use hvmkit_sys::{DestinationMode, InterruptControl, InterruptType, TriggerMode};
+use hvmkit_virtio::ata::{self, AtaCompat, AtaDisk, AtaStats};
+use hvmkit_virtio::blk::{BlkError, BlockBackend};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Guest-physical base of the I/O APIC (the value of `hvworker_chipset::ioapic::MMIO_BASE`, the MADT entry's address).
+/// Guest-physical base of the I/O APIC (the value of `hvmkit_chipset::ioapic::MMIO_BASE`, the MADT entry's address).
 pub const IOAPIC_BASE: u64 = ioapic::MMIO_BASE;
 /// Guest-physical base of the HPET block.
 pub const HPET_BASE: u64 = hpet::MMIO_BASE;
@@ -511,11 +511,11 @@ impl ChipsetHost {
         self
     }
 
-    /// Adds the small PC platform devices a Multiboot or BSD-era kernel probes at boot (see `hvworker_chipset::pcmisc`): the
+    /// Adds the small PC platform devices a Multiboot or BSD-era kernel probes at boot (see `hvmkit_chipset::pcmisc`): the
     /// 8042 keyboard controller (0x60, 0x64) with the A20 gate, system control port A (0x92), the 8237 DMA and page register
     /// stubs (0x00 to 0x0F, 0x80 to 0x8F, 0xC0 to 0xDE) and the VGA register stubs (0x3B4 to 0x3DA), and fills the RTC's CMOS
     /// RAM with the memory-size, floppy, equipment and shutdown bytes of a guest with `ram_bytes` of RAM
-    /// (`hvworker_chipset::cmos_map`). Does nothing without [`ChipsetHost::with_legacy`], so the Linux path, which never
+    /// (`hvmkit_chipset::cmos_map`). Does nothing without [`ChipsetHost::with_legacy`], so the Linux path, which never
     /// attaches the legacy devices, is unchanged. No interrupt is ever raised by these devices. A reset request is recorded
     /// ([`ChipsetHost::pc_reset_requested`]) and nothing more.
     #[must_use]

@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "hvworker-viewer"
+name = "hvmkit-viewer"
 version = "0.1.0"

@@ -132,7 +132,7 @@ The kernel never stops because a bit is missing on first boot. The cascade is:
 5. **A negative status after the hypercall page and TSC page were requested** (page cannot be mapped, MSR write fails) is returned
    as an error on first boot and is fatal on the re-initialisation path (stop code `0x20001`, K17).
 
-Consequence for `hvworker`: the minimum for a Windows guest to enable its hypervisor code is `Hv#1` + leaf 3 EAX bit 5. To give
+Consequence for `hvmkit`: the minimum for a Windows guest to enable its hypervisor code is `Hv#1` + leaf 3 EAX bit 5. To give
 Windows the Hyper-V time path it additionally needs EAX bits 1, 2, 3 (and a valid hardware-features leaf 6 with bit 9 clear). The
 reference TSC page needs bits 1 and 9. A guest that gets only the minimum boots, but with the generic timers.
 

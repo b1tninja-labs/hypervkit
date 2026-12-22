@@ -7,8 +7,8 @@ guest does with input are marked **unconfirmed** where nothing here observed the
 ## 0. What existed
 
 - `--follow` streams the guest's serial output (and the virtio console's) to stdout while it runs, with every byte that is not
-  printable ASCII, `\n`, `\r` or `\t` replaced by `.` (`hvworker_vm::follow::sanitise`).
-- The legacy COM1 of `--legacy-irq` (`hvworker_chipset::uart::Uart16550Rx`) already had a receiver: a host queue of 4096 bytes
+  printable ASCII, `\n`, `\r` or `\t` replaced by `.` (`hvmkit_vm::follow::sanitise`).
+- The legacy COM1 of `--legacy-irq` (`hvmkit_chipset::uart::Uart16550Rx`) already had a receiver: a host queue of 4096 bytes
   behind the holding register or 16-byte FIFO, `push_input`/`push_input_slice`, a dropped-byte counter, and an interrupt line
   to IRQ 4. `ChipsetHost::push_com1_input` pushed into it, but **nothing outside the tests called it**: the only input it got was
   the `VmConfig::com1_input` preload, which no CLI flag sets.
@@ -50,13 +50,13 @@ terminal); refused with `--stdin-console` (both would consume stdin).
 - **Delivery.** Each push wakes the monitor, which moves the bytes into the UART and runs the chipset's sync; IRQ 4 goes to the
   8259 and from there to processor 0 as an external interrupt. The I/O APIC pins are not involved.
 
-Code: `crates/hvworker/src/serial_attach.rs` (escape filter and pump, no console or partition needed to test),
-`SerialInput` in `crates/hvworker-vm/src/vm/controls.rs`, `Ending::HostStopped`, the flag in `cli.rs` and the wiring in
+Code: `crates/hvmkit/src/serial_attach.rs` (escape filter and pump, no console or partition needed to test),
+`SerialInput` in `crates/hvmkit-vm/src/vm/controls.rs`, `Ending::HostStopped`, the flag in `cli.rs` and the wiring in
 `main.rs`.
 
 ### B. Raw terminal mode (built, part of A)
 
-`crates/hvworker-sys/src/console_mode.rs`: clears processed, line, echo, window and mouse input and sets virtual terminal
+`crates/hvmkit-sys/src/console_mode.rs`: clears processed, line, echo, window and mouse input and sets virtual terminal
 input, keeping every other bit (`raw_input_mode`, a pure function). Output mode is not touched: the output is filtered text with
 no escape sequences, so there is nothing to enable. The guard restores the saved mode on drop (including an unwinding panic),
 through `restore_now` when reading ends or fails, and from a console control handler on Ctrl-Break, window close, logoff and
@@ -69,11 +69,11 @@ pump turns such a read into 0x1A), and how arrow and function keys arrive under 
 
 ### C. Attach to an already running worker (design only, not built)
 
-A worker would listen on a named pipe (or a local socket); a small client (`hvworker attach <name>`) would connect, put its own
+A worker would listen on a named pipe (or a local socket); a small client (`hvmkit attach <name>`) would connect, put its own
 terminal in raw mode (B), send its input and receive the follow stream. Detach then really means detach.
 
 - Access: the current user only (a pipe security descriptor naming that SID, `PIPE_REJECT_REMOTE_CLIENTS`). This needs Win32
-  calls, so it is `unsafe` in `hvworker-sys`; the control-plane note already asks where that code goes and which transport
+  calls, so it is `unsafe` in `hvmkit-sys`; the control-plane note already asks where that code goes and which transport
   (`docs/control-plane-design.md`, owner questions O6 and O7) and whether a worker may outlive its client (O4).
 - One writer at a time; a bounded scrollback ring for a late client (control-plane section 9.3).
 - **Unconfirmed:** everything about the pipe's security descriptor; nothing was tried.
@@ -99,7 +99,7 @@ changes what a Linux run's flags mean, and a shell on `hvc0` also needs an initr
 
 ## 4. Observed on the real partition (2026-12-20)
 
-`crates/hvworker/tests/serial_stdin_real.rs` (ignored; `run-guest-tests.ps1 -Filter serial_stdin`), a hand-assembled kernel
+`crates/hvmkit/tests/serial_stdin_real.rs` (ignored; `run-guest-tests.ps1 -Filter serial_stdin`), a hand-assembled kernel
 whose IRQ 4 handler echoes what it reads, stdin a pipe, all three passed: 6043 bytes (including a 40-byte burst past the
 16-byte FIFO, a doubled escape and a 6000-byte bulk) came back in order with none dropped; `Ctrl-] .` ended a run whose guest
 was waiting in `hlt`; end of file left the guest running to its deadline.
@@ -128,7 +128,7 @@ Without the flag a Linux run is what it was: the Linux goldens and the resolved-
 
 ### 6.1 What Linux did with ttyS0 before (measured)
 
-WSL2 kernel 6.6.87.2, one processor, 256 MiB, the probe `/init` of `hvworker_vm::initrd_tty`:
+WSL2 kernel 6.6.87.2, one processor, 256 MiB, the probe `/init` of `hvmkit_vm::initrd_tty`:
 
 | guest was given | 8250 driver said | opening `/dev/ttyS0` | writing to it from user space |
 |---|---|---|---|
@@ -156,7 +156,7 @@ your own is taken as it is.
 The guest needs a program that reads ttyS0. `builtin-serial-echo` is a small one (no shell): it echoes each line back as
 `hvw-tty: got <line>`; `exit` prints `/proc/interrupts` and `/proc/tty/driver/serial` and powers off. From the repository:
 
-    cargo run --release -p hvworker -- run --kernel wsl --initrd builtin-serial-echo --serial-stdin --timeout-secs 3600
+    cargo run --release -p hvmkit -- run --kernel wsl --initrd builtin-serial-echo --serial-stdin --timeout-secs 3600
 
 Wait for `hvw-tty: ready`, type, press Enter. `Ctrl-]` then `.` ends the run. Your own initramfs with a shell on
 `/dev/console` or `/dev/ttyS0` works the same way (`--initrd <file>`); no such initramfs was tried (**unconfirmed**).
@@ -166,7 +166,7 @@ arrive earlier (a pipe that is written at once) can lose some of their beginning
 
 ### 6.4 Observed on the real partition
 
-`serial_stdin_lines_reach_a_linux_guest_through_ttys0` in `crates/hvworker/tests/serial_stdin_real.rs` (ignored): the built
+`serial_stdin_lines_reach_a_linux_guest_through_ttys0` in `crates/hvmkit/tests/serial_stdin_real.rs` (ignored): the built
 binary with stdin a pipe. Two lines (one of 120 characters) were echoed by the guest's tty and answered by the program,
 `/proc/interrupts` showed `IR-IO-APIC 4-edge ttyS0`, `/proc/tty/driver/serial` showed a `16550A`, nothing was dropped and
 the guest powered itself off. The raw mode on a real console window is still untried (section 5, question 4).
@@ -174,14 +174,14 @@ the guest powered itself off. The raw mode on a real console window is still unt
 ## 7. A usable terminal: the controls an interactive run passes (2026-12-21, owner request)
 
 This answers question 2 of section 5 and replaces the **Display limit** of section 2.A for a run with `--serial-stdin`. Every
-other path (`--follow` without the flag, the report printed after a run, the virtio console's `hvc0:` lines, `[hvworker: ...]`
+other path (`--follow` without the flag, the report printed after a run, the virtio console's `hvc0:` lines, `[hvmkit: ...]`
 notes) filters as before.
 
 `--terminal-control <auto|on|off>` (needs `--serial-stdin`). `auto`, the default, is on when standard output is a console that
 accepts virtual terminal processing and there are no `--timestamps`. `on` also covers an output that is not a console (a
 terminal reached through a pipe); it is refused with `--timestamps`. `off` is the old view.
 
-**Passed** (`hvworker_vm::follow::terminal::TerminalFilter`): BS, TAB, LF, CR, printable ASCII; well-formed UTF-8 except C1
+**Passed** (`hvmkit_vm::follow::terminal::TerminalFilter`): BS, TAB, LF, CR, printable ASCII; well-formed UTF-8 except C1
 controls and invisible formatting and direction characters; CSI cursor movement, erase (not `3J`), insert, delete, scroll,
 scroll region, SGR without 10 to 19, save and restore cursor; the modes `4`, `?1`, `?7`, `?25`, `?47`, `?1047`, `?1049`;
 `ESC 7`, `ESC 8`, `ESC D`, `ESC E`, `ESC M`.
@@ -193,7 +193,7 @@ becomes `.`. No sequence is copied from the guest: an allowed one is written aga
 split across any number of writes; a string is given up after 4096 bytes, a CSI after 64.
 
 **Putting it back.** At the end of the run the sink undoes what the guest left set (alternate screen, colour, hidden cursor,
-scroll region, modes), and `VtConsole` (`hvworker-sys`) restores the console's output mode. On a panic or a console control
+scroll region, modes), and `VtConsole` (`hvmkit-sys`) restores the console's output mode. On a panic or a console control
 event it writes a fixed reset sequence first. A process killed from outside does neither, as in section 2.B.
 
 **Limits.** Line drawing made with a character-set switch shows as the letters behind it (`q`, `x`, `l`, `k`). Keypad modes are

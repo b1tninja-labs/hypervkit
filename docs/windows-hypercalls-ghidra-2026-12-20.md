@@ -84,7 +84,7 @@ call code in the scan (they are register or overlay operations). The other `WinH
 `0x56` clear virtual interrupt, `0x58` delete port, `0x5a` get port property, `0x5b` disconnect port, `0x95`/`0x96` create/connect port,
 `0x94` assert virtual interrupt, `0x99` start VP, ...); they are not issued by a plain guest.
 
-## 4. Comparison with `WINDOWS_EXPECTED_CALLS` (`crates/hvworker-vm/src/hypercall/status.rs`)
+## 4. Comparison with `WINDOWS_EXPECTED_CALLS` (`crates/hvmkit-vm/src/hypercall/status.rs`)
 
 | Our entry | Result |
 |---|---|
@@ -118,7 +118,7 @@ call code in the scan (they are register or overlay operations). The other `WinH
 
 ## 6. Implemented (2026-12-20)
 
-Section 5 items 1, 2, 3 and 5 are in `crates/hvworker-vm/src/hypercall/status.rs` and `hypercall/tests.rs`; nothing was run
+Section 5 items 1, 2, 3 and 5 are in `crates/hvmkit-vm/src/hypercall/status.rs` and `hypercall/tests.rs`; nothing was run
 against a Windows guest, so everything here is still "from decompile".
 
 - `WINDOWS_EXPECTED_CALLS` has 15 entries in code order: `0x1`, `0x2`, `0x3`, `0x8`, `0x9`, `0xa`, `0xb`, `0x13`, `0x14`, `0x15`,

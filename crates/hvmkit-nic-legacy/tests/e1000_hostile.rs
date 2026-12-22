@@ -10,8 +10,8 @@
 mod e1000_common;
 
 use e1000_common::*;
-use hvworker_nic_legacy::e1000::{self as e, E1000};
-use hvworker_nic_legacy::{GuestMemory, VecMemory};
+use hvmkit_nic_legacy::e1000::{self as e, E1000};
+use hvmkit_nic_legacy::{GuestMemory, VecMemory};
 
 const EOP_RS: u8 = e::CMD_EOP | e::CMD_RS;
 

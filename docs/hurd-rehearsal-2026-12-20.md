@@ -1,7 +1,7 @@
 # The Hurd rehearsal kernel, 2026-12-20
 
 No gnumach binary was available (the owner's Hurd image directory is off limits and a download needs the owner), so
-`crates/hvworker/tests/stub_asm_gnumach/mod.rs` assembles, byte by byte, a Multiboot-1 kernel that does in order what an early
+`crates/hvmkit/tests/stub_asm_gnumach/mod.rs` assembles, byte by byte, a Multiboot-1 kernel that does in order what an early
 gnumach is **believed** to do at boot and what the monitor must serve. Everything about what gnumach does is **unconfirmed (from
 memory)**. The kernel is an ELF32 file of about 6.4 KB (`stub_asm::wrap`, one `PT_LOAD` at 1 MiB, header flags 3), built with the
 assembler of `tests/stub_asm` (not edited). No binary is kept in the repository.
@@ -37,7 +37,7 @@ four bytes of the EOI); the ignored tests boot them and require the checker to n
 
 ## Tests
 
-`crates/hvworker/tests/hurd_rehearsal_real.rs`: four non-ignored tests (header and size, the stub table, the mutations, the
+`crates/hvmkit/tests/hurd_rehearsal_real.rs`: four non-ignored tests (header and size, the stub table, the mutations, the
 checker itself) and the ignored partition tests, run with `scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter hurd_rehearsal`.
 Boot arguments: `--multiboot-module <file>=<string>` twice (a Hurd-style `ext2fs` and `exec` string), `--multiboot-cmdline
 "console=com0 root=part:1:device:hd0"`, `--legacy-irq`, `--mem-mib 64`, `--timeout-secs 20`; the second test adds `--cpus 2

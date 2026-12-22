@@ -43,7 +43,7 @@
 //! `{u32 4, u16 flags, u16 0}` goes through the guest's synchronous request; what the guest waits for after it is not
 //! read, so it is answered with an empty completion only when one was requested (**unconfirmed**).
 
-use hvworker_vmbus::probe::{Packet, ProbeResponder, Reply};
+use hvmkit_vmbus::probe::{Packet, ProbeResponder, Reply};
 
 use super::{bump, completion, guest_waits, inband_payload, u16_at, u32_at, unsolicited};
 

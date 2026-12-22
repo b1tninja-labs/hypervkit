@@ -3,12 +3,12 @@
 //!
 //! `#[ignore]`: creates a hypervisor partition and runs a real kernel for up to 30 seconds. Run on purpose, with the
 //! owner's word (PLAN.md D3), one partition at a time:
-//! `cargo test -p hvworker-vm --test kvp_linux -- --ignored --nocapture`.
+//! `cargo test -p hvmkit-vm --test kvp_linux -- --ignored --nocapture`.
 //!
 //! The kernel is read from `C:\Program Files\WSL\tools` and never copied anywhere. The initramfs is built in memory. No
 //! disk, no network.
 
-use hvworker_vm::{
+use hvmkit_vm::{
     Ending, RunReport, Vm, VmConfig,
     initrd::{kvp_daemon_initrd, kvp_daemon_initrd_for},
 };

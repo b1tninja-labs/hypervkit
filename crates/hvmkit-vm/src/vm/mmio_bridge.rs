@@ -1,7 +1,7 @@
-//! The bridge from a memory-access exit to the wide MMIO decoder, [`hvworker_sys::mmio_decode`].
+//! The bridge from a memory-access exit to the wide MMIO decoder, [`hvmkit_sys::mmio_decode`].
 //!
 //! `WHV_MEMORY_ACCESS_CONTEXT` carries the instruction bytes, the access type, the guest-physical address and the `CS` and
-//! execution-state words, and nothing decoded (`hvworker_sys::MemoryAccess`; `WinHvPlatformDefs.h:2927-2939`): the
+//! execution-state words, and nothing decoded (`hvmkit_sys::MemoryAccess`; `WinHvPlatformDefs.h:2927-2939`): the
 //! hypervisor never hands over an operand size, a register number or an immediate. So the only question this module
 //! answers about "did WHP decode it" is whether it handed over instruction bytes at all ([`BridgeError::NoInstructionBytes`]).
 //!
@@ -9,11 +9,11 @@
 //! and `EFER.LMA`, so a 32- or 16-bit guest decodes as such (`A0-A3`, `0x67`, `movsx`, a high-byte destination, a segment
 //! override).
 //!
-//! **There is no fallback to the old decoder, [`hvworker_sys::mmio::decode`].** A fallback would be sound only for a refusal
+//! **There is no fallback to the old decoder, [`hvmkit_sys::mmio::decode`].** A fallback would be sound only for a refusal
 //! of the new decoder that the old one can serve. A differential run (every `0x00-0xff` first and second byte with fifteen
 //! third bytes and each prefix length, plus two million seeded strings, all as 64-bit code, 2026-12-20) found no input
 //! that the old decoder serves and the new one refuses, except one that no processor produces: an instruction of more than
-//! 15 bytes ([`hvworker_sys::mmio_decode::Refusal::TooLong`]). Where both serve, they agree on direction, size, register,
+//! 15 bytes ([`hvmkit_sys::mmio_decode::Refusal::TooLong`]). Where both serve, they agree on direction, size, register,
 //! value and length. Serving a 16-byte "instruction" would answer something that cannot have faulted, so the rule is: the new
 //! decoder's refusal stands, it is counted by name ([`BridgeError::reason`], `RunReport::mmio_refusals`) and the run ends as
 //! it did when the old decoder refused. The test `the_old_decoder_serves_nothing_the_bridge_refuses` in `exits/tests.rs`
@@ -22,9 +22,9 @@
 //! It owns no device and no register file: [`emulate`] takes the registers it needs through [`Regs`] and the device
 //! through [`MmioDevice`], and returns what to write back ([`Completion`]).
 
-use hvworker_sys::mmio::Regs;
-use hvworker_sys::mmio_decode::{CodeMode, Direction, MmioInsn, Refusal};
-use hvworker_sys::{AccessType, MemoryAccess};
+use hvmkit_sys::mmio::Regs;
+use hvmkit_sys::mmio_decode::{CodeMode, Direction, MmioInsn, Refusal};
+use hvmkit_sys::{AccessType, MemoryAccess};
 
 /// `WHV_X64_SEGMENT_REGISTER.Attributes` bit 13 (`Long`), `WinHvPlatformDefs.h:925-946`.
 const ATTR_LONG: u16 = 1 << 13;

@@ -7,8 +7,8 @@
     clippy::missing_panics_doc
 )]
 
-use hvworker_boot::elf::{self, ElfError, GuestMemory, MAX_LOAD_BYTES};
-use hvworker_boot::multiboot::{self, MultibootError};
+use hvmkit_boot::elf::{self, ElfError, GuestMemory, MAX_LOAD_BYTES};
+use hvmkit_boot::multiboot::{self, MultibootError};
 
 struct Rng(u64);
 impl Rng {

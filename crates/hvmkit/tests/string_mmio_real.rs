@@ -2,7 +2,7 @@
 //!
 //! `#[ignore]`: each test creates a hypervisor partition. The owner approved running the ignored partition tests on
 //! 2026-12-20. Run with `scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter string_mmio`, or one at a time with
-//! `cargo test -p hvworker --test string_mmio_real -- --ignored --nocapture <name>`. Each test boots a hand-assembled
+//! `cargo test -p hvmkit --test string_mmio_real -- --ignored --nocapture <name>`. Each test boots a hand-assembled
 //! Multiboot kernel (`stub_asm/mod.rs`) with the chipset (I/O APIC at 0xFEC00000, HPET at 0xFED00000) and no legacy
 //! interrupt device, runs one string instruction in protected mode without paging, in real mode with 32-bit or 16-bit
 //! addressing, or with paging on, and prints what the instruction left in the registers and in guest RAM. 64 MiB, one
@@ -10,7 +10,7 @@
 
 mod stub_asm;
 
-use hvworker_vm::{Ending, MultibootBoot, RunReport, Vm, VmConfig};
+use hvmkit_vm::{Ending, MultibootBoot, RunReport, Vm, VmConfig};
 use std::time::Duration;
 use stub_asm::{Asm, PD_AT, SEL_DATA, SEL_IOAPIC16, SEL_IOAPIC32, field, pm_kernel, rm_kernel};
 

@@ -55,7 +55,7 @@
 //! (not merely for want of room, which the probe now defers and retries) is counted only in the probe's
 //! `replies_dropped`, which the responder cannot see. Read both (`RunReport::probe_stats`) for what reached the guest.
 //!
-//! Wiring: [`StorvscResponder::with_absent_target`] makes `on_packet_with_memory` (the `hvworker-vmbus` memory access added
+//! Wiring: [`StorvscResponder::with_absent_target`] makes `on_packet_with_memory` (the `hvmkit-vmbus` memory access added
 //! during this work) route `EXECUTE_SRB` through `answer_srb` over `ProbeMemory::write_gpa`; [`StorvscResponder::with_guest_write`]
 //! does the same with an arbitrary writer for `on_packet`. Without either, `EXECUTE_SRB` is dropped as in stage 1, and
 //! the default responder (used by the real-guest test) is unchanged.
@@ -114,7 +114,7 @@
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use hvworker_vmbus::probe::{Packet, PacketKind, ProbeMemory, ProbeResponder, Reply};
+use hvmkit_vmbus::probe::{Packet, PacketKind, ProbeMemory, ProbeResponder, Reply};
 
 pub mod disk;
 

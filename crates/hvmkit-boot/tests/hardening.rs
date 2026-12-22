@@ -5,9 +5,9 @@
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 #![allow(clippy::doc_markdown, clippy::similar_names)]
 
-use hvworker_boot::acpi::{self, PciBridge, PciWindows};
-use hvworker_boot::boot::{self, BootError};
-use hvworker_boot::setup::{SetupError, SetupHeader};
+use hvmkit_boot::acpi::{self, PciBridge, PciWindows};
+use hvmkit_boot::boot::{self, BootError};
+use hvmkit_boot::setup::{SetupError, SetupHeader};
 
 /// xorshift64*: small, fixed-seed, good enough to wander the input space.
 struct Rng(u64);

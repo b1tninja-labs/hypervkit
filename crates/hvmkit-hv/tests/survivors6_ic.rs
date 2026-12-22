@@ -1,9 +1,9 @@
 //! Tests that kill the survivors of `docs/mutation-audit-round6-2026-12-20.md` for the strict paths of the IC codecs of
-//! `hvworker-hv`: the 28-byte time-sync payload reader and the host-shaped request packet. Public API only.
+//! `hvmkit-hv`: the 28-byte time-sync payload reader and the host-shaped request packet. Public API only.
 #![allow(clippy::missing_panics_doc)]
 
-use hvworker_hv::ic::timesync::{BELOW4_PAYLOAD_SIZE, TimeSample};
-use hvworker_hv::ic::{IcError, IcProfile, IcVersion, IcVersions, MAX_PAYLOAD};
+use hvmkit_hv::ic::timesync::{BELOW4_PAYLOAD_SIZE, TimeSample};
+use hvmkit_hv::ic::{IcError, IcProfile, IcVersion, IcVersions, MAX_PAYLOAD};
 
 fn sample() -> TimeSample {
     TimeSample {

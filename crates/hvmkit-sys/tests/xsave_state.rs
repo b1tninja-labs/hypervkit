@@ -1,9 +1,9 @@
 //! XSAVE state round trip on one empty virtual processor. No guest code runs.
 //!
 //! `#[ignore]`: creates a hypervisor partition (1 vCPU, 16 MiB). Run on purpose:
-//! `cargo test -p hvworker-sys --test xsave_state -- --ignored --nocapture`.
+//! `cargo test -p hvmkit-sys --test xsave_state -- --ignored --nocapture`.
 
-use hvworker_sys::{Capabilities, Partition, XSAVE_MIN_SIZE, hypervisor_present};
+use hvmkit_sys::{Capabilities, Partition, XSAVE_MIN_SIZE, hypervisor_present};
 
 #[test]
 fn the_capability_queries_answer_without_a_partition() {

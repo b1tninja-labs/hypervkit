@@ -1,4 +1,4 @@
-//! The built `hvworker` binary booting a hand-assembled Multiboot kernel with `--multiboot-smp-tables` on a real partition.
+//! The built `hvmkit` binary booting a hand-assembled Multiboot kernel with `--multiboot-smp-tables` on a real partition.
 //!
 //! The kernel does what an SMP kernel's processor discovery does, in 32-bit protected mode with flat segments: it scans
 //! 0xF0000 to 0xFFFFF in 16-byte steps for the `_MP_` floating pointer, checks its 16-byte checksum, follows it to the `PCMP`
@@ -9,7 +9,7 @@
 //!
 //! `#[ignore]`: each real test creates a hypervisor partition. The owner approved running the ignored partition tests on
 //! 2026-12-20. Run with `scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter multiboot_smp` (the script's file list
-//! needs `multiboot_smp_real.rs` added), or with `cargo test -p hvworker --test multiboot_smp_real -- --ignored --nocapture`.
+//! needs `multiboot_smp_real.rs` added), or with `cargo test -p hvmkit --test multiboot_smp_real -- --ignored --nocapture`.
 //! 64 MiB, 2 or 4 processors, at most 20 s per guest; no network, no disk, no existing VM.
 //!
 //! The kernel is built in `stub_asm/mod.rs` (read-only here).
@@ -21,7 +21,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use stub_asm::{Asm, field, flat_prologue, newline, show_mem, subroutines, wrap};
 
-const BIN: &str = env!("CARGO_BIN_EXE_hvworker");
+const BIN: &str = env!("CARGO_BIN_EXE_hvmkit");
 /// Where the kernel keeps the I/O APIC address it read from the MADT (above the 1 MiB kernel and its information block).
 const SCRATCH: u32 = 0x30_0000;
 
@@ -205,7 +205,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("hvworker-mbsmp-{}-{tag}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hvmkit-mbsmp-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create the scratch directory");
         Self(dir)
     }
@@ -233,7 +233,7 @@ fn run_cli(dir: &Scratch, args: &[&str]) -> Outcome {
         .stdout(std::fs::File::create(&out).unwrap())
         .stderr(std::fs::File::create(&err).unwrap())
         .spawn()
-        .expect("start hvworker");
+        .expect("start hvmkit");
     let status = loop {
         if let Some(status) = child.try_wait().expect("wait") {
             break Some(status);

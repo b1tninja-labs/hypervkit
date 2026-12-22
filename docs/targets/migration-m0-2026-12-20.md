@@ -4,8 +4,8 @@ M0 of the three target documents (`windows.md` 7.8, `linux.md` 7.7 step 0 to 1, 
 records, as text under version control, what the program resolves a command line to today, so that M1 (machine profile as data), M2
 (one resolver), M3 (flags as aliases of a profile) and M4 (boot from the profile) can each be shown to change nothing.
 
-Added files only: `crates/hvworker/tests/resolved_config_snapshot.rs`, `crates/hvworker/tests/golden/resolved_config/cli_matrix.txt`,
-`crates/hvworker/tests/golden/resolved_config/device_subsets.txt` and this note. No call path changed.
+Added files only: `crates/hvmkit/tests/resolved_config_snapshot.rs`, `crates/hvmkit/tests/golden/resolved_config/cli_matrix.txt`,
+`crates/hvmkit/tests/golden/resolved_config/device_subsets.txt` and this note. No call path changed.
 
 ## What is rendered
 
@@ -39,13 +39,13 @@ Goldens contain no path, no secret, no timestamp and no process id. `the_renderi
 
 ## How to run and regenerate
 
-    cargo test -p hvworker --test resolved_config_snapshot
+    cargo test -p hvmkit --test resolved_config_snapshot
 
 A golden that does not exist is written by the first run. To rewrite them after an intended change:
 
-    HVW_UPDATE_GOLDEN=1 cargo test -p hvworker --test resolved_config_snapshot     (PowerShell: $env:HVW_UPDATE_GOLDEN = "1")
+    HVW_UPDATE_GOLDEN=1 cargo test -p hvmkit --test resolved_config_snapshot     (PowerShell: $env:HVW_UPDATE_GOLDEN = "1")
 
-then read `git diff -- crates/hvworker/tests/golden/resolved_config` line by line. A diff that is not the change you meant is the bug the
+then read `git diff -- crates/hvmkit/tests/golden/resolved_config` line by line. A diff that is not the change you meant is the bug the
 oracle exists to catch. Line endings are compared after `\r\n` becomes `\n`.
 
 To add a command line, add one `(name, &[args])` entry to `LINUX`, `DEVICES`, `WINDOWS` or `LEGACY` (arguments after `run`; names must be
@@ -70,7 +70,7 @@ unique) and regenerate; the diff of the golden is the new block only.
 
 ## Checklist for the steps that follow (M1 to M4)
 
-1. Start from a clean tree at a commit where `cargo test -p hvworker --test resolved_config_snapshot` passes.
+1. Start from a clean tree at a commit where `cargo test -p hvmkit --test resolved_config_snapshot` passes.
 2. M1 (a profile as data, nothing calls it): the goldens must not change. Add the conversion tests the plan names; do not touch
    a golden.
 3. M2 (one resolver behind `check_*` and `effective_*`): the `checks:` and `derived:` lines of every case must not change, and every

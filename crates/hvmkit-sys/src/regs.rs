@@ -179,7 +179,7 @@ pub const DATA_SELECTOR: u16 = 0x18;
 pub const CODE32_ATTRIBUTES: u16 = 0xC09B;
 /// Segment attributes of a flat 32-bit read/write data segment (type 0x3).
 pub const DATA32_ATTRIBUTES: u16 = 0xC093;
-/// `CR0` with only `PE` (bit 0) set: protected mode, paging off. Same value as `hvworker_boot::loader::ENTRY_CR0`
+/// `CR0` with only `PE` (bit 0) set: protected mode, paging off. Same value as `hvmkit_boot::loader::ENTRY_CR0`
 /// (a test compares them). The Multiboot reading (second-hand 0.6.96, unconfirmed by this session) requires `PG` clear
 /// and `PE` set and says nothing of `ET`; `ET` (bit 4) is believed to be hardwired to 1 on current cores whatever is
 /// written (from memory, **unconfirmed**), so it is left clear and the platform decides. Until a run shows WHP
@@ -189,7 +189,7 @@ pub const CR0_PROTECTED: u64 = 0x1;
 pub const FLAT_LIMIT: u32 = 0xFFFF_FFFF;
 /// Limit of the loader's four-entry GDT (4 * 8 - 1 = 31): entries 0 and 1 null, entry 2 code (selector 0x10), entry 3
 /// data (selector 0x18), so the last selector's descriptor ends at byte 31. Equal to `flat_gdt().len() - 1` in
-/// `hvworker_boot::loader` (a test compares them and decodes the selectors against it).
+/// `hvmkit_boot::loader` (a test compares them and decodes the selectors against it).
 pub const GDT_LIMIT: u16 = 31;
 
 /// What a 32-bit protected-mode entry takes from the loader.
@@ -203,7 +203,7 @@ pub struct Entry32 {
     pub eax: u32,
     /// `EBX` (a Multiboot loader passes the information structure's address here).
     pub ebx: u32,
-    /// Guest-physical address of the 32-byte flat GDT. Nothing in this crate writes it: `hvworker_vm::multiboot_entry`
+    /// Guest-physical address of the 32-byte flat GDT. Nothing in this crate writes it: `hvmkit_vm::multiboot_entry`
     /// chooses the address, checks that it overlaps nothing and writes `flat_gdt()` there before the registers are set.
     pub gdt_base: u32,
 }

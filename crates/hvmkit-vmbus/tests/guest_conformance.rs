@@ -15,13 +15,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hvworker_vmbus::message::{
+use hvmkit_vmbus::message::{
     self, GuestMessage, HVSOCK_CONNECT_REQUEST_SIZE, HVSOCK_CONNECT_RESULT_SIZE, HostMessage,
     HvsockConnectRequest, HvsockConnectResult, HvsockError, InitiateContact,
     OFFER_FLAG_HVSOCK_PROVIDER, OFFER_FLAG_PIPE_MODE, OFFER_SIZE, Offer, Open, VersionResponse,
     gpadl_messages, kind,
 };
-use hvworker_vmbus::{Host, HvMessage};
+use hvmkit_vmbus::{Host, HvMessage};
 
 const CLASS: [u8; 16] = [0x39; 16];
 
@@ -312,7 +312,7 @@ fn a_ceiling_refuses_every_version_above_it_and_accepts_the_ones_at_or_below() {
     for (major, minor) in [(6u16, 0u16), (5, 3), (5, 1), (4, 0), (1, 1)] {
         let ceiling = u32::from(major) << 16 | u32::from(minor);
         let mut h = Host::new(Vec::new()).with_version_ceiling(major, minor);
-        for v in hvworker_vmbus::host::SUPPORTED_VERSIONS {
+        for v in hvmkit_vmbus::host::SUPPORTED_VERSIONS {
             let out = h.handle(
                 &InitiateContact {
                     version: v,
@@ -395,7 +395,7 @@ fn connection_state_nonzero_is_not_retried() {
 
     // The host never relies on a retry: for every version it accepts, the reply carries state 0.
     let mut h = Host::new(Vec::new());
-    for v in hvworker_vmbus::host::SUPPORTED_VERSIONS {
+    for v in hvmkit_vmbus::host::SUPPORTED_VERSIONS {
         let out = h.handle(
             &InitiateContact {
                 version: v,
@@ -732,7 +732,7 @@ fn declined_offer_edge_cases_are_counted_and_bounded() {
 // Hostile: a guest that refuses every offer past the table limit cannot grow the table, and each refusal frees a slot.
 #[test]
 fn a_full_offer_table_is_relieved_by_a_refusal_and_not_by_a_stray_release() {
-    use hvworker_vmbus::{LateOfferError, MAX_OFFERS};
+    use hvmkit_vmbus::{LateOfferError, MAX_OFFERS};
     let (mut h, mut g) = requested(vec![Offer::new(CLASS, [1; 16], 1)]);
     for i in 1..MAX_OFFERS {
         let mut instance = [0u8; 16];

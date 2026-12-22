@@ -60,8 +60,8 @@
 //! (at most [`super::MAX_TRANSFER_BYTES_LIMIT`], 8 MiB) and against `data_transfer_length`; every other answer is under
 //! 64 bytes. The guest's page-frame array is read only inside the packet. No input panics.
 
-use hvworker_virtio::blk::BlockBackend;
-use hvworker_vmbus::probe::{PacketKind, Reply};
+use hvmkit_virtio::blk::BlockBackend;
+use hvmkit_vmbus::probe::{PacketKind, Reply};
 
 use super::{
     GuestWrite, PAGE, SRB_SUCCESS, StorProfile, answer_srb_for, check_condition_reply, completion,
@@ -69,7 +69,7 @@ use super::{
 };
 
 /// INQUIRY vendor identification (8 bytes). **Chosen**; constant across runs on purpose.
-pub const VENDOR: [u8; 8] = *b"HVWORKER";
+pub const VENDOR: [u8; 8] = *b"HVMKIT  ";
 /// INQUIRY product identification (16 bytes). **Chosen**.
 pub const PRODUCT: [u8; 16] = *b"VIRTUAL DISK    ";
 /// INQUIRY product revision (4 bytes). **Chosen**.

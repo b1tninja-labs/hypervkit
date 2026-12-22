@@ -154,7 +154,7 @@ pub const NET_PROBE_DST: [u8; 6] = [0x02, 0, 0, 0, 0, 0x02];
 /// Its source MAC: the address of the host's virtio-net device ([`crate::pci_host::NET_MAC`]).
 pub const NET_PROBE_SRC: [u8; 6] = crate::pci_host::NET_MAC;
 /// Its payload.
-const NET_PROBE_PAYLOAD: &[u8] = b"hvworker raw frame over virtio-net";
+const NET_PROBE_PAYLOAD: &[u8] = b"hvmkit raw frame over virtio-net";
 
 /// The Ethernet frame the init of [`net_sender_initrd`] sends once a second: [`NET_PROBE_DST`], [`NET_PROBE_SRC`],
 /// [`NET_PROBE_ETHERTYPE`], the payload, zero padding to 60 bytes (the minimum without the frame check sequence).
@@ -356,11 +356,11 @@ pub(crate) fn shutdown_helper_code(marker: &[u8], command: u32) -> Vec<u8> {
 }
 
 /// What `/sbin/poweroff` writes to the console before it calls `reboot(2)`.
-pub const POWEROFF_MARKER: &str = "hvworker-helper: /sbin/poweroff ran\n";
+pub const POWEROFF_MARKER: &str = "hvmkit-helper: /sbin/poweroff ran\n";
 /// What `/sbin/shutdown` writes.
-pub const SHUTDOWN_MARKER: &str = "hvworker-helper: /sbin/shutdown ran\n";
+pub const SHUTDOWN_MARKER: &str = "hvmkit-helper: /sbin/shutdown ran\n";
 /// What `/sbin/reboot` writes.
-pub const REBOOT_MARKER: &str = "hvworker-helper: /sbin/reboot ran\n";
+pub const REBOOT_MARKER: &str = "hvmkit-helper: /sbin/reboot ran\n";
 
 /// An initramfs for the shutdown test: `/init` sleeps forever (as [`sleeper_initrd`]'s does) and the three helpers the
 /// kernel's orderly-poweroff path may run exist as static ELFs that write a marker line to `/dev/kmsg` and call

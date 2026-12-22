@@ -1,9 +1,9 @@
 //! The GPADL table's memory (`docs/bounds-audit-2026-12-20.md` U6): the raw range bytes are not kept once parsed, a GPADL
 //! whose ranges do not parse is answered and not kept, and the table as a whole is held to `MAX_GPADL_BYTES`.
 
-use hvworker_vmbus::Host;
-use hvworker_vmbus::host::{GPADL_FAILED, MAX_GPADL_BYTES, MAX_GPADLS};
-use hvworker_vmbus::message::{self, gpadl_messages};
+use hvmkit_vmbus::Host;
+use hvmkit_vmbus::host::{GPADL_FAILED, MAX_GPADL_BYTES, MAX_GPADLS};
+use hvmkit_vmbus::message::{self, gpadl_messages};
 
 const RELID: u32 = 1;
 /// The most frame numbers one GPADL can carry: `range_len` is a u16 and 8 bytes of it are the range header.

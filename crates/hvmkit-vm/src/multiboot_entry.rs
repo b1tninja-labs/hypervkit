@@ -1,4 +1,4 @@
-//! The join between the Multiboot loader's [`Placement`] and the 32-bit entry registers of `hvworker-sys`.
+//! The join between the Multiboot loader's [`Placement`] and the 32-bit entry registers of `hvmkit-sys`.
 //!
 //! Pure: nothing here starts a partition, and nothing in the monitor calls it yet (no Multiboot run exists). The machine
 //! state it implements is the **second-hand, unconfirmed by this session** reading of Multiboot 0.6.96 section 3.2:
@@ -9,10 +9,10 @@
 //! (which writes fixed selectors, attributes and `CR0`) could not honour, so the two crates cannot drift apart silently.
 //! [`place_gdt`] writes [`flat_gdt`] into guest memory at `gdt_base`, which nothing else does.
 
-use hvworker_boot::bootinfo::{RamKind, RamRegion};
-use hvworker_boot::elf::GuestMemory;
-use hvworker_boot::loader::{EntryState, Placement, flat_gdt};
-use hvworker_sys::{
+use hvmkit_boot::bootinfo::{RamKind, RamRegion};
+use hvmkit_boot::elf::GuestMemory;
+use hvmkit_boot::loader::{EntryState, Placement, flat_gdt};
+use hvmkit_sys::{
     CODE_SELECTOR, CODE32_ATTRIBUTES, CR0_PROTECTED, DATA_SELECTOR, DATA32_ATTRIBUTES, Entry32,
     FLAT_LIMIT,
 };
@@ -55,7 +55,7 @@ pub enum EntryError {
 /// base, limit or value differ from the fixed values `Entry32::registers` writes. The `GDTR` of the state is the empty
 /// table the specification allows and is deliberately replaced by `gdt_base`.
 pub fn entry32(state: &EntryState, gdt_base: u32) -> Result<Entry32, EntryError> {
-    let seg_ok = |s: &hvworker_boot::loader::SegmentState, sel: u16, attr: u16| {
+    let seg_ok = |s: &hvmkit_boot::loader::SegmentState, sel: u16, attr: u16| {
         s.selector == sel && s.attributes == attr && s.base == 0 && s.limit == FLAT_LIMIT
     };
     if !seg_ok(&state.cs, CODE_SELECTOR, CODE32_ATTRIBUTES) {

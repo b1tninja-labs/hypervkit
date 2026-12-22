@@ -1,6 +1,6 @@
-# Design note: a control plane for hvworker, and how hyperward could use it
+# Design note: a control plane for hvmkit, and how hyperward could use it
 
-Written 2026-12-19. A design note answering one owner question: how should `hvworker` be integrated with `hyperward` (a) as an
+Written 2026-12-19. A design note answering one owner question: how should `hvmkit` be integrated with `hyperward` (a) as an
 optional backend behind hyperward's backend interface, (b) as an optional feature inside hyperward's WPF GUI, or (c) as a
 vmconnect-style split (one worker process per VM, a local control pipe, a supervisor, the GUI and CLI as clients)?
 
@@ -11,7 +11,7 @@ changed or committed. Code was read on 2026-12-19. Nothing in either repository 
 
 | Tag | Meaning |
 |---|---|
-| `[hw: path]` | read in this repository (`D:\code\hvworker`, working tree at HEAD 361179e plus other agents' uncommitted edits) |
+| `[hw: path]` | read in this repository (`D:\code\hvmkit`, working tree at HEAD 361179e plus other agents' uncommitted edits) |
 | `[hyp: path]` | read in the hyperward worktree `D:\code\hyperward\.claude\worktrees\heuristic-haslett-c93199` (branch `claude/guest-service-ghidra-bbc101`), paths relative to it |
 | **unconfirmed** | inferred or from general knowledge; no source or code read here. Collected in section 11 |
 
@@ -21,13 +21,13 @@ decides; needs a `RunReport` or equivalent counter per `AGENTS.md`)".
 
 ## 1. What exists today
 
-### 1.1 hvworker
+### 1.1 hvmkit
 
-- One process, one partition, one run. `crates/hvworker/src/main.rs` `run()` reads the kernel and initrd, builds a `VmConfig`,
+- One process, one partition, one run. `crates/hvmkit/src/main.rs` `run()` reads the kernel and initrd, builds a `VmConfig`,
   calls `Vm::boot_linux_with_config(...)`, optionally spawns a stdin thread that calls `ConsoleInput::push`, then calls
-  `vm.run(Duration::from_secs(options.timeout_secs))` and prints the `RunReport` afterwards `[hw: crates/hvworker/src/main.rs:50-135]`.
+  `vm.run(Duration::from_secs(options.timeout_secs))` and prints the `RunReport` afterwards `[hw: crates/hvmkit/src/main.rs:50-135]`.
 - `Vm::run(&mut self, deadline: Duration) -> RunReport` blocks; one host thread per vCPU, this thread services exits
-  `[hw: crates/hvworker-vm/src/vm.rs:2200-2206]`. It returns only on `Ending::{Deadline, GuestPoweredOff, Halt, Failed,
+  `[hw: crates/hvmkit-vm/src/vm.rs:2200-2206]`. It returns only on `Ending::{Deadline, GuestPoweredOff, Halt, Failed,
   Unhandled}` `[hw: vm.rs:177-194]`. The deadline is `--timeout-secs`, 1 to `MAX_TIMEOUT_SECS` `[hw: cli.rs:34]`.
 - Cross-thread handles that already exist while `run` is blocking `[hw: vm.rs:800-862]`: `ShutdownControl::request()`
   (queues one shutdown request on the shutdown IC channel; no effect unless `VmConfig::shutdown`), `ConsoleInput::push(&[u8])`
@@ -36,11 +36,11 @@ decides; needs a `RunReport` or equivalent counter per `AGENTS.md`)".
   `serial` (first `Uart16550::MAX_OUTPUT` = 4 MiB) with `serial_dropped`, `console_output`, `vmbus_log` (2000 lines) with
   `vmbus_log_dropped`, `post_refusals`, `outbox_dropped`, `channels`, `ic` (`IcResults`), `pm1a_powered_off`, `net_frames`,
   `probe_log`, `probe_stats`, `balloon_inflated`, and so on. It exists only after `run` returns.
-- CLI surface `[hw: crates/hvworker/src/cli.rs:246-300]`: `hvworker info | help | run --kernel <path|wsl> [--initrd ...]
+- CLI surface `[hw: crates/hvmkit/src/cli.rs:246-300]`: `hvmkit info | help | run --kernel <path|wsl> [--initrd ...]
   [--cmdline|--cmdline-append|--console-of-record hvc0] [--cpus N] [--mem-mib N] [--console] [--stdin-console] [--timeout-secs N]
   [--net] [--balloon] [--balloon-target-pages N] [--shutdown] [--shutdown-after N] [--kvp] [--kvp-daemon-seconds N]
   [--probe class[,instance][:name]]`. Exit codes are documented at the top of `cli.rs`; `exit_code(&Ending)` maps an ending.
-- KVP: the host has an IC codec and a `KvpStore` (`hvworker-hv`); the built-in daemon initrd (`--initrd builtin-kvp-daemon`)
+- KVP: the host has an IC codec and a `KvpStore` (`hvmkit-hv`); the built-in daemon initrd (`--initrd builtin-kvp-daemon`)
   is what answers the guest side. `docs/kvp-investigation.md` records why a stock guest never reads the negotiation. Whether a
   live host-side query of the store during a run is exposed anywhere: **unconfirmed** (not seen in `vm.rs`).
 - Approved test envelope (`AGENTS.md`): one partition at a time, at most 2 vCPUs, 256 MiB, 60 s, no disk or network, and only
@@ -76,19 +76,19 @@ decides; needs a `RunReport` or equivalent counter per `AGENTS.md`)".
   to a Hyper-V VM; `docs/gui-design.md` section 3.10 is the reserved console slot.
 - **Guest access.** `GuestClient.FromStream(Stream, ...)` is the transport-independent seam; the carrier is chosen in
   `ConnectGuest` `[hyp: src/HyperWard.Native/GuestExports.cs:115-128]`. `docs/vsock-hyperward.md` in this repository is the
-  existing design for reaching hyperward's Linux guest agent over hvworker's virtio-vsock model; it is separate from this note
+  existing design for reaching hyperward's Linux guest agent over hvmkit's virtio-vsock model; it is separate from this note
   and this note does not repeat it.
 - **Platform.** Broker, GUI and managed libraries are Windows-only `[hyp: docs/platforms.md]`.
 
-## 2. What is NOT possible yet (as observed in `hvworker` today)
+## 2. What is NOT possible yet (as observed in `hvmkit` today)
 
 | Capability | State |
 |---|---|
 | Video device / framebuffer / pointer-and-keyboard input device | Not present. No crate models one `[hw: docs/layout.md crate map]`. A framebuffer or input channel in the control protocol is a reserved name only |
-| Disk | The virtio block model exists as a library (`hvworker-virtio`); no CLI option attaches one; stage-1 `storvsc` gives the guest no disk `[hw: AGENTS.md]` |
-| Network frame path | `--net` is a virtio echo peer. `netvsc` stage 1 answers the init handshake only; `netvsc` stage 3 (frame path) and an in-process switch (`crates/hvworker-netswitch`, untracked in the working tree) are **in progress** by other agents. Nothing in this note depends on them |
-| Pause / resume | No pause, suspend or resume function was found in `vm.rs` (a grep for pause/suspend/snapshot returned nothing). **Unconfirmed** that WHP exposes a suitable partition-level suspend through `hvworker-sys` |
-| Snapshot / save | Not present (`hvworker-sys` has dirty-page tracking and XSAVE state, d75a47d, "ignored tests have not been run"). Later |
+| Disk | The virtio block model exists as a library (`hvmkit-virtio`); no CLI option attaches one; stage-1 `storvsc` gives the guest no disk `[hw: AGENTS.md]` |
+| Network frame path | `--net` is a virtio echo peer. `netvsc` stage 1 answers the init handshake only; `netvsc` stage 3 (frame path) and an in-process switch (`crates/hvmkit-netswitch`, untracked in the working tree) are **in progress** by other agents. Nothing in this note depends on them |
+| Pause / resume | No pause, suspend or resume function was found in `vm.rs` (a grep for pause/suspend/snapshot returned nothing). **Unconfirmed** that WHP exposes a suitable partition-level suspend through `hvmkit-sys` |
+| Snapshot / save | Not present (`hvmkit-sys` has dirty-page tracking and XSAVE state, d75a47d, "ignored tests have not been run"). Later |
 | Cancel a running run on demand | Not found. `Vm::run` ends on deadline, power-off, halt or failure; the internal "cancels" counter is the monitor stopping its own processors. A `request_stop` handle is **missing** |
 | Streaming console, stats or events | Missing. Console and serial bytes and all counters are in the `RunReport`, returned only after `run` ends |
 | Long-lived run loop with commands | Missing. Runs are one-shot with a deadline |
@@ -97,25 +97,25 @@ decides; needs a `RunReport` or equivalent counter per `AGENTS.md`)".
 
 ## 3. The three options
 
-### 3.1 Option (a): hvworker as an alternative backend behind `IHyperVBackend`
+### 3.1 Option (a): hvmkit as an alternative backend behind `IHyperVBackend`
 
-What it would look like: a class `HvWorkerBackend : IHyperVBackend` in a new assembly, selected in `Program.cs:211-213` and
+What it would look like: a class `HvmkitBackend : IHyperVBackend` in a new assembly, selected in `Program.cs:211-213` and
 in `HyperWard.Native`'s backend factory (**unconfirmed**: where the DLL chooses its backend was not read).
 
 Fit against the interface:
 
-- Roughly 40 of its ~53 methods have no meaning for hvworker today: disks, DVD, export/import, switches, NICs, checkpoints,
+- Roughly 40 of its ~53 methods have no meaning for hvmkit today: disks, DVD, export/import, switches, NICs, checkpoints,
   `ModifyVm` fields, thumbnails (no video device), host settings. A full implementation is mostly `NotImplemented`
   (`ErrorCode.NotImplemented` exists, used for read-only attach). The interface is shaped around Hyper-V WMI objects.
-- VM identity: `Guid vmId` is the Hyper-V VM id; an hvworker VM has none. The backend or broker would have to mint and persist
+- VM identity: `Guid vmId` is the Hyper-V VM id; an hvmkit VM has none. The backend or broker would have to mint and persist
   ids, and ids from two backends share one namespace in `Policy.VmScope` and the disk ownership record.
-- `CreateVm` / `ModifyVm` / `DeleteVm`: hvworker has no persistent VM object (a run is built from CLI flags and discarded). A
+- `CreateVm` / `ModifyVm` / `DeleteVm`: hvmkit has no persistent VM object (a run is built from CLI flags and discarded). A
   create call would need a stored definition. That is new state outside the scope of this note.
-- The broker holds exactly one backend (`Program.cs:211-213`). Using both Hyper-V and hvworker in one broker needs either a
+- The broker holds exactly one backend (`Program.cs:211-213`). Using both Hyper-V and hvmkit in one broker needs either a
   routing wrapper that dispatches by id, or two broker instances.
 - Spawning: the backend would run inside the broker or the DLL. In DLL mode "the policy is a guard inside one process and not
-  a boundary" (`AGENTS.md`), so a DLL-mode hvworker would start partitions under the caller's own rights with no boundary.
-- Verification rules: every hvworker op would be `written` until a real-host record exists (invariant "Flip `written` to
+  a boundary" (`AGENTS.md`), so a DLL-mode hvmkit would start partitions under the caller's own rights with no boundary.
+- Verification rules: every hvmkit op would be `written` until a real-host record exists (invariant "Flip `written` to
   `verified` there and nowhere else"), and `AGENTS.md` here forbids partitions without the owner.
 
 Changes by repo:
@@ -123,66 +123,66 @@ Changes by repo:
 | Repo | Changes |
 |---|---|
 | hyperward | new assembly with the backend; routing wrapper or second broker; `OpCatalog` rows; id minting and persistence; `Program.cs`; `docs/policy.md` ; tests; the Python binding is unaffected for ops that exist |
-| hvworker | as in option (c) anyway: a library or process API with a long-lived run and commands (section 2). Linking Rust into a NativeAOT/managed process means a C ABI or a child process; a child process is option (c) |
+| hvmkit | as in option (c) anyway: a library or process API with a long-lived run and commands (section 2). Linking Rust into a NativeAOT/managed process means a C ABI or a child process; a child process is option (c) |
 
 Verdict: (a) alone is not a standalone option, since the backend would still need a process boundary and a command protocol to
-reach hvworker (see 3.3). As the *consumer* of (c) it can be thin (section 6).
+reach hvmkit (see 3.3). As the *consumer* of (c) it can be thin (section 6).
 
 ### 3.2 Option (b): an optional GUI feature inside the WPF GUI
 
 - The GUI is "a broker client only", built on `HyperWard.Broker.Client` and nothing else (`AGENTS.md`, `architecture.md`). Putting
-  hvworker code or a worker launcher in `HyperWard.Gui` / `Gui.ViewModels` breaks that invariant and hands a UI process the right
+  hvmkit code or a worker launcher in `HyperWard.Gui` / `Gui.ViewModels` breaks that invariant and hands a UI process the right
   to start partitions: the GUI runs as the caller, not the service account, so it would start partitions with the user's rights,
   outside broker policy, audit and approval.
 - A GUI that spawns workers also ties worker lifetime to the GUI window; closing the GUI would kill VMs, or orphan them.
 - The existing console slot (`gui-design.md` 3.10) is already specified as backed by the broker (`get_thumbnail`) and for input
-  by `rdpkit`; hvworker has neither video nor input devices (section 2), so there is nothing for such a pane to show except a
+  by `rdpkit`; hvmkit has neither video nor input devices (section 2), so there is nothing for such a pane to show except a
   serial text pane.
 
-Changes by repo: hyperward: `HyperWard.Gui*` gains hvworker code and a launcher, violating the layering and the "nothing else
-references it" line; hvworker: still needs the command protocol. Verdict: not recommended; it duplicates (c) in the worst place.
+Changes by repo: hyperward: `HyperWard.Gui*` gains hvmkit code and a launcher, violating the layering and the "nothing else
+references it" line; hvmkit: still needs the command protocol. Verdict: not recommended; it duplicates (c) in the worst place.
 
 ### 3.3 Option (c): vmconnect-style split
 
 ```
- GUI (WPF)   CLI / MCP / Python        hvworker-cli (standalone, unchanged)
+ GUI (WPF)   CLI / MCP / Python        hvmkit-cli (standalone, unchanged)
     \             |                          |
      broker pipe (JSON lines, caller SID, policy, audit)         [existing]
                   |
         hyperward-broker  --- supervisor module (new) ---
                   |  spawn / supervise / kill, one child per VM
         +---------+---------+
-   hvworker --serve   hvworker --serve        (one process, one partition each)
+   hvmkit --serve   hvmkit --serve        (one process, one partition each)
         |   control: NDJSON   |   console: raw bytes   (later: display, input)
 ```
 
 Meaning: the process that owns the partition (the "worker") is separate from whatever shows it. Clients talk to a local pipe;
-the worker can outlive a client. Today's `hvworker run` stays exactly as is (the standalone CLI, unchanged), and a new
+the worker can outlive a client. Today's `hvmkit run` stays exactly as is (the standalone CLI, unchanged), and a new
 long-lived mode is added beside it.
 
 Changes by repo:
 
 | Repo | Changes |
 |---|---|
-| hvworker | a new subcommand, e.g. `hvworker serve` (the existing `run` untouched), that builds a `Vm` and runs it on a thread while a control loop answers commands; a stop handle on `Vm`; a streaming console tap; a stats snapshot; a control-protocol crate (new, pure, `forbid(unsafe)`); `docs/layout.md`, `ROADMAP.md` rows. Named-pipe server in Rust needs `unsafe` or a dependency, see 5.2 |
-| hyperward | supervisor module in `HyperWard.Broker` (spawn, watch, kill, abnormal exit cleanup); a typed client for the control protocol (likely a new small assembly, not in `Core`); a routing/composite backend or new operation family, section 6; `OpCatalog` rows; docs. GUI: no hvworker code; new broker ops are used through `Broker.Client` like any other |
+| hvmkit | a new subcommand, e.g. `hvmkit serve` (the existing `run` untouched), that builds a `Vm` and runs it on a thread while a control loop answers commands; a stop handle on `Vm`; a streaming console tap; a stats snapshot; a control-protocol crate (new, pure, `forbid(unsafe)`); `docs/layout.md`, `ROADMAP.md` rows. Named-pipe server in Rust needs `unsafe` or a dependency, see 5.2 |
+| hyperward | supervisor module in `HyperWard.Broker` (spawn, watch, kill, abnormal exit cleanup); a typed client for the control protocol (likely a new small assembly, not in `Core`); a routing/composite backend or new operation family, section 6; `OpCatalog` rows; docs. GUI: no hvmkit code; new broker ops are used through `Broker.Client` like any other |
 
 ## 4. Comparison
 
 | Criterion | (a) backend only | (b) GUI feature | (c) split, then thin backend |
 |---|---|---|---|
-| Needs a long-lived hvworker run loop | yes | yes | yes (it is the work) |
+| Needs a long-lived hvmkit run loop | yes | yes | yes (it is the work) |
 | Fit with `IHyperVBackend` | poor: ~40 of ~53 methods meaningless; no VM ids | n/a | thin consumer only, section 6 |
 | Keeps GUI "broker client only" | yes | **no** | yes |
 | Policy, audit, approval apply | yes in the broker; **no boundary in DLL mode** | **no** (GUI's own rights) | yes in broker |
 | Worker survives client exit | no unless a process boundary is added | no | yes (design choice, section 7) |
-| hvworker usable standalone | only through the backend | only via the GUI | yes, CLI unchanged |
+| hvmkit usable standalone | only through the backend | only via the GUI | yes, CLI unchanged |
 | Fault isolation (a bad guest takes one worker) | no (in-process) or needs (c) | no | yes, one process per VM |
 | Reuses existing hyperward code | `Core` ops, `OpCatalog` | `Broker.Client` | broker, `Broker.Client`, `VmEventHub`, `ConfinedChild`/`JobObject` (reuse **unconfirmed**) |
 | Verification burden | every op `written` | UI untested against a real worker | protocol testable with a fake worker, no partition |
 | Cost | high (interface mismatch) | low, but wrong place | medium; staged |
 
-The recommendation to test was: (c), with hvworker standalone and its CLI unchanged, then a thin optional hyperward backend
+The recommendation to test was: (c), with hvmkit standalone and its CLI unchanged, then a thin optional hyperward backend
 that speaks the control protocol, and the GUI stays a broker client only. **Tested against the code, it holds with one
 correction**: the "thin backend" cannot be an `IHyperVBackend` that implements the whole interface (section 3.1); it is better
 a routing wrapper over the existing backend plus a small separate operation family, section 6. The GUI-stays-a-broker-client
@@ -196,7 +196,7 @@ Starting a partition is the highest-impact action of the whole design: it consum
 or later devices, exposes host-side parsers to guest-chosen bytes. Proposed (not decided):
 
 - Only the supervisor starts workers. Clients never spawn one in the broker deployment. A standalone user running
-  `hvworker run` keeps working as today, under the owner-word rule of `AGENTS.md`.
+  `hvmkit run` keeps working as today, under the owner-word rule of `AGENTS.md`.
 - The broker applies its normal path: caller identified by SID, policy from config, audit record, optional operator approval
   on the admin pipe. Which tier a worker start needs is **OWNER QUESTION O1**.
 - The worker's own account: the broker service account is in Hyper-V Administrators and so is powerful. Whether the worker
@@ -210,11 +210,11 @@ Two transports, both proposed; the owner chooses (O6):
 1. **Child's stdio (broker-spawned).** The broker creates the child with redirected stdin/stdout as anonymous pipes. No name,
    no ACL surface, readable only by the parent, and EOF on stdin is a natural "supervisor is gone" signal. Binary console data
    needs its own pipe pair or framed multiplexing (5.3).
-2. **Named pipe (standalone attach, vmconnect style).** `\\.\pipe\hvworker-<instance-id>` with a DACL built like
+2. **Named pipe (standalone attach, vmconnect style).** `\\.\pipe\hvmkit-<instance-id>` with a DACL built like
    `BrokerServer.BuildSecurity` `[hyp: BrokerServer.cs:125-140]`: deny the network SID, allow the owner and the supervisor
    account. Single-instance enforcement through "first pipe instance" semantics: **unconfirmed** for the Rust side.
-   `unsafe` is forbidden outside `hvworker-sys` (`AGENTS.md`); a Rust named-pipe *server* with an explicit DACL needs
-   `unsafe` Win32 calls, so either the code goes in `hvworker-sys` (a decision about `PLAN.md` D2: **O7**), or the **direction is
+   `unsafe` is forbidden outside `hvmkit-sys` (`AGENTS.md`); a Rust named-pipe *server* with an explicit DACL needs
+   `unsafe` Win32 calls, so either the code goes in `hvmkit-sys` (a decision about `PLAN.md` D2: **O7**), or the **direction is
    inverted**: the supervisor (C#, which already builds pipe ACLs) creates the pipe and the worker connects out as a client.
    Whether `std::fs::OpenOptions` can open a named pipe client end without `unsafe` is **unconfirmed** but widely done.
 
@@ -231,7 +231,7 @@ Peer identity on a named pipe the worker serves would use the same `RunAsClient`
 - No secret is ever a guest-visible value. Guest output is untrusted data, as in hyperward ("Guest output is untrusted data and
   is marked as such"): console bytes and KVP values must reach clients as data (bounded, escaped by the client), not as
   instructions.
-- `hvworker-guestlink` binds `127.0.0.1` only and its port has no access control (`AGENTS.md`); the control protocol must not
+- `hvmkit-guestlink` binds `127.0.0.1` only and its port has no access control (`AGENTS.md`); the control protocol must not
   reuse that loopback port style.
 
 ### 5.4 Policy tiers
@@ -246,7 +246,7 @@ hyperward's tiers stay independent grants. Mapping proposals, none decided:
 | console input | `guest-exec` (matches "type and click at a VM's console", `docs/policy.md` "Console input") | |
 | kill a worker holding unsaved state | `operate` or `destructive` | **O3** |
 
-**OWNER QUESTION O1.** Is "may start an hvworker partition" a new tier (for example `hvworker`), a separate grant outside the
+**OWNER QUESTION O1.** Is "may start an hvmkit partition" a new tier (for example `hvmkit`), a separate grant outside the
 tier list, or covered by `provision` or `operate`? A new tier changes `Policy`, `OpCatalog`, `docs/policy.md`, the broker config
 schema and the GUI's policy page. Listed, not decided.
 
@@ -263,7 +263,7 @@ exists:
    worker from a stored definition. They enter `OpCatalog.All` with status `written`.
 
 The GUI sees only broker ops through `HyperWard.Broker.Client`, as for every screen in `docs/gui-design.md`. A serial console
-pane would be a new GUI screen over a new broker op; no hvworker type is referenced by the GUI.
+pane would be a new GUI screen over a new broker op; no hvmkit type is referenced by the GUI.
 
 ## 7. Lifecycle
 
@@ -273,14 +273,14 @@ pane would be a new GUI screen over a new broker op; no hvworker type is referen
 | Supervise | worker emits a `state` event on each change and a heartbeat; supervisor times out a silent worker |
 | Single instance per VM | supervisor keeps a table by VM id and refuses a second start; the worker additionally holds an OS-level exclusive object named by the instance id (named pipe first instance or mutex), so two supervisors cannot both start it. Cross-supervisor behaviour **unconfirmed** |
 | Stop | graceful: send the shutdown IC request (`ShutdownControl::request`, which exists), wait a bounded time for `Ending::GuestPoweredOff`, then force: needs the missing stop handle (section 2). The bound is a caller-chosen value in the request, not a default fixed here |
-| Kill | supervisor terminates the process; the OS releases the partition handle (`Partition` has a `Drop` calling `WHvDeletePartition`, `[hw: hvworker-sys/src/lib.rs:247-252]`, but a terminated process does not run `Drop`; whether Windows tears the partition down on handle close is **unconfirmed**) |
+| Kill | supervisor terminates the process; the OS releases the partition handle (`Partition` has a `Drop` calling `WHvDeletePartition`, `[hw: hvmkit-sys/src/lib.rs:247-252]`, but a terminated process does not run `Drop`; whether Windows tears the partition down on handle close is **unconfirmed**) |
 | Abnormal-exit cleanup | job object `KILL_ON_JOB_CLOSE` semantics for children when the broker dies: **unconfirmed**; partitions left behind by a dead worker: **unconfirmed** whether any can exist |
 | Orphan detection | on broker start, enumerate worker processes by image name and instance id; no state file in the repository; a worker that sees its control channel EOF for longer than a caller-set grace stops itself |
 | Detach | a client disconnecting from the control pipe does not stop the VM; it is a design choice (vmconnect-like) and **O4** asks whether it is wanted |
 
 ## 8. Resource caps
 
-Reuse what `hvworker` already enforces and report through existing counters (`AGENTS.md`): 256 GPADLs and 256 open channels;
+Reuse what `hvmkit` already enforces and report through existing counters (`AGENTS.md`): 256 GPADLs and 256 open channels;
 1024 KVP items per pool; a 1 MiB console transmit; a 128 MiB block request; 4096 pending vsock control packets; for probes 4096
 packets, 1 MiB and 1024 events undrained; an outbox of `MAX_OUTBOX` = 256 messages per vCPU (`outbox_dropped`); a VMBus log of
 2000 lines (`vmbus_log_dropped`, `post_refusals`); IC ring reads of 64 packets per pass and 4096 bytes per packet; a UART output
@@ -307,7 +307,7 @@ of **O1**.
   JSON. Not multiplexed on the control channel so that a stalled reader cannot delay control replies.
 - **Later**: `display` (framebuffer) and `input` channels as further named streams, announced in `hello.channels`; nothing exists
   to feed them today (section 2).
-- **Version negotiation**: the worker speaks first (as the guest agents do): `{"event":"hello","proto":[1],"worker":"hvworker",
+- **Version negotiation**: the worker speaks first (as the guest agents do): `{"event":"hello","proto":[1],"worker":"hvmkit",
   "build":"..."}`; the client answers `{"op":"hello","proto":1,"token":"..."}`; the worker replies with the chosen version and
   the capability list (`caps`: for example `"shutdown"`, `"console"`, `"balloon"`, `"kvp"`, `"probe"`). A mismatch is an error and
   a close. Capabilities, not version numbers, say what a build supports, so an old client works with a new worker.
@@ -351,13 +351,13 @@ vocabulary. Error codes would reuse hyperward's `ErrorCode` names (`INVALID_STAT
 
 - The worker keeps a ring of recent console/serial bytes (a new cap, **O5**); `console_attach` with `replay` sends the ring,
   then live bytes. The reply states `dropped_before`, the number of bytes that scrolled out before the client attached, so no
-  loss is silent (matches the hvworker rule: "do not drop anything silently").
+  loss is silent (matches the hvmkit rule: "do not drop anything silently").
 - Each attached client has a bounded send queue. A client that does not read is dropped (not allowed to stall the VM), with a
   `console_dropped` count reported in `stats`, like `serial_dropped` today. Today the console bytes go to `RunReport` after the
   run; making them stream means a tap in the monitor on the UART and virtio console output paths. Where exactly: **unconfirmed**.
 - Input: `ConsoleInput::push` already exists and wakes the monitor. Console input is a `guest-exec`-like action (5.4).
 
-### 9.4 What each message needs in hvworker
+### 9.4 What each message needs in hvmkit
 
 | Message | Exists today | Missing |
 |---|---|---|
@@ -381,11 +381,11 @@ owner's word in chat in that session (`AGENTS.md`).
 | Stage | Work | Done when |
 |---|---|---|
 | 0 | Owner answers O1 to O7 | answers recorded in this note or `docs/plan.md` |
-| 1 | hvworker: a pure control-protocol crate (messages, framing, version negotiation) with a **fake worker**; no partition | the four gates pass; message round-trip and malformed-input tests, including a line over the cap, an unknown member, a wrong version and a bad token; a test broken once to watch it fail (`AGENTS.md`) |
-| 2 | hvworker: `serve` mode against a fake `Vm` trait object; stop handle and streaming console tap designed with the real `Vm` | unit tests with the fake; `hvworker run` byte-for-byte unchanged (existing 27 unit tests and smoke test still pass) |
-| 3 | hvworker: `serve` against the real `Vm`, one partition, within the approved envelope (1 partition, at most 2 vCPUs, 256 MiB, 60 s, no disk or network) | owner present; start, console, graceful stop, power-off, stats observed on a real guest and recorded (`docs/vmbus-observed.md` style); no leaked partition afterwards |
+| 1 | hvmkit: a pure control-protocol crate (messages, framing, version negotiation) with a **fake worker**; no partition | the four gates pass; message round-trip and malformed-input tests, including a line over the cap, an unknown member, a wrong version and a bad token; a test broken once to watch it fail (`AGENTS.md`) |
+| 2 | hvmkit: `serve` mode against a fake `Vm` trait object; stop handle and streaming console tap designed with the real `Vm` | unit tests with the fake; `hvmkit run` byte-for-byte unchanged (existing 27 unit tests and smoke test still pass) |
+| 3 | hvmkit: `serve` against the real `Vm`, one partition, within the approved envelope (1 partition, at most 2 vCPUs, 256 MiB, 60 s, no disk or network) | owner present; start, console, graceful stop, power-off, stats observed on a real guest and recorded (`docs/vmbus-observed.md` style); no leaked partition afterwards |
 | 4 | hyperward: supervisor and typed protocol client against the **fake worker** only; broker ops `written` | `dotnet build` and `dotnet test` pass; `OpCatalog` and `docs/mcp.md` agree; policy test for the O1 answer; no partition |
-| 5 | hyperward: routing wrapper and `subscribe` events for worker VMs; GUI screens only through `Broker.Client` | broker tests; GUI view-model tests with the in-memory path; no hvworker type referenced from `HyperWard.Gui*` (a test or a project-reference check) |
+| 5 | hyperward: routing wrapper and `subscribe` events for worker VMs; GUI screens only through `Broker.Client` | broker tests; GUI view-model tests with the in-memory path; no hvmkit type referenced from `HyperWard.Gui*` (a test or a project-reference check) |
 | 6 | Real-host run of stage 4 and 5 with a real worker | owner present; recorded in the format of `real-host-verification.md`; only then may a row become `verified` |
 | 7 | Later: display and input channels, snapshot, disks, network | blocked on the devices that do not exist yet (section 2; netvsc stage 3 and the in-process switch are in progress) |
 
@@ -394,7 +394,7 @@ owner's word in chat in that session (`AGENTS.md`).
 1. **Interface mismatch** pushes work into hyperward's `Core`; mitigated by keeping workers outside `IHyperVBackend` (section 6).
 2. **A new, long-lived process mode in a research prototype** whose `run` "has not been exercised on a guest" (`AGENTS.md`);
    the control plane would be built on an unproven run path.
-3. **`unsafe` boundary**: a named-pipe server with an ACL pulls Win32 code toward `hvworker-sys` (O7).
+3. **`unsafe` boundary**: a named-pipe server with an ACL pulls Win32 code toward `hvmkit-sys` (O7).
 4. **Partitions leaking** after an abnormal exit or kill; whether the OS reclaims them is unconfirmed.
 5. **Stalled client** stalling the VM or the control loop; mitigated by bounded queues, separate console stream and drop-with-count.
 6. **Privilege**: a worker under the broker's account runs a WHP partition with Hyper-V Administrator rights (O2).
@@ -403,7 +403,7 @@ owner's word in chat in that session (`AGENTS.md`).
    (hyperward) and the worker `proto` are separate numbers.
 9. **Windows-only**: broker and GUI are Windows-only already; no new cost, but worker on another host OS is not in scope.
 10. **Concurrent agents**: netvsc stage 3 and the in-process switch are in progress in this tree; the `Vm` surface they touch
-    (`netvsc.rs`, `probe.rs`, `hvworker-netswitch`) may change under a `serve` mode.
+    (`netvsc.rs`, `probe.rs`, `hvmkit-netswitch`) may change under a `serve` mode.
 11. **Test envelope**: the approved envelope has no disk or network, so the first real-host runs prove only console, shutdown,
     stats and KVP.
 
@@ -416,7 +416,7 @@ owner's word in chat in that session (`AGENTS.md`).
 - Whether hyperward's `JobObject` / `ConfinedChild` can be reused for a long-lived child (they are used for one-shot CLI children;
   only their file names were read).
 - Where `HyperWard.Native` chooses its backend (DLL mode); only the broker's selection was read.
-- Whether WHP provides a partition-level suspend usable for pause/resume; whether `hvworker-sys` wraps it.
+- Whether WHP provides a partition-level suspend usable for pause/resume; whether `hvmkit-sys` wraps it.
 - Whether a live host-side `KvpStore` query is reachable during a run.
 - Where in the monitor a streaming console tap would attach, and whether `Vm::report` can be called during `run`.
 - How worker VM ids would be persisted, and cross-supervisor single-instance behaviour.
@@ -437,9 +437,9 @@ O10 stay open. No partition run is authorised by these answers.
 | O4 | A worker stops when its supervisor stops; closing a client or viewer leaves it running |
 | O5 | Fixed conservative bounds: 64 KiB per control line, 4 viewers per worker, 1 MiB console scrollback, 256 KiB queue per viewer, 100 events a second, 30 s shutdown wait before a forced stop, no maximum lifetime (proposed values, not measured) |
 | O6 | The control channel is the worker's standard input and output, held by the supervisor |
-| O7 | No new `unsafe` for named pipes in `hvworker-sys`; a client-facing pipe belongs to the supervisor side |
+| O7 | No new `unsafe` for named pipes in `hvmkit-sys`; a client-facing pipe belongs to the supervisor side |
 
-- **O1.** Is "start an hvworker partition" a new policy tier, a separate grant outside the five tiers, or covered by `provision`
+- **O1.** Is "start an hvmkit partition" a new policy tier, a separate grant outside the five tiers, or covered by `provision`
   or `operate`? Do hyperward's limits (`memory_mb`, `processors`, `vms`) apply to a worker start?
 - **O2.** Under which account does a worker run: the broker's service account, or a restricted account or token inside a job
   object?
@@ -449,10 +449,10 @@ O10 stay open. No partition run is authorised by these answers.
   maximum worker lifetime (a `serve` mode has no deadline); and the graceful-stop wait before power-off.
 - **O6.** Control transport: child stdio (broker-spawned only), a named pipe (standalone attach too), or both; and, for a named
   pipe, which side is the server.
-- **O7.** May `unsafe` for a named pipe go into `hvworker-sys` (a change to `PLAN.md` D2), or must the pipe server live in the
+- **O7.** May `unsafe` for a named pipe go into `hvmkit-sys` (a change to `PLAN.md` D2), or must the pipe server live in the
   supervisor?
 - **O8.** Where does the supervisor live: inside `hyperward-broker`, or a separate service that the broker talks to?
-- **O9.** Does the optional hyperward integration live in the hyperward repository, in hvworker, or in a third repository, and
+- **O9.** Does the optional hyperward integration live in the hyperward repository, in hvmkit, or in a third repository, and
   which side owns the protocol definition?
 - **O10.** Is a separate `console` tier (reserved in `docs/gui-design.md` 3.10) to be introduced before a console stream is
   exposed to clients?

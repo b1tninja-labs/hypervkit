@@ -1,12 +1,12 @@
-//! Tests that kill the surviving mutant of `docs/mutation-audit-round2-2026-12-19.md` for `hvworker-netvsc`.
+//! Tests that kill the surviving mutant of `docs/mutation-audit-round2-2026-12-19.md` for `hvmkit-netvsc`.
 //! Public API only; the packet builders are the test's own. Line numbers are those of audit base `4f875d9`.
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 
 use std::collections::BTreeMap;
 
-use hvworker_netvsc::NetvscResponder;
-use hvworker_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
-use hvworker_vmbus::{PageMemory, SparseMemory};
+use hvmkit_netvsc::NetvscResponder;
+use hvmkit_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
+use hvmkit_vmbus::{PageMemory, SparseMemory};
 
 const RECV_HANDLE: u32 = 0xe1e11;
 const REQ_PFN: u64 = 0x100;

@@ -6,9 +6,9 @@ use crate::vm::{
     GuestClock, MultibootBoot, NetBackendFactory, NetPump, ProbeSpec, VmConfig, WindowsDisk,
 };
 use crate::{GpuConfig, SystemClock};
-use hvworker_hv::ic::timesync::FixedClock;
-use hvworker_virtio::blk::MemBackend;
-use hvworker_virtio::net::EchoBackend;
+use hvmkit_hv::ic::timesync::FixedClock;
+use hvmkit_virtio::blk::MemBackend;
+use hvmkit_virtio::net::EchoBackend;
 use std::sync::Arc;
 use std::time::Duration;
 

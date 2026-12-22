@@ -1,7 +1,7 @@
 //! Round 5 survivors (docs/mutation-audit-round5-2026-12-20.md, rows 1 to 3): the REX and prefix byte tables of
 //! `StringInsn::decode`. Encodings are from memory and unconfirmed, as in the decoder's own documentation.
 
-use hvworker_sys::mmio_decode::{CodeMode, Refusal, StringInsn, StringOp};
+use hvmkit_sys::mmio_decode::{CodeMode, Refusal, StringInsn, StringOp};
 
 const AFTER_REX: [u8; 11] = [
     0x66, 0x67, 0xf0, 0xf2, 0xf3, 0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65,

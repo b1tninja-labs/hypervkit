@@ -1,20 +1,20 @@
 [package]
-name = "hvworker-netpeer"
+name = "hvmkit-netpeer"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "hvworker-netpeer: pure protocol peer (ARP, ICMPv4 echo, minimal DHCPv4 server) attached as one more port of the in-process switch; no partition, no sockets, no unsafe"
+description = "hvmkit-netpeer: pure protocol peer (ARP, ICMPv4 echo, minimal DHCPv4 server) attached as one more port of the in-process switch; no partition, no sockets, no unsafe"
 publish = false
 
 [dependencies]
-hvworker-netport = { path = "../hvworker-netport" }
+hvmkit-netport = { path = "../hvmkit-netport" }
 
 [dev-dependencies]
-hvworker-testkit = { path = "../hvworker-testkit" }
-hvworker-netswitch = { path = "../hvworker-netswitch" }
-hvworker-pci = { path = "../hvworker-pci" }
-hvworker-virtio = { path = "../hvworker-virtio" }
+hvmkit-testkit = { path = "../hvmkit-testkit" }
+hvmkit-netswitch = { path = "../hvmkit-netswitch" }
+hvmkit-pci = { path = "../hvmkit-pci" }
+hvmkit-virtio = { path = "../hvmkit-virtio" }
 
 [lints]
 workspace = true

@@ -1,10 +1,10 @@
-//! Tests that kill the surviving mutants of `docs/mutation-audit-round2-2026-12-19.md` for `hvworker-vmbus`.
+//! Tests that kill the surviving mutants of `docs/mutation-audit-round2-2026-12-19.md` for `hvmkit-vmbus`.
 //! Public API only. Line numbers are those of audit base `4f875d9`.
 #![allow(clippy::missing_panics_doc, clippy::assert_is_empty)]
 
-use hvworker_vmbus::host::{MAX_CHANNELS, MAX_GPADLS};
-use hvworker_vmbus::message::{self, HostMessage, HvsockError, InitiateContact, Offer};
-use hvworker_vmbus::{Host, HvMessage, MAX_PENDING_HOST_MESSAGES, RescindError};
+use hvmkit_vmbus::host::{MAX_CHANNELS, MAX_GPADLS};
+use hvmkit_vmbus::message::{self, HostMessage, HvsockError, InitiateContact, Offer};
+use hvmkit_vmbus::{Host, HvMessage, MAX_PENDING_HOST_MESSAGES, RescindError};
 
 const CLASS: [u8; 16] = [0x39; 16];
 

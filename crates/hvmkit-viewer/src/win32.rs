@@ -381,7 +381,7 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: Wparam, l: Lparam) -
 /// # Errors
 /// A message naming the call that failed.
 pub fn run(config: Config, on_tick: Option<Tick>) -> Result<Outcome, String> {
-    let class_name = wide("HvworkerViewerWindow");
+    let class_name = wide("HvmkitViewerWindow");
     let title = wide(&config.title);
     // Client size: the picture, shrunk to fit 1280 x 800 and never below 160 x 120.
     let (iw, ih) = (config.image.width, config.image.height);

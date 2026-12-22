@@ -1,8 +1,8 @@
-//! Tests that kill the surviving mutants of `docs/mutation-audit-round3-2026-12-20.md` for `hvworker-netvsc`.
+//! Tests that kill the surviving mutants of `docs/mutation-audit-round3-2026-12-20.md` for `hvmkit-netvsc`.
 //! Public API only. Line numbers are those of audit base `420ce88`.
 #![allow(clippy::missing_panics_doc)]
 
-use hvworker_netvsc::{NetvscLink, NetvscResponder, rndis};
+use hvmkit_netvsc::{NetvscLink, NetvscResponder, rndis};
 
 fn counters(r: &NetvscResponder) -> (u64, u64) {
     let s = r.stats();

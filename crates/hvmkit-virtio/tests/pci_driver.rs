@@ -6,14 +6,14 @@
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 #![allow(clippy::assert_is_empty, clippy::doc_markdown, clippy::unused_self)]
 
-use hvworker_pci::Space;
-use hvworker_virtio::console::{self, ConsoleDevice};
-use hvworker_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
-use hvworker_virtio::pci::{NO_VECTOR, PciEvent, common, layout};
-use hvworker_virtio::queue::DESC_F_WRITE;
-use hvworker_virtio::{EntropyDevice, GuestMemory};
+use hvmkit_pci::Space;
+use hvmkit_virtio::console::{self, ConsoleDevice};
+use hvmkit_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
+use hvmkit_virtio::pci::{NO_VECTOR, PciEvent, common, layout};
+use hvmkit_virtio::queue::DESC_F_WRITE;
+use hvmkit_virtio::{EntropyDevice, GuestMemory};
 
-use hvworker_testkit::{BAR_BASE, Handler, QSIZE, SLOT, World, q_avail};
+use hvmkit_testkit::{BAR_BASE, Handler, QSIZE, SLOT, World, q_avail};
 
 const TX: usize = console::TRANSMITQ as usize;
 const RX: usize = console::RECEIVEQ as usize;

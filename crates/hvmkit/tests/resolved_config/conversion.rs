@@ -5,9 +5,9 @@
 //! The desugaring lives here, not in the library: the command line starts to build profiles at M3.
 
 use super::{ATOMS, Scratch, all_cases, command_line, main_fills, parse_run};
-use hvworker::cli::{self, RunOptions};
-use hvworker_vm::machine::{HyperV, MachineProfile, RunInputs};
-use hvworker_vm::vm::VmConfig;
+use hvmkit::cli::{self, RunOptions};
+use hvmkit_vm::machine::{HyperV, MachineProfile, RunInputs};
+use hvmkit_vm::vm::VmConfig;
 
 /// The built-in a command line starts from, with each of its flags applied as an edit.
 fn desugar(options: &RunOptions) -> MachineProfile {

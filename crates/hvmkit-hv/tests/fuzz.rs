@@ -23,7 +23,7 @@
 
 use std::collections::BTreeMap;
 
-use hvworker_hv::ic::{
+use hvmkit_hv::ic::{
     self, HEADER_SIZE, IcError, IcHeader, IcVersion, IcVersions, MAX_PACKET, REPLY_FLAGS,
     guest_service, heartbeat, kvp, negotiate, shutdown,
 };

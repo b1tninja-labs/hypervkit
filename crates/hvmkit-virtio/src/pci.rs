@@ -2,12 +2,12 @@
 //! five-capability layout of one memory BAR, the common configuration register file, the notify region, the ISR
 //! status byte, the device-specific configuration window and MSI-X routing.
 //!
-//! Like the rest of this crate it does no I/O. `hvworker_pci::PciBus` owns the [`Function`] (the configuration
+//! Like the rest of this crate it does no I/O. `hvmkit_pci::PciBus` owns the [`Function`] (the configuration
 //! space, the BAR and the MSI-X table); this type owns what the BAR decodes to. A caller wires them together:
 //!
 //! 1. [`VirtioPciDevice::function`] builds the `Function` to put on the bus; the caller keeps the returned device
 //!    next to it.
-//! 2. A `BarHandler` forwards [`HitTarget::Bar`](hvworker_pci::HitTarget::Bar) accesses to
+//! 2. A `BarHandler` forwards [`HitTarget::Bar`](hvmkit_pci::HitTarget::Bar) accesses to
 //!    [`VirtioPciDevice::bar_read`] and [`VirtioPciDevice::bar_write`] (the bus itself serves the MSI-X table and
 //!    PBA, which sit in the same BAR).
 //! 3. After any access, and after the host fed the device ([`VirtioPciDevice::pump`],
@@ -26,7 +26,7 @@
 
 use std::fmt;
 
-use hvworker_pci::{BarSpec, Function, MsixConfig, MsixMessage, PciError, VirtioCap};
+use hvmkit_pci::{BarSpec, Function, MsixConfig, MsixMessage, PciError, VirtioCap};
 
 use crate::device::VirtioDevice;
 use crate::memory::GuestMemory;

@@ -1,4 +1,4 @@
-//! The I/O port exit context, decoded: the string-instruction fields `IoAccess::decode` in `hvworker-vm` leaves out.
+//! The I/O port exit context, decoded: the string-instruction fields `IoAccess::decode` in `hvmkit-vm` leaves out.
 //!
 //! `WHV_X64_IO_PORT_ACCESS_CONTEXT` is 96 bytes (`WinHvPlatformDefs.h:2963-2980`, `C_ASSERT` at `:2982`): `InstructionByteCount`
 //! u8 at +0, three reserved bytes, `InstructionBytes[16]` at +4, `AccessInfo` u32 at +20, `PortNumber` u16 at +24,

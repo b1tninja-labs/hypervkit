@@ -1,5 +1,5 @@
-//! The test-only virtio-pci "driver" shared by the integration tests of `hvworker-virtio`, `hvworker-netport` and
-//! `hvworker-netpeer`: it finds a virtio-pci device the way Linux does and brings it up
+//! The test-only virtio-pci "driver" shared by the integration tests of `hvmkit-virtio`, `hvmkit-netport` and
+//! `hvmkit-netpeer`: it finds a virtio-pci device the way Linux does and brings it up
 //! (`virtio:virtio-1.4§3.1.1`, `virtio:virtio-1.4§4.1`), against a `PciBus` reached through configuration
 //! mechanism #1 (ports 0xCF8/0xCFC) and a `VecMemory` guest. The PCI-level steps (BAR sizing, capability walk,
 //! MSI-X programming) follow what the Linux PCI core and `virtio_pci_modern` do, from the author's knowledge of
@@ -14,10 +14,10 @@
     clippy::return_self_not_must_use
 )]
 
-use hvworker_pci::{BarHandler, BarHit, MsixMessage, PciBus, Space};
-use hvworker_virtio::mmio::{F_VERSION_1, status};
-use hvworker_virtio::pci::{NO_VECTOR, VirtioPciDevice, cfg_type, common, layout};
-use hvworker_virtio::{GuestMemory, VecMemory, VirtioDevice};
+use hvmkit_pci::{BarHandler, BarHit, MsixMessage, PciBus, Space};
+use hvmkit_virtio::mmio::{F_VERSION_1, status};
+use hvmkit_virtio::pci::{NO_VECTOR, VirtioPciDevice, cfg_type, common, layout};
+use hvmkit_virtio::{GuestMemory, VecMemory, VirtioDevice};
 
 /// PCI device (slot) number the device under test is attached at.
 pub const SLOT: u8 = 3;

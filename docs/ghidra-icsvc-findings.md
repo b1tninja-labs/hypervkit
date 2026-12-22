@@ -1,11 +1,11 @@
-# Ghidra findings: the Windows guest integration services (`icsvc.dll`), against hvworker's IC codec
+# Ghidra findings: the Windows guest integration services (`icsvc.dll`), against hvmkit's IC codec
 
 Written 2026-12-19. Read-only reverse engineering of the guest-side Windows binary `C:\Windows\System32\icsvc.dll`
 (359,776 bytes, image base `0x180000000`, imported into the Ghidra project `hyperv` as `/guest/icsvc.dll`). Nothing was
 run, patched or written; the original binary was only read through Ghidra. No decompiler dump is kept here: function
 addresses, constants, small layouts and one-line evidence summaries only. This note closes or narrows U1 to U13 of
-`docs/windows-guest-services-plan.md` (its rung R0) and lists the places where `crates/hvworker-hv/src/ic` and
-`crates/hvworker-vm/src/services.rs` disagree with what the guest binary does.
+`docs/windows-guest-services-plan.md` (its rung R0) and lists the places where `crates/hvmkit-hv/src/ic` and
+`crates/hvmkit-vm/src/services.rs` disagree with what the guest binary does.
 
 Confidence words: **high** = a constant or a branch read directly in decompiled code and consistent across two
 functions; **medium** = read once, or a field name inferred from a Win32 call it feeds; **low** = inferred, not traced.
@@ -50,7 +50,7 @@ log strings "GUID lookup failed for TypeGuid" and "... InstanceGuid" and passes 
 | 6 | `276aacf4-ac15-426c-98dd-7521ad3f01fe` | `f5bee29c-1741-4aad-a4c2-8fdedb46dcc2` | RDV candidate (see below) |
 | 7 | `34d14be3-dee4-41c8-9ae7-6b174977c192` | `eb765408-105f-49b6-b4aa-c123b64d17d4` | guest service interface |
 
-- **U1 closed for the four services hvworker offers (high):** the Windows guest uses exactly the class GUIDs hvworker offers
+- **U1 closed for the four services hvmkit offers (high):** the Windows guest uses exactly the class GUIDs hvmkit offers
   (heartbeat, time sync, shutdown, KVP), and the IC type number of each equals the table index (1, 2, 3, 4). The
   message-type numbers on the wire (1 heartbeat, 2 KVP, 3 shutdown, 4 time sync, 7 guest service) are the handler-table
   indices of section 3 (high).
@@ -59,7 +59,7 @@ log strings "GUID lookup failed for TypeGuid" and "... InstanceGuid" and passes 
   `icsvcext.dll` (at `0x18001ea60`), the DLL the plan names for `vmicrdv`/`RdvServiceMain`. That this is the RDV class is
   therefore strongly supported but not traced to `RdvServiceMain`'s own channel code.
 - **U15 evidence (high for the values, medium for the use):** the guest has a fixed, per-type **instance GUID** (column 3,
-  the values the real host uses) next to the class GUID. hvworker offers instance GUIDs `[0x11; 16]`, `[0x22; 16]`, ... A guest
+  the values the real host uses) next to the class GUID. hvmkit offers instance GUIDs `[0x11; 16]`, `[0x22; 16]`, ... A guest
   that opens a channel by (class, instance) pair would not match them. Whether `VmbusPipeClientOpenChannel` filters on the
   instance is the open half of U15.
 
@@ -97,7 +97,7 @@ All in `icendpoint.cpp`; entry points `FUN_18002b55c` (receive and validate), `F
 - **Guest message-version lists (high for the decoded values, medium that the array is the one offered to the endpoint;
   `FUN_18002abf0` passes `+0x30`/`+0x38` of the service object to the endpoint initialiser):**
 
-| Service | Guest message versions (ascending as stored) | hvworker offers | Result with hvworker as host |
+| Service | Guest message versions (ascending as stored) | hvmkit offers | Result with hvmkit as host |
 |---|---|---|---|
 | heartbeat | 3.0, 3.1 | 3.0, 4.0 | 3.0 |
 | KVP | **5.0 only** | 3.0, 4.0, 5.0 | 5.0 (Linux chose 4.0; a Windows guest will pick 5.0) |
@@ -105,9 +105,9 @@ All in `icendpoint.cpp`; entry points `FUN_18002b55c` (receive and validate), `F
 | time sync | **4.0 only** | 3.0, 4.0 | 4.0 |
 | guest interface | 1.1 | not offered | n/a |
 
-  The frame list is 1.0, 3.0 for every service; hvworker's host frame list is 1.0, 3.0, so frame 3.0 is chosen. **U2 (heartbeat
+  The frame list is 1.0, 3.0 for every service; hvmkit's host frame list is 1.0, 3.0, so frame 3.0 is chosen. **U2 (heartbeat
   versions), U4 (time sync versions), U5 (shutdown versions) and U7 (KVP version) are closed for the version question**:
-  a Windows guest negotiates with hvworker's present offer lists in every case, but a time-sync-only offer of 3.0 would fail
+  a Windows guest negotiates with hvmkit's present offer lists in every case, but a time-sync-only offer of 3.0 would fail
   ("No compatible message version found" and a zero-count reply) and so would a KVP offer without 5.0.
 - **Guest-initiated transport details not seen:** the guest never sends a request of its own in any handler read (no
   heartbeat from the guest, no guest-initiated KVP); the only guest-sent frames are replies. `docs`' statement that
@@ -153,7 +153,7 @@ All in `icendpoint.cpp`; entry points `FUN_18002b55c` (receive and validate), `F
   read from `HKLM\SOFTWARE\Microsoft\Virtualization\TimeSync`: value `TimeSampleWindowInMicroseconds` (x 10 -> ticks) or, if
   absent, a second value counted in seconds (x 10,000,000); default **5 s** (`0x02faf080` ticks, global `0x18004bcd0`). The
   second value's exact name was seen but not recorded here (low).
-- Consequence for hvworker's constant sample (parent `134_100_000_000_000_000`, reference 0, flags 1): a Windows guest would
+- Consequence for hvmkit's constant sample (parent `134_100_000_000_000_000`, reference 0, flags 1): a Windows guest would
   accept it (0 is below its reference time), compute a parent time of that constant plus the guest's reference time, and
   **step the guest clock to it** because flag bit 0 is set. This is the behaviour owner question W15 asked about; the default
   there (samples only) corresponds to flags = 2, not 0.
@@ -229,13 +229,13 @@ All in `icendpoint.cpp`; entry points `FUN_18002b55c` (receive and validate), `F
 | U15 | **narrowed**: the real instance GUIDs are tabulated; whether a repeated-byte instance GUID is accepted depends on the open call, not traced. **Later (6ddf532):** closed with a correction in `docs/ghidra-vmbuspipe-findings.md` section 2: the match is on the user data of a pipe-flag-0x10 offer | section 2 |
 | U16 | **open** | |
 
-## 10. Mismatches with hvworker, as proposed tests
+## 10. Mismatches with hvmkit, as proposed tests
 
 None of these has been written; names are proposals. "Profile" is the `windows-assumed` profile of rung R2, which can now be
 renamed `windows-icsvc-read` for the items below because each value has a function address. Files read:
-`crates/hvworker-hv/src/ic/{mod,heartbeat,timesync,shutdown,kvp}.rs`, `crates/hvworker-vm/src/services.rs` (lines near 286 to 500).
+`crates/hvmkit-hv/src/ic/{mod,heartbeat,timesync,shutdown,kvp}.rs`, `crates/hvmkit-vm/src/services.rs` (lines near 286 to 500).
 
-1. **Negotiation header versions.** hvworker sends the negotiation request with frame **1.0** (`services.rs`
+1. **Negotiation header versions.** hvmkit sends the negotiation request with frame **1.0** (`services.rs`
    `ic_request(NEGOTIATE_TYPE, (1, 0), (0, 0), ...)`, `ic::timesync::negotiate_packet` sets `frame = 1.0`). The Windows guest
    refuses a negotiation whose header versions are not both 0.0 and answers nothing. Test
    `windows_profile_drops_a_negotiate_request_with_a_nonzero_header_version`; fix: send 0.0/0.0 (the value
@@ -249,13 +249,13 @@ renamed `windows-icsvc-read` for the items below because each value has a functi
    callers that count 1, 2, 3 would be dropped silently from the third request. Test
    `heartbeat_sequence_steps_by_two_like_the_host_and_never_sends_zero` (a periodic supervisor, R3, must use +2; the request
    value 0 is invalid).
-4. **Time sync payload size, flags and effect.** hvworker's sample is **22 bytes** (`ic::timesync::PAYLOAD_SIZE`,
+4. **Time sync payload size, flags and effect.** hvmkit's sample is **22 bytes** (`ic::timesync::PAYLOAD_SIZE`,
    `to_payload`), and the inline builder in `services.rs` sends 22 bytes too. The Windows guest requires **at least 24** and
    silently drops anything shorter. `FLAG_PROBE = 0` is **refused** (flags must be 1 or 2), so probe is not a valid value
    at all. `from_payload` refuses a 24-byte payload (`SizeMismatch`), which is the size a Windows guest replies with. Tests:
    `timesync_sample_is_24_bytes_with_five_reserved`, `timesync_flags_other_than_1_or_2_are_not_sent`,
    `timesync_reply_of_24_bytes_parses`, `timesync_reference_time_is_below_the_guest_reference_time` (a clock-trait
-   contract: `reference_time()` must be the hypervisor reference counter and must not exceed the guest's; hvworker's
+   contract: `reference_time()` must be the hypervisor reference counter and must not exceed the guest's; hvmkit's
    `SystemClock` counts from creation and `FixedClock::LEGACY` is 0), and
    `timesync_flag_1_is_not_sent_without_the_owners_word` (W15: flag 1 steps the guest clock).
 5. **Time sync epoch.** `UNIX_EPOCH_AS_TICKS` (1601 base) is now confirmed; the doc comments that say unconfirmed (U3) can be
@@ -286,7 +286,7 @@ renamed `windows-icsvc-read` for the items below because each value has a functi
 9. **Instance GUIDs.** `vm/offers.rs` uses repeated-byte instance GUIDs; the real host values are in section 2. Proposed test
    `offer_instance_guids_match_the_real_host_table_when_the_windows_profile_is_selected` (the six values; note the guest
    was not shown to filter on them). **Status 2026-12-19:** landed for the four components in 5b6258b (`WINDOWS_*_INSTANCE` in
-   `hvworker-vm/src/vm/offers.rs`, test `vm::offers::tests::the_windows_profile_uses_the_instance_guids_of_the_guest_table`); the guest
+   `hvmkit-vm/src/vm/offers.rs`, test `vm::offers::tests::the_windows_profile_uses_the_instance_guids_of_the_guest_table`); the guest
    matches the first 16 user-data bytes of a pipe-flag-0x10 offer, not the instance GUID (`docs/ghidra-vmbuspipe-findings.md`
    section 2), so the four offers still carry neither.
 10. **Message sizes.** `MAX_PAYLOAD` 0x33ec and `MAX_PACKET` 0x3400 agree with the guest (`FUN_18002b55c`, `FUN_18002bc34`);

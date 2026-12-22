@@ -1,7 +1,7 @@
 # Multiboot SMP tables: placement and a real-partition run (2026-12-20)
 
 `--multiboot-smp-tables` (`VmConfig::multiboot_smp_tables`) writes the processor-discovery tables of
-`crates/hvworker-boot/src/smp_tables.rs` into the guest's BIOS area before a Multiboot kernel starts. Opt-in; off by default; the
+`crates/hvmkit-boot/src/smp_tables.rs` into the guest's BIOS area before a Multiboot kernel starts. Opt-in; off by default; the
 Linux boot path and its transcripts are untouched.
 
 ## What it does
@@ -27,7 +27,7 @@ area is RAM-backed.
 
 ## Real run
 
-`crates/hvworker/tests/multiboot_smp_real.rs`: a hand-assembled Multiboot kernel (the assembler of `tests/stub_asm`, read-only)
+`crates/hvmkit/tests/multiboot_smp_real.rs`: a hand-assembled Multiboot kernel (the assembler of `tests/stub_asm`, read-only)
 scans 0xF0000 to 0xFFFFF for `_MP_` and 0xE0000 to 0xFFFFF for `RSD PTR `, validates the floating pointer checksum, the `PCMP`
 checksum, both RSDP checksums, the XSDT and the MADT checksums, counts type-0 MP entries and enabled MADT local APIC structures,
 reads the local APIC and I/O APIC addresses, prints them to COM1 and powers off. Run with

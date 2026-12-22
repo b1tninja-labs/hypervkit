@@ -1,8 +1,8 @@
-//! Test-gap pass over `hvworker-netswitch`: static address pins (no test touched them), the link-local group
+//! Test-gap pass over `hvmkit-netswitch`: static address pins (no test touched them), the link-local group
 //! predicate at its edges, and a fixed-seed model run with pins, spoofed sources, port removal and slot reuse.
 #![allow(clippy::cast_possible_truncation, clippy::many_single_char_names)]
 
-use hvworker_netswitch::{
+use hvmkit_netswitch::{
     DropReason, MAC_TABLE_CAP, MAX_PORTS, PORT_PIN_MAX, PinError, PortId, SendError, Switch,
     is_link_local_group,
 };

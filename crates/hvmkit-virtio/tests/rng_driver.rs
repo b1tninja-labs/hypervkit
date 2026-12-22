@@ -1,9 +1,9 @@
 //! A test-only "driver" that brings the entropy device up the way a Linux virtio-mmio driver does
 //! (`virtio:virtio-1.4§3.1.1`, `virtio:virtio-1.4§4.2.3.2`), against a `VecMemory` guest.
 
-use hvworker_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, reg, status};
-use hvworker_virtio::queue::{DESC_F_INDIRECT, DESC_F_NEXT, DESC_F_WRITE};
-use hvworker_virtio::{GuestMemory, MmioEvent, RngDevice, VecMemory};
+use hvmkit_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, reg, status};
+use hvmkit_virtio::queue::{DESC_F_INDIRECT, DESC_F_NEXT, DESC_F_WRITE};
+use hvmkit_virtio::{GuestMemory, MmioEvent, RngDevice, VecMemory};
 
 const DESC: u64 = 0x1000;
 const AVAIL: u64 = 0x2000;

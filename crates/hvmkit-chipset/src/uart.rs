@@ -1,4 +1,4 @@
-//! A 16550 UART with a receive path: the model `hurd.serial.rx` asks for. `hvworker-vm::devices::Uart16550` is
+//! A 16550 UART with a receive path: the model `hurd.serial.rx` asks for. `hvmkit-vm::devices::Uart16550` is
 //! transmit-only (the transmitter is always empty and it never interrupts); this one adds the receiver, the interrupt
 //! identification logic and the IRQ 4 line, with nothing unbounded.
 //!

@@ -1,15 +1,15 @@
 [package]
-name = "hvworker-guestlink"
+name = "hvmkit-guestlink"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "hvworker-guestlink: GuestChannel/GuestLink traits and a bounded relay between a VsockBackend connection and a loopback TCP stream; std only, no I/O on the monitor thread"
+description = "hvmkit-guestlink: GuestChannel/GuestLink traits and a bounded relay between a VsockBackend connection and a loopback TCP stream; std only, no I/O on the monitor thread"
 publish = false
 
 [dependencies]
-hvworker-virtio = { path = "../hvworker-virtio" }
-hvworker-vmbus = { path = "../hvworker-vmbus" }
+hvmkit-virtio = { path = "../hvmkit-virtio" }
+hvmkit-vmbus = { path = "../hvmkit-vmbus" }
 
 [lints]
 workspace = true

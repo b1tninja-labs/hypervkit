@@ -1,11 +1,11 @@
-//! Second review pass over `hvworker-netport`: the host-only pin capability, the source of a taken frame, and a pin made
+//! Second review pass over `hvmkit-netport`: the host-only pin capability, the source of a taken frame, and a pin made
 //! while another thread pumps and sends.
 #![allow(clippy::cast_possible_truncation)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use hvworker_netport::{HostPort, SwitchHandle};
-use hvworker_netswitch::PinError;
+use hvmkit_netport::{HostPort, SwitchHandle};
+use hvmkit_netswitch::PinError;
 
 fn mac(n: u8) -> [u8; 6] {
     [0x02, 0, 0, 0, 0, n]

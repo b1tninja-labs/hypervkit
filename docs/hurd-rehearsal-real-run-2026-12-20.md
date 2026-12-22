@@ -5,10 +5,10 @@ The owner approved running the ignored partition tests (chat, 2026-12-20). Kerne
 ## What ran
 
 - Tree: a clean `git archive` copy of HEAD `778fcb2` (which carries `VmConfig::legacy_pc`) plus the new files
-  `crates/hvworker/tests/hurd_rehearsal_real.rs`, `crates/hvworker/tests/stub_asm_gnumach/mod.rs` and one line in
+  `crates/hvmkit/tests/hurd_rehearsal_real.rs`, `crates/hvmkit/tests/stub_asm_gnumach/mod.rs` and one line in
   `scripts/run-guest-tests.ps1`; its own `CARGO_TARGET_DIR`. Earlier runs on `76797ae` gave the same values.
 - Command: `powershell -File scripts/run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter hurd_rehearsal_`. Log directory of the
-  final run: `D:\temp\hvworker-guest-logs-20261220-150914`. All seven ignored tests passed.
+  final run: `D:\temp\hvmkit-guest-logs-20261220-150914`. All seven ignored tests passed.
 - Envelope: 64 MiB, one vCPU (two in one test), at most 20 s per guest (3 s for the mutations), no disk, no network, no existing VM.
   Each run lasted 0.2 to 0.4 s of guest time (about 2,400 exits, mostly COM1 characters); the test wall time was 0.5 to 0.8 s.
 
@@ -18,7 +18,7 @@ Measured values (hex as printed):
 
 | Item | Value |
 |---|---|
-| Multiboot | flags 0x24D; `mem_lower` 0x27C (636 KiB); `mem_upper` 0xFC00 (63 MiB); command line and both module strings as given; map: 0..0x9F000 type 1, 0x9F000..0x100000 type 2, 0x100000 length 0x3F00000 type 1 (available total 0x3F9F000); loader `hvworker` |
+| Multiboot | flags 0x24D; `mem_lower` 0x27C (636 KiB); `mem_upper` 0xFC00 (63 MiB); command line and both module strings as given; map: 0..0x9F000 type 1, 0x9F000..0x100000 type 2, 0x100000 length 0x3F00000 type 1 (available total 0x3F9F000); loader `hvmkit` |
 | Modules | module 0 at 0x102000 (24 bytes), module 1 at 0x103000 (18 bytes); info block at 0x104000 |
 | CPUID | vendor words 0x68747541 0x69746E65 0x444D4163; leaf 1 EBX 0x800 (APIC id 0), EDX 0x078BFBFF (host passes through) |
 | CMOS | 0x15/16 0x280 (640 KiB); 0x17/18 and 0x30/31 0xFC00; 0x34/35 0x300 (48 MiB in 64 KiB units); RTC register B 0x02 (24 hour, BCD), date and time of the host |
@@ -60,17 +60,17 @@ Where the monitor serves something differently from a PC (the PC values are **fr
    per second either way; a gnumach whose `hz` is 100 and which idles in `hlt` would see its clock run about 35 % slow. Suggested
    fix: the wait for the PIT deadline in the monitor wakes about every 15.6 ms (the Windows timer period) and the later edges are
    reported once and counted as coalesced; give the wait a 1 ms resolution (a high-resolution waitable timer or a raised timer
-   period) and/or inject the coalesced edges. Owning files: `crates/hvworker-vm/src/vm/run_loop.rs` (the `recv_timeout(wait)` at
-   about line 143; **unconfirmed** as the cause), `crates/hvworker-vm/src/vm/schedule.rs` (`wait_for_due`),
-   `crates/hvworker-chipset/src/pit.rs` (`poll`, `coalesced`). The test `hurd_rehearsal_tick_rate_against_the_rtc_seconds` pins
+   period) and/or inject the coalesced edges. Owning files: `crates/hvmkit-vm/src/vm/run_loop.rs` (the `recv_timeout(wait)` at
+   about line 143; **unconfirmed** as the cause), `crates/hvmkit-vm/src/vm/schedule.rs` (`wait_for_due`),
+   `crates/hvmkit-chipset/src/pit.rs` (`poll`, `coalesced`). The test `hurd_rehearsal_tick_rate_against_the_rtc_seconds` pins
    the halted rate to 50 to 85 and the running rate to 97 to 103; change the first bound when this is fixed.
 2. **`mem_lower` is 636 KiB, the CMOS says 640 KiB** (a 4 KiB difference: the map ends the first region at 0x9F000). A PC differs
    by about 1 KiB (an EBDA page of its own; unconfirmed). Benign for gnumach, which uses the Multiboot map, but a kernel that
-   cross-checks the two would see 4 KiB. Owning files: `crates/hvworker-vm/src/vm/multiboot_boot.rs` (the layout) or
-   `crates/hvworker-chipset/src/cmos_map.rs`. The kernel's check accepts 0 to 4 KiB; the test pins both values.
+   cross-checks the two would see 4 KiB. Owning files: `crates/hvmkit-vm/src/vm/multiboot_boot.rs` (the layout) or
+   `crates/hvmkit-chipset/src/cmos_map.rs`. The kernel's check accepts 0 to 4 KiB; the test pins both values.
 3. **PCI shows one function only** (`1B36:0008` host bridge, class 0x060000): no ISA bridge, IDE or NIC function. A real PC has at
    least the ISA bridge (class 0x0601) and an IDE function (0x0101) when its disk is on PCI; gnumach's ISA drivers do not need them,
-   but a PCI-based IDE or NIC probe finds nothing. Owning file: `crates/hvworker-vm/src/pci_host.rs`. Not a bug for the plan so far.
+   but a PCI-based IDE or NIC probe finds nothing. Owning file: `crates/hvmkit-vm/src/pci_host.rs`. Not a bug for the plan so far.
 
 Nothing else differed: the 8042 (input buffer clear after every command, output buffer full after 0xAA and 0xD0), A20 (no
 aliasing, flag readable through the 8042 and port 0x92), both 8259s (masks, IRR, ISR), the PIT read-back status, the latched
@@ -81,5 +81,5 @@ count, port 0x61, the channel 2 one-shot, the RTC, the empty-slot PCI read, the 
 
 `cargo fmt --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace --no-fail-fast`
 2683 passed, 0 failed (this run was made before a last comment edit in the test file; the final file was rechecked with fmt,
-clippy, `cargo test -p hvworker --test hurd_rehearsal_real` and the seven partition tests); `RUSTDOCFLAGS="-D warnings" cargo doc
+clippy, `cargo test -p hvmkit --test hurd_rehearsal_real` and the seven partition tests); `RUSTDOCFLAGS="-D warnings" cargo doc
 --no-deps --workspace` clean; `cargo +1.85 check --workspace --all-targets` clean.

@@ -1,4 +1,4 @@
-//! The built `hvworker` binary booting a hand-assembled Multiboot kernel that probes the small legacy PC devices a Mach or
+//! The built `hvmkit` binary booting a hand-assembled Multiboot kernel that probes the small legacy PC devices a Mach or
 //! BSD-era kernel reads at boot: the CMOS memory-size bytes, the 8042 and port 0x92 A20 gate, the DMA and page registers, the
 //! VGA CRTC and status ports, the text buffer at 0xB8000 and ports of devices that are absent (floppy, second serial,
 //! parallel). Every result is printed to COM1 and read back from the program's stdout.
@@ -15,15 +15,14 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use stub_asm::{Asm, field, flat_prologue, newline, show_mem, subroutines, wrap};
 
-const BIN: &str = env!("CARGO_BIN_EXE_hvworker");
+const BIN: &str = env!("CARGO_BIN_EXE_hvmkit");
 
 /// A scratch directory under the temp directory, removed on drop.
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(tag: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("hvworker-legacy-{}-{tag}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hvmkit-legacy-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create the scratch directory");
         Self(dir)
     }
@@ -51,7 +50,7 @@ fn run_cli(dir: &Scratch, args: &[&str]) -> Outcome {
         .stdout(std::fs::File::create(&out).unwrap())
         .stderr(std::fs::File::create(&err).unwrap())
         .spawn()
-        .expect("start hvworker");
+        .expect("start hvmkit");
     let status = loop {
         if let Some(status) = child.try_wait().expect("wait") {
             break Some(status);

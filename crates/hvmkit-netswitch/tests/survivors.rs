@@ -5,7 +5,7 @@
 
 #![allow(clippy::cast_possible_truncation)]
 
-use hvworker_netswitch::{
+use hvmkit_netswitch::{
     DropReason, MAC_TABLE_CAP, MAX_FRAME, MIN_FRAME, QUEUE_BYTES, SendError, Switch,
 };
 

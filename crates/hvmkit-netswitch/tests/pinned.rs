@@ -1,6 +1,6 @@
 //! Pinned (static) MAC entries: never moved, aged or evicted by learning; spoofed sources from other ports drop.
 
-use hvworker_netswitch::{DropReason, PORT_PIN_MAX, PinError, SendError, Switch, SwitchError};
+use hvmkit_netswitch::{DropReason, PORT_PIN_MAX, PinError, SendError, Switch, SwitchError};
 
 const P: [u8; 6] = [2, 0, 0, 0, 0, 0x50];
 const A: [u8; 6] = [2, 0, 0, 0, 0, 0x0a];
@@ -14,7 +14,7 @@ fn frame(dst: [u8; 6], src: [u8; 6]) -> Vec<u8> {
     f
 }
 
-fn three() -> Result<(Switch, [hvworker_netswitch::PortId; 3]), SwitchError> {
+fn three() -> Result<(Switch, [hvmkit_netswitch::PortId; 3]), SwitchError> {
     let mut s = Switch::new();
     let p = [s.add_port()?, s.add_port()?, s.add_port()?];
     Ok((s, p))

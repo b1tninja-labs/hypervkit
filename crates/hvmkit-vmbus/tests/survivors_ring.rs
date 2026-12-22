@@ -1,11 +1,11 @@
-//! Tests that kill the surviving mutants of `docs/mutation-audit-2026-12-19.md` for `hvworker-vmbus/src/ring.rs`.
+//! Tests that kill the surviving mutants of `docs/mutation-audit-2026-12-19.md` for `hvmkit-vmbus/src/ring.rs`.
 //!
 //! Line numbers are those of the audit's commit; the mutated condition is named in each comment.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-use hvworker_vmbus::ring::{PageMemory, Ring, SparseMemory, WriteOutcome};
+use hvmkit_vmbus::ring::{PageMemory, Ring, SparseMemory, WriteOutcome};
 
 const HEAD_PFN: u64 = 0x100;
 

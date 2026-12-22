@@ -5,7 +5,7 @@ A fifth hand-rolled mutation audit (rounds 1 to 4: `docs/mutation-audit-2026-12-
 `docs/mutation-audit-round4-2026-12-20.md`), scoped to code added after round 4 landed: the string-MMIO emulation and its
 decoder, the hypercall profile and status table, the processor and interrupt clock properties, the clock mask, the
 Hyper-V socket link and relay and the TCP relay (connection caps, the overflow set, the idle and backpressure clocks), the
-`Legacy` level of the ATA disk and the two command-line flags `--ide-compat` and `--tsc-hz`. Nothing in `D:\code\hvworker`
+`Legacy` level of the ATA disk and the two command-line flags `--ide-compat` and `--tsc-hz`. Nothing in `D:\code\hvmkit`
 other than this document was written; no source, test or other document was edited and nothing was committed, pushed or
 downloaded. All figures are from `git archive HEAD` of `0ce67e9`, run 2026-12-20.
 
@@ -42,15 +42,15 @@ literals and boolean results, which is most of what `StringInsn::decode` and the
 
 | file | crate | targets run per mutant |
 |---|---|---|
-| `mmio_string.rs`, `clock_mask.rs`, `hypercall.rs`, `hypercall/status.rs`, `mmio_decode.rs` (`StringInsn`) | `hvworker-vm` | `--lib`, `fuzz_string_io`, `windows_guest_model`, `survivors3` |
-| `clock_frequency.rs` | `hvworker-sys` | `--lib`, `hardening`; the four constants were also run on `hvworker` (`--lib`, `survivors4_cli`) |
-| `hvsock_link.rs`, `relay.rs`, `hvsock_relay.rs` | `hvworker-guestlink` | `--lib`, `link_caps`, `relay_hardening`, `relay`, `gaps`, `slots`, `survivors2`, `survivors3` (`fuzz_frame` skipped; no other crate depends on `hvworker-guestlink`, so for these files the targets are the whole set that can see the code) |
-| `ata.rs` (Legacy, 605 to 644, plus the `CMD_*` constants 125 to 160) | `hvworker-virtio` | `--lib`, `ata_compat`, `survivors`, `survivors2`, `survivors3`, `ata_multi_chs`, `hardening` |
-| `cli.rs` | `hvworker` | `--lib`, `survivors4_cli` |
+| `mmio_string.rs`, `clock_mask.rs`, `hypercall.rs`, `hypercall/status.rs`, `mmio_decode.rs` (`StringInsn`) | `hvmkit-vm` | `--lib`, `fuzz_string_io`, `windows_guest_model`, `survivors3` |
+| `clock_frequency.rs` | `hvmkit-sys` | `--lib`, `hardening`; the four constants were also run on `hvmkit` (`--lib`, `survivors4_cli`) |
+| `hvsock_link.rs`, `relay.rs`, `hvsock_relay.rs` | `hvmkit-guestlink` | `--lib`, `link_caps`, `relay_hardening`, `relay`, `gaps`, `slots`, `survivors2`, `survivors3` (`fuzz_frame` skipped; no other crate depends on `hvmkit-guestlink`, so for these files the targets are the whole set that can see the code) |
+| `ata.rs` (Legacy, 605 to 644, plus the `CMD_*` constants 125 to 160) | `hvmkit-virtio` | `--lib`, `ata_compat`, `survivors`, `survivors2`, `survivors3`, `ata_multi_chs`, `hardening` |
+| `cli.rs` | `hvmkit` | `--lib`, `survivors4_cli` |
 
-`StringInsn` (`hvworker-sys/src/mmio_decode.rs`, lines 593 to 717) has no test in `hvworker-sys`; its tests are in
-`hvworker-vm/src/vm/mmio_string/tests.rs`. A first run against `hvworker-sys` tests survived every site and was discarded
-(wrong target); the figures below are the run against the `hvworker-vm` targets. Ignored (partition) tests were not run.
+`StringInsn` (`hvmkit-sys/src/mmio_decode.rs`, lines 593 to 717) has no test in `hvmkit-sys`; its tests are in
+`hvmkit-vm/src/vm/mmio_string/tests.rs`. A first run against `hvmkit-sys` tests survived every site and was discarded
+(wrong target); the figures below are the run against the `hvmkit-vm` targets. Ignored (partition) tests were not run.
 
 Eight workers in parallel, about an hour wall clock. Two mutants hung to the 300 s timeout (`mmio_decode.rs:652`, the
 dropped `b = cur.next()?` of the prefix loop, and `hvsock_relay.rs:295`, the negated join-loop exit of `stop()`) and are counted KILLED. After the last mutant
@@ -76,30 +76,30 @@ dropped `b = cur.next()?` of the prefix loop, and `hvsock_relay.rs:295`, the neg
   cap, overflow, idle, timeout and limit lines first. The second pass was not run on the guestlink files.
 - `mmio_decode.rs`: the whole of `StringInsn` (54 sites with both passes), nothing of `MmioInsn` (round 4 covered it).
 - Early-return and swapped-arm mutants were not generated beyond the dropped `return Err(..);`.
-- A survivor may be killed by a test target that was not run (for example the other `hvworker-vm` integration tests
-  `linux_golden`, `kvp_linux`, `netvsc_linux`); the survivor counts are upper bounds for `hvworker-vm`, `hvworker-sys` and
-  `hvworker-virtio`, and exact for `hvworker-guestlink`.
+- A survivor may be killed by a test target that was not run (for example the other `hvmkit-vm` integration tests
+  `linux_golden`, `kvp_linux`, `netvsc_linux`); the survivor counts are upper bounds for `hvmkit-vm`, `hvmkit-sys` and
+  `hvmkit-virtio`, and exact for `hvmkit-guestlink`.
 
 ## Counts
 
 | file | counted | killed | survived | of which equivalent-suspected | real gaps | compile (not counted) |
 |---|---|---|---|---|---|---|
-| `hvworker-vm/src/vm/mmio_string.rs` | 76 | 65 | 11 | 4 | 7 | 4 |
-| `hvworker-sys/src/mmio_decode.rs` (`StringInsn`) | 49 | 34 | 15 | 0 | 15 | 5 |
-| `hvworker-vm/src/hypercall/status.rs` | 9 | 8 | 1 | 0 | 1 | 5 |
-| `hvworker-vm/src/hypercall.rs` | 26 | 20 | 6 | 1 | 5 | 2 |
-| `hvworker-sys/src/clock_frequency.rs` | 10 | 8 | 2 | 0 | 2 | 6 |
-| `hvworker-vm/src/vm/clock_mask.rs` | 12 | 12 | 0 | 0 | 0 | 3 |
-| `hvworker-guestlink/src/hvsock_link.rs` | 33 | 31 | 2 | 1 | 1 | 7 |
-| `hvworker-guestlink/src/relay.rs` | 33 | 17 | 16 | 1 | 15 | 7 |
-| `hvworker-guestlink/src/hvsock_relay.rs` | 36 | 27 | 9 | 8 | 1 | 4 |
-| `hvworker-virtio/src/ata.rs` (Legacy, constants) | 23 | 21 | 2 | 1 | 1 | 6 |
-| `hvworker/src/cli.rs` (`--ide-compat`, `--tsc-hz`) | 19 | 19 | 0 | 0 | 0 | 0 |
+| `hvmkit-vm/src/vm/mmio_string.rs` | 76 | 65 | 11 | 4 | 7 | 4 |
+| `hvmkit-sys/src/mmio_decode.rs` (`StringInsn`) | 49 | 34 | 15 | 0 | 15 | 5 |
+| `hvmkit-vm/src/hypercall/status.rs` | 9 | 8 | 1 | 0 | 1 | 5 |
+| `hvmkit-vm/src/hypercall.rs` | 26 | 20 | 6 | 1 | 5 | 2 |
+| `hvmkit-sys/src/clock_frequency.rs` | 10 | 8 | 2 | 0 | 2 | 6 |
+| `hvmkit-vm/src/vm/clock_mask.rs` | 12 | 12 | 0 | 0 | 0 | 3 |
+| `hvmkit-guestlink/src/hvsock_link.rs` | 33 | 31 | 2 | 1 | 1 | 7 |
+| `hvmkit-guestlink/src/relay.rs` | 33 | 17 | 16 | 1 | 15 | 7 |
+| `hvmkit-guestlink/src/hvsock_relay.rs` | 36 | 27 | 9 | 8 | 1 | 4 |
+| `hvmkit-virtio/src/ata.rs` (Legacy, constants) | 23 | 21 | 2 | 1 | 1 | 6 |
+| `hvmkit/src/cli.rs` (`--ide-compat`, `--tsc-hz`) | 19 | 19 | 0 | 0 | 0 | 0 |
 | total | 326 | 262 | 64 | 16 | 48 | 49 |
 
 The kill rate is **80.4 per cent** (262 of 326; round 4: 83, round 3: 77, round 2: 89, round 1: 67). Counting the 16
 suspected-equivalent survivors out, it is 262 of 310, 84.5 per cent. The two processor-clock constants
-(`clock_frequency.rs:26` and `:28`) survive the `hvworker-sys` tests and are killed by `hvworker` cli test
+(`clock_frequency.rs:26` and `:28`) survive the `hvmkit-sys` tests and are killed by `hvmkit` cli test
 `tsc_hz_reaches_the_config_only_with_the_frequency_flag_and_in_range`; they are counted killed. The two interrupt-clock
 constants (`:30`, `:32`) survive both.
 
@@ -118,34 +118,34 @@ the test files were not read line by line, so check a row against the existing t
 
 | # | file:line | mutation | why it survives | class | proposed test |
 |---|---|---|---|---|---|
-| 1 | `hvworker-sys/src/mmio_decode.rs:655` and `:660` | the REX range `0x40..=0x4f` to `0x40..=0x4e` and to `0x40..0x4f` (4 mutants, two sites) | No decoder test uses the REX byte `0x4F` (REX.WRXB) as the first or as the second prefix; both ends of the range are pinned only at `0x40` and `0x48`. | GAP | `rex_0x4f_is_a_rex_prefix_with_w`: `StringInsn::decode(&[0x4F, 0xA5], Bits64)` is `Movs`, `elem_size 8`, `len 2`; and `[0x48, 0x4F, 0xA5]` is `Err(RexNotAdjacent)`. |
+| 1 | `hvmkit-sys/src/mmio_decode.rs:655` and `:660` | the REX range `0x40..=0x4f` to `0x40..=0x4e` and to `0x40..0x4f` (4 mutants, two sites) | No decoder test uses the REX byte `0x4F` (REX.WRXB) as the first or as the second prefix; both ends of the range are pinned only at `0x40` and `0x48`. | GAP | `rex_0x4f_is_a_rex_prefix_with_w`: `StringInsn::decode(&[0x4F, 0xA5], Bits64)` is `Movs`, `elem_size 8`, `len 2`; and `[0x48, 0x4F, 0xA5]` is `Err(RexNotAdjacent)`. |
 | 2 | `mmio_decode.rs:656` | `rex_w = b & 8 != 0` to `b \| 8 != 0` | `(b \| 8) != 0` is always true, so every REX prefix would set W. Every 64-bit test uses `0x48`; the tests have no REX without W. | GAP | `a_rex_prefix_without_w_keeps_the_32_bit_element`: `[0x40, 0xA5]`, `[0x41, 0xAB]`, `[0x47, 0xA5]` decode with `elem_size 4`; with `0x66` before the REX, 2; and `[0x44, 0xA4]` keeps 1. |
 | 3 | `mmio_decode.rs:662` to `:671` | each byte of the "prefix after REX" list moved down by one: `0x67`, `0xF0`, `0xF2`, `0xF3`, `0x26`, `0x2E`, `0x36`, `0x3E`, `0x64`, `0x65` (10 mutants) | Only `0x66` after REX is tested (`:661` was killed). The other ten prefixes after a REX are never given, so a list entry can be wrong without any test failing. | GAP | `every_legacy_prefix_after_a_rex_is_refused`: for each of the eleven bytes `0x66 0x67 0xF0 0xF2 0xF3 0x26 0x2E 0x36 0x3E 0x64 0x65` and for a second REX (`0x40` and `0x4F`), `[0x48, byte, 0xA5]` in `Bits64` is `Err(Refusal::RexNotAdjacent)`, and the same bytes before the REX decode. |
-| 4 | `hvworker-vm/src/vm/mmio_string.rs:50` | `RFLAGS_DF` `1 << 10` to `1 << 11` and to `0 << 10` | The unit tests set `StringMmioRequest::df` directly; the `rflags & RFLAGS_DF` that builds it at `:512` is only run by the exit tests with rflags that has DF clear. | GAP | `df_in_rflags_makes_the_string_instruction_walk_down`: through `mmio_string_exit` (exit tests) a `rep movsb` RAM to device with rflags `0x0400` leaves RSI, RDI lower by the count and the device saw the last element first; with rflags `0x0800` (bit 11) and `0x0000` it walks up. |
+| 4 | `hvmkit-vm/src/vm/mmio_string.rs:50` | `RFLAGS_DF` `1 << 10` to `1 << 11` and to `0 << 10` | The unit tests set `StringMmioRequest::df` directly; the `rflags & RFLAGS_DF` that builds it at `:512` is only run by the exit tests with rflags that has DF clear. | GAP | `df_in_rflags_makes_the_string_instruction_walk_down`: through `mmio_string_exit` (exit tests) a `rep movsb` RAM to device with rflags `0x0400` leaves RSI, RDI lower by the count and the device saw the last element first; with rflags `0x0800` (bit 11) and `0x0000` it walks up. |
 | 5 | `mmio_string.rs:220` | `filter(\|n\| *n <= mask)` to `< mask` in `step` | Stepping to an offset equal to the mask (the last byte of the segment, `0xFFFF` in 16-bit code) is never done. With `<` it is marked as a wrap and the next element is refused. | GAP | `a_step_onto_the_last_byte_of_the_16_bit_segment_is_not_a_wrap`: `rep stosb`, 16-bit width, `rdi 0xFFFE`, `rcx 2`: both writes land (offsets `0xFFFE` and `0xFFFF`), the outcome is `Complete` with `rdi == 0` and `rcx == 0`; with `rcx 3` the third element is refused as a wrap. |
 | 6 | `mmio_string.rs:322` | `mask_of`: `size * 8` to `size * 9` | The test devices truncate to the access size themselves, so the value handed to `dev_store` is never compared with the exact masked value. | GAP | `a_stos_hands_the_device_the_value_masked_to_the_element_size`: `rax = u64::MAX` for sizes 1, 2, 4 and 8; the recording device sees exactly `0xFF`, `0xFFFF`, `0xFFFF_FFFF`, `u64::MAX`. |
 | 7 | `mmio_string.rs:418` and `:421` | drop `out.copy_from_slice(&bytes)`; `_ => false` to `true` in `MonitorStringEnv::ram_read` | `ram_read` of the monitor is reached only through exit tests whose source bytes are zeros and whose sources are inside guest memory. | GAP | `a_string_store_from_guest_ram_delivers_the_bytes_and_a_source_past_ram_is_refused`: write a known pattern into guest RAM, `rep movsb` to a device window and assert the device saw the pattern (kills `:418`); the same with the source at `memory.size() - 1` and a count of 2 and assert the refusal reason and that nothing was written (kills `:421`). |
 | 8 | `mmio_string.rs:518` | `mode64: false` to `true` in the request | The 4 GiB wrap of the linear address is tested only on a hand-built request (`a_segment_base_wraps_at_4_gib_outside_64_bit_mode_only`). | GAP | `a_32_bit_string_exit_wraps_the_linear_address_at_4_gib`: 32-bit code, ES base `0xFFFF_FFF0`, `rdi 0x20`, `rep stosb` to RAM: the write lands at `0x10`, not `0x1_0000_0010`. |
-| 9 | `hvworker-vm/src/hypercall.rs:19`, `:199`, `:200` | `LOG_LIMIT` 16 to 17 and to 15; `unknown_logged < LOG_LIMIT` to `<=`; drop `unknown_logged += 1` and `+= 0` (5 mutants) | The only test of the limit compares `log().len()` with the symbol `LOG_LIMIT`; no test sends more than 16 unknown calls and counts the lines. | GAP | `at_most_sixteen_unknown_calls_are_logged`: 40 distinct unknown call codes, in the default profile and in `WindowsShaped`; exactly 16 lines name an unknown or expected call, the 17th is absent and the per-code counts still total 40. Pin the literal `16`. |
+| 9 | `hvmkit-vm/src/hypercall.rs:19`, `:199`, `:200` | `LOG_LIMIT` 16 to 17 and to 15; `unknown_logged < LOG_LIMIT` to `<=`; drop `unknown_logged += 1` and `+= 0` (5 mutants) | The only test of the limit compares `log().len()` with the symbol `LOG_LIMIT`; no test sends more than 16 unknown calls and counts the lines. | GAP | `at_most_sixteen_unknown_calls_are_logged`: 40 distinct unknown call codes, in the default profile and in `WindowsShaped`; exactly 16 lines name an unknown or expected call, the 17th is absent and the per-code counts still total 40. Pin the literal `16`. |
 | 10 | `hypercall/status.rs:21` | `INVALID_PARAMETER` `0x0005` to `0x6` | The table is tested for shape and for the two confirmed values, not entry by entry. The other three values are marked "unconfirmed (from memory)". | GAP (low: the value is unconfirmed) | `the_status_table_values_are_pinned`: only after the TLFS values were read with the spec tool; until then a test would pin a guess, so the row can stay open. |
-| 11 | `hvworker-sys/src/clock_frequency.rs:30`, `:32` | `MIN_INTERRUPT_CLOCK_HZ` 1_000_000 to 1_000_001, `MAX_INTERRUPT_CLOCK_HZ` to 10_000_000_001 | The edge tests build their cases from the constants. The processor twins are pinned by a CLI test; the interrupt clock has no flag. | GAP | `the_interrupt_clock_limits_are_1_mhz_and_10_ghz`: literals: 999_999 invalid, 1_000_000 valid, 10_000_000_000 valid, 10_000_000_001 invalid; the same for the processor clock with the literals of the doc comments. |
-| 12 | `hvworker-guestlink/src/hvsock_link.rs:36` | `DEFAULT_HVSOCK_CONNECTIONS` 16 to 17 | The default cap is read through the symbol. | GAP (low) | `the_default_link_allows_sixteen_connections`: `HvSockLink::new(default config).max_connections() == 16`, and the 17th open is refused at the cap. |
-| 13 | `hvworker-guestlink/src/relay.rs:206`, `:208`, `:257`, `:259`, `:263` | drop `s.buffered_to_guest += ...`; drop the `peak_per_direction` max; `if done` negated; drop the peak update on a finished binding; drop `self.peak = peak` (5 mutants, `stats()` and `pump()`) | `RelayStats` is read back for `connections` and `buffered_from_guest` only. | GAP | `stats_report_buffered_bytes_in_both_directions_and_the_peak_survives_the_connection`: queue bytes both ways with one open binding, `stats()` shows both buffered counts; after the binding finishes `peak_per_direction` still equals the largest occupancy seen. |
+| 11 | `hvmkit-sys/src/clock_frequency.rs:30`, `:32` | `MIN_INTERRUPT_CLOCK_HZ` 1_000_000 to 1_000_001, `MAX_INTERRUPT_CLOCK_HZ` to 10_000_000_001 | The edge tests build their cases from the constants. The processor twins are pinned by a CLI test; the interrupt clock has no flag. | GAP | `the_interrupt_clock_limits_are_1_mhz_and_10_ghz`: literals: 999_999 invalid, 1_000_000 valid, 10_000_000_000 valid, 10_000_000_001 invalid; the same for the processor clock with the literals of the doc comments. |
+| 12 | `hvmkit-guestlink/src/hvsock_link.rs:36` | `DEFAULT_HVSOCK_CONNECTIONS` 16 to 17 | The default cap is read through the symbol. | GAP (low) | `the_default_link_allows_sixteen_connections`: `HvSockLink::new(default config).max_connections() == 16`, and the 17th open is refused at the cap. |
+| 13 | `hvmkit-guestlink/src/relay.rs:206`, `:208`, `:257`, `:259`, `:263` | drop `s.buffered_to_guest += ...`; drop the `peak_per_direction` max; `if done` negated; drop the peak update on a finished binding; drop `self.peak = peak` (5 mutants, `stats()` and `pump()`) | `RelayStats` is read back for `connections` and `buffered_from_guest` only. | GAP | `stats_report_buffered_bytes_in_both_directions_and_the_peak_survives_the_connection`: queue bytes both ways with one open binding, `stats()` shows both buffered counts; after the binding finishes `peak_per_direction` still equals the largest occupancy seen. |
 | 14 | `relay.rs:264`, `:372`, `:373`, `:237`, `:390`, `:397`, `:408` | drop `rep.connections = ...`, `rep.from_guest += pulled`, `rep.backend_changed \|= pulled > 0`, and `rep.backend_changed = true` after connect, close-after-abort, connect timeout and the shutdown-timeout close (7 mutants) | The tests that call `pump` read the data, not the `PumpReport`. `backend_changed` is the signal that tells the caller to pump the virtio transport, so a lost `true` stalls the guest's receive queue. | GAP | `pump_reports_what_it_did`: one test per event (connect, bytes pulled from the guest, abort close, connect timeout, shutdown timeout) asserting `PumpReport { connections, from_guest, backend_changed }` for that call and `backend_changed == false` for an idle pump. |
 | 15 | `relay.rs:337` | drop `pipe.finish(.., TransportReset)` when `backend.info(id)` is `None` | No test removes a connection from under the relay. | GAP | `a_connection_the_backend_forgot_ends_with_a_transport_reset`: bind, then `backend.close`/reset so `info` is `None`; one `pump` later the channel state is `Closed(Guest(TransportReset))`, the binding is gone and `stats().connections == 0`. |
 | 16 | `relay.rs:402` | `\|\| rep.to_guest > moved_before` to `&& ...` in the idle clock's `active` | The idle clock restarts when bytes move to the guest, pull from the guest or wait for a reader. Only the pull side and the pending side are exercised. | GAP | `bytes_moving_to_the_guest_keep_the_shutdown_clock_from_expiring`: local side finished, `shutdown_timeout` T, guest receiving a stream for 3T with nothing coming back and nothing pending: the connection is not cut with `Timeout`; the same stream stopped for T is. |
 | 17 | `relay.rs:608` | drop `self.pipe.reader_gone()` in `PipeChannel::drop` after `shutdown` | The discard of the guest's remaining bytes for a reader that is gone is not observed. | GAP | `dropping_a_shut_channel_discards_the_guests_remaining_bytes`: shut, drop, the guest sends 1 KiB; `stats().buffered_from_guest == 0` and the binding ends at `shutdown_timeout` at the latest. |
 | 18 | `relay.rs:357` | drop `pipe.notify_all()` after a clean guest shutdown without EOF | Wake-up latency only: the readers in the tests poll with a timeout. | EQ? | A reader blocked in the pipe's condvar wait with no timeout: after `ConnState::Closed(Shutdown)` without EOF it returns the pulled bytes without another pump. Otherwise leave it. |
-| 19 | `hvworker-guestlink/src/hvsock_relay.rs:308` | drop `self.stop()` in `Drop for HvSockRelay` | `stop()` is called by every test; no test drops the relay without it. | GAP | `dropping_the_relay_stops_the_listener_and_joins_its_clients`: bind, connect one client, drop, then a new connection to the port is refused and `accept_threads()` is back to its value before. |
+| 19 | `hvmkit-guestlink/src/hvsock_relay.rs:308` | drop `self.stop()` in `Drop for HvSockRelay` | `stop()` is called by every test; no test drops the relay without it. | GAP | `dropping_the_relay_stops_the_listener_and_joins_its_clients`: bind, connect one client, drop, then a new connection to the port is refused and `accept_threads()` is back to its value before. |
 | 20 | `hvsock_relay.rs:295`, `:507` | `Instant::now() >= end` to `>`; `now.duration_since(started) >= limits.connect` to `>` | Two instants that are equal to the nanosecond; no input can tell them apart in a run that sleeps. | EQ? | None. |
 | 21 | `hvsock_relay.rs:301` | drop `thread::sleep(IDLE)` in `stop()` | The join loop would busy-wait until the threads end; same result, more CPU. | EQ? | None. |
 | 22 | `hvsock_relay.rs:325`, `:326` | `ConnectionAborted` `==` to `!=`; `\|\|` to `&&` in the accept error arm | The other arm only sleeps 10 ms before the next accept; both arms loop. | EQ? | None (a test would need an accept error injected). |
 | 23 | `hvsock_relay.rs:347` | drop `setup_failed.fetch_add(1)` | `set_nonblocking` on a live loopback stream does not fail; the counter cannot be reached without fault injection. | EQ? | A `GuestChannel`-style seam for the stream would be needed; not worth it. |
 | 24 | `hvsock_relay.rs:427`, `:436` | drop `progress = true` on a local EOF; `Interrupted` `==` to `!=` | A local EOF makes progress in the same turn through the shutdown path; `Interrupted` cannot be produced on a loopback socket. Only the nap length differs. | EQ? | None. |
-| 25 | `hvworker-guestlink/src/hvsock_link.rs:175` | drop `entry.shut_pending = false` | A second accepted `ConnectResult` is a violation and returns before this line. | EQ? | None. |
+| 25 | `hvmkit-guestlink/src/hvsock_link.rs:175` | drop `entry.shut_pending = false` | A second accepted `ConnectResult` is a violation and returns before this line. | EQ? | None. |
 | 26 | `mmio_string.rs:319`, `:414`, `:449`, `:534` | `size >= 8` to `>= 7`; `return false` of the `usize::try_from` on a 64-bit host; `saturating_add` to `wrapping_add` on a refusal counter; `Vec::with_capacity(4)` to `3` | Sizes are 1, 2, 4 or 8; `usize` is 64-bit; a `u64` counter does not overflow; a capacity hint. | EQ? | None. |
 | 27 | `hypercall.rs:138` | `saturating_add` to `wrapping_add` on a per-code counter | A `u64` counter that cannot overflow in a run. | EQ? | None. |
-| 28 | `hvworker-virtio/src/ata.rs:640` | drop `self.tf[0][1] = self.tf[0][0]` in `CHECK POWER MODE` | Only the previous-value half of the sector count register changes, visible through a HOB read right after the command; what the HOB shows after `CHECK POWER MODE` is itself unconfirmed ("from memory"). | EQ? | None until the behaviour is read from the ATA text. |
+| 28 | `hvmkit-virtio/src/ata.rs:640` | drop `self.tf[0][1] = self.tf[0][0]` in `CHECK POWER MODE` | Only the previous-value half of the sector count register changes, visible through a HOB read right after the command; what the HOB shows after `CHECK POWER MODE` is itself unconfirmed ("from memory"). | EQ? | None until the behaviour is read from the ATA text. |
 | 29 | `ata.rs:606` | `CMD_SET_FEATURES => intrq = true` to `false` | Not a Legacy path (the Strict arm above it); no test checks that `SET FEATURES` raises the interrupt. | GAP | `set_features_raises_the_interrupt_in_both_compat_levels`: with `Strict` and with `Legacy`, `SET FEATURES` (0xEF) leaves `intrq` pending (status read clears it) and no error. |
 
 29 rows cover the 64 survivors. Counting by mutant, 48 are real gaps (rows 1 to 17, 19 and 29) and 16 are suspected
@@ -370,9 +370,9 @@ numbers are those of `0ce67e9`. The 49 COMPILE rows are not counted.
 | 20 | const N->N+1 | KILLED | the_property_codes_are_the_headers |
 | 22 | drop stmt | COMPILE (not counted) |  |
 | 22 | const N->N+1 | KILLED | the_property_codes_are_the_headers |
-| 26 | const N->N+1 | KILLED | tsc_hz_reaches_the_config_only_with_the_frequency_flag_and_in_range (hvworker) |
+| 26 | const N->N+1 | KILLED | tsc_hz_reaches_the_config_only_with_the_frequency_flag_and_in_range (hvmkit) |
 | 26 | drop stmt | COMPILE (not counted) |  |
-| 28 | const N->N+1 | KILLED | tsc_hz_reaches_the_config_only_with_the_frequency_flag_and_in_range (hvworker) |
+| 28 | const N->N+1 | KILLED | tsc_hz_reaches_the_config_only_with_the_frequency_flag_and_in_range (hvmkit) |
 | 28 | drop stmt | COMPILE (not counted) |  |
 | 30 | drop stmt | COMPILE (not counted) |  |
 | 30 | const N->N+1 | SURVIVED |  |
@@ -647,24 +647,24 @@ checked against the copy by content.
 
 | rows | mutants killed | test | file |
 |---|---|---|---|
-| 1 (655, 660: `0x4f`, `..`, `0x3f`) | 4 (and 2 more variants, `0x3f`) | `rex_0x4f_is_a_rex_prefix_with_w`, `the_byte_below_the_rex_range_is_not_a_rex_prefix` | `hvworker-sys/tests/survivors5_decode.rs` |
+| 1 (655, 660: `0x4f`, `..`, `0x3f`) | 4 (and 2 more variants, `0x3f`) | `rex_0x4f_is_a_rex_prefix_with_w`, `the_byte_below_the_rex_range_is_not_a_rex_prefix` | `hvmkit-sys/tests/survivors5_decode.rs` |
 | 2 (656 `b \| 8`) | 1 | `a_rex_prefix_without_w_keeps_the_32_bit_element` | same |
 | 3 (662 to 671, ten bytes) | 10 | `every_legacy_prefix_after_a_rex_is_refused` | same |
-| 4 (`RFLAGS_DF`, two mutants) | 2 | `df_in_rflags_makes_the_string_instruction_walk_down` | `hvworker-vm/src/vm/exits/tests.rs`, block `round 5 survivors` |
-| 5 (`step`, 220) | 1 | `a_step_onto_the_last_byte_of_the_16_bit_segment_is_not_a_wrap` | `hvworker-vm/src/vm/mmio_string/tests.rs`, same block |
+| 4 (`RFLAGS_DF`, two mutants) | 2 | `df_in_rflags_makes_the_string_instruction_walk_down` | `hvmkit-vm/src/vm/exits/tests.rs`, block `round 5 survivors` |
+| 5 (`step`, 220) | 1 | `a_step_onto_the_last_byte_of_the_16_bit_segment_is_not_a_wrap` | `hvmkit-vm/src/vm/mmio_string/tests.rs`, same block |
 | 6 (`mask_of`, 322) | 1 | `a_stos_hands_the_device_the_value_masked_to_the_element_size` (a device that records the raw value; the old `Env` masked it with the mutated function itself) | same |
 | 7 (418, 421) | 2 | `a_string_store_from_guest_ram_delivers_the_bytes_and_a_source_past_ram_is_refused` (the I/O APIC index register is the observable: the report does not show it, a read of the data window does) | `exits/tests.rs` |
 | 8 (518) | 1 | `a_32_bit_string_exit_wraps_the_linear_address_at_4_gib` | `exits/tests.rs` |
-| 9 (`hypercall.rs` 19, 199, 200) | 5 | three tests of `LOG_LIMIT` with 40 distinct unknown calls in both profiles; the literal 16 is pinned, and the shared log is 24 lines (the general lines stop at 16 lines in the vector, 8 calls, the 16 unknown lines go on) | `hvworker-vm/tests/survivors5_hypercall.rs` |
-| 11 (`clock_frequency.rs` 30, 32) | 2 | `the_interrupt_clock_limits_are_1_mhz_and_10_ghz` (literals; also the processor clock) | `hvworker-sys/tests/survivors5_clock.rs` |
-| 12 (`hvsock_link.rs:36`) | 1 | `the_default_link_allows_sixteen_connections` (the constant is only a published default, nothing else reads it) | `hvworker-guestlink/tests/survivors5_hvsock.rs` |
-| 13 (206, 208, 257, 259, 263) | 5 | `stats_report_both_buffers_and_the_peak_of_a_live_connection`, `the_peak_of_a_connection_that_ends_in_the_next_pass_is_kept` (the bytes are queued and the channel dropped with no pump between, so the peak is reached in the pass that ends the binding; a peak reached while it was live would also be kept by the mutant `if !done`) | `hvworker-guestlink/tests/survivors5_relay.rs` |
+| 9 (`hypercall.rs` 19, 199, 200) | 5 | three tests of `LOG_LIMIT` with 40 distinct unknown calls in both profiles; the literal 16 is pinned, and the shared log is 24 lines (the general lines stop at 16 lines in the vector, 8 calls, the 16 unknown lines go on) | `hvmkit-vm/tests/survivors5_hypercall.rs` |
+| 11 (`clock_frequency.rs` 30, 32) | 2 | `the_interrupt_clock_limits_are_1_mhz_and_10_ghz` (literals; also the processor clock) | `hvmkit-sys/tests/survivors5_clock.rs` |
+| 12 (`hvsock_link.rs:36`) | 1 | `the_default_link_allows_sixteen_connections` (the constant is only a published default, nothing else reads it) | `hvmkit-guestlink/tests/survivors5_hvsock.rs` |
+| 13 (206, 208, 257, 259, 263) | 5 | `stats_report_both_buffers_and_the_peak_of_a_live_connection`, `the_peak_of_a_connection_that_ends_in_the_next_pass_is_kept` (the bytes are queued and the channel dropped with no pump between, so the peak is reached in the pass that ends the binding; a peak reached while it was live would also be kept by the mutant `if !done`) | `hvmkit-guestlink/tests/survivors5_relay.rs` |
 | 14 (237, 264, 372, 373, 390, 397, 408) | 7 | `pump_reports_the_connect_the_bytes_pulled_and_the_connections`, `the_half_close_the_full_shutdown_and_the_timeout_each_report_a_backend_change` (each event is the only thing that happens in its pass; the guest is not stepped before the timeout, because a stepped guest answers the full SHUTDOWN with RST by itself) | same |
 | 15 (337) | 1 | `a_connection_the_backend_forgot_ends_with_a_transport_reset` (the connection is closed on the backend by its id) | same |
 | 16 (402) | 1 | `bytes_moving_to_the_guest_keep_the_shutdown_clock_from_expiring` (local side finished with 128 KiB queued, the guest freeing 4 KiB every 20 ms for twice the 300 ms timeout; then the clock expires) | same |
 | 17 (608) | 1 | `dropping_a_shut_channel_discards_the_guests_remaining_bytes` | same |
-| 19 (`hvsock_relay.rs:308`) | 1 | `dropping_the_relay_stops_the_listener_and_ends_its_clients` | `hvworker-guestlink/tests/survivors5_hvsock.rs` |
-| 29 (`ata.rs:606`) | 1 | `set_features_raises_the_interrupt_in_both_compat_levels` | `hvworker-virtio/tests/survivors5_ata.rs` |
+| 19 (`hvsock_relay.rs:308`) | 1 | `dropping_the_relay_stops_the_listener_and_ends_its_clients` | `hvmkit-guestlink/tests/survivors5_hvsock.rs` |
+| 29 (`ata.rs:606`) | 1 | `set_features_raises_the_interrupt_in_both_compat_levels` | `hvmkit-virtio/tests/survivors5_ata.rs` |
 
 47 of 47 killed (54 mutant variants counting the extra `0x3f` and `0 << 10` forms). With the audit's 262 the kill rate is
 309 of 326, 94.8 per cent; the 17 survivors that remain are row 10 and the 16 suspected equivalents. **Equivalents not killed, with the reason:** row 18 (`relay.rs:357`, `notify_all` after a clean

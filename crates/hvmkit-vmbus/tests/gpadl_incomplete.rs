@@ -10,9 +10,9 @@
 
 use std::collections::BTreeMap;
 
-use hvworker_vmbus::host::{GPADL_FAILED, MAX_GPADL_BYTES, MAX_GPADLS};
-use hvworker_vmbus::message::{self, gpadl_messages};
-use hvworker_vmbus::{
+use hvmkit_vmbus::host::{GPADL_FAILED, MAX_GPADL_BYTES, MAX_GPADLS};
+use hvmkit_vmbus::message::{self, gpadl_messages};
+use hvmkit_vmbus::{
     GpadlLimits, GpadlStats, Host, MAX_INCOMPLETE_GPADL_AGE, MAX_INCOMPLETE_GPADLS,
 };
 

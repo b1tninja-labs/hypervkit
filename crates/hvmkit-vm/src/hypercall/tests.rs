@@ -1,6 +1,6 @@
 use super::*;
-use hvworker_vmbus::SparseMemory;
-use hvworker_vmbus::message::{self, InitiateContact, Offer, VersionResponse};
+use hvmkit_vmbus::SparseMemory;
+use hvmkit_vmbus::message::{self, InitiateContact, Offer, VersionResponse};
 
 const SLOW_POST: u64 = HV_POST_MESSAGE as u64;
 const FAST_SIGNAL: u64 = HV_SIGNAL_EVENT as u64 | 1 << 16;
@@ -236,7 +236,7 @@ mod profile {
         status_name,
     };
     use crate::hypercall::{Disposition, HypercallProfile};
-    use hvworker_hv::hypercall::STATUS_INVALID_HYPERCALL_CODE;
+    use hvmkit_hv::hypercall::STATUS_INVALID_HYPERCALL_CODE;
 
     fn windows() -> HypercallHandler {
         HypercallHandler::with_profile(HypercallProfile::WindowsShaped)
@@ -404,7 +404,7 @@ mod profile {
 mod hostile {
     use super::*;
     use crate::hypercall::{HypercallProfile, status::INVALID_HYPERCALL_CODE};
-    use hvworker_vmbus::PageMemory;
+    use hvmkit_vmbus::PageMemory;
     use std::cell::Cell;
 
     /// A memory that counts writes (there must be none) and delegates reads.

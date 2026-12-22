@@ -58,7 +58,7 @@ exists only on offers that carry the 0x10 flag. So a Windows guest's `vmicrdv` (
 pattern) opens a channel only if (a) the offer's class GUID is the class the service enumerates (table A), (b) the offer has
 the flag bit 0x10 set, and (c) the first 16 bytes of its user data equal the table B GUID. Whether a real Hyper-V host also
 puts the same GUID into the instance id field is not shown here (the `InstanceGuid` value exists but this caller does not
-read it). For hvworker: offering `[0x11;16]` as instance id will not open a vmicrdv channel; set the instance id **and** the
+read it). For hvmkit: offering `[0x11;16]` as instance id will not open a vmicrdv channel; set the instance id **and** the
 first 16 user-data bytes to the table B GUID, and set flag 0x10. This changes the icsvcext note's section 3 (which assumed
 an instance-id match) and its row for U15.
 
@@ -115,7 +115,7 @@ of up to 0x3400 bytes and parses an IC header at **byte 0** of what `ReadFile` r
 **on a Windows guest the 8-byte `{flags, size}` header is consumed below `ReadFile`, in the kernel**, for a pipe-mode channel
 (the one the enumeration finds: the offer carries bit 0x10). This **agrees** with the Linux observation in
 `vmbus-observed.md` (a Linux `hv_utils` reply carries `flags = 1, size = len` before the IC header: Linux's `vmbus_recvpacket`
-users skip a `struct vmbuspipe_hdr`) and with hvworker's `pipe_packet` in `crates/hvworker-vm/src/services.rs`, **as far as an
+users skip a `struct vmbuspipe_hdr`) and with hvmkit's `pipe_packet` in `crates/hvmkit-vm/src/services.rs`, **as far as an
 inference goes**: nothing in these three binaries shows the header's field layout or the meaning of flags other than 1. I did
 not find the kernel code that adds or strips it (the read/write dispatch callbacks of the pipe handle are among the WDF
 callbacks set in `FUN_14002cae0`: `FUN_14002d5f0`, `FUN_14002da30`, `FUN_14002db70`, `FUN_14002d4c0`, `FUN_14002d500`; not read).
@@ -146,13 +146,13 @@ ceiling is below 20 KiB (low; inferred from the ring size, not read).
 | Pipe header flags + size | not in this DLL; consistent with an in-kernel 8-byte header; layout not confirmed | low | none |
 | End of stream, read/write limits | not in these binaries; icsvcext limits as before | low | none |
 
-## 8. Proposed tests for `hvworker-vmbus` / `hvworker-vm`
+## 8. Proposed tests for `hvmkit-vmbus` / `hvmkit-vm`
 
 1. Offer the RDV class `276aacf4-ac15-426c-98dd-7521ad3f01fe` with instance GUID `f5bee29c-1741-4aad-a4c2-8fdedb46dcc2` **and**
    the same 16 bytes at the start of the offer's user data, flag 0x10 set, on a Windows guest; check the guest's `vmicrdv`
    opens it (GPADL, OPEN). Variants to separate the three conditions: (a) instance GUID only, user data zero; (b) user data only,
    instance GUID `[0x11;16]`; (c) flag 0x10 clear. Expectation from this note: only the full set opens (a and c fail, b opens).
-2. A unit test in `hvworker-vmbus` that builds a pipe-mode offer and asserts that user data bytes 0..16 equal the instance GUID
+2. A unit test in `hvmkit-vmbus` that builds a pipe-mode offer and asserts that user data bytes 0..16 equal the instance GUID
    and the flag bit 0x10 is set (a regression guard for the offer builder).
 3. A ring-size test: offer ring sizes of 5 pages (20 KiB) to match the default the guest asks for, and check the open request's
    GPADL length matches.

@@ -2,11 +2,11 @@
 
 `docs/smp-startup-2026-12-20.md` predicted that, with xApic emulation, the monitor as it stands needs no change for a guest
 that starts its own application processors, and that what was missing was evidence. This note is the evidence, from the
-library path (`hvworker_vm::Vm::boot_multiboot_with_config` then `Vm::run`), not the sys-level test.
+library path (`hvmkit_vm::Vm::boot_multiboot_with_config` then `Vm::run`), not the sys-level test.
 
 ## What was run
 
-`crates/hvworker/tests/ap_start_real.rs` (eight `#[ignore]` tests, the stub assembler of `tests/stub_asm/mod.rs`). Each test boots a
+`crates/hvmkit/tests/ap_start_real.rs` (eight `#[ignore]` tests, the stub assembler of `tests/stub_asm/mod.rs`). Each test boots a
 hand-assembled Multiboot kernel on a partition of 64 MiB with 1, 2 or 4 processors, `VmConfig::default()` otherwise (no
 `legacy_irq`, no disk, no network). The boot processor (flat 32-bit, paging off):
 
@@ -24,8 +24,8 @@ increment so that the boot processor cannot power off before the monitor has han
 
 Run: `powershell -File scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter ap_start` on a clean `git archive HEAD` (316ca80)
 copy plus the new test file and the one-line script change, own `CARGO_TARGET_DIR`, via bash `tar` (PowerShell's pipe corrupts the
-archive). Logs of the run quoted below: `D:\temp\hvworker-guest-logs-20261220-131058`. An earlier run of the six first tests
-(`D:\temp\hvworker-guest-logs-20261220-130610`) gave the same values. The run script printed no host warning (no change in the
+archive). Logs of the run quoted below: `D:\temp\hvmkit-guest-logs-20261220-131058`. An earlier run of the six first tests
+(`D:\temp\hvmkit-guest-logs-20261220-130610`) gave the same values. The run script printed no host warning (no change in the
 host process sets).
 
 ## Measured, verbatim (stderr of each test; the library report)

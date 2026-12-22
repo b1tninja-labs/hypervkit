@@ -1,5 +1,5 @@
 //! IC conformance suite (rung R2 of `docs/windows-guest-services-plan.md`): the integration-component codecs of
-//! `hvworker_hv::ic` (framing and header, version negotiation, heartbeat, shutdown, KVP) against two profiles of a
+//! `hvmkit_hv::ic` (framing and header, version negotiation, heartbeat, shutdown, KVP) against two profiles of a
 //! guest, held as data tables so a new profile row is one line.
 //!
 //! - **`Profile::Linux`**: byte sequences replayed from `docs/vmbus-observed.md` (a real Linux 6.6.87.2 `hv_utils`
@@ -11,7 +11,7 @@
 //!   Windows row panics with that tag, so a codec change that breaks an assumption names the U number that has to be
 //!   revisited, rather than quietly changing what a Windows guest is believed to do.
 //!
-//! The pipe header (flags 1, u32 size) lives in the transport, not in `hvworker_hv::ic`; the framing tests here pin
+//! The pipe header (flags 1, u32 size) lives in the transport, not in `hvmkit_hv::ic`; the framing tests here pin
 //! its layout from the observed document and check that the IC codec refuses a packet that still carries it.
 //! `timesync` is covered only through the Windows-shaped sample (`Codec::TimesyncWindows`); the Linux sample has its own
 //! hardening and fuzz files.
@@ -28,8 +28,8 @@
     clippy::assert_is_empty
 )]
 
-use hvworker_hv::ic::IcProfile;
-use hvworker_hv::ic::{
+use hvmkit_hv::ic::IcProfile;
+use hvmkit_hv::ic::{
     self, HEADER_SIZE, IcError, IcHeader, IcVersion, IcVersions, MAX_PACKET, MAX_PAYLOAD,
     REPLY_FLAGS, REQUEST_FLAGS, heartbeat, kvp, negotiate, shutdown, timesync,
 };
@@ -1283,7 +1283,7 @@ fn host_shutdown_request_golden_bytes_and_parse_back() {
         reason_code: 0,
         timeout_seconds: 30,
         flags: 0,
-        message: "hvworker shutdown request".to_owned(),
+        message: "hvmkit shutdown request".to_owned(),
     };
     let packet = req.to_packet(1).unwrap();
     // 0x14 header (size 0x80c = 2060), then reason 0, timeout 30, flags 0, the text.
@@ -1298,8 +1298,8 @@ fn host_shutdown_request_golden_bytes_and_parse_back() {
         &[0, 0, 0, 0, 30, 0, 0, 0, 0, 0, 0, 0]
     );
     assert_eq!(
-        &packet[HEADER_SIZE + 12..HEADER_SIZE + 12 + 25],
-        b"hvworker shutdown request"
+        &packet[HEADER_SIZE + 12..HEADER_SIZE + 12 + 23],
+        b"hvmkit shutdown request"
     );
     assert_eq!(packet.len(), HEADER_SIZE + shutdown::PAYLOAD_SIZE);
     let (h, p) = ic::parse_packet(&packet, None).unwrap();
@@ -1381,7 +1381,7 @@ fn u5_shutdown_flags_are_passed_through_and_only_bit_0_is_force() {
         assert_eq!(
             back.is_forced(),
             forced,
-            "U5: FLAG_FORCE is bit 0 (a constant of hvworker's, not observed)"
+            "U5: FLAG_FORCE is bit 0 (a constant of hvmkit's, not observed)"
         );
     }
     assert_eq!(shutdown::FLAG_FORCE, 1, "U5");

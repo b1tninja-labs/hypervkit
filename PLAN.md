@@ -1,6 +1,6 @@
-# hvworker plan
+# hvmkit plan
 
-Written 2026-12-17. `hvworker` is a working name (owner decision D1). A Rust project that hosts a virtual machine from
+Written 2026-12-17. `hvmkit` is a working name (owner decision D1). A Rust project that hosts a virtual machine from
 its own process on Windows, so that the host side of a VM (the role `vmwp.exe` plays for a Hyper-V VM) is ours for the VMs
 we create. `ROADMAP.md` holds the rows, `docs/sources.md` the sources and what was read how, `docs/plan.md` the
 position in the portfolio.
@@ -48,14 +48,14 @@ over a virtio-vsock-style channel, not Microsoft's protocol.
 ## Language and unsafe code
 
 Rust. The workspace lint table forbids `unsafe`; WHP is a C API and needs it. Proposed (D2): one small crate,
-`hvworker-sys`, may allow `unsafe`, holds only the raw bindings and thin safe wrappers, and is covered by tests and a
+`hvmkit-sys`, may allow `unsafe`, holds only the raw bindings and thin safe wrappers, and is covered by tests and a
 review row; every other crate keeps the `forbid`.
 
 ## Owner decisions
 
 | Id | Question | Default taken |
 |---|---|---|
-| D1 | Name (`hvworker`, `vmmkit`, `whpkit`, other) | `hvworker`, working name; free on crates.io and PyPI 2026-12-17 |
+| D1 | Name (`hvmkit`, `vmmkit`, `whpkit`, other) | `hvmkit`, working name; free on crates.io and PyPI 2026-12-17 |
 | D2 | May a bindings crate allow `unsafe` | Yes, one crate only |
 | D3 | May a WHP partition run on the development host, and under what rules (it shares the host with other people's Hyper-V VMs) | No partition runs |
 | D4 | First guest target (Linux on virtio, or Windows) | Linux on virtio |

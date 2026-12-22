@@ -23,12 +23,12 @@
     clippy::single_match_else
 )]
 
-use hvworker_boot::acpi::{
+use hvmkit_boot::acpi::{
     self, BuildError, Chipset, ChipsetError, IoApicEntry, LOCAL_APIC_ADDRESS, MAX_SOURCE_OVERRIDES,
     PciBridge, PciError, PciWindows, PowerManagement, SourceOverride, Tables,
 };
-use hvworker_boot::boot::{self, BootError, BootPlan};
-use hvworker_boot::setup::SetupError;
+use hvmkit_boot::boot::{self, BootError, BootPlan};
+use hvmkit_boot::setup::SetupError;
 
 /// xorshift64*: small, fixed-seed, good enough to wander the input space.
 struct Rng(u64);
@@ -509,7 +509,7 @@ fn check_fadt(fadt: &[u8], pm: Option<&PowerManagement>) {
             assert_eq!(gas(172), (1, 16, 0, 2, u64::from(pm.pm1a_cnt_blk)));
         }
     }
-    assert_eq!(&fadt[268..276], b"hvworker");
+    assert_eq!(&fadt[268..276], b"hvmkit  ");
 }
 
 fn check_dsdt(dsdt: &[u8], pci: Option<&PciBridge>, pm: Option<&PowerManagement>, rtc: Option<u8>) {

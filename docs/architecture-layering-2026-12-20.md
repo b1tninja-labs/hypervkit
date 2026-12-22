@@ -11,7 +11,7 @@ This note merges three overlapping proposals into one: `docs/targets/linux.md` s
   A reversal is the owner's to order; nothing here widens a permission, starts a partition or touches an owner question outside the ten
   decisions (the control-plane questions O1 to O10 stay open, section 1, decision 7).
 - **Confirmed** means read from a file in this repository on 2026-12-20 (the three target documents, the M0 note, `AGENTS.md`, and
-  `crates/hvworker-sys/Cargo.toml`). **Unconfirmed** means from memory or inferred and not re-read in code; each such claim says so. No
+  `crates/hvmkit-sys/Cargo.toml`). **Unconfirmed** means from memory or inferred and not re-read in code; each such claim says so. No
   count or line figure of the three target documents was re-measured here; they carry their own dates (written at 76797ae, HEAD of the
   time).
 - The three target documents keep their per-OS content (what a Linux, Windows or Hurd guest needs, evidence, gaps, risks). They defer
@@ -39,17 +39,17 @@ accident. (3) The enums that write bytes stay in the crates that write them (all
 **Reversal.** If a profile is found whose machine description cannot be stated without its dialect (a platform that exists only as a
 consequence of a dialect), nest it, in one commit, with a golden diff. Not expected.
 
-### D2. Modules inside `hvworker-vm` first; no new crate until a migration step proves a boundary; a layer-check test
+### D2. Modules inside `hvmkit-vm` first; no new crate until a migration step proves a boundary; a layer-check test
 
 **Decided.** The profile type, the validator, the platform glue and the guest-interface glue become modules (directories) of
-`hvworker-vm`. No new crate is created by this effort. A crate is extracted only when a migration step shows, with the layer-check test,
+`hvmkit-vm`. No new crate is created by this effort. A crate is extracted only when a migration step shows, with the layer-check test,
 a dependency that a module boundary cannot hold, and then one crate per commit with a `pub use` shim at the old path. The layer-check
 test (section 4) lands with the first step that adds a module (M1), not at the end.
 
-**Reason.** `hvworker-vm` is the one assembly point and the report spans all layers (`linux.md` 7.5 and 7.8); extracting `platform` or
+**Reason.** `hvmkit-vm` is the one assembly point and the report spans all layers (`linux.md` 7.5 and 7.8); extracting `platform` or
 `guest_interface` into crates would cost circular `Vm` references and buys nothing while there is one assembly point (`legacy.md` 12.3,
 `windows.md` 7.9 both adopt "a crate only when a second member forces it"). A layer that is only prose drifts (all three documents);
-the test is the cheap enforcement. `windows.md` 7.10 item 1 leaned toward a new `hvworker-machine` crate because the layering test is
+the test is the cheap enforcement. `windows.md` 7.10 item 1 leaned toward a new `hvmkit-machine` crate because the layering test is
 cheapest across crates; section 4 shows the same test can be written over module paths plus the manifest graph, so the lean is
 outweighed.
 
@@ -119,7 +119,7 @@ failure other than a per-process limit is found.
 
 ### D7. The control plane is not part of this effort now
 
-**Decided.** hvworker stays a library plus a command-line program. The layer L5 (supervisor, protocol, client library) is reserved in the
+**Decided.** hvmkit stays a library plus a command-line program. The layer L5 (supervisor, protocol, client library) is reserved in the
 diagram and **not built**; no `Control` seam is added. `docs/control-plane-design.md` O1 to O10 stay open and are not answered here.
 
 **Reason.** The control plane has ten open owner questions about who may start a partition, accounts, transports and where the
@@ -127,16 +127,16 @@ supervisor lives (O1 to O10); building any of it would answer them by default. T
 needed by the research use (U-5 of `windows.md` 7.12) whether or not a supervisor ever exists.
 
 **Reversal.** The owner starts the control-plane work. Then: add the `Control` seam at L0 (commands in, events out, transport unknown
-to `hvworker-vm`), design the serialised profile form (D3), and revisit D2 and D9.
+to `hvmkit-vm`), design the serialised profile form (D3), and revisit D2 and D9.
 
 **Amended 2026-12-20: reversed by the owner.** A hyperward replacement is in scope (`windows.md` 7.14 records the question and the
 answer; the owner also told this note's author to record it). The control plane is therefore part of the effort. The reversal
 authorises design work and the order below, not a partition run, and it answers none of O1 to O10. Consequences:
 
-- **L5 is planned, not yet built,** and the `Control` seam is added at L0 (commands in, events out; `hvworker-vm` never learns the
+- **L5 is planned, not yet built,** and the `Control` seam is added at L0 (commands in, events out; `hvmkit-vm` never learns the
   transport). **O1 to O7 are decided** (`docs/control-plane-design.md` section 13: "accept all seven defaults", the worker's standard
   input and output as the control channel); O8 to O10 stay open, and no partition run is authorised by the answers.
-- **D2** holds for M1 to M3. Its reversal test is met at M4: a trait in a module of `hvworker-vm` cannot be implemented by the crates
+- **D2** holds for M1 to M3. Its reversal test is met at M4: a trait in a module of `hvmkit-vm` cannot be implemented by the crates
   below it, so M4 extracts one low crate for the L0 traits and the profile.
 - **D3:** a bounded text form of a profile, with a hostile-input test suite, is its own step after M3 and before the protocol sends a
   profile. A profile does not describe a whole run (kernel, disks, CPUs, RAM and timeout live outside `VmConfig`), so the VM
@@ -149,12 +149,12 @@ authorises design work and the order below, not a partition run, and it answers 
 
 **Decided.** hyperward's C# GUI, broker and Python layers are untouched and are not retired in favour of a Rust CLI by this effort.
 
-**Reason.** Nothing in hvworker's present scope replaces them (D7); this is the default `windows.md` 7.12 question 2 already named.
+**Reason.** Nothing in hvmkit's present scope replaces them (D7); this is the default `windows.md` 7.12 question 2 already named.
 (That section also says hyperward's code was not re-read; it still was not.)
 
 **Reversal.** The owner decides on a Rust-only front end (it then affects D7 and D9).
 
-**Amended 2026-12-20.** Superseded in part by D7's reversal: a Rust supervisor and command line are now planned for hvworker's
+**Amended 2026-12-20.** Superseded in part by D7's reversal: a Rust supervisor and command line are now planned for hvmkit's
 VMs. hyperward's C# GUI, broker and Python layers are not edited or retired by this effort and remain the tools for Hyper-V VMs.
 
 **Amended again 2026-12-20: reversed by the owner.** Asked whether the replacement should also drop hyperward's C# front ends and
@@ -165,11 +165,11 @@ itself.
 
 ### D9. Repository option K1 (a separate kit workspace) is deferred; no relocation
 
-**Decided.** All code stays in this repository. K1 of `windows.md` 7.12 (a new repository above hvworker for the control plane, agents, CLI
+**Decided.** All code stays in this repository. K1 of `windows.md` 7.12 (a new repository above hvmkit for the control plane, agents, CLI
 and viewer) is neither adopted nor rejected: it is deferred until D7 is reversed. No crate or path is moved for it.
 
 **Reason.** The documents cite crate and file paths heavily, so a relocation is a large mechanical change, and `windows.md` itself
-argues for layering inside hvworker first. Dependency direction is already enforced inside this repository by section 4's test.
+argues for layering inside hvmkit first. Dependency direction is already enforced inside this repository by section 4's test.
 
 **Reversal.** D7 reversed and the supervisor design accepted: then K1 is decided with the owner's answers to O8 and O9, and the move is one
 mechanical commit with a path map.
@@ -183,7 +183,7 @@ Until then no code moves.
 enters the tree (`AGENTS.md`).
 
 **Reason.** An agent is a separate artefact built for the guest, serves the control-plane use (U-2) and has no consumer while D7 holds; the
-carrier (`hvworker-guestlink`) exists and is not changed.
+carrier (`hvmkit-guestlink`) exists and is not changed.
 
 **Reversal.** The owner asks for a guest agent; the profile then names it per target (`windows.md` 7.12 item 4) and the decision is made
 with the guest-image questions of the Linux and Windows documents.
@@ -201,11 +201,11 @@ A layer is a dependency level. Crates and modules are assigned to layers; the cr
 finds a violation worth a move (D2).
 
 ```
- L5  control plane (supervisor, protocol, client)      PLANNED (D7 amended); `hvworker-proto` exists   [O8 to O10 open]
+ L5  control plane (supervisor, protocol, client)      PLANNED (D7 amended); `hvmkit-proto` exists   [O8 to O10 open]
  ------------------------------------------------------------------------------------------------
- L4  front end         `hvworker` CLI: parses flags, builds a profile (name + overrides), prints the report, exit codes
+ L4  front end         `hvmkit` CLI: parses flags, builds a profile (name + overrides), prints the report, exit codes
         |                                  (calls L3; never reaches into L1 or L2 for a decision)
- L3  machine profile   `hvworker-vm::machine` (module): the profile data, the built-in table (D5), `validate` (D3),
+ L3  machine profile   `hvmkit-vm::machine` (module): the profile data, the built-in table (D5), `validate` (D3),
         |              the desugaring of flags into overrides; PURE: no I/O, no WHP, no clock, no dependency
         |              L3 may name L1 and L2 *spec types* (enums), never their implementations
  -----+-----------------+------------------------------------------------------------------------
@@ -221,32 +221,32 @@ finds a violation worth a move (D2).
        L2 crates; netpeer: on netport;       chipset glue: CMOS map, 8042, 0x92,
        nothing else depends on them)           DMA, VGA stubs
  -----+----------------------------------------------+---------------------------------------------
- L0  core   WHP bindings and the only `unsafe` (`hvworker-sys`); guest memory; the `Hypervisor` trait; vCPU run loop, exit
+ L0  core   WHP bindings and the only `unsafe` (`hvmkit-sys`); guest memory; the `Hypervisor` trait; vCPU run loop, exit
             dispatch and scheduling (the monitor); port and MMIO bus mechanism and the wide MMIO decoder; `RunReport` and every
             cap and counter; backend traits and backends (`BlockBackend`, `NetBackend`/frame sinks, path policy,
-            `hvworker-netswitch`); L0 knows no guest OS
+            `hvmkit-netswitch`); L0 knows no guest OS
 ```
 
 Notes on the draw.
 
 - **Boundary rule for a device.** In L0 when it is a backend (a file, a switch port); in L1 when it is part of the machine a firmware or
   kernel expects (PIC, PIT, RTC, I/O APIC, PCI host); in L2 when it is how a guest talks to the host (a VMBus channel, a virtio queue,
-  an IDE register file). The ATA PIO model is an L2 legacy-PC device on an L0 `BlockBackend` (its home is still `hvworker-virtio`; M5).
+  an IDE register file). The ATA PIO model is an L2 legacy-PC device on an L0 `BlockBackend` (its home is still `hvmkit-virtio`; M5).
 - **Where the three documents differed on layer numbering**, this note takes the Windows and legacy numbering (L0 core, L1 platform,
   L2 guest interface, L3 profile, L4 front end) and puts the control plane at L5. `linux.md` numbered the same things L0 platform
   binding, L1 shared core, L2 platform, L3 guest interface, L4 profile, L5 front end; its L0 and L1 are merged here into L0.
-- **Adapters** (`hvworker-netport`, `hvworker-netpeer`): `hvworker-netport` depends on `hvworker-netswitch`, `hvworker-virtio` and
-  `hvworker-netvsc` (the last two are L2 siblings), and `hvworker-netpeer`'s only normal dependency is `hvworker-netport` (both
+- **Adapters** (`hvmkit-netport`, `hvmkit-netpeer`): `hvmkit-netport` depends on `hvmkit-netswitch`, `hvmkit-virtio` and
+  `hvmkit-netvsc` (the last two are L2 siblings), and `hvmkit-netpeer`'s only normal dependency is `hvmkit-netport` (both
   manifests read 2026-12-20; `-virtio` is a dev-dependency of `-netpeer`). `-netport` is the adapter that uses the allowed sideways
-  pattern: an adapter may depend on two L2 crates; nothing depends on an adapter except the assembly (the `hvworker` program, L4, has
-  normal dependencies on both) and `-netpeer`, itself an adapter, on `-netport`. `hvworker-vm` does not depend on either. Two other edges break rule 2 and are in `CRATE_ALLOW`
-  (dated 2026-12-21): `hvworker-guestlink` depends on `hvworker-virtio` and `hvworker-vmbus`, and `hvworker-virtio` on `hvworker-pci`
+  pattern: an adapter may depend on two L2 crates; nothing depends on an adapter except the assembly (the `hvmkit` program, L4, has
+  normal dependencies on both) and `-netpeer`, itself an adapter, on `-netport`. `hvmkit-vm` does not depend on either. Two other edges break rule 2 and are in `CRATE_ALLOW`
+  (dated 2026-12-21): `hvmkit-guestlink` depends on `hvmkit-virtio` and `hvmkit-vmbus`, and `hvmkit-virtio` on `hvmkit-pci`
   (an L2 crate on an L1 one). `windows.md` 7.2 placed the
   adapters in L0; this note places them as L2 adapters because of their dependencies (section 8).
-- **`hvworker-vm` is split by module, not by crate** (D2): its monitor part is L0, `platform/*` is L1, `guest_interface/*` is L2,
-  `machine` is L3. **The `platform/` and `guest_interface/` directories do not exist yet**: `hvworker-vm/src` is flat today (checked
+- **`hvmkit-vm` is split by module, not by crate** (D2): its monitor part is L0, `platform/*` is L1, `guest_interface/*` is L2,
+  `machine` is L3. **The `platform/` and `guest_interface/` directories do not exist yet**: `hvmkit-vm/src` is flat today (checked
   2026-12-21) and they are the layout M5 aims at. Until M5 the files are where they are today; the module-to-layer table is data in
-  `crates/hvworker-vm/tests/layer_check.rs` (M1 landed as 07442b3), not a table in this note. Note that the monitor part (`vm.rs`,
+  `crates/hvmkit-vm/tests/layer_check.rs` (M1 landed as 07442b3), not a table in this note. Note that the monitor part (`vm.rs`,
   `vm/monitor.rs`) names `GuestDialect`, which rule 3 allows only through the dialect allow-list.
 - **The Hyper-V surface is L2 and optional** (D1): `HyperV{dialect, ...}` or `None`. Declaring `None` for the Hurd is a record of intent
   until a behaviour change (with its own default-off field and a test that fails first) makes the monitor honour it
@@ -264,44 +264,44 @@ Notes on the draw.
    statements about bytes, and `GuestDialect` itself until M4 moves its decision into the profile.
 4. **L3 is pure.** The profile, `validate` and the desugaring have no I/O, no WHP, no clock read, no `unsafe` and no dependency
    beyond the spec types of L0 to L2 that it names (`machine.rs` imports `fb`, `hypercall`, `msr`, `pci_host`, `services`,
-   `AtaCompat`, `GuestDialect`, `OfferProfile` and `hvworker_hv::ic::engine::EngineConfig`, as of 2026-12-21). A profile can be built
+   `AtaCompat`, `GuestDialect`, `OfferProfile` and `hvmkit_hv::ic::engine::EngineConfig`, as of 2026-12-21). A profile can be built
    and validated on any machine; its unit tests need no partition. `validate` does not exist yet (M2).
-5. **Enums that write bytes stay with the wire format** (`IcProfile` in `hvworker-hv`, `NetProfile` in `hvworker-netvsc`, `AtaCompat` in
-   `hvworker-virtio`, `StorProfile`, `HypercallProfile`, `OfferProfile` in `hvworker-vm`). L3 selects a variant; it does not own it.
+5. **Enums that write bytes stay with the wire format** (`IcProfile` in `hvmkit-hv`, `NetProfile` in `hvmkit-netvsc`, `AtaCompat` in
+   `hvmkit-virtio`, `StorProfile`, `HypercallProfile`, `OfferProfile` in `hvmkit-vm`). L3 selects a variant; it does not own it.
 6. **A seam's default is the old code.** A trait or module boundary extracted from a hard-coded call keeps that call as its default and
    does not change its arguments or their order. A new capability enters as a profile field first: no new top-level `VmConfig` bool
    without the profile field it desugars from.
 7. **Every default is the Linux-observed arm;** a new arm is added, never an existing one edited. New report output is conditional
    (non-zero). New counters saturate; each new cap has a counter and a test that fails first (`AGENTS.md`).
-8. **Only `hvworker-sys` holds `unsafe`.** Unchanged.
+8. **Only `hvmkit-sys` holds `unsafe`.** Unchanged.
 9. **Tests may cross layers; production code may not.**
 
 ## 4. The layer-check test (D2)
 
-Landed with M1 (07442b3, `crates/hvworker-vm/tests/layer_check.rs`; its `CRATE_ALLOW` and `MODULE_ALLOW` lists are the allow-lists
+Landed with M1 (07442b3, `crates/hvmkit-vm/tests/layer_check.rs`; its `CRATE_ALLOW` and `MODULE_ALLOW` lists are the allow-lists
 and win over any list in this note). The text below is the design; it was **not re-checked against the test file** line by line.
-The test places `hvworker-nic-legacy` (Platform), `hvworker-proto` (Control) and `hvworker-testkit` (test support) in its `CRATES`
-table; the `-nic-legacy` to `-pci` edge is Platform to Platform and needs no allow-list entry. `hvworker-viewer` has no layer: the
+The test places `hvmkit-nic-legacy` (Platform), `hvmkit-proto` (Control) and `hvmkit-testkit` (test support) in its `CRATES`
+table; the `-nic-legacy` to `-pci` edge is Platform to Platform and needs no allow-list entry. `hvmkit-viewer` has no layer: the
 workspace excludes it, so `cargo metadata` never reports it and the test cannot see it (checked 2026-12-21). As built, the test scans
-`crate::<module>` and `hvworker_<crate>` paths in production code (not only `use` lines), allows Platform only on Core or Platform,
+`crate::<module>` and `hvmkit_<crate>` paths in production code (not only `use` lines), allows Platform only on Core or Platform,
 HyperV only on Core or HyperV and Virtio only on Core or Virtio (so it also forbids sideways edges between L2 families), and checks only
-`GuestDialect::` for rule 3 (allow-list: `machine.rs`, `vm/config.rs`, `vm/monitor.rs`; the `hvworker` crate is not scanned).
+`GuestDialect::` for rule 3 (allow-list: `machine.rs`, `vm/config.rs`, `vm/monitor.rs`; the `hvmkit` crate is not scanned).
 
 - **Crate edges.** A test reads `cargo metadata --no-deps` and fails on a normal-dependency edge that the layer table forbids. Edges that
   exist today and break a rule are listed in a **dated allow-list that only shrinks**. Dev-dependencies are checked separately and
   allowed to cross layers (rule 9), but are listed.
-- **Module edges inside `hvworker-vm`.** A text-level check (in the style of `vss_codec.rs`, which reads a file with `include_str!`)
+- **Module edges inside `hvmkit-vm`.** A text-level check (in the style of `vss_codec.rs`, which reads a file with `include_str!`)
   maps each module path to a layer and fails on a `use` line that goes upward or sideways between L1 and L2, and on `GuestDialect::`
   outside the files named in the allow-list (the preset table, the CLI, the modules the dialect selects).
-- **The layer table is data in the test file**, with every existing module of `hvworker-vm` assigned a layer on the day M1 lands. A new
+- **The layer table is data in the test file**, with every existing module of `hvmkit-vm` assigned a layer on the day M1 lands. A new
   module with no layer fails the test.
 - **The allow-list may not grow** without a dated line and a reason, reviewed in `git diff`.
 
-### Open check: `hvworker-sys` and `-boot`, `-hv`, `-vmbus`
+### Open check: `hvmkit-sys` and `-boot`, `-hv`, `-vmbus`
 
-`legacy.md` 12.6 reads that `hvworker-sys` depends on `hvworker-boot`, `-hv` and `-vmbus` and forbids it by rule (the reason unread
-there). **Read on 2026-12-20 from `crates/hvworker-sys/Cargo.toml` here: those three appear under `[dev-dependencies]` only** (the manifest
-shows no normal dependency on them; `AGENTS.md` names `hvworker-sys/tests/cpuid.rs` and `tests/smp.rs`, but which test uses which
+`legacy.md` 12.6 reads that `hvmkit-sys` depends on `hvmkit-boot`, `-hv` and `-vmbus` and forbids it by rule (the reason unread
+there). **Read on 2026-12-20 from `crates/hvmkit-sys/Cargo.toml` here: those three appear under `[dev-dependencies]` only** (the manifest
+shows no normal dependency on them; `AGENTS.md` names `hvmkit-sys/tests/cpuid.rs` and `tests/smp.rs`, but which test uses which
 crate was not read). So the question is narrower than the legacy document states. **Still to do before M1's allow-list is written:**
 (a) confirm with `cargo metadata` that no normal edge exists; (b) read why each dev-dependency is there; (c) decide whether tests that
 need `-boot`, `-hv` or `-vmbus` constants belong in a higher crate's tests so that L0 stays free of upward dev-edges too. If a normal edge
@@ -331,10 +331,10 @@ below. **No step starts a partition.** Any partition run needs the owner's word 
 
 **Pins that gate every step:**
 
-- `crates/hvworker-vm/tests/linux_golden.rs` and `crates/hvworker/tests/linux_golden_cli.rs` pass **unedited** (no golden edited, no
+- `crates/hvmkit-vm/tests/linux_golden.rs` and `crates/hvmkit/tests/linux_golden_cli.rs` pass **unedited** (no golden edited, no
   `--help` line moved: additions only). A step that needs one of these edited is a design error; stop and report.
-- `crates/hvworker/tests/resolved_config_snapshot.rs` and its goldens (`crates/hvworker/tests/golden/resolved_config/`): the diff of
-  `git diff -- crates/hvworker/tests/golden/resolved_config` is **read line by line before commit**, and what is allowed to change
+- `crates/hvmkit/tests/resolved_config_snapshot.rs` and its goldens (`crates/hvmkit/tests/golden/resolved_config/`): the diff of
+  `git diff -- crates/hvmkit/tests/golden/resolved_config` is **read line by line before commit**, and what is allowed to change
   differs per step (below). Never regenerate to make a failing step pass; if a step was meant to be inert, the step is wrong
   (the M0 note's checklist item 7).
 - The partition-test files and the Windows and Multiboot "changes nothing but its own fields" tests still compile and pass
@@ -345,14 +345,14 @@ below. **No step starts a partition.** Any partition run needs the owner's word 
 | Step | Change | Changes a call path? | Goldens allowed to change | Gate beyond the common pins |
 |---|---|---|---|---|
 | **M0** (done: 2f0bc51 and f238694) | the resolved-configuration oracle: 134 command lines and 512 device subsets, rendered as text goldens; a `legacy_pc:` line per accepted case (62 `config:` blocks, 72 refused cases) landed in f238694 | no | n/a | the oracle passes on today's code |
-| **M1** (done: 07442b3, 2026-12-21; it also added `tests/resolved_config/conversion.rs` and three lines to `resolved_config_snapshot.rs`) | the profile as pure data (`hvworker-vm::machine`), the four built-ins of D5, conversions to and from `VmConfig`, the layer-check test of section 4 with its first allow-list | no (nothing calls the new module; it does edit `lib.rs` and adds a directory) | none | round trip: `VmConfig::default()` equals the `linux` profile converted; every M0 case equals the conversion of its desugared profile; a mutation check on one default (break it, watch the test fail) |
+| **M1** (done: 07442b3, 2026-12-21; it also added `tests/resolved_config/conversion.rs` and three lines to `resolved_config_snapshot.rs`) | the profile as pure data (`hvmkit-vm::machine`), the four built-ins of D5, conversions to and from `VmConfig`, the layer-check test of section 4 with its first allow-list | no (nothing calls the new module; it does edit `lib.rs` and adds a directory) | none | round trip: `VmConfig::default()` equals the `linux` profile converted; every M0 case equals the conversion of its desugared profile; a mutation check on one default (break it, watch the test fail) |
 | **M2** | one validator behind `check_multiboot`, `check_multiboot_smp`, `check_legacy`, `check_windows` and the `effective_*` methods, which delegate to it | **yes** (rule checks and derived answers) | none: every `checks:` and `derived:` line and every `message:` line byte for byte | each rule appears once in a table test; a reworded refusal is a decision for the owner, not a side effect |
 | **M3** | `--machine <name>` and the old flags as aliases that edit the profile; the profile printed in the report only for a non-`linux` profile | **yes** (the front end builds a profile) | old lines unchanged; new cases appear as **new blocks only** | alias test: each old flag set equals the named profile's resolved configuration; moving `vm_config` and the file-opening assignments out of `main.rs` into the library so the oracle calls the real code (the M0 note's gap); owner sees the new flag before it lands (it adds a public flag) |
 | **M3b** (D7 amendment; after M3, before any protocol sends a profile) | a bounded text form of a profile (parse and print), with a hostile-input test suite (size, depth, duplicate keys, unknown names, truncation) and a round trip against the built-ins; the form describes the profile only, not a whole run (kernel, disks, CPUs, RAM, timeout stay run inputs, so a VM definition is the profile plus those) | no (a new module; no flag, nothing calls it) | none | the hostile suite fails first on a broken bound (break one, watch it fail); the form is not stable until the owner has seen it, so it carries a version tag |
-| **M4** | boot from the profile: `VmConfig` becomes the resolved low-level form that the monitor consumes; then **extract one low crate for the L0 traits and the profile** (D7 amendment: a trait in a module of `hvworker-vm` cannot be implemented by the crates below it, which is D2's reversal test); then the `GuestInterface` seam, then the `Platform` seam, and the `Control` seam (commands in, events out, transport unknown to `hvworker-vm`) with its null default, one per commit | **yes** (the largest surface; the hot path possibly) | the `config:` block of every case still what boot is built from; a new field appears as one line per block | **before touching the exit loop: the cost measurement of D4 is recorded**; a recording-double test per seam that the default receives exactly the calls the old code made, in the same order; the existing mutation-audit survivor tests still pass |
-| **M5** | module namespaces (`platform`, `guest_interface`, the `::pc` and `::apic` split of the chipset crate, `::multiboot` and `::linux` in the boot crate) with `pub use` shims at the old paths; the ATA model out of `hvworker-virtio` into a neutral storage crate **only if** a second consumer exists (decided by the check, D2) | **yes** (paths only) | none | number of passed tests unchanged; docs citing old paths still resolve through the shims; one move per commit |
+| **M4** | boot from the profile: `VmConfig` becomes the resolved low-level form that the monitor consumes; then **extract one low crate for the L0 traits and the profile** (D7 amendment: a trait in a module of `hvmkit-vm` cannot be implemented by the crates below it, which is D2's reversal test); then the `GuestInterface` seam, then the `Platform` seam, and the `Control` seam (commands in, events out, transport unknown to `hvmkit-vm`) with its null default, one per commit | **yes** (the largest surface; the hot path possibly) | the `config:` block of every case still what boot is built from; a new field appears as one line per block | **before touching the exit loop: the cost measurement of D4 is recorded**; a recording-double test per seam that the default receives exactly the calls the old code made, in the same order; the existing mutation-audit survivor tests still pass |
+| **M5** | module namespaces (`platform`, `guest_interface`, the `::pc` and `::apic` split of the chipset crate, `::multiboot` and `::linux` in the boot crate) with `pub use` shims at the old paths; the ATA model out of `hvmkit-virtio` into a neutral storage crate **only if** a second consumer exists (decided by the check, D2) | **yes** (paths only) | none | number of passed tests unchanged; docs citing old paths still resolve through the shims; one move per commit |
 | **M6** | new members as profile values: `multiboot-pc` named, `windows-hyperv` and `windows-pc` accepted by the data model and refused by `validate` with their blockers; each new profile has its own golden | no for the default; **yes** for the new paths | new blocks only | Linux untouched by construction: it never selects them |
-| **M7** | tighten the checks (an allow-list that only shrinks, the `hvworker-sys` edge question closed); optionally one Linux partition run recorded as a new baseline, **only with the owner's word** | no | none | the allow-list diff is read in review |
+| **M7** | tighten the checks (an allow-list that only shrinks, the `hvmkit-sys` edge question closed); optionally one Linux partition run recorded as a new baseline, **only with the owner's word** | no | none | the allow-list diff is read in review |
 
 **Control-plane track (D7 and D8 amendments).** The reversals add steps after M3; they change no pin above. Each is its own commit
 series, and none starts a partition. Order, from D7: M1 to M3, then M3b, then C1 to C4. M4 (above) and C1 may proceed in either order
@@ -360,26 +360,26 @@ once M3b is done, but C2 needs M4's `Control` seam (this dependency is **inferre
 
 | Step | Change | Needs the owner first |
 |---|---|---|
-| **C1** | a pure protocol crate (messages, framing, version, bounds) tested against a **fake worker**; every length and count is a stated cap with a counter and a test that fails first (the `AGENTS.md` rule). **`hvworker-proto` already exists** (bounded NDJSON framing and codec, messages, a worker state machine and an in-memory fake worker; no dependencies), so C1 is its completion, not a new crate | none: O1 to O7 are decided (O5 gives the bounds as proposed, unmeasured values) |
+| **C1** | a pure protocol crate (messages, framing, version, bounds) tested against a **fake worker**; every length and count is a stated cap with a counter and a test that fails first (the `AGENTS.md` rule). **`hvmkit-proto` already exists** (bounded NDJSON framing and codec, messages, a worker state machine and an in-memory fake worker; no dependencies), so C1 is its completion, not a new crate | none: O1 to O7 are decided (O5 gives the bounds as proposed, unmeasured values) |
 | **C2** | `serve`: a worker-side loop that answers C1 messages against a **fake VM** through the `Control` seam | none for the transport: O6 fixes it as the worker's standard input and output; O10 (console tier) before a console stream is exposed |
 | **C3** | one real partition driven through `serve`, within the standing envelope (one partition, at most 2 vCPUs, 60 s, no disk, no external network) | **the owner's word in chat in that session**, per partition run |
 | **C4** | the supervisor and the command line (D7), then the Rust front ends, broker, client library and viewer the owner asked for in D8's second amendment (not designed here) | O8 and O9 (repository, K1) |
 
 **Limits that stay.** Only Linux and Multiboot guests run today; a replacement cannot manage a Windows guest until that boot path
 exists (D7 amendment). Whether hyperward itself is retired for Hyper-V VMs is not decided and nothing here edits it (D8). Agents inside
-guests are all Rust by the owner's answer (D10); none is designed here. `hvworker-proto` is already in the layer test as `Control`; the
+guests are all Rust by the owner's answer (D10); none is designed here. `hvmkit-proto` is already in the layer test as `Control`; the
 layer-check test must list any new crate with its layer on the day it is added (section 4). **Beyond D7 and labelled inferred here:**
 the hostile-input cases listed for M3b, the version tag on the text form, the `Control` seam's placement and null default inside M4, and
 the seam order; D7 says only "added at L0" and "a bounded text form ... with a hostile-input test suite". M4's "one low crate for the
 L0 traits and the profile" is **unresolved against rules 4 and 5**: the profile names types that live in L1/L2 crates and in
-`hvworker-vm`, so a low crate holding it needs those types moved down or the profile made generic over them; the owner or the M4 design
+`hvmkit-vm`, so a low crate holding it needs those types moved down or the profile made generic over them; the owner or the M4 design
 decides, not this note. D3's "deferred until a supervisor exists" is superseded by the D7 amendment (M3b).
 
 **Which steps need a quiet tree.** M0 only added files. **M1 and every later step touch files other agents edit** (`vm/config.rs`,
 `cli.rs`, `lib.rs`, `handle.rs`, `multiboot_boot.rs`, the chipset and boot crates, and a working-tree change in
-`crates/hvworker-boot/src/elf.rs` was present when this note was written), so they run **only after the real-gnumach boot agent has
+`crates/hvmkit-boot/src/elf.rs` was present when this note was written), so they run **only after the real-gnumach boot agent has
 committed** and the tree has no uncommitted edit under `crates/`; a gate is taken on `git archive HEAD` with a fresh target directory
-(`AGENTS.md`). M1 changes no call path but still needs the quiet tree because it adds a module to `hvworker-vm`'s `lib.rs` and the
+(`AGENTS.md`). M1 changes no call path but still needs the quiet tree because it adds a module to `hvmkit-vm`'s `lib.rs` and the
 layer-check test names every module. M2, M3, M4 and M5 change call paths and are the risky steps; roll back is a revert of one commit.
 
 Estimated sizes in the three documents (about 1,000 lines for the first steps, about 1,500 moved for the seams) are the authors'
@@ -404,18 +404,18 @@ none is fixed by a refactor.
 
 | Subject | Target documents | This note | Effect |
 |---|---|---|---|
-| Home of the profile and the L0 traits | `windows.md` 7.10 item 1 leans to a new `hvworker-machine` crate; `windows.md` 7.6 proposes a `hvworker-fw` and a `hvworker-storage` crate; `linux.md` 7.5 and `legacy.md` 12.8 a module of `hvworker-vm` | a module of `hvworker-vm`; no new crate for M1 to M3 (D2); the D7 amendment extracts one low crate at M4, as `windows.md` 7.14 proposes | `windows.md` 7.6 rows marked "new crate" become "later, when forced" |
+| Home of the profile and the L0 traits | `windows.md` 7.10 item 1 leans to a new `hvmkit-machine` crate; `windows.md` 7.6 proposes a `hvmkit-fw` and a `hvmkit-storage` crate; `linux.md` 7.5 and `legacy.md` 12.8 a module of `hvmkit-vm` | a module of `hvmkit-vm`; no new crate for M1 to M3 (D2); the D7 amendment extracts one low crate at M4, as `windows.md` 7.14 proposes | `windows.md` 7.6 rows marked "new crate" become "later, when forced" |
 | Dialect as a field of the profile | `windows.md` 7.4: `interface.hv_surface.dialect`; `legacy.md` 12.8: `hyperv: Option<HypervProfile>` inside the interface set | a separate slot beside boot and platform (D1) | `windows.md` 7.4 already puts `hv_surface` in a slot beside boot and platform, so only `legacy.md` 12.8 nests it; see the reading below |
 | Serialised profile | `windows.md` 7.12 item 1: a text form is required once there is a supervisor | deferred with the supervisor when written (D3); **its own step M3b** after the D7 amendment | follow the amendment |
 | The `Control` seam (a sixth seam) | `windows.md` 7.12 item 2 adds it | not added when written (D7); **reversed by the D7 amendment** (a hyperward replacement is in scope), so `windows.md` 7.12 item 2 and 7.14 stand | follow the amendment |
 | Layer check timing | `windows.md` 7.7 rule 7: with M1; `legacy.md` 12.10 said M7, but `legacy.md` now says M1 (its 16.3) | with M1, an allow-list that only shrinks | agreed; M7 tightens |
 | Step order | `windows.md` 7.8 has M4 extracting seams before module moves; `legacy.md` 12.10 is now superseded and adopts this order; `linux.md` 7.7 is now a pointer to this note | boot-from-profile, then the two seams, then module moves (M4 then M5) | M4 is split in three commits |
-| `hvworker-netport` and `-netpeer` layer | `windows.md` 7.2 lists `-netpeer` (and `-netswitch`) in L0; `-netport` is not in 7.2, and `windows.md` 7.13 says 7.2 was wrong there | L2 adapters: `-netport` depends on two L2 crates, `-netpeer` on `-netport` | not a code move |
-| `hvworker-sys` edges | `legacy.md` 12.6: depends on `-boot`, `-hv`, `-vmbus` (`legacy.md` now marks that wrong, dev-dependencies only, its 16.2) | dev-dependencies only, per the manifest read on 2026-12-20 | agreed; the remaining open check is in section 4 |
+| `hvmkit-netport` and `-netpeer` layer | `windows.md` 7.2 lists `-netpeer` (and `-netswitch`) in L0; `-netport` is not in 7.2, and `windows.md` 7.13 says 7.2 was wrong there | L2 adapters: `-netport` depends on two L2 crates, `-netpeer` on `-netport` | not a code move |
+| `hvmkit-sys` edges | `legacy.md` 12.6: depends on `-boot`, `-hv`, `-vmbus` (`legacy.md` now marks that wrong, dev-dependencies only, its 16.2) | dev-dependencies only, per the manifest read on 2026-12-20 | agreed; the remaining open check is in section 4 |
 | Repository | `windows.md` 7.12 recommends K1 | deferred when written (D9); **due, not decided** after the D7 reversal (its amendment; O8 and O9) | no code moves until the supervisor design is accepted |
 | Guest agent | `windows.md` 7.12 item 4 names a Rust agent as one answer | none when written; **reversed 2026-12-20** (`windows.md` 7.15, D10's second amendment): Rust agents | no guest binary enters the tree; none is designed here |
 | L1 over L2 | `legacy.md` 12.7 rule 3: L1 never imports L2 (one direction) | rule 2: L1 and L2 do not depend on each other | `legacy.md` 16.3 adopts this note's rule; its 12.7 text is not updated in place |
-| ATA extraction | `windows.md` 7.6 and its M5: a `hvworker-storage` crate unconditionally; `legacy.md` 12.3: an `hvworker-ata` crate; `linux.md` 7.5 and `legacy.md` 16.3: only when a second consumer exists | M5: a neutral storage crate only if a second consumer exists (D2); its home today is `hvworker-virtio`; the name is open | follows `linux.md` and `legacy.md` 16.3 |
+| ATA extraction | `windows.md` 7.6 and its M5: a `hvmkit-storage` crate unconditionally; `legacy.md` 12.3: an `hvmkit-ata` crate; `linux.md` 7.5 and `legacy.md` 16.3: only when a second consumer exists | M5: a neutral storage crate only if a second consumer exists (D2); its home today is `hvmkit-virtio`; the name is open | follows `linux.md` and `legacy.md` 16.3 |
 
 **Reading of D1 to confirm.** The instruction was "the guest dialect is a separate slot from the machine profile, not nested". This
 note reads it as: the dialect is a sibling slot of boot, platform, devices and limits (not a field inside any of them), and a built-in
@@ -433,5 +433,5 @@ author judged the first reading the one that keeps one name per machine; **flagg
 - No partition, VM or Hyper-V script was started; nothing was downloaded; nothing under `D:\hurd` was opened.
 - Unconfirmed in this note (from memory or inference): the details of the layer-check test (section 4); that M1 needs the quiet tree
   only because of `lib.rs` and the module table; that the margin for the exit-loop measurement can be set when its baseline is recorded;
-  the layer assignment of every `hvworker-vm` module (to be written down when M1 lands); the names `machine`, `platform` and
+  the layer assignment of every `hvmkit-vm` module (to be written down when M1 lands); the names `machine`, `platform` and
   `guest_interface` for the directories.

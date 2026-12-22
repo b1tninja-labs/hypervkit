@@ -1,4 +1,4 @@
-# Plan: a Linux guest on hvworker (P3 to P5)
+# Plan: a Linux guest on hvmkit (P3 to P5)
 
 Written 2026-12-17. Nothing here has been run. No download is needed: see the first section.
 
@@ -37,7 +37,7 @@ now the largest step. `CONFIG_EFI=y` is set as well, but a direct 64-bit boot-pr
 
 ## Step 2 progress (2026-12-17)
 
-`crates/hvworker-boot` now holds the bzImage setup-header reader and the ACPI table builder (RSDP, XSDT, FADT, MADT, DSDT with
+`crates/hvmkit-boot` now holds the bzImage setup-header reader and the ACPI table builder (RSDP, XSDT, FADT, MADT, DSDT with
 the VMBus device), with 9 unit tests. The ACPI layouts were read from ACPI 6.6 through the `uefi` tools; the header offsets
 and the "VMBus" id string come from the host kernel image. **Left in step 2:** the `boot_params` (zero page) writer with
 the e820 map, the command line and the initramfs fields, the GDT, identity page tables and the 64-bit entry. These offsets
@@ -47,7 +47,7 @@ from the kernel image's own header fields only as far as step 1 did.
 
 ## Step 2 result (2026-12-17)
 
-With the kernel.org boot protocol files fetched (`docs/sources.md` S12), `hvworker-boot::boot::plan` lays out the whole guest
+With the kernel.org boot protocol files fetched (`docs/sources.md` S12), `hvmkit-boot::boot::plan` lays out the whole guest
 memory image and the entry state; 16 tests check it against those files. Still not run in a partition. The loader fields
 it writes: `type_of_loader` 0xFF, `ramdisk_image`, `ramdisk_size`, `cmd_line_ptr`, `acpi_rsdp_addr`, `e820_entries` and the
 table. The next step is the runner: copy the segments into `GuestMemory`, set the registers (CR0, CR3, CR4, EFER, CS, DS, ES,
@@ -56,7 +56,7 @@ with a wall-clock limit and read what the kernel prints.
 
 ## First boot result (2026-12-17)
 
-Steps 3 to 5 are done in part by `crates/hvworker-sys/tests/linux.rs` (ignored test, 60 s limit): the planned memory image is
+Steps 3 to 5 are done in part by `crates/hvmkit-sys/tests/linux.rs` (ignored test, 60 s limit): the planned memory image is
 copied into a 256 MiB `GuestMemory`, the 64-bit entry state is set, port I/O exits feed a 16550 on 0x3F8 and a small 8254
 channel 2 plus CMOS, and hypercall exits are answered with success. Log: 232 lines of kernel output in the scratch folder
 (not in the repository). What it showed:
@@ -97,23 +97,23 @@ signals to the host were not needed because the host polls.
 IC messages on a ring carry an 8-byte pipe header before the 0x14-byte IC header: u32 flags (1) and u32 message size. The first
 exchange left it out and the guest answered anyway, but from shifted offsets, which made the recorded reply look odd (frame 1.3,
 flags 3). With the header the heartbeat reply is flags 5 and sequence number plus one, which the ignored test asserts. The test now
-uses the `hvworker-vmbus` and `hvworker-hv::ic` crates instead of its own copies.
+uses the `hvmkit-vmbus` and `hvmkit-hv::ic` crates instead of its own copies.
 
 ## Crates added 2026-12-19
 
-`hvworker-vm` holds the device models (16550, PIT, CMOS stub), the port bus, the hypercall decoder, the IC service state machines
-and a `Vm` runner extracted from the `hvworker-sys` Linux test; 41 unit tests need no partition, and its ignored test repeated the
+`hvmkit-vm` holds the device models (16550, PIT, CMOS stub), the port bus, the hypercall decoder, the IC service state machines
+and a `Vm` runner extracted from the `hvmkit-sys` Linux test; 41 unit tests need no partition, and its ignored test repeated the
 prototype's assertions on 2026-12-19 (heartbeat reply 2, time-sync status 0, four HvSignalEvent, 60 s, one partition). It accepts
-one processor only. `hvworker-virtio` is a pure virtio-mmio v2 register window, split-virtqueue code and an entropy device with
+one processor only. `hvmkit-virtio` is a pure virtio-mmio v2 register window, split-virtqueue code and an entropy device with
 a test driver (47 tests); it is not wired to a guest, and how an x86 guest finds MMIO devices is still open (`src.virtio`).
 
 ## Later the same day (2026-12-19)
 
-This section supersedes the two sentences above where they differ; the text above is kept as written. `hvworker-vm` now accepts 1 to 8
-processors (its two-processor ignored test has no recorded run; the prototype in `hvworker-sys` did boot two, see `docs/smp-plan.md`,
-result section). `hvworker-pci` models a PCI bus, `hvworker-virtio` gained a console device and the virtio-pci transport, and
-`hvworker-boot` can declare a PCI host bridge; `hvworker-sys` binds `WHvRequestInterrupt` and decodes memory-access exits. None of that
-has yet run against a guest: the ignored test `hvworker-vm/tests/linux.rs::pci_console_binds_and_carries_data` has no recorded run.
+This section supersedes the two sentences above where they differ; the text above is kept as written. `hvmkit-vm` now accepts 1 to 8
+processors (its two-processor ignored test has no recorded run; the prototype in `hvmkit-sys` did boot two, see `docs/smp-plan.md`,
+result section). `hvmkit-pci` models a PCI bus, `hvmkit-virtio` gained a console device and the virtio-pci transport, and
+`hvmkit-boot` can declare a PCI host bridge; `hvmkit-sys` binds `WHvRequestInterrupt` and decodes memory-access exits. None of that
+has yet run against a guest: the ignored test `hvmkit-vm/tests/linux.rs::pci_console_binds_and_carries_data` has no recorded run.
 `ROADMAP.md` rows `sys.smp`, `boot.pci`, `dev.virtio`, `dev.virtio.attach` and `vm.runner` carry the status.
 
 ## Later still (2026-12-19)
@@ -123,13 +123,13 @@ This section supersedes the paragraph above where they differ; that text is kept
 - **PCI console attached and run.** `pci_console_binds_and_carries_data` passed: the guest enumerated `0000:00:03.0 [1af4:1043]`,
   assigned its BAR, the console reached `DRIVER_OK`, bytes crossed both ways over `hvc0`, 8 MSI-X interrupts were delivered and none
   dropped (`dev.virtio.attach`, `boot.pci`, `sys.interrupt`). A used-ring `avail_event` bug found on the way was fixed (eb28aaf).
-- **Two processors through `hvworker-vm`.** `two_processors_boot_and_exchange_ic` passed with `Brought up 1 node, 2 CPUs` and, after the
+- **Two processors through `hvmkit-vm`.** `two_processors_boot_and_exchange_ic` passed with `Brought up 1 node, 2 CPUs` and, after the
   topology CPUID overrides (683cc20), `Max logical packages: 1` (`sys.smp`, `smp.apicid`; `docs/smp-plan.md`, `docs/apic-id-notes.md`
   section 10).
 - **Event-driven loop.** A 60 s run now makes one wake-up instead of about 1200 ticks; two named polls remain (`vm.eventloop`).
-- **More device models.** `hvworker-virtio` has balloon, net, block and vsock models (unit and driver tests only for block and vsock;
-  net and balloon are attached to a guest by written tests, see `vm.config`). The `hvworker` program exists (`cli.hvworker`).
-- **KVP and shutdown** (step 7): codecs and a `KvpStore` are written in `hvworker-hv::ic` with unconfirmed layouts and are not offered
+- **More device models.** `hvmkit-virtio` has balloon, net, block and vsock models (unit and driver tests only for block and vsock;
+  net and balloon are attached to a guest by written tests, see `vm.config`). The `hvmkit` program exists (`cli.hvmkit`).
+- **KVP and shutdown** (step 7): codecs and a `KvpStore` are written in `hvmkit-hv::ic` with unconfirmed layouts and are not offered
   to a guest (`ic.kvp-shutdown`).
 
 ## Steps, each with what proves it
@@ -137,7 +137,7 @@ This section supersedes the paragraph above where they differ; that text is kept
 1. **Read the kernel's configuration.** The version string and `CONFIG_HYPERV*` come from the compressed payload
    (`scripts/extract-ikconfig` style: decompress the payload in memory, search for `IKCFG_ST` and the banner) or, if that
    is absent, from `modules.vhd`. Proof: a recorded version and the symbols `hv_vmbus`, `hv_utils` as built in or module.
-2. **Boot protocol loader (pure Rust, `hvworker-hv` or a new `hvworker-boot` crate, no unsafe).** Parse the setup header,
+2. **Boot protocol loader (pure Rust, `hvmkit-hv` or a new `hvmkit-boot` crate, no unsafe).** Parse the setup header,
    place the protected-mode kernel at `pref_address`, build `boot_params` (command line, initrd address and size,
    a memory map with RAM and the SynIC pages as reserved), a GDT, identity page tables and 64-bit entry at the
    64-bit entry point (offset 0x200 into the protected-mode image). Proof: unit tests on the header parse and the

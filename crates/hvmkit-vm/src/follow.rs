@@ -228,7 +228,7 @@ impl<W: Write + Send> ConsoleFollow for TerminalFollow<W> {
             let _ = self.out.write_all(&plain);
         }
         let lead = if self.open.take().is_some() { "\n" } else { "" };
-        let _ = writeln!(self.out, "{lead}[hvworker: {}]", sanitise_text(text));
+        let _ = writeln!(self.out, "{lead}[hvmkit: {}]", sanitise_text(text));
         let _ = self.out.flush();
     }
 

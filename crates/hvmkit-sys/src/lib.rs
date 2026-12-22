@@ -1,4 +1,4 @@
-//! The Windows Hypervisor Platform layer of `hvworker`: the only crate that may contain `unsafe` (`PLAN.md`, D2).
+//! The Windows Hypervisor Platform layer of `hvmkit`: the only crate that may contain `unsafe` (`PLAN.md`, D2).
 //!
 //! Declarations come from the Windows SDK's `WinHvPlatform.h` and `WinHvPlatformDefs.h` (10.0.26100.0, read from disk:
 //! `docs/sources.md`, S9).

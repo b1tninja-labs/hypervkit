@@ -4,8 +4,8 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use hvworker_vm::vm::VmConfig;
-use hvworker_vm::vm::multiboot_boot::{
+use hvmkit_vm::vm::VmConfig;
+use hvmkit_vm::vm::multiboot_boot::{
     ReadCapError, SMP_TABLES_BASE, SMP_TABLES_LIMIT, read_file_capped, smp_plan,
 };
 
@@ -43,7 +43,7 @@ fn legacy_pc_without_multiboot_is_refused_by_the_config_check() {
 
 #[test]
 fn legacy_pc_needs_legacy_irq_and_a_multiboot_boot() {
-    let mb = hvworker_vm::vm::MultibootBoot {
+    let mb = hvmkit_vm::vm::MultibootBoot {
         kernel: vec![0u8; 16].into(),
         modules: Vec::new(),
         cmdline: String::new(),
@@ -108,7 +108,7 @@ fn a_kernel_on_the_wsl_share_is_refused_as_a_network_path() {
 fn the_smp_tables_never_overlap_each_other_or_leave_the_bios_area() {
     for cpus in (2u8..=8).chain([16, 64, 255]) {
         let (params, layout) = smp_plan(cpus).unwrap();
-        let blocks = hvworker_boot::smp_tables::build(&params, &layout).unwrap();
+        let blocks = hvmkit_boot::smp_tables::build(&params, &layout).unwrap();
         let mut spans: Vec<(u64, u64)> = blocks
             .iter()
             .map(|(a, b)| (*a, *a + b.len() as u64))

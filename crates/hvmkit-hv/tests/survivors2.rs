@@ -1,10 +1,10 @@
-//! Tests that kill the surviving mutants of `docs/mutation-audit-round2-2026-12-19.md` for `hvworker-hv`.
+//! Tests that kill the surviving mutants of `docs/mutation-audit-round2-2026-12-19.md` for `hvmkit-hv`.
 //! Public API only. Line numbers are those of audit base `4f875d9`.
 #![allow(clippy::missing_panics_doc)]
 
-use hvworker_hv::ic::IcProfile;
-use hvworker_hv::ic::heartbeat::{self, PAYLOAD_SIZE};
-use hvworker_hv::reftime::{self, PAGE_SIZE, RefTimeError, ReferenceTscPage};
+use hvmkit_hv::ic::IcProfile;
+use hvmkit_hv::ic::heartbeat::{self, PAYLOAD_SIZE};
+use hvmkit_hv::reftime::{self, PAGE_SIZE, RefTimeError, ReferenceTscPage};
 
 // heartbeat.rs:87 `LinuxObserved => len == PAYLOAD_SIZE` -> `!=`: the Linux profile accepts exactly PAYLOAD_SIZE bytes.
 #[test]

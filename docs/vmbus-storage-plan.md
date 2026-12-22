@@ -8,7 +8,7 @@ on a live Linux guest) and `docs/sources.md`.
 
 **The short answer.** No source available to this project specifies the storvsc or netvsc packet layouts. The `primarysource`
 catalogue has no VMBus document and no `MS-RNDIS`; the layouts exist in the Linux guest drivers (not read) and in Microsoft's host
-drivers (not read). What we do have is a live guest, the WSL2 kernel, that contains both drivers. Because **hvworker is the
+drivers (not read). What we do have is a live guest, the WSL2 kernel, that contains both drivers. Because **hvmkit is the
 host**, that guest will send us its half of every exchange: the cheapest honest way to learn the layouts is to offer the channel,
 log every packet the driver writes, and answer one message at a time. Section 3 lists what has to be observed.
 
@@ -68,7 +68,7 @@ below is preferred because it needs no copying and cannot go stale against the k
 
 ### 3.1 The part that is already in hand (both devices)
 
-From `docs/vmbus-observed.md` and `crates/hvworker-vmbus`: the channel-management messages (offer, open, GPADL header and body,
+From `docs/vmbus-observed.md` and `crates/hvmkit-vmbus`: the channel-management messages (offer, open, GPADL header and body,
 close, teardown), the offer layout, the ring layout, the packet header and trailer, the packet types (6 inband, 7 transfer pages,
 9 GPA direct, 0xb completion), signalling in both directions (the guest signals with HvSignalEvent, fast form, connection id from
 the offer, observed on 6.6.87.2). Integration components already run over it against a real guest: heartbeat, time sync and
@@ -81,7 +81,7 @@ shutdown. A storage or network device is another offer plus a different payload 
 | Device class GUID | Candidate bytes exist in the WSL2 kernel (section 2); role inferred, not observed. Not in any catalogue |
 | Transport | A VMBus channel; the guest opens it with the ring GPADL as for any channel. Known from the generic layer |
 | Payload carried | SCSI over the ring. The existence of the CDB and an SRB-style request is evidenced by one kernel string, `field "vm_srb->cdb" at drivers/scsi/storvsc_drv.c:1797` (a bounds-check string), and by the Microsoft SMB-tunnelled analogue `MS-RSVD§2.2.4.7`. **The storvsc request layout itself is not in any source we have** |
-| Packet types used for data | Expected: GPA-direct (type 9) with a GPA range list for the data buffer, completions (type 0xb) from the host. Not observed for storvsc. The ring writer in `hvworker-vmbus` writes only a fixed 16-byte header (data offset 2), and GPA-direct packets carry a range list between header and payload; the reader returns whole packets without parsing it |
+| Packet types used for data | Expected: GPA-direct (type 9) with a GPA range list for the data buffer, completions (type 0xb) from the host. Not observed for storvsc. The ring writer in `hvmkit-vmbus` writes only a fixed 16-byte header (data offset 2), and GPA-direct packets carry a range list between header and payload; the reader returns whole packets without parsing it |
 | Version negotiation | Expected: a protocol version exchange before use, with an initialization bracket. **No value, no field and no message name was read**; the kernel strings give no storvsc operation names. All of it needs observation |
 | Sub-channels | The kernel has `storvsc_max_hw_queues` and `storvsc_vcpus_per_sub_channel`, so more than one channel per controller exists. The host-side request-sub-channels exchange is among the VMBus message types `docs/vmbus-observed.md` lists as "not decoded" (18 to 26). First stage: one channel, one vCPU |
 | Unit and LUN addressing, device identification, capacity, block size | Carried in SCSI responses (INQUIRY, READ CAPACITY, MODE SENSE are named in the kernel's SCSI strings). Which are sent to the host and how the target/LUN pair is encoded in the request: needs observation |
@@ -156,9 +156,9 @@ If the guest cannot reach a state without a host reply the host does not yet pro
 observed sequence up to it is still the answer to the questions before it. The integration-component KVP run (`docs/vmbus-observed.md`)
 is the precedent: the guest opened the channel and never read; that is a result, not a failure of the method.
 
-## 5. How it fits `hvworker-vmbus`
+## 5. How it fits `hvmkit-vmbus`
 
-What exists (`crates/hvworker-vmbus/src`, all pure, no partition): `Host::new(Vec<Offer>)` with offers fixed at construction;
+What exists (`crates/hvmkit-vmbus/src`, all pure, no partition): `Host::new(Vec<Offer>)` with offers fixed at construction;
 `Host::handle` for channel messages; `Host::rings(relid)` returning `(guest send ring, guest receive ring)`; `Ring::read` returning
 whole packets, `Ring::write` (inband) and `Ring::write_packet(type, transaction id, flags, payload)`; `PageMemory` as the memory
 trait; caps of 256 GPADLs and 256 channels.
@@ -166,7 +166,7 @@ trait; caps of 256 GPADLs and 256 channels.
 | Need | Where it lands | Change |
 |---|---|---|
 | A channel offer for a storage or network device | `Offer::new(class, instance, relid)` already exists | Add the two class constants next to the integration-component ones **after** the first observation confirms them; nothing in the library changes |
-| A device model per channel | A new pure crate or module with a trait of the shape "take one received packet, return packets to write" over a `PageMemory` and a backing store, parallel to how `hvworker-virtio` models devices over `GuestMemory`. Not yet a crate: do not create one until the first observation is recorded | New code, after S-a and N-a |
+| A device model per channel | A new pure crate or module with a trait of the shape "take one received packet, return packets to write" over a `PageMemory` and a backing store, parallel to how `hvmkit-virtio` models devices over `GuestMemory`. Not yet a crate: do not create one until the first observation is recorded | New code, after S-a and N-a |
 | GPA-direct packets (type 9) | `ring.rs` reads whole packets. The caller needs a parser that splits the range list from the payload and a way to read and write the described guest pages through `PageMemory` | New parse function and tests; `Ring::write_packet` fixes the data offset at 2 (8-byte units), which a completion for a GPA-direct packet may not need but a host-initiated GPA packet would |
 | Transfer-page packets (type 7), netvsc | As above, for the receive and send buffers set up with GPADLs | Needs `Host::gpadl_pfns` of buffer GPADLs that are **not** rings; the host already stores every completed GPADL |
 | Sub-channels | Offers are static and `Host::handle` has no case for sub-channel requests | A later row; stage 1 is one channel |
@@ -228,19 +228,19 @@ The device model must not know where bytes live. Shape (a design, not code):
   4. **Read-write file store** (a copy-on-write overlay in memory over a read-only base, or a file the owner provides): separate
      decision, because a guest write must never land in a file nobody agreed to change.
 - Caps (host's choice): maximum request size and maximum outstanding requests; the existing 128 MiB block-request cap in
-  `hvworker-virtio` is not a reference value for the guest to be offered, since the guest's limit comes from the properties reply.
-- A shared store with `hvworker-virtio`'s block device is possible if the trait is placed in a crate both can use; whether to share
-  is a layout decision (`docs/layout.md`) and is left open. It must not make `hvworker-vmbus` depend on `hvworker-virtio`.
+  `hvmkit-virtio` is not a reference value for the guest to be offered, since the guest's limit comes from the properties reply.
+- A shared store with `hvmkit-virtio`'s block device is possible if the trait is placed in a crate both can use; whether to share
+  is a layout decision (`docs/layout.md`) and is left open. It must not make `hvmkit-vmbus` depend on `hvmkit-virtio`.
 - Do not name or create any image file in this repository or on the host from this page.
 
 ## 8. Test plan, using the real WSL2 guest
 
 Principles: pure tests first, one guest run per question, break the code once and watch the test fail.
 
-1. **Pure tests, no guest.** A fake guest that writes packets into a `SparseMemory` ring (as `hvworker-vmbus` tests already do) and
+1. **Pure tests, no guest.** A fake guest that writes packets into a `SparseMemory` ring (as `hvmkit-vmbus` tests already do) and
    asserts the host's reply. Every stage adds the packets observed in the previous guest run as recorded fixtures, written as hex in
    the test source (small, ours, no Microsoft or Linux bytes copied beyond the few fields we observed).
-2. **Guest observation runs (S0, N0).** Same harness as `crates/hvworker-vm/tests/linux.rs` (the shutdown and KVP tests are the
+2. **Guest observation runs (S0, N0).** Same harness as `crates/hvmkit-vm/tests/linux.rs` (the shutdown and KVP tests are the
    template); the initramfs init prints what the SCSI or network subsystem shows (`/proc/scsi`, `/sys/block`, `ip link`); the
    host log records every packet. The module parameter names in section 2 (for example `hv_storvsc.logging_level`) can raise the
    guest's own logging on the kernel command line; whether the parameters have an effect is unconfirmed.
@@ -251,7 +251,7 @@ Principles: pure tests first, one guest run per question, break the code once an
    (`shutdown_request_powers_the_guest_off`), since the storage channel shares the connection and the ring signalling.
 5. **Negative tests (hardening).** A guest that sends a GPA-direct packet with a range list longer than the packet, a transfer past
    the end of the store, an unknown opcode, a completion for a transaction that does not exist: every one must give an error
-   reply or a drop, never a panic and never an unbounded allocation (`hvworker-vmbus/tests/hardening.rs` is the pattern).
+   reply or a drop, never a panic and never an unbounded allocation (`hvmkit-vmbus/tests/hardening.rs` is the pattern).
 6. **Windows.** Only after the Linux stages (S10, N8): a Windows guest has its own storvsc and netvsc, which may require
    different protocol versions or fields than Linux's. The Linux-proven subset is the floor and not proof for Windows; each
    Windows requirement discovered is a recorded observation, not an assumption.
@@ -307,7 +307,7 @@ Principles: pure tests first, one guest run per question, break the code once an
 | D-S2 | Which file, if any, may be a read-only backing store, and may a read-write one ever exist | None; memory store only |
 | D-S3 | May a netvsc device reach anything beyond a sink | No; N7 stays closed |
 | D-S4 | May the Linux `hv_storvsc` and `hv_netvsc` driver sources, or the host-side Microsoft binaries (`storvsp`, `vmswitch`, read-only in Ghidra, as S1, S8 and S11 were) be read for protocol facts, once the observation route has run out | Observation first; reading a driver only to settle a named field |
-| D-S5 | Whether the layouts that are learnt belong in a new crate or in `hvworker-vmbus` (`docs/layout.md`) | New pure crate after the first layouts exist |
+| D-S5 | Whether the layouts that are learnt belong in a new crate or in `hvmkit-vmbus` (`docs/layout.md`) | New pure crate after the first layouts exist |
 
 ## 12. Biggest gaps
 
@@ -327,10 +327,10 @@ Principles: pure tests first, one guest run per question, break the code once an
 
 ## Stage 1 result (2026-12-19)
 
-`hvworker_vm::storvsc::StorvscResponder` answers only the init handshake of `docs/storvsc-from-kernel-image.md` (operation 1,
+`hvmkit_vm::storvsc::StorvscResponder` answers only the init handshake of `docs/storvsc-from-kernel-image.md` (operation 1,
 status 0, txid echoed, descriptor type 6 flags 0; `QUERY_PROPERTIES` with `max_channel_cnt` 0, `flags` 0 and a **chosen**
 `max_transfer_bytes` 0x10000). There is no disk, no LUN and no data path. Test:
-`cargo test -p hvworker-vm --test storvsc_linux -- --ignored --nocapture` (one partition, 1 vCPU, 256 MiB, 45 s, WSL2 kernel).
+`cargo test -p hvmkit-vm --test storvsc_linux -- --ignored --nocapture` (one partition, 1 vCPU, 256 MiB, 45 s, WSL2 kernel).
 
 - **The handshake works.** In 3 consecutive passing runs (a fourth, the first, failed only on an assertion of mine that the
   responder saw no non-inband packet; see below) the host log shows the four txid -3 requests (operations 7, 9 with 0x0602, 10,
@@ -352,20 +352,20 @@ status 0, txid echoed, descriptor type 6 flags 0; `QUERY_PROPERTIES` with `max_c
 
 ## Netvsc stage 1 result (2026-12-19)
 
-`hvworker_vm::netvsc::NetvscResponder` (class `f8615163-df3e-46c5-913f-f2d2f965ed0e`) answers only the NVSP handshake of
+`hvmkit_vm::netvsc::NetvscResponder` (class `f8615163-df3e-46c5-913f-f2d2f965ed0e`) answers only the NVSP handshake of
 `docs/netvsc-from-kernel-image.md`: INIT with a type-0xb completion (INIT_COMPLETE, status 1, version `0x00060001` when the
 guest's `min..=max` contains it, else status 0 and version 0), NDIS_CONFIG and NDIS_VER silently (counted), RECV_BUF with
 RECV_BUF_COMPLETE (status 1, one section at offset 0, `sub_alloc_size` 1728, `num_sub_allocs` 9709, `end_offset` 16,777,152) and
 SEND_BUF with SEND_BUF_COMPLETE (status 1, `section_size` 6144). The section sizes are **chosen** (the guest's own defaults, which
 satisfy the note's floor of 0x43 and the 16 MiB bound), not observed on a real host. **There is no RNDIS**: the type-9 (GPA direct)
 packets that carry every RNDIS control message are counted and dropped, and no `RNDIS_PKT_COMPLETE` is sent. **No NIC exists.**
-Test: `cargo test -p hvworker-vm --test netvsc_linux -- --ignored --nocapture` (one partition, 1 vCPU, 256 MiB, 45 s, WSL2 kernel).
+Test: `cargo test -p hvmkit-vm --test netvsc_linux -- --ignored --nocapture` (one partition, 1 vCPU, 256 MiB, 45 s, WSL2 kernel).
 
 Two runs, identical (a third was not needed):
 
 - **Every NVSP step of the note's sequence was observed in order.** INIT (txid 1, min = max = `0x00060001`) was answered; the
   guest then sent NDIS_CONFIG (txid `0xfffffffffffffffd`, mtu 0x5ea, capabilities `0xac`) and NDIS_VER (6, 30) with no reply;
-  then **a GPADL of 4096 pages was created** (`hvworker-vmbus` accepted it, no cap change needed), then RECV_BUF (txid 2, gpadl
+  then **a GPADL of 4096 pages was created** (`hvmkit-vmbus` accepted it, no cap change needed), then RECV_BUF (txid 2, gpadl
   `0xe1e11`, id `0xcafe`) answered; a GPADL of 255 pages (`0xe1e12`), SEND_BUF (txid 3) answered. Reply bytes written to the ring
   (payload from offset 0x10, run 1): INIT_COMPLETE `02 00 00 00 01 00 06 00 00 00 00 00 01 00 00 00`, RECV_BUF_COMPLETE
   `66 00 00 00 01 00 00 00 01 00 00 00 00 00 00 00 c0 06 00 00 ed 25 00 00 c0 ff ff 00`, SEND_BUF_COMPLETE
@@ -386,7 +386,7 @@ Two runs, identical (a third was not needed):
 
 ## Storvsc stage 2 (absent target) result (2026-12-19)
 
-Scope: `crates/hvworker-vm/src/storvsc.rs` only. **No guest was run**; everything below is unit-tested bytes, not an
+Scope: `crates/hvmkit-vm/src/storvsc.rs` only. **No guest was run**; everything below is unit-tested bytes, not an
 observation, and no real-guest test was changed.
 
 - **`answer_srb(packet, &mut dyn GuestWrite) -> Option<Reply>`** is a pure function. It parses the type-9 packet of
@@ -410,7 +410,7 @@ observation, and no real-guest test was changed.
   the cap itself, `pfn` of `u64::MAX`, `1 << 52` and `(u64::MAX >> 12) + 1` (the top valid frame is accepted), a failing writer
   (first and second write), and 5000 mutated packets that must not panic.
 - **Wiring status: wired to the vmbus memory access, not exercised on a real guest.** While this was written the other agent added
-  `ProbeResponder::on_packet_with_memory` and `ProbeMemory` to `hvworker-vmbus`. `StorvscResponder::with_absent_target()` (factory:
+  `ProbeResponder::on_packet_with_memory` and `ProbeMemory` to `hvmkit-vmbus`. `StorvscResponder::with_absent_target()` (factory:
   `absent_target_factory_with_shared_stats`) implements it and routes `EXECUTE_SRB` (type 9, and type 6 with operation 3) through
   `answer_srb` over `ProbeMemory::write_gpa`; a failed write or a refused packet is counted in `dropped_srb`, an answer in
   `answered_srb` (included in `replies()`). `with_guest_write` does the same with any writer for `on_packet`. The default
@@ -422,10 +422,10 @@ observation, and no real-guest test was changed.
 
 ## Netvsc stage 2 result (2026-12-19)
 
-Scope: `hvworker-vmbus` (probe memory access), `hvworker-vm` `netvsc.rs` and `tests/netvsc_linux.rs`. Two real-guest runs (one
+Scope: `hvmkit-vmbus` (probe memory access), `hvmkit-vm` `netvsc.rs` and `tests/netvsc_linux.rs`. Two real-guest runs (one
 partition at a time, 1 vCPU, 256 MiB, 45 s, the WSL2 kernel); logs kept outside the repository. A third was not needed.
 
-- **API change (additive).** `hvworker_vmbus::probe::ProbeResponder` gained a defaulted `on_packet_with_memory(&mut self, packet,
+- **API change (additive).** `hvmkit_vmbus::probe::ProbeResponder` gained a defaulted `on_packet_with_memory(&mut self, packet,
   &mut ProbeMemory)` that calls `on_packet` unless overridden, so existing responders compile unchanged. `ProbeMemory` offers
   `read_gpa(gpa, len)`, `write_gpa(gpa, bytes)`, `gpadl_pfns(handle)` and `write_gpadl(handle, offset, bytes)`; each moves at
   most `MAX_PROBE_MEMORY_BYTES` (64 KiB), one call makes at most `MAX_PROBE_MEMORY_OPS` (64) operations, a wrapping range, an
@@ -480,7 +480,7 @@ partition at a time, 1 vCPU, 256 MiB, 45 s, the WSL2 kernel); logs kept outside 
 
 ## Storvsc stage 2 guest result (2026-12-19)
 
-Test: `cargo test -p hvworker-vm --test storvsc_linux storvsc_absent_target_is_answered -- --ignored --nocapture` (the
+Test: `cargo test -p hvmkit-vm --test storvsc_linux storvsc_absent_target_is_answered -- --ignored --nocapture` (the
 responder is `StorvscResponder::absent_target_factory_with_shared_stats`; one partition at a time, 1 vCPU, 256 MiB, 45 s, the
 WSL2 kernel, no disk, no network). Two runs gave the same result (logs kept outside the repository); the stage 1 test
 (`the_guest_completes_the_storvsc_handshake_against_a_responder_with_no_disk`) was run once more after the test file was
@@ -515,13 +515,13 @@ refactored and behaved as in "Stage 1 result" (INQUIRY counted in `dropped_kind`
 ## Netvsc review fixes (2026-12-19)
 
 A read-only review of `netvsc.rs` found no host-memory escape; the findings were guest-side hangs and writes into guest-owned
-memory. All of the findings below were fixed in the responder and in `hvworker-vmbus` (additively) and each has a unit test. Finding
+memory. All of the findings below were fixed in the responder and in `hvmkit-vmbus` (additively) and each has a unit test. Finding
 numbers are the review's; #9, #11 and #12 were not part of this work (#9 was optional).
 
 | # | Finding | Fix | Tests (`netvsc::tests` unless noted) |
 |---|---|---|---|
 | 1 | `RECV_BUF` handle never validated | with memory access the GPADL must exist and have at least `RECV_RING_PAGES` (7) pages, else `RECV_BUF_COMPLETE` with `NVSP_STATUS_FAIL` (2, **unconfirmed**; the guest compares only with 1), the old buffer forgotten, `recv_buf_refused` counted. Without memory (`on_packet`) nothing can be checked and the handle is taken as before; `write_gpadl` still bounds every write | `a_recv_buf_whose_gpadl_is_unknown_or_too_small_is_refused_and_forgets_the_old_buffer`, `a_second_recv_buf_replaces_the_first_and_its_id_is_echoed_as_the_set_id` |
-| 2 | GPADL lookup host-wide | `Host::poll_probes` hands a probe only the GPADLs created for its own channel, minus the channel's ring GPADL (`GpadlTable` in `host.rs`; `GpadlLookup` is unchanged, so every implementor still compiles) | `hvworker-vmbus` `a_responder_cannot_write_to_its_rings_or_to_another_channels_gpadl`, `the_probe_gives_the_responder_memory_and_the_gpadl_table`; `host_scope::a_recv_buf_naming_the_channels_ring_or_another_channels_gpadl_is_refused` (a real `Host`) |
+| 2 | GPADL lookup host-wide | `Host::poll_probes` hands a probe only the GPADLs created for its own channel, minus the channel's ring GPADL (`GpadlTable` in `host.rs`; `GpadlLookup` is unchanged, so every implementor still compiles) | `hvmkit-vmbus` `a_responder_cannot_write_to_its_rings_or_to_another_channels_gpadl`, `the_probe_gives_the_responder_memory_and_the_gpadl_table`; `host_scope::a_recv_buf_naming_the_channels_ring_or_another_channels_gpadl_is_refused` (a real `Host`) |
 | 3 | section ownership untracked | in-flight bitmap over the 16 sections plus a txid-to-section map; set when the type-7 packet is published, cleared by the guest's completion of that host txid (`HOST_TXID_BASE` + n); no free section means a counted refusal (`rndis_no_section`) | `a_section_stays_the_guests_until_it_completes_the_type_7_packet` (also the more-than-16-unconsumed-replies gap) |
 | 4 | error paths sent nothing | every type-9 error (layout, memory, no handle, no free section) still returns `{0x6c, 1}` (`rndis_error_completed`) if the packet asked for it, else `rndis_dropped` | `hostile_type_9_packets_are_completed_and_counted`, `without_a_receive_buffer_or_with_a_bad_one_the_answer_is_not_written_but_the_packet_is_completed`, `errors_with_a_missing_completion_flag_are_dropped_not_completed` |
 | 5 | re-INIT and revoke | `INIT` and every `RECV_BUF` reset the receive buffer, rotation, bitmap and map (`INIT` also the send handle); `REVOKE_RECV_BUF` 0x67 and `REVOKE_SEND_BUF` 0x6a clear their handle, are counted and get no reply. The numbers are confirmed in `docs/netvsc-from-kernel-image.md` section 4; their layout and completion flag are not, so no image reading was needed or done | `a_new_init_resets_the_session`, `a_send_buf_and_the_revokes_are_tracked_counted_and_unanswered` |
@@ -537,7 +537,7 @@ completed-only, answered, dropped, now `(1, 1, 1, 0)` with the data-channel coun
 (now `..._are_completed_and_counted`: one `{0x6c, 1}` per packet instead of none, and the reason counters sum to `rndis_error_completed`
 instead of `rndis_dropped`); `without_a_receive_buffer_or_with_a_bad_one_...` (the failing packets are completed, not silent);
 `sections_rotate_over_a_receive_buffer_of_non_adjacent_pages` (the guest now completes each type-7 packet, else the 17th is refused);
-and in `hvworker-vmbus`, `the_probe_gives_the_responder_memory_and_the_gpadl_table`, which asserted that the responder could see the
+and in `hvmkit-vmbus`, `the_probe_gives_the_responder_memory_and_the_gpadl_table`, which asserted that the responder could see the
 channel's own ring GPADL (`Some(16)`) and now asserts `None` for the ring and for another channel's GPADL and `Some(4)` for one of
 its own. `netvsc_linux.rs` gained a sleeper-initrd variant and an `accounted() == packets` assertion; nothing was removed from it.
 
@@ -557,7 +557,7 @@ probe ran to its ninth answer (last query `0x10203`) and sent nothing more.
 
 ## Netvsc stage 3 (2026-12-19)
 
-The frame path, bounded: `crates/hvworker-vm/src/netvsc.rs` reads the guest's data packets and delivers the frames to a sink,
+The frame path, bounded: `crates/hvmkit-vm/src/netvsc.rs` reads the guest's data packets and delivers the frames to a sink,
 and publishes frames the host injects. Library only (the CLI installs no responder); no network, no bridge, no NIC on the host.
 Facts for the guest-side layouts are in `docs/netvsc-from-kernel-image.md` section 12.
 
@@ -583,7 +583,7 @@ type-7 packet. With no receive buffer or no free section the frame stays queued 
 poll); a failed write drops that frame and stops the poll (`inject_write_errors`). The guest's completion frees the section;
 its status is counted (`inject_completed_ok`, `inject_completed_other`, `last_inject_status`).
 
-Tests (`netvsc::tests` in `crates/hvworker-vm/src/netvsc.rs` unless noted): `a_frame_in_a_send_section_reaches_the_sink_with_its_macs_and_ethertype`,
+Tests (`netvsc::tests` in `crates/hvmkit-vm/src/netvsc.rs` unless noted): `a_frame_in_a_send_section_reaches_the_sink_with_its_macs_and_ethertype`,
 `a_send_section_is_checked_against_the_buffer_the_guest_registered`, `malformed_rndis_data_is_counted_by_reason_and_completed`,
 `parse_rndis_data_returns_only_a_frame_wholly_inside_the_message`, `inband_data_without_memory_or_a_send_buffer_is_completed_and_counted`,
 `an_unbacked_send_page_is_unreadable_not_a_panic`, `a_frame_in_gpa_direct_ranges_reaches_the_sink`,
@@ -595,7 +595,7 @@ Tests (`netvsc::tests` in `crates/hvworker-vm/src/netvsc.rs` unless noted): `a_f
 `no_receive_buffer_keeps_the_frame_queued_and_a_revoke_stops_delivery`, `a_failed_write_drops_the_frame_without_leaking_the_section`,
 `a_new_init_forgets_in_flight_frames_but_keeps_the_queue`, `what_the_guest_sends_can_be_sent_back_as_a_received_frame`,
 `data_and_injection_garbage_never_panics_and_counters_stay_consistent` (4000 mixed operations, invariants on every step), and
-`host_scope::an_injected_frame_reaches_the_guests_ring_through_a_real_host` (a real `Host`). In `hvworker-vmbus`
+`host_scope::an_injected_frame_reaches_the_guests_ring_through_a_real_host` (a real `Host`). In `hvmkit-vmbus`
 (`tests/probe_on_poll.rs`): `the_default_on_poll_originates_nothing`, `a_reply_originated_by_on_poll_reaches_the_guest_without_any_guest_packet`,
 `more_than_the_per_poll_reply_cap_is_truncated_and_counted`, `on_poll_is_not_asked_while_a_reply_waits_for_ring_room`,
 `read_gpadl_follows_the_page_list_and_refuses_what_leaves_it`, `read_gpadl_refuses_a_pfn_that_is_not_an_address_and_an_unbacked_page`,

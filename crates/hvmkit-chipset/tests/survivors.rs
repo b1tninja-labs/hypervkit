@@ -1,9 +1,9 @@
-//! Tests that kill the surviving mutants of `docs/mutation-audit-2026-12-19.md` for `hvworker-chipset`.
+//! Tests that kill the surviving mutants of `docs/mutation-audit-2026-12-19.md` for `hvmkit-chipset`.
 
 use std::sync::Arc;
 
-use hvworker_chipset::ManualTime;
-use hvworker_chipset::rtc::{Civil, Rtc};
+use hvmkit_chipset::ManualTime;
+use hvmkit_chipset::rtc::{Civil, Rtc};
 
 fn civil(hour: u8, minute: u8, second: u8) -> Civil {
     Civil {

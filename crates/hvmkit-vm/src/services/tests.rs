@@ -1,6 +1,6 @@
 use super::*;
-use hvworker_hv::ic::timesync::{self, ClockSource, TimeSample};
-use hvworker_vmbus::SparseMemory;
+use hvmkit_hv::ic::timesync::{self, ClockSource, TimeSample};
+use hvmkit_vmbus::SparseMemory;
 
 /// A channel over two four-page rings in sparse memory.
 fn channel(kind: IcKind) -> (IcChannel, SparseMemory, Ring, Ring) {
@@ -719,7 +719,7 @@ fn a_windows_shutdown_channel_sends_utf16_with_the_negotiated_versions_and_reads
     let payload = payload_of(&header, &packets[0][IC_AT..]);
     let request =
         ic::shutdown::ShutdownRequest::from_payload_for(IcProfile::WindowsShaped, payload).unwrap();
-    assert_eq!(request.message, "hvworker shutdown request");
+    assert_eq!(request.message, "hvmkit shutdown request");
     assert_eq!(&payload[12..14], &u16::from(b'h').to_le_bytes());
     // The guest answers with no payload and a status.
     guest_reply_header_only(&send, &mut memory, ic::shutdown::MESSAGE_TYPE, 0);

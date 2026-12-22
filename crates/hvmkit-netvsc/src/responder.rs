@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use hvworker_vmbus::probe::{
+use hvmkit_vmbus::probe::{
     MAX_REPLIES_PER_PACKET, Packet, PacketKind, ProbeMemory, ProbeResponder, Reply,
 };
 
@@ -14,7 +14,7 @@ use super::{
     RNDIS_MAX_PACKETS, RNDIS_MAX_PACKETS_WINDOWS, RNDIS_PACKET_HEADER, SEND_SECTION_SIZE,
     STATUS_BUFFER_TOO_SHORT, STATUS_NOT_SUPPORTED, bump, le32, nvsp, rndis, u32_at,
 };
-use hvworker_vmbus::probe_spec::{ProbeResponderFactory, ProbeSpec};
+use hvmkit_vmbus::probe_spec::{ProbeResponderFactory, ProbeSpec};
 
 /// What the type-9 reader may take from one packet.
 #[derive(Clone, Copy)]

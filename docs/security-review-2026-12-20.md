@@ -19,7 +19,7 @@ initrd, ELF, module or disk image the operator names).
 | Low | 5 | F3, F4, F5, F6, F7 |
 | Info | 5 | F8 to F12 |
 
-**Status at 39bc014 (2026-12-20):** fixed since this review: F1 (1e234ea), F3 (60b6a15), F4, F5 (a5c4de0), F7 (1e234ea) and F12; fixed in part: F6 (1e234ea, a95df0c) and F8 (a5c4de0, 5cfee29); open: **F2** (an owner decision), F9 to F11 as written. Each finding below carries its own dated note; the text of the findings is as read at `cab3d04`. Nothing was confirmed on a real partition. Tests: `hvworker-guestlink/tests/relay_hardening.rs` (14) and `link_caps.rs` (14), `hvworker-vm/tests/disk_open_hardening.rs` (10); passed 2026-12-20 on a `git archive` copy of 39bc014. **Update (e380474, 23520b2, 2026-12-20):** F8 stays fixed in part, with one more site pinned by a test (see the note under F8); the status of the other findings is unchanged.
+**Status at 39bc014 (2026-12-20):** fixed since this review: F1 (1e234ea), F3 (60b6a15), F4, F5 (a5c4de0), F7 (1e234ea) and F12; fixed in part: F6 (1e234ea, a95df0c) and F8 (a5c4de0, 5cfee29); open: **F2** (an owner decision), F9 to F11 as written. Each finding below carries its own dated note; the text of the findings is as read at `cab3d04`. Nothing was confirmed on a real partition. Tests: `hvmkit-guestlink/tests/relay_hardening.rs` (14) and `link_caps.rs` (14), `hvmkit-vm/tests/disk_open_hardening.rs` (10); passed 2026-12-20 on a `git archive` copy of 39bc014. **Update (e380474, 23520b2, 2026-12-20):** F8 stays fixed in part, with one more site pinned by a test (see the note under F8); the status of the other findings is unchanged.
 
 
 Items **confirmed** below were reproduced by a throwaway test or probe; **by reading** means the code path was read and no
@@ -29,8 +29,8 @@ run was made; **speculation** is labelled.
 
 ### F1 (Medium, confirmed by test): the Hyper-V socket relay has no connect timeout and no half-close or idle timeout; a silent guest or an idle local client pins every slot for ever
 
-* Where: `crates/hvworker-guestlink/src/hvsock_relay.rs:243` (`serve_client`, slot taken), `:289` to `:395` (`pump`, which
-  ends only when both sides are finished or on error or `stop`), `crates/hvworker-guestlink/src/hvsock_link.rs:258`
+* Where: `crates/hvmkit-guestlink/src/hvsock_relay.rs:243` (`serve_client`, slot taken), `:289` to `:395` (`pump`, which
+  ends only when both sides are finished or on error or `stop`), `crates/hvmkit-guestlink/src/hvsock_link.rs:258`
   (`time_out_connecting`, the only thing that ends a connection stuck in `Offered` or `Connecting`).
 * Attacker: guest (never answers the connect request, or accepts and never closes), or local user (connects and sends nothing, or
   sends FIN and never reads). The vsock relay has `connect_timeout` and `shutdown_timeout` (`relay.rs`); this relay has neither.
@@ -39,7 +39,7 @@ run was made; **speculation** is labelled.
   After the default 16 such connections `live_connections() == 16` and every later client is closed at once
   (`refused_at_cap`). The same holds for a connection the guest accepted when the local side then half-closes and the guest
   never ends its side, and for a local client that connects and idles (no read, no write).
-* Repro (scratch copy, `crates/hvworker-guestlink/tests/sec_probe.rs`, both passed): with `HvSockRelayConfig { max_connections: 4 }`
+* Repro (scratch copy, `crates/hvmkit-guestlink/tests/sec_probe.rs`, both passed): with `HvSockRelayConfig { max_connections: 4 }`
   and port 5000 allowed, four `TcpStream::connect` that nobody answers; after 4 s `relay.live_connections() == 4`,
   `link.stats().timed_out == 0`, and a fifth client reads `Ok(0)` with `refused_at_cap == 1`. Second test: guest accepts, client
   writes two bytes and shuts down its write side, after 4 s `live_connections() == 1`.
@@ -75,7 +75,7 @@ run was made; **speculation** is labelled.
 
 ### F3 (Low, by reading): unchecked `rip + length` in the memory-access exit
 
-* Where: `crates/hvworker-vm/src/vm/exits.rs:197`, `let next = exit.rip + u64::from(op.length);`. Every other exit uses
+* Where: `crates/hvmkit-vm/src/vm/exits.rs:197`, `let next = exit.rip + u64::from(op.length);`. Every other exit uses
   `next_rip` (`checked_add`, `run_loop.rs:11`) and `handle_exit` ends the run on overflow; the memory path does not.
 * Attacker: guest. A guest with paging on that executes an MMIO `mov` whose last byte is at the top of the address space
   (`RIP` near `0xFFFF_FFFF_FFFF_FFFF`) reaches it with the chipset or a PCI BAR mapped.
@@ -88,7 +88,7 @@ run was made; **speculation** is labelled.
 
 ### F4 (Low, by reading): the read-only disk file is read through a shared handle with `seek` then `read_exact`
 
-* Where: `crates/hvworker-vm/src/vm/config.rs:323` to `:335` (`ReadOnlyFile`, `Arc<File>` shared by every backend `make()`
+* Where: `crates/hvmkit-vm/src/vm/config.rs:323` to `:335` (`ReadOnlyFile`, `Arc<File>` shared by every backend `make()`
   returns), `:333` seek, `:335` `read_exact`.
 * Attacker: none external; a correctness and integrity hazard for the guest's disk. The comment says each read seeks first so
   sharing is safe, which holds only for one thread: two backends reading concurrently interleave seek and read on one cursor
@@ -146,21 +146,21 @@ run was made; **speculation** is labelled.
 
 ### F8 (Info): host-side `u32` counters that a guest drives with plain `+= 1`
 
-`crates/hvworker-vm/src/chipset_host.rs:481, 500, 509, 530, 545, 561` (`refused`, `ioapic_accesses`, `hpet_accesses`,
+`crates/hvmkit-vm/src/chipset_host.rs:481, 500, 509, 530, 545, 561` (`refused`, `ioapic_accesses`, `hpet_accesses`,
 `rtc_accesses`). A guest can make one exit per access; 2^32 of them take far longer than the 60 s envelope, so this is not
 reachable today, but a debug build would panic and a release build wrap. Use `saturating_add` as the rest of the project does.
 
 **Update 2026-12-20 (a5c4de0, 5cfee29): F8 is fixed in part.** The six `chipset_host` counters named here, the PCI delivery counters, the hypercall counters and the exit counters now use `saturating_add`; other host-side `+= 1` on guest-driven counts were not re-audited. Tests: `a_hypercall_counter_saturates_instead_of_wrapping` and the chipset host saturation tests; passed 2026-12-20 on a `git archive` copy of 39bc014.
 
-**Update 2026-12-20 (e380474, 23520b2): F8 is still fixed in part, and more of it is now pinned by tests.** `crates/hvworker-vm/tests/pci_dropped.rs` (4 tests, no code change) reads `PciHost::dropped` through its public field: a new host has dropped nothing, an `INTx` the host cannot deliver is counted once and noted, the level stays asserted until read so each poll counts one more, and the counter saturates at `u32::MAX` instead of wrapping (`the_counter_saturates_at_u32_max_instead_of_wrapping`). The two increment sites of `deliver_msi` in `vm/exits.rs` (lines 133 and 151) are not reachable from that file; the refused-request site is read by `vm::exits::dispatch_tests::a_refused_msi_is_counted_as_dropped_and_noted` (23520b2). **The undecodable-message site (line 133) still has no behavioural test**; it is held only by the source scan `no_guest_driven_counter_in_the_exit_handlers_uses_a_plain_increment` (no `+= 1` in `exits.rs`). Other host-side `+= 1` on guest-driven counts were still not re-audited. The half-built GPADL bound of e380474 (`MAX_INCOMPLETE_GPADLS`, `MAX_INCOMPLETE_GPADL_AGE`) answers the dead-slot part of `docs/bounds-audit-2026-12-20.md` U6; it is not one of the numbered findings of this review. Passed 2026-12-20 on a `git archive` copy of 73127af.
+**Update 2026-12-20 (e380474, 23520b2): F8 is still fixed in part, and more of it is now pinned by tests.** `crates/hvmkit-vm/tests/pci_dropped.rs` (4 tests, no code change) reads `PciHost::dropped` through its public field: a new host has dropped nothing, an `INTx` the host cannot deliver is counted once and noted, the level stays asserted until read so each poll counts one more, and the counter saturates at `u32::MAX` instead of wrapping (`the_counter_saturates_at_u32_max_instead_of_wrapping`). The two increment sites of `deliver_msi` in `vm/exits.rs` (lines 133 and 151) are not reachable from that file; the refused-request site is read by `vm::exits::dispatch_tests::a_refused_msi_is_counted_as_dropped_and_noted` (23520b2). **The undecodable-message site (line 133) still has no behavioural test**; it is held only by the source scan `no_guest_driven_counter_in_the_exit_handlers_uses_a_plain_increment` (no `+= 1` in `exits.rs`). Other host-side `+= 1` on guest-driven counts were still not re-audited. The half-built GPADL bound of e380474 (`MAX_INCOMPLETE_GPADLS`, `MAX_INCOMPLETE_GPADL_AGE`) answers the dead-slot part of `docs/bounds-audit-2026-12-20.md` U6; it is not one of the numbered findings of this review. Passed 2026-12-20 on a `git archive` copy of 73127af.
 
 
 ### F9 (Info): guest-controlled string I/O holds
 
-By reading `hvworker-sys/src/io.rs`, `vm/string_io.rs` and `vm/exits.rs`: count is masked to the address width and capped at
+By reading `hvmkit-sys/src/io.rs`, `vm/string_io.rs` and `vm/exits.rs`: count is masked to the address width and capped at
 `MAX_STRING_ELEMENTS` (4096) per exit; `df` steps down with `checked_sub`; an offset that would pass the width, or a base plus
 offset that overflows, is `OffsetWrap`; every address goes through `GuestMemory::read/write`, which checks `offset + len`
-against the one block and returns `None` otherwise (`hvworker-sys/src/run.rs:122,140`); `CR0.PG` set (which includes every
+against the one block and returns `None` otherwise (`hvmkit-sys/src/run.rs:122,140`); `CR0.PG` set (which includes every
 64-bit guest) is refused before any address is used (`string_io.rs:355` onward); nothing is written back on an error. Accepted
 residual points, none a host risk: segment limits and rights are not checked (the guest reaches only its own RAM block); the
 `0x67` and segment-override decode reads `InstructionBytes`, which the hypervisor copied from guest memory after the CPU
@@ -175,10 +175,10 @@ By reading, no finding:
   `u32_at` and friends, shape assembly keeps counts only (no allocation from guest sizes; `MAX_SHAPE_DIM` 256, chunk 8 KiB),
   `situation` computes `offset + pitch * height` in `u64`, EDID is a constant. The guest-chosen `vram_gpa`, mode and dirty
   rectangle are only published as statistics; nothing in the host reads them (`grep` for `mode()`, `vram_gpa()`, `take_dirty`).
-* `hvworker-netvsc/src/data.rs`: `parse_rndis_data` bounds every offset with `checked_add`; the hybrid send in
+* `hvmkit-netvsc/src/data.rs`: `parse_rndis_data` bounds every offset with `checked_add`; the hybrid send in
   `responder.rs` (`read_data_message`) bounds the index against the GPADL's section count, the size against the section, and the
   ranges against what is left of `MAX_DATA_MESSAGE`. `link.rs` caps frame size and queue length.
-* `hvworker-boot`: `elf.rs` checks table bounds, per-segment file and memory bounds, alignment, overlap and a 1 GiB total, all
+* `hvmkit-boot`: `elf.rs` checks table bounds, per-segment file and memory bounds, alignment, overlap and a 1 GiB total, all
   with checked arithmetic; `loader.rs` validates the layout first (so its `base + len` is safe), keeps modules to 1 GiB and
   inside one available run; `multiboot.rs` scans 8 KiB with bounds-checked reads. `multiboot_entry.rs` refuses a GDT that
   overlaps the kernel, a module or the info block.
@@ -211,8 +211,8 @@ the path is not printed (`cli.rs:543` to `:546`, `main.rs` error text names no p
 
 ## Top five, with repro
 
-1. **F1** relay slot pinning (Medium). Repro: `crates/hvworker-guestlink/tests/sec_probe.rs` in the scratch copy,
-   `cargo test --test sec_probe -- --nocapture --test-threads=1` from `crates/hvworker-guestlink` with `CARGO_TARGET_DIR`
+1. **F1** relay slot pinning (Medium). Repro: `crates/hvmkit-guestlink/tests/sec_probe.rs` in the scratch copy,
+   `cargo test --test sec_probe -- --nocapture --test-threads=1` from `crates/hvmkit-guestlink` with `CARGO_TARGET_DIR`
    outside the repository: `silent_guest_holds_every_slot_forever` and `local_fin_with_silent_guest_holds_slot` both pass,
    proving four unanswered connections stay live after 4 s with `timed_out == 0`, and a half-closed accepted connection stays
    live.
@@ -229,13 +229,13 @@ the path is not printed (`cli.rs:543` to `:546`, `main.rs` error text names no p
 ## Method and limits
 
 Files read in full: `hvsock_relay.rs`, `hvsock_wire.rs`, `hvsock_link.rs`, `relay.rs` (listener and pump parts),
-`hvworker-sys/src/io.rs`, `vm/string_io.rs`, `vm/exits.rs`, `storvsc/disk.rs`, `vm/config.rs` (`WindowsDisk` and
-`ReadOnlyFile`), `hvworker/src/cli.rs` (flag table and path handling), `main.rs`, `synthdev/video.rs`, `synthdev/hid.rs`,
-`hvworker-netvsc` `data.rs`, `link.rs` and the data path of `responder.rs`, `hvworker-boot` `elf.rs`, `loader.rs`,
+`hvmkit-sys/src/io.rs`, `vm/string_io.rs`, `vm/exits.rs`, `storvsc/disk.rs`, `vm/config.rs` (`WindowsDisk` and
+`ReadOnlyFile`), `hvmkit/src/cli.rs` (flag table and path handling), `main.rs`, `synthdev/video.rs`, `synthdev/hid.rs`,
+`hvmkit-netvsc` `data.rs`, `link.rs` and the data path of `responder.rs`, `hvmkit-boot` `elf.rs`, `loader.rs`,
 `multiboot.rs`, the layout parts of `bootinfo.rs`, `multiboot_entry.rs` and `chipset_host.rs`. Not reviewed: the models behind the
-chipset (`hvworker-chipset`) beyond the HPET advance, `acpi.rs`, `hvworker-vmbus` internals, the MMIO instruction decoder
-`hvworker-sys/src/mmio.rs` (it takes guest-chosen instruction bytes and is the next thing to fuzz), and `unsafe` code in
-`hvworker-sys` apart from the `GuestMemory` accessors, which are bounds-checked but copy while the guest runs (a data race in
+chipset (`hvmkit-chipset`) beyond the HPET advance, `acpi.rs`, `hvmkit-vmbus` internals, the MMIO instruction decoder
+`hvmkit-sys/src/mmio.rs` (it takes guest-chosen instruction bytes and is the next thing to fuzz), and `unsafe` code in
+`hvmkit-sys` apart from the `GuestMemory` accessors, which are bounds-checked but copy while the guest runs (a data race in
 the Rust sense, documented in their SAFETY comments). Nothing was confirmed on a real partition.
 
 ## Update 2026-12-20 (38ccf54)

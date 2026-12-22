@@ -1,8 +1,8 @@
-//! Second review pass over `hvworker-netswitch`: the ingress port of a delivered frame, a pinned destination whose
+//! Second review pass over `hvmkit-netswitch`: the ingress port of a delivered frame, a pinned destination whose
 //! egress is full, and the per-port reconciliation of frames dropped at forwarding.
 #![allow(clippy::cast_possible_truncation)]
 
-use hvworker_netswitch::{PortId, QUEUE_FRAMES, Switch};
+use hvmkit_netswitch::{PortId, QUEUE_FRAMES, Switch};
 
 fn mac(n: u8) -> [u8; 6] {
     [0x02, 0, 0, 0, 0, n]

@@ -1,34 +1,32 @@
 //! The opt-in Multiboot boot mode ([`VmConfig::multiboot`]): a gnumach-style kernel plus modules, placed by the loader of
-//! `hvworker-boot` and entered in 32-bit protected mode (`docs/hurd-plan.md`, boot path (b)).
+//! `hvmkit-boot` and entered in 32-bit protected mode (`docs/hurd-plan.md`, boot path (b)).
 //!
 //! The mode is split in two so that every step but the last is pure and runs under `cargo test`:
 //!
 //! 1. [`prepare`] (before the partition exists) checks the request ([`MultibootBoot::validate`]), runs
-//!    [`hvworker_boot::loader::load`] into guest memory, writes the flat GDT ([`crate::multiboot_entry::place_gdt`]) and
-//!    builds [`hvworker_sys::Entry32`] ([`crate::multiboot_entry::entry32`]). It returns the register image and the
+//!    [`hvmkit_boot::loader::load`] into guest memory, writes the flat GDT ([`crate::multiboot_entry::place_gdt`]) and
+//!    builds [`hvmkit_sys::Entry32`] ([`crate::multiboot_entry::entry32`]). It returns the register image and the
 //!    [`MultibootReport`] of what went where.
 //! 2. [`Prepared::apply`] (after the virtual processor exists) writes that image to processor 0 through a
 //!    [`RegisterWriter`], which the partition implements and a test fakes.
 //!
 //! **Unverified: no partition has run this.** Whether WHP accepts the register image (`CR0` with `PE` only, flat 32-bit
 //! segments with `CS` 0x10 and the data selectors 0x18, `GDTR` at [`crate::multiboot_entry::DEFAULT_GDT_BASE`], paging and
-//! long mode off) is the open question recorded in `hvworker_sys::regs`; the first run settles it. The Multiboot facts
-//! used are the second-hand reading described in `hvworker_boot::loader`, unconfirmed by this session. The default
+//! long mode off) is the open question recorded in `hvmkit_sys::regs`; the first run settles it. The Multiboot facts
+//! used are the second-hand reading described in `hvmkit_boot::loader`, unconfirmed by this session. The default
 //! (no [`VmConfig::multiboot`]) leaves the Linux boot path as it was, byte for byte.
 //!
 //! **Paths:** nothing here knows a host path. The files are read by the program, the error messages and the report name
 //! an index and a size, never a path.
 
 use crate::multiboot_entry::{DEFAULT_GDT_BASE, EntryError, GDT_BYTES, entry32, place_gdt};
-use hvworker_boot::bootinfo::{
-    BOOTLOADER_MAGIC, MAX_CMDLINE, MAX_MODULE_STRING, RamKind, RamRegion,
-};
-use hvworker_boot::elf::{GuestMemory as BootMemory, MAX_LOAD_BYTES};
-use hvworker_boot::loader::{self, LoadError, LoadRequest, MAX_MODULE_BYTES, ModuleImage};
-use hvworker_boot::multiboot::{self, MultibootError};
-use hvworker_boot::smp_tables::{self, AcpiAt, Layout, MpAt, SmpError, SmpParams};
-use hvworker_sys::{Entry32, HResult, Partition, RegisterValue};
-use hvworker_virtio::blk::{BlkError, BlockBackend};
+use hvmkit_boot::bootinfo::{BOOTLOADER_MAGIC, MAX_CMDLINE, MAX_MODULE_STRING, RamKind, RamRegion};
+use hvmkit_boot::elf::{GuestMemory as BootMemory, MAX_LOAD_BYTES};
+use hvmkit_boot::loader::{self, LoadError, LoadRequest, MAX_MODULE_BYTES, ModuleImage};
+use hvmkit_boot::multiboot::{self, MultibootError};
+use hvmkit_boot::smp_tables::{self, AcpiAt, Layout, MpAt, SmpError, SmpParams};
+use hvmkit_sys::{Entry32, HResult, Partition, RegisterValue};
+use hvmkit_virtio::blk::{BlkError, BlockBackend};
 use std::fmt;
 use std::io::Read;
 use std::path::Path;
@@ -676,13 +674,13 @@ pub fn boot_into<M: BootMemory + ?Sized, W: RegisterWriter + ?Sized>(
 
 /// The host's guest memory as the loader's [`BootMemory`]. `size` is the bytes the partition maps.
 pub struct SysMemory<'a> {
-    mem: &'a mut hvworker_sys::GuestMemory,
+    mem: &'a mut hvmkit_sys::GuestMemory,
     size: u64,
 }
 
 impl<'a> SysMemory<'a> {
     /// Wraps `mem`, which is `size` bytes long.
-    pub fn new(mem: &'a mut hvworker_sys::GuestMemory, size: u64) -> Self {
+    pub fn new(mem: &'a mut hvmkit_sys::GuestMemory, size: u64) -> Self {
         Self { mem, size }
     }
 }
@@ -824,11 +822,11 @@ pub fn check_input_path(path: &Path) -> Result<(), ReadCapError> {
 /// Opens the input file `path` under the policy of [`read_file_capped`].
 ///
 /// A link whose own data names a network path is refused **before** the open that would follow it, so that Windows never
-/// contacts that server ([`hvworker_sys::link_points_to_network`]: the link is read, not followed). Anything that check
+/// contacts that server ([`hvmkit_sys::link_points_to_network`]: the link is read, not followed). Anything that check
 /// cannot answer (a missing file, no right to read the link) is left to the open, which reports it as before.
 fn open_input(path: &Path) -> Result<std::fs::File, ReadCapError> {
     super::config::path_policy(path).map_err(ReadCapError::from)?;
-    if hvworker_sys::link_points_to_network(path).unwrap_or(false) {
+    if hvmkit_sys::link_points_to_network(path).unwrap_or(false) {
         return Err(ReadCapError::NetworkPath);
     }
     super::config::open_judged(path).map_err(ReadCapError::from)

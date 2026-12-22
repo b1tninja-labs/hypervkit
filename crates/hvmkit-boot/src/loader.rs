@@ -3,7 +3,7 @@
 //!
 //! **Multiboot facts used here are unconfirmed by this session** (a second-hand 0.6.96 reading by another session
 //! agrees; see [`crate::bootinfo`]). The entry state is plain data ([`EntryState`]) so this crate does not depend on
-//! `hvworker-sys`; the caller copies it into `regs::Entry32`.
+//! `hvmkit-sys`; the caller copies it into `regs::Entry32`.
 //!
 //! The header's address fields (flag bit 16) are parsed by [`crate::multiboot`] but this loader does not use them: it
 //! loads the ELF `PT_LOAD` segments and enters at the ELF entry point. A kernel that sets bit 16 and has an ELF image
@@ -53,9 +53,9 @@ pub struct LoadRequest<'a> {
     pub layout: &'a [RamRegion],
 }
 
-/// Selector of the flat 32-bit code segment (index 2 of [`flat_gdt`]). Same value as `hvworker_sys::regs::CODE_SELECTOR`.
+/// Selector of the flat 32-bit code segment (index 2 of [`flat_gdt`]). Same value as `hvmkit_sys::regs::CODE_SELECTOR`.
 pub const CODE_SELECTOR: u16 = 0x10;
-/// Selector of the flat 32-bit data segment (index 3 of [`flat_gdt`]). Same value as `hvworker_sys::regs::DATA_SELECTOR`.
+/// Selector of the flat 32-bit data segment (index 3 of [`flat_gdt`]). Same value as `hvmkit_sys::regs::DATA_SELECTOR`.
 pub const DATA_SELECTOR: u16 = 0x18;
 /// Limit of a flat 4 GiB segment (page granular).
 pub const FLAT_LIMIT: u32 = 0xFFFF_FFFF;
@@ -66,7 +66,7 @@ pub const CODE_ATTRIBUTES: u16 = 0xC09B;
 pub const DATA_ATTRIBUTES: u16 = 0xC093;
 /// `CR0` at entry: `PE` only. `PG` clear and `PE` set are required (second-hand reading, `3.2` `¶7`); the other bits are
 /// undefined there. `ET` (bit 4) is left clear: on current processors it reads as 1 whatever is written (from memory,
-/// **unconfirmed**), so the platform decides; `hvworker_sys::CR0_PROTECTED` is the same `0x1`.
+/// **unconfirmed**), so the platform decides; `hvmkit_sys::CR0_PROTECTED` is the same `0x1`.
 pub const ENTRY_CR0: u32 = 0x1;
 /// `EFLAGS` at entry: only the always-one bit 1. `VM` and `IF` are clear (second-hand reading, `3.2` `¶8`).
 pub const ENTRY_EFLAGS: u32 = 0x2;
@@ -136,7 +136,7 @@ pub struct EntryState {
 
 /// The 32-byte flat GDT matching [`CODE_SELECTOR`] and [`DATA_SELECTOR`]: entries 0 and 1 null, entry 2 code (access
 /// `0x9B`, flags `0xC`), entry 3 data (access `0x93`, flags `0xC`), both base 0, limit `0xFFFFF` in 4 KiB units, DPL 0.
-/// Its limit field is 31, which is `hvworker_sys::GDT_LIMIT`.
+/// Its limit field is 31, which is `hvmkit_sys::GDT_LIMIT`.
 #[must_use]
 pub const fn flat_gdt() -> [u8; 32] {
     let mut g = [0u8; 32];

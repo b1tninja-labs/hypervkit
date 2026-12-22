@@ -113,14 +113,14 @@
 //! is refused (counted in [`NetvscStats::rndis_no_section`]), never overwritten. `INIT`, a revoke, and a `RECV_BUF` (any
 //! outcome) reset the map. A `RECV_BUF` is accepted only if, with memory access, its GPADL exists and has at least
 //! [`RECV_RING_PAGES`] pages; the lookup is scoped by the host to GPADLs of this channel other than its ring
-//! (`hvworker_vmbus::Host::poll_probes`). Otherwise it is answered with [`NVSP_STATUS_FAIL`].
+//! (`hvmkit_vmbus::Host::poll_probes`). Otherwise it is answered with [`NVSP_STATUS_FAIL`].
 //!
 //! # Bounds
 //!
 //! The responder holds a fixed-size [`NetvscStats`] of saturating `u64` counters; nothing the guest chooses grows it.
 //! At most [`MAX_RANGES`] ranges of at most [`MAX_RANGE_PAGES`] pages and [`MAX_RNDIS_REQUEST`] bytes in all are read per
 //! packet, at most two replies are returned per packet, and every memory operation is bounded by
-//! [`hvworker_vmbus::probe::ProbeMemory`]. No input panics.
+//! [`hvmkit_vmbus::probe::ProbeMemory`]. No input panics.
 
 #![allow(clippy::doc_markdown)] // VMBus, NVSP, RNDIS and the message names are prose, not code
 #![cfg_attr(test, allow(clippy::assert_is_empty))]
@@ -144,7 +144,7 @@ pub use responder::NetvscResponder;
 mod tests;
 
 #[cfg(doc)]
-use hvworker_vmbus::probe::{MAX_REPLIES_PER_PACKET, ProbeMemory, ProbeResponder};
+use hvmkit_vmbus::probe::{MAX_REPLIES_PER_PACKET, ProbeMemory, ProbeResponder};
 
 /// The synthetic network class `f8615163-df3e-46c5-913f-f2d2f965ed0e` as the mixed-endian bytes of an offer.
 pub const NETWORK_CLASS: [u8; 16] = [

@@ -5,7 +5,7 @@
 //! It is one sample, taken after the run stopped, so it can land in an interrupt handler or an idle loop. The frame chain
 //! means something only for code that keeps frame pointers, which nothing here checks.
 
-use hvworker_sys::{RegisterName, RegisterValue};
+use hvmkit_sys::{RegisterName, RegisterValue};
 use std::fmt::Write as _;
 
 /// Code bytes read at the instruction pointer.

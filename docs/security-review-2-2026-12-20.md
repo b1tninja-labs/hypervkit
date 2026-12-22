@@ -2,8 +2,8 @@
 
 Read-only review of everything added since `9aa07b6` (24 commits, `git log 9aa07b6..HEAD --stat`), at HEAD `f44aa74`.
 Nothing in the tree was changed except this file. All line numbers are those of a clean `git archive HEAD` copy under
-`D:\temp\claude\s\783438191693\scratchpad\sr2` (the live tree has other agents' uncommitted edits to `hvworker-vm`, `hvworker-sys`,
-`hvworker-chipset` and `hvworker-boot`, which were not read). No partition, `#[ignore]` test, VM or Hyper-V script was run and no
+`D:\temp\claude\s\783438191693\scratchpad\sr2` (the live tree has other agents' uncommitted edits to `hvmkit-vm`, `hvmkit-sys`,
+`hvmkit-chipset` and `hvmkit-boot`, which were not read). No partition, `#[ignore]` test, VM or Hyper-V script was run and no
 file was downloaded. The throwaway tests below were added to the scratch copy only (target directory
 `...\scratchpad\sr2-target`, outside the repository).
 
@@ -22,7 +22,7 @@ process. Evidence labels: **confirmed** (a throwaway test ran), **by reading** (
 | Info | 6 | F17 to F22 |
 
 No memory-safety, host-file-write, panic-from-guest-input or cross-guest information path was found in the new code. Every
-guest-controlled address in the new string-MMIO path is bounded by `GuestMemory::read/write` (`hvworker-sys/src/run.rs:122,140`,
+guest-controlled address in the new string-MMIO path is bounded by `GuestMemory::read/write` (`hvmkit-sys/src/run.rs:122,140`,
 `offset.checked_add(len)` against the one RAM block), every guest-controlled count is capped, and every guest-reachable
 arithmetic site is checked or masked. The Low findings are availability or policy gaps with a local or operator-side attacker.
 Because there is no Medium finding there is no mandatory reproducing sketch; F13 has a passing throwaway test, the others a
@@ -37,7 +37,7 @@ the idle fix of F1 leaves a residual (F13).
 
 ### F13 (Low, confirmed by test): the relay idle clock is reset by any single byte, so a drip holds a slot for ever
 
-* Where: `crates/hvworker-guestlink/src/hvsock_relay.rs:504` (`if progress { last_progress = now; }`) and `:521`
+* Where: `crates/hvmkit-guestlink/src/hvsock_relay.rs:504` (`if progress { last_progress = now; }`) and `:521`
   (`if now.duration_since(last_progress) >= allowed`). `progress` is true for any turn that moved one byte, in either
   direction. There is no maximum lifetime and no minimum rate. The backpressure grace (`BACKPRESSURE_IDLE_FACTOR`, `:63`)
   only lengthens the allowance when bytes are pending.
@@ -46,7 +46,7 @@ the idle fix of F1 leaves a residual (F13).
   likes, and F2 (no access control on the port) means nothing keeps it out.
 * Scenario: review 1's F1 fix cuts a connection that is silent for `idle_timeout` (default 120 s). A peer that sends 1 byte
   every 119 s never trips it.
-* Confirmed: scratch test `crates/hvworker-guestlink/tests/sec2_probe.rs`, `one_byte_per_interval_holds_a_slot_far_past_the_idle_timeout`
+* Confirmed: scratch test `crates/hvmkit-guestlink/tests/sec2_probe.rs`, `one_byte_per_interval_holds_a_slot_far_past_the_idle_timeout`
   (passed 2026-12-20): `idle_timeout` 400 ms, `max_connections` 1, one byte every 250 ms for 4 s (10 idle timeouts);
   `live_connections() == 1`, `idle_timed_out == 0`, and a second client is closed with `refused_at_cap == 1`.
 * Fix: add `max_lifetime: Option<Duration>` (default off, documented) and/or a floor of `min_bytes_per_window` per idle window
@@ -56,8 +56,8 @@ the idle fix of F1 leaves a residual (F13).
 
 ### F14 (Low, by reading): the review 1 F5 path policy covers the two disks only; kernel, initrd and Multiboot files accept UNC and device-namespace paths
 
-* Where: `crates/hvworker-vm/src/vm/multiboot_boot.rs:586` (`read_file_capped`: `metadata`, `is_file`, `File::open`, no policy),
-  used by `crates/hvworker/src/main.rs:66` (`--multiboot-kernel`), `:70` (`--multiboot-module`) and, through
+* Where: `crates/hvmkit-vm/src/vm/multiboot_boot.rs:586` (`read_file_capped`: `metadata`, `is_file`, `File::open`, no policy),
+  used by `crates/hvmkit/src/main.rs:66` (`--multiboot-kernel`), `:70` (`--multiboot-module`) and, through
   `read_linux_file` (`main.rs:196`), `--kernel` and `--initrd`. The policy `path_policy` (`vm/config.rs:427`) is private to
   `config.rs` and only `WindowsDisk::from_file` calls it.
 * Attacker: whoever chooses the argument (a wrapper that forwards a path from an untrusted source). Same class as review 1 F5
@@ -72,7 +72,7 @@ the idle fix of F1 leaves a residual (F13).
 
 ### F15 (Low, by reading): `WindowsDisk::from_file` resolves a link before it judges it, and re-opens by name
 
-* Where: `crates/hvworker-vm/src/vm/config.rs:321` (`std::fs::canonicalize(path)`), `:322` (policy on the result), `:327`
+* Where: `crates/hvmkit-vm/src/vm/config.rs:321` (`std::fs::canonicalize(path)`), `:322` (policy on the result), `:327`
   (`open_shared_read(&resolved)`).
 * Scenario 1 (network touched): the first `path_policy` is textual, so a local path passes. `canonicalize` opens the target to
   resolve it; for a symbolic link whose target is `\\server\share\f` that open makes Windows connect to the server, and only
@@ -92,7 +92,7 @@ the idle fix of F1 leaves a residual (F13).
 
 ### F16 (Low, by reading): all Multiboot module files are read before the total is checked
 
-* Where: `crates/hvworker/src/main.rs:69` to `:73` (a loop of `read_file_capped(&m.path, MAX_MODULE_FILE_BYTES)`, 1 GiB each),
+* Where: `crates/hvmkit/src/main.rs:69` to `:73` (a loop of `read_file_capped(&m.path, MAX_MODULE_FILE_BYTES)`, 1 GiB each),
   `:80` (`boot.validate()`, the first place `ModulesTooLarge` is tested, `multiboot_boot.rs:265` to `:269`). `MAX_BOOT_MODULES`
   is 16, so the program can hold 16 GiB of modules plus the kernel before the total cap of 1 GiB refuses. Each file is also held
   twice at its peak: `read_capped` returns a `Vec` (growth by doubling) and `data.into()` copies it into an `Arc<[u8]>`.
@@ -104,7 +104,7 @@ the idle fix of F1 leaves a residual (F13).
 
 ### F17 (Info): string MMIO holds against a guest that controls every input (extends F9)
 
-By reading `vm/mmio_string.rs` in full, `StringInsn::decode` (`hvworker-sys/src/mmio_decode.rs:593` to `719`) and the wiring in
+By reading `vm/mmio_string.rs` in full, `StringInsn::decode` (`hvmkit-sys/src/mmio_decode.rs:593` to `719`) and the wiring in
 `vm/exits.rs:99` to `185`, plus one throwaway run:
 
 * **Registers and bases.** `rCX`, `rSI` and `rDI` are masked to the address width (`Index::new`, `wanted`); an element whose last
@@ -137,7 +137,7 @@ By reading `vm/mmio_string.rs` in full, `StringInsn::decode` (`hvworker-sys/src/
 ### F18 (Info): the wide MMIO bridge and decoder
 
 `vm/mmio_bridge.rs` and `MmioInsn::decode` (`mmio_decode.rs:232` to `592`): the cursor refuses past 15 bytes, `instruction()`
-clamps the reported count to 16 (`hvworker-sys/src/run.rs:315`), the `ModRM` skip lengths are fixed, the direction is checked
+clamps the reported count to 16 (`hvmkit-sys/src/run.rs:315`), the `ModRM` skip lengths are fixed, the direction is checked
 against the exit's access type, the next `RIP` is `checked_add` in 64-bit code and masked to the code size otherwise, and no
 index into the 16 general registers exceeds `id & 15`. A refusal ends the run and is counted by reason (the guest can end its
 own run in any case). The same hypervisor-copy caveat as F17 (a) applies.
@@ -221,10 +221,10 @@ Read in full at HEAD: `vm/mmio_string.rs`, `vm/mmio_bridge.rs`, `vm/multiboot_bo
 `ReadOnlyFile`), `main.rs` (`run`, `multiboot_boot`, input reads), `cli.rs` (the diff since `9aa07b6`), `synthdev_wiring.rs`
 (structure), `virtio/src/ata.rs` (the diff), and the `chipset_host.rs` MMIO and queue paths. Read in part: `StringInsn::decode`
 and `MmioInsn::decode` (all of it), `vm/exits.rs` (memory, hypercall and MSI arms), `probe.rs` `read_gpadl` and `write_gpadl`.
-Not reviewed: the uncommitted working-tree changes of other agents, `hvworker-chipset` internals, `synthdev/video.rs` and
-`hid.rs` (unchanged since review 1), `hvworker-boot` (only test files changed), and WHP's behaviour for a partially completed
+Not reviewed: the uncommitted working-tree changes of other agents, `hvmkit-chipset` internals, `synthdev/video.rs` and
+`hid.rs` (unchanged since review 1), `hvmkit-boot` (only test files changed), and WHP's behaviour for a partially completed
 string instruction (the module marks it unconfirmed). Nothing was confirmed on a real partition. Throwaway tests (`sec2_probe.rs`
-in `hvworker-guestlink/tests` and the `sec2_probe` module appended to the scratch `mmio_string.rs`) exist only under
+in `hvmkit-guestlink/tests` and the `sec2_probe` module appended to the scratch `mmio_string.rs`) exist only under
 `D:\temp\claude\s\783438191693\scratchpad\sr2` and are not part of the repository.
 
 ## Fixes, 2026-12-20
@@ -234,9 +234,9 @@ a `git archive` copy with only the changed files overlaid). Nothing above this s
 
 | Finding | Status | What was done |
 |---|---|---|
-| F13 | **Fixed, opt-in** | `HvSockRelayConfig::max_lifetime: Option<Duration>` (default `None`, so existing behaviour and tests are unchanged): a connection older than it is cut and counted in the new `HvSockRelayStats::lifetime_timed_out` (not in `aborted` or `idle_timed_out`). A caller that cannot trust its peers sets it. A minimum-throughput rule was not added. Tests: `crates/hvworker-guestlink/tests/relay_lifetime.rs` (the review's scenario: one byte every 250 ms against a 400 ms idle timeout, cut at a 1 s lifetime; the default holds the slot; a long lifetime cuts nothing). |
-| F14 | **Fixed** | `read_file_capped` now applies the disk path policy (`path_policy`, now `pub(crate)`) to its argument, by text, before any file system access, opens with the `FILE_SHARE_READ` mode and judges the open handle's final path; `ReadCapError` gained `NetworkPath` and `DevicePath`. `main` calls `check_input_path` on `--kernel`, `--initrd`, `--multiboot-kernel` and every `--multiboot-module` before `resolve_kernel`, `check_initrd` or any read (those probe the file system), and the refusal names the flag (`--kernel is on a network path, which is refused`, `--multiboot-module #2 ...`). Tests: `crates/hvworker-vm/tests/input_policy.rs`, `crates/hvworker/tests/input_flags.rs`. |
-| F15 | **Fixed for the swap window; one residual stays** | `WindowsDisk::from_file` (and every input file, through the new `open_judged`) no longer calls `canonicalize` and re-opens by name: it judges the text, opens once with the share mode and judges `GetFinalPathNameByHandleW` of the open handle (`hvworker_sys::final_path_of_file`, the one new `unsafe` call, in `hvworker-sys`). A link or junction swapped in after the check can no longer redirect the read, because the handle that is judged is the handle that is read. **Residual:** a link whose target is a network path is still *opened* before it is judged, so Windows still contacts that server for that open; the file is then refused unread. Opening without following the link would avoid that and was not done. The test that needs the link privilege (`a_link_to_a_local_file_is_read_and_a_link_to_a_share_is_judged_by_the_handle`, and the existing `a_link_is_judged_by_what_it_resolves_to`) returns early when the account may not create a symlink (it did not have the privilege on the development host, so those paths ran **skipped**); `hvworker-sys` has a unit test of the final path of an ordinary file. |
+| F13 | **Fixed, opt-in** | `HvSockRelayConfig::max_lifetime: Option<Duration>` (default `None`, so existing behaviour and tests are unchanged): a connection older than it is cut and counted in the new `HvSockRelayStats::lifetime_timed_out` (not in `aborted` or `idle_timed_out`). A caller that cannot trust its peers sets it. A minimum-throughput rule was not added. Tests: `crates/hvmkit-guestlink/tests/relay_lifetime.rs` (the review's scenario: one byte every 250 ms against a 400 ms idle timeout, cut at a 1 s lifetime; the default holds the slot; a long lifetime cuts nothing). |
+| F14 | **Fixed** | `read_file_capped` now applies the disk path policy (`path_policy`, now `pub(crate)`) to its argument, by text, before any file system access, opens with the `FILE_SHARE_READ` mode and judges the open handle's final path; `ReadCapError` gained `NetworkPath` and `DevicePath`. `main` calls `check_input_path` on `--kernel`, `--initrd`, `--multiboot-kernel` and every `--multiboot-module` before `resolve_kernel`, `check_initrd` or any read (those probe the file system), and the refusal names the flag (`--kernel is on a network path, which is refused`, `--multiboot-module #2 ...`). Tests: `crates/hvmkit-vm/tests/input_policy.rs`, `crates/hvmkit/tests/input_flags.rs`. |
+| F15 | **Fixed for the swap window; one residual stays** | `WindowsDisk::from_file` (and every input file, through the new `open_judged`) no longer calls `canonicalize` and re-opens by name: it judges the text, opens once with the share mode and judges `GetFinalPathNameByHandleW` of the open handle (`hvmkit_sys::final_path_of_file`, the one new `unsafe` call, in `hvmkit-sys`). A link or junction swapped in after the check can no longer redirect the read, because the handle that is judged is the handle that is read. **Residual:** a link whose target is a network path is still *opened* before it is judged, so Windows still contacts that server for that open; the file is then refused unread. Opening without following the link would avoid that and was not done. The test that needs the link privilege (`a_link_to_a_local_file_is_read_and_a_link_to_a_share_is_judged_by_the_handle`, and the existing `a_link_is_judged_by_what_it_resolves_to`) returns early when the account may not create a symlink (it did not have the privilege on the development host, so those paths ran **skipped**); `hvmkit-sys` has a unit test of the final path of an ordinary file. |
 | F16 | **Fixed** | `read_files_within(paths, per_file_cap, total_cap)` opens and measures every module first (an over-total set is refused at the file that crosses the total, having read nothing), then reads each with its measured length into one `Arc<[u8]>` allocation (no doubling growth, no `Vec` to `Arc` copy). `main` uses it with the 1 GiB total. Tests in `input_policy.rs` use small caps and temporary files. |
 | F20 | **Fixed in part** | `Debug` of `RunOptions`, `KernelSource`, `InitrdSource`, `MultibootOptions` and `MultibootModule` prints file paths as `<path>` (the `RunOptions` impl destructures without `..`, so a new field must be placed); `main` reads `std::env::args_os` and a non-Unicode argument is a usage error (`argument N is not valid Unicode`, exit 2), not a panic; the split rule of `--multiboot-module` (first `=` of the whole value, no escape, a path containing `=` names another file) is documented on `parse_multiboot_module` and pinned by a test, with the syntax unchanged. The other F20 items were accepted residuals and are unchanged. |
 

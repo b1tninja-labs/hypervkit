@@ -8,10 +8,10 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use common::{Guest, Rig, pattern, small_cfg};
-use hvworker_guestlink::{
+use hvmkit_guestlink::{
     ChannelState, CloseCause, GuestChannel, GuestLink, PumpReport, RelayConfig,
 };
-use hvworker_virtio::vsock::{CloseReason, ConnId};
+use hvmkit_virtio::vsock::{CloseReason, ConnId};
 
 const PORT: u32 = 5000;
 

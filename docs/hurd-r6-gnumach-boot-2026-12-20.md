@@ -1,8 +1,8 @@
-# Rung R6: the real gnumach under `hvworker`, 2026-12-20
+# Rung R6: the real gnumach under `hvmkit`, 2026-12-20
 
 Rung R6 of `docs/hurd-plan.md` (section 9): boot the real GNU Mach kernel with `--multiboot-kernel` and `--legacy-irq`, a serial
 console, two Hurd modules and no disk. The owner approved (in chat, 2026-12-20) fetching three files from the Debian ports
-directory and running partition tests one at a time. The files stay outside every repository (`D:\temp\hvworker-hurd-files`, read
+directory and running partition tests one at a time. The files stay outside every repository (`D:\temp\hvmkit-hurd-files`, read
 in place, never copied into a tree): `gnumach` (the inflated `gnumach.gz`, 1,247,192 bytes), `ext2fs.static` (2,111,596 bytes) and
 `exec.static` (1,401,076 bytes). Nothing under `D:\hurd` was read.
 
@@ -23,14 +23,14 @@ repository), the three files by absolute path, 1 vCPU, no disk, no network. Scra
 in a repository. The module strings and the kernel command line are **this run's reading** of the Hurd boot convention, not read
 from a boot loader's configuration (the real image's `grub.cfg` was not available); each guess is marked.
 
-    hvworker run --multiboot-kernel <gnumach>
+    hvmkit run --multiboot-kernel <gnumach>
       --multiboot-module "<ext2fs.static>=ext2fs --readonly --multiboot-command-line='${kernel-command-line}' --host-priv-port='${host-port}' --device-master-port='${device-port}' --exec-server-task='${exec-task}' -T typed '${root}' '$(task-create)' '$(task-resume)'"
       --multiboot-module "<exec.static>=exec '$(exec-task=task-create)'"
       --multiboot-cmdline "root=device:hd0s1 console=com0"
       --legacy-irq --mem-mib 256 --cpus 1 --timeout-secs 120 --verbose --follow
 
 - `console=com0` is what puts the console on COM1. **Observed** in run 4: without it the kernel boots (the PIT keeps ticking) and
-  prints **nothing** on COM1, because its console is then the VGA text screen, which `hvworker` does not model.
+  prints **nothing** on COM1, because its console is then the VGA text screen, which `hvmkit` does not model.
 - `root=device:hd0s1` is a **guess** (the `device:` form and the name `hd0s1` are from memory of Hurd command lines). The kernel
   did not complain and did not need it, as no disk exists; it matters at R7.
 - The module strings follow the layout of the Debian Hurd boot entry from memory (**unconfirmed**): the first word is the
@@ -63,13 +63,13 @@ The ELF headers of `gnumach` (read with a throwaway script, file untouched): `e_
 0x011262A0`. The Multiboot header is at file offset 4100 with flags `0x7` (page-aligned modules, memory information, video mode
 request) and **no** address fields (bit 16 clear), so the entry is the ELF one. The kernel is linked at `0xC1000000` for after it has
 turned paging on and loaded at `0x01000000`; its first bytes are `eb 32` (a short jump over the header), which is position
-independent, so a loader enters at the **physical** address. `hvworker`'s loader passed `e_entry` through "not interpreted".
+independent, so a loader enters at the **physical** address. `hvmkit`'s loader passed `e_entry` through "not interpreted".
 
-Fix (`crates/hvworker-boot/src/elf.rs`): `Loaded::entry` is `e_entry` shifted by `p_paddr - p_vaddr` of the `PT_LOAD` whose
+Fix (`crates/hvmkit-boot/src/elf.rs`): `Loaded::entry` is `e_entry` shifted by `p_paddr - p_vaddr` of the `PT_LOAD` whose
 virtual range holds it, and unchanged when none does (every identity-mapped kernel, including the test stubs, is unaffected). That a
 boot loader does this is **unconfirmed** against the Multiboot text, which this session has still not read (`hurd.sources.multiboot`);
 it is the only reading under which this kernel starts, and the loader notes say so. Tests:
-`crates/hvworker-boot/tests/elf_entry_translation.rs` (4). Mutation check: with the translation bypassed, two of the four fail
+`crates/hvmkit-boot/tests/elf_entry_translation.rs` (4). Mutation check: with the translation bypassed, two of the four fail
 (the translated cases); the identity and out-of-range cases still pass, as they should.
 
 ### Runs 2 and 3: what gnumach printed (the console, 62 lines in 1,700 bytes)
@@ -101,7 +101,7 @@ What this verifies, by observation: Multiboot entry with the magic `0x2BADB002` 
 (`console=com0` acted on, `root=` seen: the `${root}` symbol was substituted without a "missing symbol" stop); the memory map from
 flags bit 6 (both sizes) and the `reserved` 0x9F000 to 0x100000 gap; **the RTC** (`RTC time is 2026-12-20 ...` matches the host
 date: the CMOS model answers); the **PCI configuration mechanism 1** probe (the `0xCF8/0xCFC` ports, about 25,000 accesses, and
-`0xCFA`/`0xCFE` 4,096 and 248 times, which `hvworker` answered without an unhandled exit); the SCSI and IDE probes (ports `0x16E`,
+`0xCFA`/`0xCFE` 4,096 and 248 times, which `hvmkit` answered without an unhandled exit); the SCSI and IDE probes (ports `0x16E`,
 `0x176`, `0x1EE`, `0x1F6` twelve accesses each, `0xC000..0xCF00` 256 each: the kernel read PCI I/O BARs' space, no device answered);
 the floppy probe (`0x3F2`, `0x3F4`); **the legacy 8259 and 8254**: the PIC was initialised (ICW writes on `0x20/0x21/0xA0/0xA1`),
 the PIT's channel 0 was loaded with `0x2E9C` = 11932 in mode 3 (a scratch trace of the load, not in the tree), which is 100 Hz, and
@@ -122,7 +122,7 @@ against a programmed 100 Hz. A scratch trace (not in the tree) in a 15 s run rep
 deliveries**: the PIT produced the 100 Hz, the monitor polled every edge, and a third of them found the 8259's request bit already
 set and were merged, as a real chip merges two edges before the first is taken.
 
-Cause (`crates/hvworker-vm/src/vm/extint.rs`, `chipset_host.rs`): the first time processor 0 could not take a vector (interrupt flag
+Cause (`crates/hvmkit-vm/src/vm/extint.rs`, `chipset_host.rs`): the first time processor 0 could not take a vector (interrupt flag
 clear), `deliver_extint` asked for an interrupt-window exit and set `window_armed`. No such exit has ever been observed
 (`docs/multiboot-cli-real-run-2026-12-20.md`, `window exits 0` in every run), so the flag was **never cleared**, and with it set
 the cancel that parks the processor is rate-limited to one per 10 ms (`EXTINT_ARMED_RECHECK`). A 10 ms tick edge that arrived a little
@@ -142,7 +142,7 @@ clock advance). Mutation check: removing the clearing line fails that test. Afte
 With `--multiboot-cmdline` and no module the kernel prints its start-up and then
 `panic ../kern/bootstrap.c:182: bootstrap_create: No bootstrap code loaded with the kernel!`, and **the guest resets** about 7 s
 after the panic message (run end `guest reset after 47,815 exits, 6.96s`, `reset requests 1`). So the monitor serves a kernel
-panic's console message, the delay and the 8042 reset command. The reset path is `hvworker`'s `--legacy-irq` reset handling, not
+panic's console message, the delay and the 8042 reset command. The reset path is `hvmkit`'s `--legacy-irq` reset handling, not
 tested further.
 
 ## What is now verified, and what is not
@@ -172,12 +172,12 @@ Not verified:
 
 | # | Gap | Owning file | State |
 |---|---|---|---|
-| G1 | Entry point was `e_entry` unchanged | `crates/hvworker-boot/src/elf.rs` | fixed, 4 tests |
-| G2 | PIT tick at 65 to 70 Hz (window flag never cleared) | `crates/hvworker-vm/src/chipset_host.rs` | fixed, 1 test; 95 Hz left unexplained |
-| G3 | The Multiboot entry convention for a kernel linked above its load address is unconfirmed (loader translation is the only reading under which this kernel starts) | `crates/hvworker-boot/src/loader.rs`, `elf.rs` | open: read the Multiboot text when `hurd.sources.multiboot` is available |
+| G1 | Entry point was `e_entry` unchanged | `crates/hvmkit-boot/src/elf.rs` | fixed, 4 tests |
+| G2 | PIT tick at 65 to 70 Hz (window flag never cleared) | `crates/hvmkit-vm/src/chipset_host.rs` | fixed, 1 test; 95 Hz left unexplained |
+| G3 | The Multiboot entry convention for a kernel linked above its load address is unconfirmed (loader translation is the only reading under which this kernel starts) | `crates/hvmkit-boot/src/loader.rs`, `elf.rs` | open: read the Multiboot text when `hurd.sources.multiboot` is available |
 | G4 | Servers' output is invisible | boot convention, not the monitor | open, needs R7 or a known kernel option |
 | G5 | `com 2 out of range` and the 513 reads of `0x3FF` (COM1's scratch register: a probe) | none (guest behaviour) | noted; no monitor defect shown |
-| G6 | The VGA console (the kernel's default) is not modelled: without `console=com0` nothing is visible | `crates/hvworker-chipset` (VGA is a stub: `vga 0`) | by design for now |
+| G6 | The VGA console (the kernel's default) is not modelled: without `console=com0` nothing is visible | `crates/hvmkit-chipset` (VGA is a stub: `vga 0`) | by design for now |
 
 ## Next step
 

@@ -1,4 +1,4 @@
-//! Seeded, deterministic, dependency-free fuzz of the guest-facing surface of `hvworker-vm` that no seeded loop
+//! Seeded, deterministic, dependency-free fuzz of the guest-facing surface of `hvmkit-vm` that no seeded loop
 //! of 20,000 or more iterations covered: the hypercall dispatcher, the absent-target SRB answer and the storvsc
 //! responder's packet parser, in both profiles, through the public API only.
 //!
@@ -19,14 +19,14 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use hvworker_vm::hypercall::LOG_LIMIT;
-use hvworker_vm::storvsc::{
+use hvmkit_vm::hypercall::LOG_LIMIT;
+use hvmkit_vm::storvsc::{
     GuestWrite, MAX_DMA_BYTES, StorProfile, StorvscResponder, VSTOR_PACKET_LEN, answer_srb_for, op,
 };
-use hvworker_vm::{Effect, HypercallHandler};
-use hvworker_vmbus::message::Offer;
-use hvworker_vmbus::probe::{Packet, ProbeResponder};
-use hvworker_vmbus::{Host, PageMemory, SparseMemory, synic};
+use hvmkit_vm::{Effect, HypercallHandler};
+use hvmkit_vmbus::message::Offer;
+use hvmkit_vmbus::probe::{Packet, ProbeResponder};
+use hvmkit_vmbus::{Host, PageMemory, SparseMemory, synic};
 
 struct Rng(u64);
 impl Rng {
@@ -355,7 +355,7 @@ fn random_srb_packets_write_only_a_page_bounded_prefix_of_the_fixed_answers_wind
 
 fn responder_run(profile: StorProfile, seed: u64, iterations: u32) {
     let mut rng = Rng::new(seed);
-    let shared = Arc::new(Mutex::new(hvworker_vm::storvsc::StorvscStats::default()));
+    let shared = Arc::new(Mutex::new(hvmkit_vm::storvsc::StorvscStats::default()));
     let mut r = StorvscResponder::with_shared_stats(Arc::clone(&shared))
         .with_profile(profile)
         .with_guest_write(Box::new(|_gpa: u64, _d: &[u8]| true));

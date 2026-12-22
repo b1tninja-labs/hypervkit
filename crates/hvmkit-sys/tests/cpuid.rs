@@ -2,12 +2,12 @@
 //! Asks the guest's own CPUID for the Hyper-V interface leaves on a default partition and records what comes back.
 //!
 //! `#[ignore]`: creates a hypervisor partition and a virtual processor. The owner approved this step in chat on
-//! 2026-12-17. Run on purpose: `cargo test -p hvworker-sys --test cpuid -- --ignored --nocapture`.
+//! 2026-12-17. Run on purpose: `cargo test -p hvmkit-sys --test cpuid -- --ignored --nocapture`.
 //!
 //! Guest (real mode, 16-bit code with 32-bit operands): CPUID leaves 1, 0x40000000 and 0x40000001 are stored at
 //! 0x100.., then `out 0x80,al; hlt`. The host reads the stored words after the I/O port exit.
 
-use hvworker_sys::{
+use hvmkit_sys::{
     EXIT_IO_PORT, GuestMemory, Partition, RegisterValue, Run, hypervisor_present, reg,
 };
 use std::time::Duration;
@@ -198,7 +198,7 @@ fn does_setup_accept_synic_with_apic_emulation() {
 /// Steps the guest over the port write that ended `first`. A port exit leaves `Rip` on the `out`; without this a second run
 /// repeats the same exit and the instructions after it never execute (the 2026-12-20 recordings that showed `rdmsr`
 /// 0x40000022 as 0:0 never ran the `rdmsr`).
-fn step_over_port_write(partition: &Partition, first: &Result<Run, hvworker_sys::HResult>) {
+fn step_over_port_write(partition: &Partition, first: &Result<Run, hvmkit_sys::HResult>) {
     if let Ok(Run::Exited(exit)) = first {
         let next = RegisterValue::from_u64(exit.rip + u64::from(exit.instruction_length));
         partition
@@ -219,7 +219,7 @@ fn msr_read(msr: u32, at: u16, program: &mut Vec<u8>) {
 
 /// With xApic emulation and the SynIC bits accepted, what does the guest see: the privilege leaf and the SynIC MSRs.
 ///
-/// Indices are from `hvworker-hv` (TLFS 6.0b): VP_INDEX 0x40000002, SCONTROL 0x40000080, SVERSION 0x40000081.
+/// Indices are from `hvmkit-hv` (TLFS 6.0b): VP_INDEX 0x40000002, SCONTROL 0x40000080, SVERSION 0x40000081.
 #[test]
 #[ignore = "creates a hypervisor partition and a virtual processor on the host; run on purpose"]
 fn the_guest_reads_the_synic_msrs_with_apic_emulation() {
@@ -285,7 +285,7 @@ fn the_guest_reads_the_synic_msrs_with_apic_emulation() {
     );
 }
 
-/// The mask the monitor uses today (`hvworker-vm`, `clock_mask::DEFAULT_MASK`, 0x0040_05ff) plus the two Windows clock
+/// The mask the monitor uses today (`hvmkit-vm`, `clock_mask::DEFAULT_MASK`, 0x0040_05ff) plus the two Windows clock
 /// opt-ins: bit 9 (`AccessPartitionReferenceTsc`) and bit 11 (`AccessFrequencyRegs`).
 const WINDOWS_CLOCK_MASK: u64 = 0x0040_05ff | (1 << 9) | (1 << 11);
 
@@ -382,7 +382,7 @@ fn the_windows_mask_leaf_values_are_recorded() {
 #[test]
 #[ignore = "needs a partition: owner approval"]
 fn the_windows_mask_with_frequency_properties_is_recorded() {
-    use hvworker_sys::Capabilities;
+    use hvmkit_sys::Capabilities;
     let host = (
         Capabilities::processor_clock_frequency(),
         Capabilities::interrupt_clock_frequency(),
@@ -404,10 +404,7 @@ fn the_windows_mask_with_frequency_properties_is_recorded() {
     }
 }
 
-fn frequency_case(
-    tsc: Result<u64, hvworker_sys::HResult>,
-    apic: Result<u64, hvworker_sys::HResult>,
-) {
+fn frequency_case(tsc: Result<u64, hvmkit_sys::HResult>, apic: Result<u64, hvmkit_sys::HResult>) {
     let mut program = Vec::new();
     for (at, code) in (0x100u16..).step_by(0x10).zip(0x4000_0003u32..=0x4000_0006) {
         leaf(code, at, &mut program);
@@ -517,7 +514,7 @@ enum MsrLever {
 /// every MSR exit with the sentinel values, and prints what was seen. Asserts nothing about the platform.
 #[allow(clippy::too_many_lines)]
 fn msr_exit_case(label: &str, lever: MsrLever, properties: bool, apic_mode: u32) {
-    use hvworker_sys::{
+    use hvmkit_sys::{
         Capabilities, EXIT_MSR_ACCESS, MsrAction, MsrActionEntry, REG_PENDING_EVENT,
         pending_gp_fault,
     };
@@ -655,13 +652,13 @@ fn msr_exit_case(label: &str, lever: MsrLever, properties: bool, apic_mode: u32)
             "run {step}: exit reason {:#x} port {:#x} rax {:#x} rip {:#x} len {}",
             exit.reason, exit.port, exit.rax, exit.rip, exit.instruction_length
         );
-        if exit.reason != hvworker_sys::EXIT_IO_PORT {
+        if exit.reason != hvmkit_sys::EXIT_IO_PORT {
             eprintln!("    full exit: {exit:x?}");
         }
-        if exit.reason == hvworker_sys::EXIT_HALT {
+        if exit.reason == hvmkit_sys::EXIT_HALT {
             break;
         }
-        if exit.reason == hvworker_sys::EXIT_IO_PORT {
+        if exit.reason == hvmkit_sys::EXIT_IO_PORT {
             // A port exit leaves Rip on the `out`: step over it, or the next run repeats it forever.
             let next = RegisterValue::from_u64(exit.rip + u64::from(exit.instruction_length));
             eprintln!(

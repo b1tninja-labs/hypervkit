@@ -1,7 +1,7 @@
 # Legacy PC platform devices a Multiboot kernel probes, 2026-12-20
 
 Scope: what a Mach/gnumach-class Multiboot kernel, and GRUB-booted Linux or BSD-era kernels, touch at boot on the legacy PC
-platform, whether `hvworker` answers it, and what was added. **Sources: none.** `primarysource_collections` (2026-12-20) serves
+platform, whether `hvmkit` answers it, and what was added. **Sources: none.** `primarysource_collections` (2026-12-20) serves
 no PC/AT platform reference (no 8042, 8237, CMOS map, VGA register or system-control-port document; `uefi`, `tianocore`, `rfc`
 and `openspecs` do not cover them). Every register fact below is **unconfirmed (from memory)**. What *was* measured is what the
 guest read back from our models on a real partition: `docs/legacy-devices-real-run-2026-12-20.md`.
@@ -26,7 +26,7 @@ byte for byte unchanged (`linux_golden*.rs` pass untouched).
 
 | Device | Ports / address | What a kernel does (unconfirmed) | Before | After |
 |---|---|---|---|---|
-| CMOS/RTC time | 0x70, 0x71 regs 0 to 9, 0x32 | reads the clock | answered (`hvworker-chipset::rtc`, host wall time) | unchanged |
+| CMOS/RTC time | 0x70, 0x71 regs 0 to 9, 0x32 | reads the clock | answered (`hvmkit-chipset::rtc`, host wall time) | unchanged |
 | CMOS memory size | regs 0x15 to 0x18, 0x30, 0x31, 0x34, 0x35 | base memory 640 KiB, extended KiB (little endian), memory above 16 MiB in 64 KiB units | read 0 (RAM zeroed; without `--legacy-irq` the bus's CMOS stub answers 0) | filled from the guest RAM size (`cmos_map`), extended saturates at 65535 KiB |
 | CMOS equipment, floppy, shutdown | 0x14, 0x10, 0x0F | floppy count, coprocessor bit, warm-boot flag | 0 | 0x14 = 0x02 (coprocessor), 0x10 = 0 (no floppy), 0x0F = 0 |
 | CMOS checksum | 0x2E, 0x2F | sum of 0x10 to 0x2D, checked by some BIOS-era code | 0 | computed |
@@ -62,8 +62,8 @@ byte for byte unchanged (`linux_golden*.rs` pass untouched).
 
 ## Files
 
-New in `crates/hvworker-chipset/src`: `cmos_map.rs`, `i8042.rs`, `dma.rs`, `vga.rs`, `pcmisc.rs` (the decoder, port 0x92 and the
-counters), each with `<name>/tests.rs`; `lib.rs` lists them. Wired in `hvworker-vm/src/chipset_host.rs`
+New in `crates/hvmkit-chipset/src`: `cmos_map.rs`, `i8042.rs`, `dma.rs`, `vga.rs`, `pcmisc.rs` (the decoder, port 0x92 and the
+counters), each with `<name>/tests.rs`; `lib.rs` lists them. Wired in `hvmkit-vm/src/chipset_host.rs`
 (`with_legacy_pc`, `legacy_pc`, `pc_reset_requested`, the port branch and one report line,
 `chipset: legacy pc: kbc .. port92 .. dma .. vga .. a20 on|off (changes ..) reset requests ..`, printed only when a device was
 touched) and one call in `vm/handle.rs`. Unit tests of the wiring: `chipset_host/pc_tests.rs`.

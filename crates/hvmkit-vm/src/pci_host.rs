@@ -11,18 +11,18 @@
 //! (`0xFEC0_0000`, `0xFEE0_0000`).
 
 use crate::bus::{IoAccess, merge_read};
-use hvworker_boot::acpi::{PciBridge, PciWindows};
-use hvworker_pci::{
+use hvmkit_boot::acpi::{PciBridge, PciWindows};
+use hvmkit_pci::{
     BarHandler, BarHit, CONFIG_ADDRESS_PORT, CONFIG_DATA_PORT, Function, MsixMessage, PciBus,
     PciError, Space,
 };
-use hvworker_virtio::balloon::BalloonDevice;
-use hvworker_virtio::console::ConsoleDevice;
-use hvworker_virtio::gpu::{GpuDevice, GpuError};
-use hvworker_virtio::mmio::{MmioEvent, status};
-use hvworker_virtio::net::{EchoBackend, NetBackend, NetDevice};
-use hvworker_virtio::pci::PciSetupError;
-use hvworker_virtio::{GuestMemory, VirtioPciDevice};
+use hvmkit_virtio::balloon::BalloonDevice;
+use hvmkit_virtio::console::ConsoleDevice;
+use hvmkit_virtio::gpu::{GpuDevice, GpuError};
+use hvmkit_virtio::mmio::{MmioEvent, status};
+use hvmkit_virtio::net::{EchoBackend, NetBackend, NetDevice};
+use hvmkit_virtio::pci::PciSetupError;
+use hvmkit_virtio::{GuestMemory, VirtioPciDevice};
 use std::fmt;
 
 /// The slot of the host bridge function on bus 0 (class 0x0600, "host bridge").
@@ -75,12 +75,12 @@ impl PciDevices {
     }
 }
 
-/// The smallest display width or height the GPU model accepts (`hvworker_virtio::gpu::MIN_DISPLAY_DIMENSION`).
-pub const GPU_MIN_DIMENSION: u32 = hvworker_virtio::gpu::MIN_DISPLAY_DIMENSION;
+/// The smallest display width or height the GPU model accepts (`hvmkit_virtio::gpu::MIN_DISPLAY_DIMENSION`).
+pub const GPU_MIN_DIMENSION: u32 = hvmkit_virtio::gpu::MIN_DISPLAY_DIMENSION;
 /// The largest display width the GPU model accepts.
-pub const GPU_MAX_WIDTH: u32 = hvworker_virtio::gpu::MAX_WIDTH;
+pub const GPU_MAX_WIDTH: u32 = hvmkit_virtio::gpu::MAX_WIDTH;
 /// The largest display height the GPU model accepts.
-pub const GPU_MAX_HEIGHT: u32 = hvworker_virtio::gpu::MAX_HEIGHT;
+pub const GPU_MAX_HEIGHT: u32 = hvmkit_virtio::gpu::MAX_HEIGHT;
 
 /// The preferred display mode of a virtio-gpu device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,7 +110,7 @@ impl PciExtras {
     }
 }
 
-/// A network backend the caller supplies (for example `hvworker_netport::SwitchBackend`). `Send` so that the host stays
+/// A network backend the caller supplies (for example `hvmkit_netport::SwitchBackend`). `Send` so that the host stays
 /// movable between threads.
 pub type BoxedNetBackend = Box<dyn NetBackend + Send>;
 
@@ -179,7 +179,7 @@ impl fmt::Display for PciHostError {
 impl std::error::Error for PciHostError {}
 
 /// Adapts the partition's memory block to the virtio crate's memory trait.
-pub struct VirtioMem<'a>(pub &'a mut hvworker_sys::GuestMemory);
+pub struct VirtioMem<'a>(pub &'a mut hvmkit_sys::GuestMemory);
 
 impl GuestMemory for VirtioMem<'_> {
     fn read(&self, gpa: u64, buf: &mut [u8]) -> bool {
@@ -297,7 +297,7 @@ impl Device {
         }
     }
 
-    fn take_interrupts(&mut self, function: &mut Function) -> hvworker_virtio::pci::Interrupts {
+    fn take_interrupts(&mut self, function: &mut Function) -> hvmkit_virtio::pci::Interrupts {
         each!(&mut self.kind, d => d.take_interrupts(function))
     }
 }
@@ -526,7 +526,7 @@ impl PciHost {
         &mut self,
         gpa: u64,
         size: usize,
-        memory: &mut hvworker_sys::GuestMemory,
+        memory: &mut hvmkit_sys::GuestMemory,
     ) -> Option<u64> {
         let mut data = [0u8; 8];
         let data = data.get_mut(..size)?;
@@ -549,7 +549,7 @@ impl PciHost {
         gpa: u64,
         size: usize,
         value: u64,
-        memory: &mut hvworker_sys::GuestMemory,
+        memory: &mut hvmkit_sys::GuestMemory,
     ) -> bool {
         let bytes = value.to_le_bytes();
         let Some(data) = bytes.get(..size) else {
@@ -579,7 +579,7 @@ impl PciHost {
     /// Serves the queues for host-produced work (console input, frames the network backend has queued) and for work a
     /// per-call budget left over. The console is skipped only when it has neither. Input held back for "after the guest
     /// wrote" is released here once the console has output.
-    pub fn pump(&mut self, memory: &mut hvworker_sys::GuestMemory) {
+    pub fn pump(&mut self, memory: &mut hvmkit_sys::GuestMemory) {
         if !self.reply.is_empty() && !self.output().is_empty() {
             let reply = std::mem::take(&mut self.reply);
             let taken = self.push_input(&reply);

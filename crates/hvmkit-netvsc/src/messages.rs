@@ -1,4 +1,4 @@
-use hvworker_vmbus::probe::Reply;
+use hvmkit_vmbus::probe::Reply;
 
 use super::{NVSP_REPLY_LEN, RNDIS_MAX_TRANSFER, le32, rndis};
 

@@ -1,9 +1,9 @@
 //! Round 5 survivors, row 9 (docs/mutation-audit-round5-2026-12-20.md): the cap on the unknown-call log of
 //! `HypercallHandler` (`hypercall.rs:19`, `:199`, `:200`, lines of `0ce67e9`).
 
-use hvworker_vm::hypercall::{HypercallHandler, HypercallProfile, LOG_LIMIT};
-use hvworker_vmbus::message::Offer;
-use hvworker_vmbus::{Host, SparseMemory};
+use hvmkit_vm::hypercall::{HypercallHandler, HypercallProfile, LOG_LIMIT};
+use hvmkit_vmbus::message::Offer;
+use hvmkit_vmbus::{Host, SparseMemory};
 
 fn is_unknown_line(line: &str) -> bool {
     line.starts_with("unknown hypercall code") || line.starts_with("expected hypercall code")

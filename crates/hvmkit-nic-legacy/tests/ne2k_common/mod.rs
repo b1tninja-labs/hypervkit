@@ -2,7 +2,7 @@
 //! decompile of `FUN_080548a0` and `FUN_08054760`), against the model through its public port interface.
 #![allow(dead_code, clippy::doc_markdown, clippy::cast_possible_truncation)]
 
-use hvworker_nic_legacy::ne2k::{Ne2k, multicast_crc};
+use hvmkit_nic_legacy::ne2k::{Ne2k, multicast_crc};
 
 pub const MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
 pub const TX_START: u8 = 0x40;

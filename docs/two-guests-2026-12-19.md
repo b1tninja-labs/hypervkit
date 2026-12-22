@@ -6,11 +6,11 @@ process, two guests on one in-process switch). Envelope kept: 256 MiB per partit
 network, the WSL kernel `C:\Program Files\WSL\tools\kernel` read only, one experiment at a time, no other process started or stopped.
 
 Host: the one of `docs/regression-2026-12-19.md` (Windows 11 26300). Built from a `git archive` copy of HEAD 3a80540 with the new test
-file overlaid, `CARGO_TARGET_DIR` outside the repository (debug profile). Before each run `tasklist` was checked for `hvworker` and test
-processes: none of ours; one `hvworker_vm-*` test binary of another agent was present before run 4 and was left alone. The `vmwp`,
+file overlaid, `CARGO_TARGET_DIR` outside the repository (debug profile). Before each run `tasklist` was checked for `hvmkit` and test
+processes: none of ours; one `hvmkit_vm-*` test binary of another agent was present before run 4 and was left alone. The `vmwp`,
 `vmmem` and `vmcompute` processes present at the start belong to others and were not touched.
 
-The tests are `crates/hvworker/tests/two_guests.rs` (all `#[ignore]`, listed by `scripts\run-guest-tests.ps1 -List -Filter two_`). Each
+The tests are `crates/hvmkit/tests/two_guests.rs` (all `#[ignore]`, listed by `scripts\run-guest-tests.ps1 -List -Filter two_`). Each
 guest is built and run on its own thread through the library API only (`Vm::boot_linux_with_config`, `Vm::run`).
 
 ## 1. Results
@@ -62,10 +62,10 @@ Run 5, bare partitions, 4 KiB mappings:
 * The cause is **unconfirmed**. The code is `0xC0370008`; from memory it is in the range of the virtualization-infrastructure driver's
   statuses and may mean a partition-already-exists condition, but that was not read from a source and `docs/sources.md` has none for it.
   `WHvMapGpaRange` is documented to take a partition handle and a memory range only; nothing here explains a per-process limit.
-* Nothing in `hvworker-vm` was changed or needs changing to see this; whether a library change could avoid it (for example another
+* Nothing in `hvmkit-vm` was changed or needs changing to see this; whether a library change could avoid it (for example another
   allocation of the backing memory, or a different map call) is not known. Candidates not tried: allocating the guest memory
   differently, an unmap of the first partition between the two maps, and mapping before `WHvSetupPartition`. None is possible
-  without editing `crates/hvworker-vm/src/**` or `hvworker-sys`, which this experiment was told not to do.
+  without editing `crates/hvmkit-vm/src/**` or `hvmkit-sys`, which this experiment was told not to do.
 
 ## 3. What was not run
 
@@ -73,13 +73,13 @@ Run 5, bare partitions, 4 KiB mappings:
   (`two_guests_on_one_switch_both_get_arp_dhcp_and_echo_from_the_peer`, `..._without_a_peer_see_each_others_broadcasts`) but were **not
   run**: the second guest cannot be made while the first holds the mapping, so they would stop at the same error. No switch ledger
   (frames in and out per port, flooded counts, MAC table entries) was measured and none is claimed.
-* A guest-to-guest exchange was not attempted for a second reason. `hvworker_vm::initrd_net::net_probe_initrd()` takes no parameters:
+* A guest-to-guest exchange was not attempted for a second reason. `hvmkit_vm::initrd_net::net_probe_initrd()` takes no parameters:
   the probe's own IP (10.0.2.15), the target IP of its ARP request and ICMP echo (10.0.2.2) and the destination MAC are constants
   of the hand-assembled program, and the kernel is not given an address, so a second probe guest would not answer an ARP request. Its
   source MAC is read from the interface (`SIOCGIFHWADDR`), so distinct MACs per guest (`PciExtras::net_mac`, which
   `pci_host.rs` documents for two hosts on one switch) would work for the peer exchange. A guest-to-guest ARP needs a probe with
-  configurable addresses, or a responder initrd: a new `hvworker-vm` source file, which was out of bounds.
-* The harness has a stagger switch for the two-guest tests: `HVWORKER_TWO_GUESTS_STAGGER_MS` (unset or 0: both boot at once with a
+  configurable addresses, or a responder initrd: a new `hvmkit-vm` source file, which was out of bounds.
+* The harness has a stagger switch for the two-guest tests: `HVMKIT_TWO_GUESTS_STAGGER_MS` (unset or 0: both boot at once with a
   barrier; otherwise B starts that many milliseconds after A, with no barrier).
 
 ## 4. Verdict
@@ -95,7 +95,7 @@ the in-process switch would not be shared) or a way to map for the second partit
 The owner approved two partitions in one process for these experiments (same envelope for each: 256 MiB at most, 1 processor, at most
 60 s, no disk, no network). Scratch only: the experiments are one stand-alone program outside the repository
 (`D:\temp\claude\s\783438191693\scratchpad\p2exp\src\main.rs`, 13 variants, its own `Cargo.toml`, calls `WinHvPlatform` and `kernel32`
-directly because `hvworker-sys` is the only crate allowed `unsafe` and its API cannot express most variants). No file of the repository
+directly because `hvmkit-sys` is the only crate allowed `unsafe` and its API cannot express most variants). No file of the repository
 except this one and `docs/regression-2026-12-19.md` was changed. Every variant ran as its own short process, one process at a time, with
 no guest code and no virtual processor run (variant 8 creates one and does not run it), and a `tasklist` check for strays first.
 
@@ -123,7 +123,7 @@ code (not edited here).
 
 ### 5.2 Variants (bare partitions, tiny memory, all in one process)
 
-How `hvworker-sys` allocates: `GuestMemory::new` calls `VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)` once per
+How `hvmkit-sys` allocates: `GuestMemory::new` calls `VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)` once per
 `GuestMemory`, so each partition's guest RAM is already a separate allocation (base 64 KiB aligned by the allocator), and `map_gpa` calls
 `WHvMapGpaRange(handle, base, gpa, size, 7)` after `WHvSetupPartition`. A and B below are two partitions in one process; "holds" means has
 a mapping. `Err 0xC0370008` is `0xC0370008` verbatim. Partition creation, the processor-count property and setup succeeded in every variant.

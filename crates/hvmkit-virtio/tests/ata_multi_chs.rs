@@ -7,13 +7,13 @@
     clippy::missing_panics_doc
 )]
 
-use hvworker_virtio::ata::{
+use hvmkit_virtio::ata::{
     AtaDisk, CMD_IDENTIFY, CMD_INIT_PARAMS, CMD_READ, CMD_READ_EXT, CMD_READ_MULTIPLE,
     CMD_SET_MULTIPLE, CMD_WRITE, CMD_WRITE_MULTIPLE, CTL_SRST, DEFAULT_GEOMETRY, ER_ABRT, ER_IDNF,
     Geometry, MAX_MULTIPLE, REG_ALT_STATUS, REG_COUNT, REG_DATA, REG_DRIVE, REG_ERROR,
     REG_LBA_HIGH, REG_LBA_LOW, REG_LBA_MID, REG_STATUS, ST_DRQ, ST_ERR,
 };
-use hvworker_virtio::{BlkError, BlockBackend, MemBackend, ReadOnlyMemBackend};
+use hvmkit_virtio::{BlkError, BlockBackend, MemBackend, ReadOnlyMemBackend};
 
 const SECTOR: usize = 512;
 

@@ -1,7 +1,7 @@
 //! Decoding of the two configuration addressing schemes.
 
 /// I/O port of the CONFIG_ADDRESS register of mechanism #1 (unconfirmed; the prototype in
-/// `hvworker-sys/tests/linux.rs` observes the Linux kernel using it).
+/// `hvmkit-sys/tests/linux.rs` observes the Linux kernel using it).
 pub const CONFIG_ADDRESS_PORT: u16 = 0xCF8;
 /// First I/O port of the four-byte CONFIG_DATA window of mechanism #1 (unconfirmed).
 pub const CONFIG_DATA_PORT: u16 = 0xCFC;

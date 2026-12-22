@@ -5,11 +5,11 @@
 
 use std::collections::BTreeMap;
 
-use hvworker_netvsc::{
+use hvmkit_netvsc::{
     MAX_RANGE_PAGES, MAX_RANGES, MAX_RNDIS_REQUEST, NetvscLink, NetvscResponder, SEND_SECTION_SIZE,
 };
-use hvworker_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
-use hvworker_vmbus::{PageMemory, SparseMemory};
+use hvmkit_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
+use hvmkit_vmbus::{PageMemory, SparseMemory};
 
 const RECV_HANDLE: u32 = 0xe1e11;
 const SEND_HANDLE: u32 = 0x5e0d;

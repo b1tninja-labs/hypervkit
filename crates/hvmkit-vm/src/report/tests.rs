@@ -37,7 +37,7 @@ fn sample() -> RunReport {
         chipset: None,
         probe_log: Vec::new(),
         probe_dropped: 0,
-        probe_stats: hvworker_vmbus::probe::ProbeStats::default(),
+        probe_stats: hvmkit_vmbus::probe::ProbeStats::default(),
         msr: crate::msr::MsrReport::default(),
         net_pump_calls: 0,
         engine: None,
@@ -54,8 +54,8 @@ fn sample() -> RunReport {
         mmio_string_elements: 0,
         // ---- mmio_string: end ----
         // ---- vmbus_host_stats: begin (own block) ----
-        vmbus_late: hvworker_vmbus::LateStats::default(),
-        vmbus_gpadl: hvworker_vmbus::GpadlStats::default(),
+        vmbus_late: hvmkit_vmbus::LateStats::default(),
+        vmbus_gpadl: hvmkit_vmbus::GpadlStats::default(),
         // ---- vmbus_host_stats: end ----
     };
     r.exits = 5;
@@ -421,7 +421,7 @@ fn with_windows(mut r: RunReport) -> RunReport {
             other_address: 6,
         },
     });
-    r.windows_netvsc = Some(hvworker_netvsc::NetvscStats {
+    r.windows_netvsc = Some(hvmkit_netvsc::NetvscStats {
         media_requested: 3,
         media_published: 2,
         media_superseded: 1,
@@ -433,7 +433,7 @@ fn with_windows(mut r: RunReport) -> RunReport {
         data_hybrid_bad_shape: 9,
         inject_queued: 10,
         inject_pad_dropped: 11,
-        ..hvworker_netvsc::NetvscStats::default()
+        ..hvmkit_netvsc::NetvscStats::default()
     });
     r
 }
@@ -561,7 +561,7 @@ fn the_tsc_hz_line_is_printed_only_when_tsc_hz_is_set_and_names_the_requested_va
 // ---- ide_compat: begin ----
 #[test]
 fn the_ide_compat_line_appears_only_for_legacy() {
-    use hvworker_virtio::ata::AtaCompat;
+    use hvmkit_virtio::ata::AtaCompat;
     let mut r = sample();
     let with = |compat| crate::ChipsetReport {
         legacy: Some(crate::LegacyReport {

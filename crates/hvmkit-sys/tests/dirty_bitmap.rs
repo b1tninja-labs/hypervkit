@@ -1,9 +1,9 @@
 //! Dirty-page bitmap query on a tracked mapping. No guest code runs, so the bitmap should be clean.
 //!
 //! `#[ignore]`: creates a hypervisor partition (no vCPU, 16 MiB). Run on purpose:
-//! `cargo test -p hvworker-sys --test dirty_bitmap -- --ignored --nocapture`.
+//! `cargo test -p hvmkit-sys --test dirty_bitmap -- --ignored --nocapture`.
 
-use hvworker_sys::{
+use hvmkit_sys::{
     Capabilities, GuestMemory, MAP_EXECUTE, MAP_READ, MAP_TRACK_DIRTY_PAGES, MAP_WRITE, Partition,
     dirty_bitmap_words, hypervisor_present,
 };
@@ -13,7 +13,7 @@ use hvworker_sys::{
 fn a_tracked_mapping_reports_a_bitmap_of_one_bit_per_page() {
     assert_eq!(hypervisor_present(), Ok(true));
     let tracking =
-        Capabilities::features().map(hvworker_sys::CapabilityFeatures::dirty_page_tracking);
+        Capabilities::features().map(hvmkit_sys::CapabilityFeatures::dirty_page_tracking);
     eprintln!("dirty page tracking capability: {tracking:?}");
     let mut memory = GuestMemory::new(16 << 20).expect("host memory");
     let partition = Partition::create().expect("create");

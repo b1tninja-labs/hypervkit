@@ -3,10 +3,10 @@
 //! is a usage error, not a panic; `Debug` of the options prints no path; the `=` rule of `--multiboot-module` is pinned.
 //! No partition is started: every run below ends in the argument checks.
 
-use hvworker::cli::{self, Command, EXIT_USAGE, parse, parse_multiboot_module};
+use hvmkit::cli::{self, Command, EXIT_USAGE, parse, parse_multiboot_module};
 use std::process::Command as Process;
 
-const BIN: &str = env!("CARGO_BIN_EXE_hvworker");
+const BIN: &str = env!("CARGO_BIN_EXE_hvmkit");
 const UNC: &str = r"\\nonexistent-host.invalid\share\file";
 
 fn run(args: &[&str]) -> (i32, String) {

@@ -74,7 +74,7 @@ Why this does not look like a misreading of the operand: the first-argument comp
 "bytes remaining after the fixed header" argument, and the disassembly shows both the `-0x2c` at the call site and the use of the
 unsubtracted `R12D` in V2. What stays **unconfirmed** is the premise behind it: that the real Hyper-V host's messages carry
 `>= 0x24` spare bytes (they would have to for production Windows guests to receive anything, so they do, but no byte of a real
-host message has been seen here). The model in `crates/hvworker-netvsc/tests/windows_datapath.rs` (`guest_validate(.., p5_literal)`)
+host message has been seen here). The model in `crates/hvmkit-netvsc/tests/windows_datapath.rs` (`guest_validate(.., p5_literal)`)
 already uses exactly V2 as its `p5_literal` clause; V2 is now the reading to trust.
 
 ## 3. Other conditions from the receive path
@@ -83,16 +83,16 @@ already uses exactly V2 as its `p5_literal` clause; V2 is now the reading to tru
 |---|---|---|---|
 | R1 | A range is rejected unless the MDL holds `>= 4` bytes, type is `1`, `MessageLength >= 0x2c`, `MessageLength == MDL byte count` | `ConvertMdlToNbl` | the same as F1 of the datapath note |
 | R2 | Other types: outer validator `RndisFormatsGuestValidateRndisNetVscMessage` needs `>= 4` bytes; type 1 must be the first/only MDL of the chain else only type 1 is allowed (`param_2` is `Next == NULL`); `MessageLength >= 8`; `MessageLength == received length`, except a type 7 whose length field is exactly `0x14` | `0x1400044c4` | confirms F1, adds: a chained MDL (`Next != NULL`) may only carry a PACKET_MSG |
-| R3 | INITIALIZE_C: body length exactly `0x2c` (so `MessageLength == 0x34`), the dword at +0x10 equals 1 | `ValidateRndisInitializeComplete` | hvworker's `init_c` is 0x34 with major 1 |
+| R3 | INITIALIZE_C: body length exactly `0x2c` (so `MessageLength == 0x34`), the dword at +0x10 equals 1 | `ValidateRndisInitializeComplete` | hvmkit's `init_c` is 0x34 with major 1 |
 | R4 | INITIALIZE_C additionally, **only when the isolation flag at context+0x1e0 is set** (it is set per VM, not here): +0x18 == 0, +0x1c == 8, +0x20 == `0xEFFFFFFF`, +0x24 == 3, +0x28 == 0, +0x2c == 0 | same | meaning of the numbers not established; irrelevant while the flag is clear |
 | R5 | QUERY_C, with `B = MessageLength - 8`: `B >= 0x10`, `InformationBufferLength (+0x10) <= B`, `InformationBufferOffset (+0x14) <= B - InformationBufferLength`, `InformationBufferOffset >= 0x10` | `ValidateRndisQueryComplete` | note the asymmetry with V2: here the limit is `MessageLength - 8`, so a tight QUERY_C (`offset 0x10`, info right after) passes; only the PACKET_MSG limit is `MessageLength - 0x2c` |
 | R6 | `RECV_BUF_COMPLETE`: status dword at +4 must be exactly `1`; the section list is a whole number of 0x10-byte entries; each entry has `Offset == 0`, `SubAllocSize` in `1..=param`, and `EndOffset == SubAllocSize * Count` with the product below `0xffffffff` | `0x14002edb4`, `0x14002efc4` | the guest handler then needs a non-empty list, `EndOffset <=` its receive buffer size (context +0x150), and a message of at least the version row's size |
 | R7 | `SEND_BUF_COMPLETE`: `SectionSize` non-zero and a multiple of 8; the status dword is not examined by the validator | `0x14000e1b4` | 6144 is fine |
 | R8 | NVSP `INIT_COMPLETE`: three dwords after the type, only sized (`Deprecated`, `MaximumMdlChainLength`, `Status`) | `0x14000dd90` | the handler decides on status; a refusal makes the guest try the next version (datapath note) |
 | R9 | NVSP `0x6b`: `ChannelType`, `SendBufferSectionIndex`, `SendBufferSectionSize` only sized | `0x140002238` | no range or count limit: the transfer-page descriptor is not validated beyond the section walk (datapath note D1 to D3) |
-| R10 | Type 7 (transfer-page) range walk: for each range the guest takes the first section whose `EndOffset` is above the range offset and divides by `SubAllocSize` to pick the slot's pre-built MDL; the section's `Offset` is not subtracted before the compare, the range byte count is **not** compared with `SubAllocSize` (normal mode) | `NvscKmclProcessPacket` | a range longer than a slot is trusted; hvworker's `publish_section` must never publish one |
+| R10 | Type 7 (transfer-page) range walk: for each range the guest takes the first section whose `EndOffset` is above the range offset and divides by `SubAllocSize` to pick the slot's pre-built MDL; the section's `Offset` is not subtracted before the compare, the range byte count is **not** compared with `SubAllocSize` (normal mode) | `NvscKmclProcessPacket` | a range longer than a slot is trusted; hvmkit's `publish_section` must never publish one |
 
-## 4. How `crates/hvworker-netvsc` differs, and which differences matter
+## 4. How `crates/hvmkit-netvsc` differs, and which differences matter
 
 Compared with the current source (`data.rs`, `lib.rs`, `responder.rs`, `messages.rs`) and the tests (`windows_datapath.rs`).
 
@@ -104,21 +104,21 @@ Compared with the current source (`data.rs`, `lib.rs`, `responder.rs`, `messages
 | D4 | The model lacks V0 (`MessageLength >= 0x50`), V3 (`DataLength >= 6` for the first message) and the PPI-versus-`L` bounds of V5 | Low for the responder (it builds `DataLength >= 14` and no PPI), but the model is the evidence base for the fuzz tests, so it should carry them |
 | D5 | `media_indicate` builds `{7, 0x14, status, 0, 0}` | No difference: R2 accepts a length field of exactly `0x14` for type 7 whatever the range size, and a media message has no PPI (no V2 problem: INDICATE is not a PACKET_MSG) |
 | D6 | `init_c` writes DeviceFlags 1 and Medium 0 | No difference in the normal mode (R3); only the isolation-flag checks of R4 would object, and the flag is clear in an ordinary guest |
-| D7 | The responder publishes one message per range | No difference: a chained MDL may carry only PACKET_MSGs (R2), and chaining needs the internal PPI type-1 flag bits, which hvworker never sets |
+| D7 | The responder publishes one message per range | No difference: a chained MDL may carry only PACKET_MSGs (R2), and chaining needs the internal PPI type-1 flag bits, which hvmkit never sets |
 | D8 | `RECV_BUF_COMPLETE`: one section at offset 0, sub-allocation 1728, status 1 | Matches R6 (offset 0, `EndOffset = count * size`). Make sure the section count times 1728 stays `<=` the receive buffer the guest registered (context +0x150), else the handler refuses the list (**inferred** from `NvscVersion1HandleSendReceiveBufferCompleteMessage`) |
 | D9 | `SEND_BUF_COMPLETE` section size 6144 | Matches R7 |
 
 ## 5. Proposed code and test changes for a later agent
 
-1. `crates/hvworker-netvsc/src/responder.rs`: under `NetProfile::WindowsShaped`, make the effective pad
+1. `crates/hvmkit-netvsc/src/responder.rs`: under `NetProfile::WindowsShaped`, make the effective pad
    `max(self.trailing_pad, P5_MIN_TRAILING_PAD)` (or change the field's default to `P5_MIN_TRAILING_PAD` for that profile and keep
    `with_trailing_pad` as an override that may only raise it). Keep `LinuxObserved` byte-for-byte unchanged. Update the comment
    in `lib.rs` and the doc of `with_trailing_pad` ("whether the guest needs it is unconfirmed" becomes "from decompile:
    needed, see `docs/netvsc-validator-ghidra-2026-12-20.md`").
-2. `crates/hvworker-netvsc/src/lib.rs`: add a constant for the effective Windows-profile frame limit
+2. `crates/hvmkit-netvsc/src/lib.rs`: add a constant for the effective Windows-profile frame limit
    (`RECV_SECTION_SIZE - RNDIS_PACKET_HEADER - P5_MIN_TRAILING_PAD`, 1648) and make `inject_frame` refuse a longer frame under
    that profile instead of counting `inject_pad_dropped` later (keep the counter for a pad above the minimum).
-3. `crates/hvworker-netvsc/tests/windows_datapath.rs`:
+3. `crates/hvmkit-netvsc/tests/windows_datapath.rs`:
    - turn `p5_literal` into the only mode (the `false` branch no longer describes the guest) and make
      `rndis_packet_msg_passes_the_windows_body_checks` assert V0..V6 for every published frame, including `range_len == 0x2c +
      len + 0x24` and `MessageLength == range_len`;
@@ -129,10 +129,10 @@ Compared with the current source (`data.rs`, `lib.rs`, `responder.rs`, `messages
    - fix the PPI clause of `validate_packet` (D3: `PPILength <= 0x21c`, `PPIOffset >= 0x24`, `PPIOffset + PPILength <= DataOffset`,
      both `<= L` as in V5) and add V0 and V3 (a 5-byte frame is outside `MIN_FRAME` anyway, so add a model-only case);
    - one mutation check each: a tight message must fail V2, `DataLength` 5 must fail V3, a `PPILength` of `0x21d` must fail V5.
-4. `crates/hvworker-netvsc/src/data.rs` (`parse_rndis_data`, the guest-to-host direction): no change from this pass. Windows sends
+4. `crates/hvmkit-netvsc/src/data.rs` (`parse_rndis_data`, the guest-to-host direction): no change from this pass. Windows sends
    `MessageLength = 0x2c + PPI + DataLength` without slack (datapath note section 2.1), which the existing parser accepts.
 5. Add a test that a `RECV_BUF_COMPLETE` the responder builds passes R6 (offset 0, status 1, `EndOffset == count * size`) and
-   a `SEND_BUF_COMPLETE` passes R7 (non-zero multiple of 8), as model assertions beside `every_message_hvworker_publishes_passes_the_guest_validator`.
+   a `SEND_BUF_COMPLETE` passes R7 (non-zero multiple of 8), as model assertions beside `every_message_hvmkit_publishes_passes_the_guest_validator`.
 6. Add R5 to the model: `query_c` writes the offset `0x10` at +0x14 and its info at 0x18, which satisfies it with no slack
    (`0x10 + n <= (0x18 + n) - 8`); a test with offset `0xf` or an info length that overruns by one byte must fail the model.
 7. A real-guest run is still needed to settle V2 against the host's own messages; the one-switch experiment is `with_trailing_pad(0)`
@@ -181,7 +181,7 @@ Checks with no counterpart in `StorProfile::WindowsShaped` that the current sour
    leaves all four bytes zero, which is safe; nothing **asserts** it. Proposed test: every completion the responder and
    `disk.rs` build (all opcodes, success, CHECK CONDITION, absent target) has byte 23 bit 0 clear.
 2. **`SrbStatus` 8 triggers a bus rescan.** `VscSrbCompletion` calls `StorPortNotification(7)` (throttled to once per 60000 time
-   units, 100 ns each) for a completion whose status is exactly `0x08`. hvworker never produces `0x08` today (absent target uses
+   units, 100 ns each) for a completion whose status is exactly `0x08`. hvmkit never produces `0x08` today (absent target uses
    `SRB_INVALID_LUN` 0x20 and the disk path uses 1 or 0x84), but a future "no device" answer must not use it by accident.
    Proposed test: the set of `srb_status` values the responder can emit is `{0x01, 0x20, 0x84}` and excludes `0x08`.
 3. **`sense_info_length` is read only when `scsi_status == 2`**, and descriptor-format sense (response code `0x72`/`0x73`) is

@@ -1,8 +1,8 @@
-//! Test-gap pass over `hvworker-hv`: the KVP pool rules for every pool byte, the reply-flag truth table, and the
+//! Test-gap pass over `hvmkit-hv`: the KVP pool rules for every pool byte, the reply-flag truth table, and the
 //! packet-level KVP entry point (wrong type, a reply sent as a request, version mismatch, transaction id echo).
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 
-use hvworker_hv::ic::{
+use hvmkit_hv::ic::{
     self, HEADER_SIZE, IcError, IcHeader, IcVersion, IcVersions, REPLY_FLAGS, REQUEST_FLAGS, kvp,
 };
 

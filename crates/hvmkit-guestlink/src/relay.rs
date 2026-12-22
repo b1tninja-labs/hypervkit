@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use hvworker_virtio::vsock::{CloseReason, ConnId, ConnInfo, ConnState, VsockBackend, VsockError};
+use hvmkit_virtio::vsock::{CloseReason, ConnId, ConnInfo, ConnState, VsockBackend, VsockError};
 
 use crate::channel::{CarrierEnd, ChannelState, CloseCause, GuestChannel, GuestLink};
 use crate::pipe::{CHUNK, Job, Phase, Pipe, Shared, lock};
@@ -14,7 +14,7 @@ use crate::waker::Waker;
 /// Connections a relay admits unless [`RelayConfig::max_connections`] says otherwise.
 pub const DEFAULT_MAX_CONNECTIONS: usize = 64;
 /// The most connections a relay can be configured for: a quarter of the backend's table
-/// (`hvworker_virtio::vsock::MAX_CONNECTIONS`, 1024), so other users of the backend keep room.
+/// (`hvmkit_virtio::vsock::MAX_CONNECTIONS`, 1024), so other users of the backend keep room.
 pub const MAX_RELAY_CONNECTIONS: usize = 256;
 /// Bytes buffered per connection and direction unless [`RelayConfig::conn_buffer`] says otherwise.
 pub const DEFAULT_CONN_BUFFER: usize = 256 * 1024;

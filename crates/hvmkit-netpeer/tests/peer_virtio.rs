@@ -1,14 +1,14 @@
-//! A virtio-net guest (driven like `hvworker-netport/tests`) and the protocol peer on one switch. No guest
+//! A virtio-net guest (driven like `hvmkit-netport/tests`) and the protocol peer on one switch. No guest
 //! kernel, no partition: the "guest" is the test driver of the device model.
 
 #![allow(clippy::cast_possible_truncation)]
 
-#[path = "../../hvworker-netport/tests/common/mod.rs"]
+#[path = "../../hvmkit-netport/tests/common/mod.rs"]
 mod common;
 
 use common::{BCAST, Guest};
-use hvworker_netpeer::{DhcpConfig, Peer, PeerConfig};
-use hvworker_netport::SwitchHandle;
+use hvmkit_netpeer::{DhcpConfig, Peer, PeerConfig};
+use hvmkit_netport::SwitchHandle;
 
 const PEER_MAC: [u8; 6] = [0x02, 0, 0x5e, 0, 0, 0x01];
 const PEER_IP: [u8; 4] = [10, 0, 0, 1];

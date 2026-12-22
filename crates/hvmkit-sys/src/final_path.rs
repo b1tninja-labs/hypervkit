@@ -376,7 +376,7 @@ mod tests {
         let share = dir.join("share");
         let made_local = std::os::windows::fs::symlink_file(&target, &local);
         let made_share =
-            std::os::windows::fs::symlink_file(r"\\hvworker-no-such-host.invalid\s\f", &share);
+            std::os::windows::fs::symlink_file(r"\\hvmkit-no-such-host.invalid\s\f", &share);
         let (to_local, to_share) = (
             made_local.is_ok().then(|| link_points_to_network(&local)),
             made_share.is_ok().then(|| link_points_to_network(&share)),

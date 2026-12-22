@@ -5,10 +5,10 @@
 use super::*;
 use crate::multiboot_entry::EntryError;
 use crate::vm::{GuestDialect, VmConfig, VmError};
-use hvworker_boot::bootinfo::{OFF_FLAGS, OFF_MODS_COUNT};
-use hvworker_boot::loader::flat_gdt;
-use hvworker_boot::multiboot::{HEADER_MAGIC, checksum_for};
-use hvworker_sys::reg;
+use hvmkit_boot::bootinfo::{OFF_FLAGS, OFF_MODS_COUNT};
+use hvmkit_boot::loader::flat_gdt;
+use hvmkit_boot::multiboot::{HEADER_MAGIC, checksum_for};
+use hvmkit_sys::reg;
 use std::cell::RefCell;
 
 const MIB: u64 = 1 << 20;
@@ -156,13 +156,13 @@ fn the_report_text_is_golden() {
          \x20 modules: 2 (8209 bytes)\n\
          \x20   module 0: 0x00101000..0x00103001 (8193 bytes, string 6 bytes)\n\
          \x20   module 1: 0x00104000..0x00104010 (16 bytes, string 4 bytes)\n\
-         \x20 info block: 0x00105000..0x001050e2 (226 bytes), command line 12 bytes\n\
+         \x20 info block: 0x00105000..0x001050e0 (224 bytes), command line 12 bytes\n\
          \x20 gdt: 0x00007000 (32 bytes)\n\
          \x20 entry: eip 0x00100060 esp 0x00400000 eax 0x2badb002 ebx 0x00105000\n\
          \x20 registers set on processor 0: 17\n"
     );
-    // 88-byte structure, two 16-byte module entries, three 24-byte memory-map entries and 34 bytes of strings.
-    assert_eq!(p.report.info_end - p.report.info_addr, 88 + 32 + 72 + 34);
+    // 88-byte structure, two 16-byte module entries, three 24-byte memory-map entries and 32 bytes of strings.
+    assert_eq!(p.report.info_end - p.report.info_addr, 88 + 32 + 72 + 32);
 }
 
 #[test]
@@ -473,14 +473,14 @@ fn a_missing_file_or_a_directory_is_refused_without_naming_it() {
 /// F15 residual: a link whose target is a share is refused as a network path **before** it is followed. The target does
 /// not exist and cannot be reached, so a follow would end in `NotFound` or a wait, never in `NetworkPath`. Needs the right
 /// to create a symbolic link; without it the test says so and returns (the read of the link itself is covered, with a
-/// junction and with built reparse data, in `hvworker-sys`).
+/// junction and with built reparse data, in `hvmkit-sys`).
 #[cfg(windows)]
 #[test]
 fn a_link_to_a_share_is_refused_as_a_network_path_before_it_is_followed() {
-    let dir = std::env::temp_dir().join(format!("hvworker-mb-link-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hvmkit-mb-link-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let link = dir.join("to-share");
-    let made = std::os::windows::fs::symlink_file(r"\\hvworker-no-such-host.invalid\s\k", &link);
+    let made = std::os::windows::fs::symlink_file(r"\\hvmkit-no-such-host.invalid\s\k", &link);
     let got = made.is_ok().then(|| read_file_capped(&link, 10));
     let _ = std::fs::remove_dir_all(&dir);
     let Some(got) = got else {
@@ -497,7 +497,7 @@ fn a_link_to_a_share_is_refused_as_a_network_path_before_it_is_followed() {
 #[test]
 fn the_host_memory_adapter_writes_zeroes_and_refuses_past_the_end() {
     let size = 1usize << 20;
-    let mut host = hvworker_sys::GuestMemory::new(size).expect("host memory");
+    let mut host = hvmkit_sys::GuestMemory::new(size).expect("host memory");
     assert!(host.write(0x100, &vec![9u8; 0x20000]));
     let mut mem = SysMemory::new(&mut host, size as u64);
     assert_eq!(mem.size(), size as u64);
@@ -633,7 +633,7 @@ fn the_low_available_region_ends_at_0x9f000() {
 #[test]
 fn zeroing_up_to_exactly_the_end_of_memory_succeeds() {
     let size = 1usize << 20;
-    let mut host = hvworker_sys::GuestMemory::new(size).expect("host memory");
+    let mut host = hvmkit_sys::GuestMemory::new(size).expect("host memory");
     assert!(host.write(size - 16, &[9u8; 16]));
     let mut mem = SysMemory::new(&mut host, size as u64);
     assert!(!mem.zero(size as u64 - 16, 17), "one byte past the end");
@@ -646,7 +646,7 @@ fn zeroing_up_to_exactly_the_end_of_memory_succeeds() {
 // multiboot_boot.rs:591 `meta.len() > cap` -> `!(...)`, and `>` -> `>=`: a real file under the per-test temp root.
 #[test]
 fn read_file_capped_reads_a_file_under_the_cap_and_refuses_one_over_it() {
-    let dir = std::env::temp_dir().join(format!("hvworker-mb-cap-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hvmkit-mb-cap-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("ten");
     std::fs::write(&file, [0x5Au8; 10]).unwrap();

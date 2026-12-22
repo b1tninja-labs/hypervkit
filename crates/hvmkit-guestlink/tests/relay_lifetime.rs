@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use hvworker_guestlink::hvsock::{HvConfig, ServiceId};
-use hvworker_guestlink::{HvSockLink, HvSockPeer, HvSockRelay, HvSockRelayConfig, PeerEvent};
+use hvmkit_guestlink::hvsock::{HvConfig, ServiceId};
+use hvmkit_guestlink::{HvSockLink, HvSockPeer, HvSockRelay, HvSockRelayConfig, PeerEvent};
 
 const PORT: u32 = 0x4858;
 const LIMIT: Duration = Duration::from_secs(15);

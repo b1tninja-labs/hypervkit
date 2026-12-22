@@ -1,12 +1,12 @@
-//! Tests that kill the surviving mutants of `docs/mutation-audit-round2-2026-12-19.md` for `hvworker-chipset`
+//! Tests that kill the surviving mutants of `docs/mutation-audit-round2-2026-12-19.md` for `hvmkit-chipset`
 //! (the 16550 receiver and the 8254 channel 0). Public API only. Line numbers are those of audit base `4f875d9`.
 #![allow(clippy::missing_panics_doc, clippy::cast_possible_truncation)]
 
 use std::sync::Arc;
 
-use hvworker_chipset::ManualClock;
-use hvworker_chipset::pit::{CHANNEL0_DATA, CONTROL, INPUT_HZ, Pit8254};
-use hvworker_chipset::uart::Uart16550Rx;
+use hvmkit_chipset::ManualClock;
+use hvmkit_chipset::pit::{CHANNEL0_DATA, CONTROL, INPUT_HZ, Pit8254};
+use hvmkit_chipset::uart::Uart16550Rx;
 
 const BASE: u16 = Uart16550Rx::BASE;
 const IER: u16 = BASE + 1;

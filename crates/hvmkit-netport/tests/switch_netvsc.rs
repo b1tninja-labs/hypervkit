@@ -2,15 +2,15 @@
 //! the responder exposes: the guest's frames reach `FrameSink::on_frame` (what the responder calls for each
 //! frame it read from a send section) and frames for the guest are read back from the `NetvscLink` inject queue
 //! (what the responder wraps in a RNDIS packet and publishes). Both seams are tested against the responder
-//! itself in `hvworker-vm`; this file tests the wiring.
+//! itself in `hvmkit-vm`; this file tests the wiring.
 
 #![allow(clippy::cast_possible_truncation, clippy::many_single_char_names)]
 
 mod common;
 
 use common::{BCAST, Guest, eth};
-use hvworker_netport::{NetvscPort, Pump, SwitchHandle};
-use hvworker_vm::netvsc::{
+use hvmkit_netport::{NetvscPort, Pump, SwitchHandle};
+use hvmkit_vm::netvsc::{
     FrameSink, MAX_INJECT_FRAME, MAX_INJECT_QUEUE, NetvscLink, NetvscResponder,
 };
 
@@ -21,7 +21,7 @@ const MAC_M: [u8; 6] = [0x02, 0, 0, 0, 0, 0x03];
 /// A netvsc "guest": its link, the sink the responder would call, and the attachment.
 struct Nv {
     link: NetvscLink,
-    sink: hvworker_netport::SwitchSink,
+    sink: hvmkit_netport::SwitchSink,
     att: NetvscPort,
 }
 

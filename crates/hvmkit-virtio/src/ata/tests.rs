@@ -95,8 +95,8 @@ fn identify_reports_capacity_strings_and_lba() {
     assert_ne!(w(83) & 0x0400, 0, "48-bit supported");
     assert_eq!(
         &s[54..58],
-        b"vhow",
-        "model \"hvworker ...\", two characters a word, high byte first"
+        b"vhkm",
+        "model \"hvmkit ...\", two characters a word, high byte first"
     );
     assert_eq!(st(&mut d), ST_DRDY | ST_DSC, "DRQ drops after one sector");
 }

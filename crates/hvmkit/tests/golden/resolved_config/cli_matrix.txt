@@ -1,4 +1,4 @@
-# Resolved configuration of 138 command lines (hvworker run). Generated; see docs/targets/migration-m0-2026-12-20.md.
+# Resolved configuration of 138 command lines (hvmkit run). Generated; see docs/targets/migration-m0-2026-12-20.md.
 
 === linux-default
 args: run --kernel kernel

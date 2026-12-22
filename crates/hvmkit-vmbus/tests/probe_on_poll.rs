@@ -4,8 +4,8 @@
 mod common;
 
 use common::guest;
-use hvworker_vmbus::probe::{MAX_PROBE_MEMORY_BYTES, MAX_REPLIES_PER_PACKET, MemoryError};
-use hvworker_vmbus::{Packet, PageMemory, ProbeMemory, ProbeResponder, Reply, SparseMemory};
+use hvmkit_vmbus::probe::{MAX_PROBE_MEMORY_BYTES, MAX_REPLIES_PER_PACKET, MemoryError};
+use hvmkit_vmbus::{Packet, PageMemory, ProbeMemory, ProbeResponder, Reply, SparseMemory};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -83,7 +83,7 @@ fn a_reply_originated_by_on_poll_reaches_the_guest_without_any_guest_packet() {
     // The record of the reply is in the probe log like any other.
     assert!(g.host.drain_probe(g.id).iter().any(|r| matches!(
         &r.event,
-        hvworker_vmbus::probe::ProbeEvent::Reply { written: true, .. }
+        hvmkit_vmbus::probe::ProbeEvent::Reply { written: true, .. }
     )));
 }
 
@@ -205,7 +205,7 @@ fn read_gpadl_counts_one_operation_per_page() {
     let (mut mem, table) = table();
     let mut pm = ProbeMemory::new(&mut mem, &table);
     pm.read_gpadl(7, 0, 3 * 4096).unwrap();
-    for _ in 0..hvworker_vmbus::probe::MAX_PROBE_MEMORY_OPS - 3 {
+    for _ in 0..hvmkit_vmbus::probe::MAX_PROBE_MEMORY_OPS - 3 {
         pm.read_gpadl(7, 0, 1).unwrap();
     }
     assert_eq!(pm.read_gpadl(7, 0, 1), Err(MemoryError::TooManyOps));

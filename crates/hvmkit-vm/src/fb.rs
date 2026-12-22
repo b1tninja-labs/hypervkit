@@ -12,7 +12,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-pub use hvworker_boot::boot::{
+pub use hvmkit_boot::boot::{
     FB_MAX_BYTES, FB_MAX_HEIGHT, FB_MAX_WIDTH, FB_MIN_DIMENSION, FbConfig, FbError,
 };
 

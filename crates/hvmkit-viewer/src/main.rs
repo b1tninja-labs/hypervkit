@@ -1,5 +1,5 @@
-//! `hvworker-viewer <file.ppm> [--watch ms] [--exit-after-ms ms]` and `hvworker-viewer --self-test`: an optional Win32
-//! window for the P6 PPM that `hvworker run --fb-snapshot` writes. Not part of the hvworker workspace (see `README.md`).
+//! `hvmkit-viewer <file.ppm> [--watch ms] [--exit-after-ms ms]` and `hvmkit-viewer --self-test`: an optional Win32
+//! window for the P6 PPM that `hvmkit run --fb-snapshot` writes. Not part of the hvmkit workspace (see `README.md`).
 //!
 //! Exit codes: 0 normal, 2 usage or an unreadable first picture, 3 the window could not be made (or, for `--self-test`,
 //! was never painted).
@@ -10,7 +10,7 @@ mod win32;
 
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: hvworker-viewer <file.ppm> [--watch <ms, at least 100>] [--exit-after-ms <ms>]\n       hvworker-viewer --self-test";
+const USAGE: &str = "usage: hvmkit-viewer <file.ppm> [--watch <ms, at least 100>] [--exit-after-ms <ms>]\n       hvmkit-viewer --self-test";
 
 /// What the command line asked for.
 #[derive(Debug, PartialEq, Eq)]
@@ -75,7 +75,7 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("hvworker-viewer needs Windows (Win32 window)");
+    eprintln!("hvmkit-viewer needs Windows (Win32 window)");
     std::process::exit(2);
 }
 
@@ -85,7 +85,7 @@ fn title_for(path: &std::path::Path) -> String {
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     );
-    format!("{name} - hvworker-viewer")
+    format!("{name} - hvmkit-viewer")
 }
 
 #[cfg(windows)]
@@ -93,13 +93,13 @@ fn real_main() -> i32 {
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("hvworker-viewer: {e}\n{USAGE}");
+            eprintln!("hvmkit-viewer: {e}\n{USAGE}");
             return 2;
         }
     };
     if args.self_test {
         let cfg = win32::Config {
-            title: "hvworker-viewer self-test".into(),
+            title: "hvmkit-viewer self-test".into(),
             image: ppm::gradient(256, 192),
             watch_ms: None,
             exit_after_ms: Some(args.exit_after_ms.unwrap_or(500)),
@@ -110,11 +110,11 @@ fn real_main() -> i32 {
                 0
             }
             Ok(_) => {
-                eprintln!("hvworker-viewer: the window closed before it was painted");
+                eprintln!("hvmkit-viewer: the window closed before it was painted");
                 3
             }
             Err(e) => {
-                eprintln!("hvworker-viewer: {e}");
+                eprintln!("hvmkit-viewer: {e}");
                 3
             }
         };
@@ -125,7 +125,7 @@ fn real_main() -> i32 {
     let (image, stamp) = match first {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("hvworker-viewer: {}: {e}", path.display());
+            eprintln!("hvmkit-viewer: {}: {e}", path.display());
             return 2;
         }
     };
@@ -175,7 +175,7 @@ fn real_main() -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("hvworker-viewer: {e}");
+            eprintln!("hvmkit-viewer: {e}");
             3
         }
     }

@@ -29,20 +29,20 @@ host's choice, in the sense of `AGENTS.md`; none was measured.
 - The boot plan writes the zero page (`boot_params`) from a zeroed page: it copies the setup header bytes 0x1f1 to 0x202 and the
   byte at 0x201 from the image, then sets `type_of_loader` (0x210), `ramdisk_image` (0x218), `ramdisk_size` (0x21c),
   `cmd_line_ptr` (0x228), `acpi_rsdp_addr` (0x070), `e820_entries` (0x1e8) and the e820 table (0x2d0)
-  `[repo: crates/hvworker-boot/src/boot.rs:266-292]`. The `screen_info` block at offset 0x000 of the zero page `[boot-h:
+  `[repo: crates/hvmkit-boot/src/boot.rs:266-292]`. The `screen_info` block at offset 0x000 of the zero page `[boot-h:
   "struct screen_info screen_info; /* 0x000 */"]` is therefore all zero today, which is the "no video" state (**unconfirmed**
   that a zero `orig_video_isVGA` makes the kernel register no firmware framebuffer: the Linux source was not read).
 - The e820 map has five entries: RAM 0x1000..0x9F000, reserved 0xA0000..ACPI_BASE (0xE0000), ACPI, reserved to 1 MiB, and one RAM
   block from 1 MiB to `ram` `[repo: boot.rs:277-286]`. The boot plan accepts `ram` up to 4 GiB; the monitor refuses RAM past
   `ram_limit` = 0xC000_0000 with a PCI device and 0xFEC0_0000 without (`VmError::RamOverlapsMmio`) `[repo: AGENTS.md]`. PCI
   32-bit windows start at `MEM32_BASE` 0xC000_0000 (256 MiB long) and 64-bit at `MEM64_BASE` 0x40_0000_0000
-  `[repo: crates/hvworker-vm/src/pci_host.rs:40-46]`.
+  `[repo: crates/hvmkit-vm/src/pci_host.rs:40-46]`.
 - Guest RAM is one block the monitor maps; a device model sees it through `GuestMemory::read/write(gpa, buf)` that return
-  `false` when any part is not backed, and every access in `hvworker-virtio` goes through `read_checked`/`write_checked`, which
-  refuse a range that wraps the address space `[repo: crates/hvworker-virtio/src/memory.rs]`.
+  `false` when any part is not backed, and every access in `hvmkit-virtio` goes through `read_checked`/`write_checked`, which
+  refuse a range that wraps the address space `[repo: crates/hvmkit-virtio/src/memory.rs]`.
 - The virtio transport exists: virtio-mmio v2 and a PCI transport (`VirtioPciDevice<D>`) over a `VirtioDevice` trait
   (`device_id`, `device_features`, `queue_max`, `config`, `pci_class`, `config_write`, `reset`, `service(queue, q, mem) -> Served`
-  with `notify`, `needs_reset`, `more_work`) `[repo: crates/hvworker-virtio/src/device.rs]`. Devices today: rng, console, block,
+  with `notify`, `needs_reset`, `more_work`) `[repo: crates/hvmkit-virtio/src/device.rs]`. Devices today: rng, console, block,
   net, vsock, balloon `[repo: lib.rs]`. A PCI slot table in `pci_host.rs` seats console, net and balloon (`CONSOLE_SLOT` is the
   first device slot, 3; since 66a3610 a GPU takes the slot after them, see "PciHost wiring of the virtio-gpu model").
 - The control-plane design reserves "later: `display` (framebuffer) and `input` channels as further named streams, announced in
@@ -121,7 +121,7 @@ PCI class: DISPLAY_VGA if VGA compatibility is present, otherwise a plain displa
 trait's default `pci_class()` is `(0xff, 0, 0)`, so a `GpuDevice` overrides it. The exact class codes are in §5.7.7; the PCI Local
 Bus Specification is not in the catalogue (**unconfirmed**: base class 0x03).
 
-Fit with the existing crate: `VirtioDevice::service(queue, q, mem)` serves a queue by chains; `hvworker-virtio` has the chain
+Fit with the existing crate: `VirtioDevice::service(queue, q, mem)` serves a queue by chains; `hvmkit-virtio` has the chain
 walker and budgeting (`Served::more_work`) used by block and vsock `[repo: device.rs]`. A GPU device would be a new module of that
 crate beside `net.rs` and `console.rs`, with a host-side `DisplaySink` trait (analogous to `NetBackend`) receiving "scanout size
 changed" and "rectangle updated, here are the bytes".
@@ -151,14 +151,14 @@ itself is absent from the image (0 hits), which is what a module predicts.
 
 Advantages (unconfirmed): this is the display the stock Windows guest is documented to use under Hyper-V (see section 2.5); a
 Windows guest on the VMBus path (`docs/windows-vmbus-needs.md`) would use it. Costs: a second, unspecified protocol; the VMBus
-side of hvworker is stage-1 probes today (storvsc and netvsc answer only the init handshake) `[repo: AGENTS.md]`.
+side of hvmkit is stage-1 probes today (storvsc and netvsc answer only the init handshake) `[repo: AGENTS.md]`.
 
 ### 2.4 Input
 
 | Device | Spec available | Guest kernel support in the image | Cost |
 |---|---|---|---|
-| virtio-input (ID 18; queues 0 eventq, 1 statusq; no feature bits; config select/subsel with `ID_NAME`, `ID_DEVIDS`, `PROP_BITS`, `EV_BITS`, `ABS_INFO`; event is `{le16 type, le16 code, le32 value}` in evdev codes, little endian) `[src: virtio:virtio-1.4§5.8.1 to §5.8.6]` | yes, `virtio_search`/`virtio_read` | `CONFIG_VIRTIO_INPUT` **not set** `[img]` | a device in `hvworker-virtio`; the device MAY drop events when the eventq has no buffers but SHOULD NOT split a sequence (`§5.8.6.2`). One instance is one device, so a keyboard and a pointer are two devices (`§5.8`); an absolute pointer needs `ABS_INFO` |
-| Legacy PS/2 (i8042 controller, ports 0x60/0x64, IRQs 1 and 12) | **no spec in the catalogue**: a search of `openspecs` for "PS/2 keyboard controller i8042 scancode" returned RDP scancode pages only. Behaviour would come from general knowledge: **unconfirmed** | `CONFIG_SERIO_I8042=y`, `CONFIG_KEYBOARD_ATKBD=y` `[img]`; `CONFIG_MOUSE_PS2=m` and `CONFIG_INPUT_EVDEV=m` `[img]` | a port-bus device with its own interrupts and an ACPI description; a mouse is a module here, a keyboard is built in. ISA-style IRQs need the I/O APIC from the opt-in chipset (`hvworker-chipset`) |
+| virtio-input (ID 18; queues 0 eventq, 1 statusq; no feature bits; config select/subsel with `ID_NAME`, `ID_DEVIDS`, `PROP_BITS`, `EV_BITS`, `ABS_INFO`; event is `{le16 type, le16 code, le32 value}` in evdev codes, little endian) `[src: virtio:virtio-1.4§5.8.1 to §5.8.6]` | yes, `virtio_search`/`virtio_read` | `CONFIG_VIRTIO_INPUT` **not set** `[img]` | a device in `hvmkit-virtio`; the device MAY drop events when the eventq has no buffers but SHOULD NOT split a sequence (`§5.8.6.2`). One instance is one device, so a keyboard and a pointer are two devices (`§5.8`); an absolute pointer needs `ABS_INFO` |
+| Legacy PS/2 (i8042 controller, ports 0x60/0x64, IRQs 1 and 12) | **no spec in the catalogue**: a search of `openspecs` for "PS/2 keyboard controller i8042 scancode" returned RDP scancode pages only. Behaviour would come from general knowledge: **unconfirmed** | `CONFIG_SERIO_I8042=y`, `CONFIG_KEYBOARD_ATKBD=y` `[img]`; `CONFIG_MOUSE_PS2=m` and `CONFIG_INPUT_EVDEV=m` `[img]` | a port-bus device with its own interrupts and an ACPI description; a mouse is a module here, a keyboard is built in. ISA-style IRQs need the I/O APIC from the opt-in chipset (`hvmkit-chipset`) |
 | Hyper-V synthetic keyboard and mouse over VMBus | no Microsoft spec in the catalogue (same searches as 2.3); protocol only from Linux source: **unconfirmed** | `CONFIG_HYPERV_KEYBOARD=y` (the string `hyperv_keyboard` occurs once) `[img]`; `CONFIG_HID_HYPERV_MOUSE=m` `[img]` | a VMBus channel pair with a protocol not read |
 | USB HID | the USB tools exist (`usb_*`) but no host controller is modelled | not inspected | out of scope: a USB host controller is a project of its own |
 
@@ -169,14 +169,14 @@ side of hvworker is stage-1 probes today (storvsc and netvsc answer only the ini
   hardware" `[src: uefi:uefi-2.11§12.9.2]`. The mode information carries `HorizontalResolution`, `VerticalResolution`,
   `PixelFormat` and `PixelsPerScanLine`, and the span between rows is `PixelsPerScanLine` times the pixel size, not the
   horizontal resolution `[src: uefi:uefi-2.11§12.9.2]`. The pixel formats are two 32-bit orders, a bit mask, or `PixelBltOnly`
-  (no linear framebuffer) `[src: uefi:uefi-2.11§12.9.2]`. For an hvworker host this means a viewer must honour a stride that is
+  (no linear framebuffer) `[src: uefi:uefi-2.11§12.9.2]`. For an hvmkit host this means a viewer must honour a stride that is
   not the width, and must treat `PixelBltOnly` as "nothing to read".
 - Producer of GOP: the EDK2 documentation in the catalogue discusses GOP driver design (`tianocore:driver-guide/23_graphics_driver_design_guidelines/...`)
   and OVMF runtime configuration through `fw_cfg` `[src: tianocore:edk2/ovmfpkg/runtime_config§1]`. Which video driver an OVMF
   build uses for its GOP on a machine that has no emulated VGA or virtio-gpu (the stock QEMU-shaped OVMF uses a driver for a
   specific emulated card, from general knowledge) is **unconfirmed**; the catalogue has no `OvmfPkg` page that says
-  (`docs/windows-guest-plan.md §2`). A UEFI image in hvworker therefore needs either a platform build that supplies a GOP over a
-  framebuffer hvworker defines (Option A's region would serve), or an emulated card it recognises.
+  (`docs/windows-guest-plan.md §2`). A UEFI image in hvmkit therefore needs either a platform build that supplies a GOP over a
+  framebuffer hvmkit defines (Option A's region would serve), or an emulated card it recognises.
 - Windows drivers: that the Windows installer or boot path displays through the firmware framebuffer until a driver loads, and
   that Windows ships a Hyper-V synthetic video driver and a virtio-gpu driver only from an outside package, are both
   **unconfirmed**. No source for a Windows display driver was read.
@@ -185,7 +185,7 @@ side of hvworker is stage-1 probes today (storvsc and netvsc answer only the ini
 
 | Choice | What | Notes |
 |---|---|---|
-| H1: a small Win32 window in the worker | `hvworker` (or a sibling `hvworker-view` binary) opens a window and blits the guest region | needs `unsafe` FFI, which only `hvworker-sys` may contain (`unsafe_code = "forbid"` in the workspace lint table; `hvworker-sys` is the one exception) `[repo: Cargo.toml, crates/hvworker-sys/Cargo.toml]`; so the window code is a new FFI crate or an addition to `-sys`, an owner decision. Couples display to the worker process and to a desktop session; no remote viewing |
+| H1: a small Win32 window in the worker | `hvmkit` (or a sibling `hvmkit-view` binary) opens a window and blits the guest region | needs `unsafe` FFI, which only `hvmkit-sys` may contain (`unsafe_code = "forbid"` in the workspace lint table; `hvmkit-sys` is the one exception) `[repo: Cargo.toml, crates/hvmkit-sys/Cargo.toml]`; so the window code is a new FFI crate or an addition to `-sys`, an owner decision. Couples display to the worker process and to a desktop session; no remote viewing |
 | H2: a framebuffer and input channel on the control pipe | the worker offers `display` and `input` streams (`docs/control-plane-design.md §9.1`), a client draws | the viewer lives in the client (hyperward GUI, a CLI viewer); the worker stays headless and has no `unsafe`; the guest-controlled data crosses the pipe, so every dimension and length is revalidated on the client side too. The pipe ACL and caller identity design of `§5.2` apply |
 
 Both can share one in-process producer: a `DisplaySink` (a bounded "latest frame plus damage list" holder) filled by the device
@@ -209,7 +209,7 @@ Input needs the guest to have a device that consumes it (section 2.4), so the in
 | Resize by host | no | yes (`GET_DISPLAY_INFO`, config event) `[src]` | per Linux driver, unconfirmed |
 | Damage information | none (host polls) | yes (transfer and flush rectangles) `[src]` | yes, a dirty-rectangle message (unconfirmed) |
 | Hardware cursor | no | yes, cursorq `[src]` | unconfirmed |
-| Host code | e820 and `screen_info` in `hvworker-boot`; a poller | a device module + the sink | a VMBus responder with an unread protocol |
+| Host code | e820 and `screen_info` in `hvmkit-boot`; a poller | a device module + the sink | a VMBus responder with an unread protocol |
 | Windows fit | firmware GOP (needs a GOP producer) | needs an outside driver (unconfirmed) | the native Hyper-V path (unconfirmed) |
 
 ## 5. The WSL kernel image, read-only (method of `docs/kvp-investigation.md §1`)
@@ -272,11 +272,11 @@ the owner's word in chat in that session):
 | # | Stage | Done when (measurable) |
 |---|---|---|
 | 0 | Read `screen_info.h` and the efifb and vesafb match rules of v6.6 (fetch needs the owner), record them in `docs/sources.md` | a table of `screen_info` offsets with the source line; the four gates pass |
-| 1 | Pure model `hvworker-display`: mode validation, stride and size arithmetic with the caps above, a `DisplaySink` holding the latest frame and a bounded damage list, no I/O and no `unsafe` | unit tests: every cap refused at value+1 and accepted at the cap; a width x height x 4 that overflows `u32` and `u64` is refused; stride smaller than width x 4 refused; one test broken once and seen failing; the four gates pass |
+| 1 | Pure model `hvmkit-display`: mode validation, stride and size arithmetic with the caps above, a `DisplaySink` holding the latest frame and a bounded damage list, no I/O and no `unsafe` | unit tests: every cap refused at value+1 and accepted at the cap; a width x height x 4 that overflows `u32` and `u64` is refused; stride smaller than width x 4 refused; one test broken once and seen failing; the four gates pass |
 | 2 | Boot plan: reserve the framebuffer in e820 and write `screen_info` for Option A | a `boot` unit test that reads back the exact bytes of `screen_info` and the new e820 entry, the RAM entry shortened by exactly the reserved length, and `RamOverlapsMmio`-style refusal if the region would cross `ram_limit`; the four gates pass |
 | 3 | Guest run (owner present): the installed kernel draws a console to the region | with the owner's word: one partition, at most 2 vCPUs, 256 MiB, 60 s; after the run, the region holds at least one non-zero pixel row and the monitor's counters show no refusal; recorded in `docs/vmbus-observed.md`-style evidence |
 | 4 | Host viewer, one of H1 or H2 (owner decides) reading the sink | a test drives the sink with a scripted frame and the viewer or stream reproduces it byte for byte; a hostile mode (zero, 2^32, over the cap) never reaches an allocation; a 30 fps ceiling shown by a counted run |
-| 5 | virtio-gpu 2D device (Option B) in `hvworker-virtio` | tests for each command of section 2.2 against `VecMemory`: good request, short request, wrong `nr_entries`, a backing entry outside memory, a rectangle outside its resource, an unknown `resource_id`, a rectangle that overflows, a fence echoed back; the device sets needs-reset on a malformed chain; the four gates pass |
+| 5 | virtio-gpu 2D device (Option B) in `hvmkit-virtio` | tests for each command of section 2.2 against `VecMemory`: good request, short request, wrong `nr_entries`, a backing entry outside memory, a rectangle outside its resource, an unknown `resource_id`, a rectangle that overflows, a fence echoed back; the device sets needs-reset on a malformed chain; the four gates pass |
 | 6 | Input: virtio-input keyboard first, then a pointer | tests for the config select/subsel table and for event sequences kept whole under drop; a guest run needs a kernel with `VIRTIO_INPUT` (owner) |
 | 7 | Control-plane `display` and `input` streams | the stream round-trip tests of the control-protocol crate (`control-plane-design.md §10`, stage 1) extended with the messages of section 3; oversize messages refused |
 | 8 | Windows path (GOP producer, VMBus video): blocked on `docs/windows-guest-plan.md` stages and on a protocol source | not scheduled |
@@ -316,7 +316,7 @@ Rules, each testable:
    (`guest-exec`-like, `docs/control-plane-design.md §5.4`).
 9. **The control-pipe ACL applies to display and input as it does to the console** (`control-plane-design.md §5.2`); a framebuffer is
    a screen capture of the guest, which can contain secrets the guest handles.
-10. **No unsafe outside `hvworker-sys`**: a Win32 window (H1) needs an owner decision on where its FFI lives.
+10. **No unsafe outside `hvmkit-sys`**: a Win32 window (H1) needs an owner decision on where its FFI lives.
 
 ## 8. Unconfirmed list
 
@@ -359,7 +359,7 @@ Rules, each testable:
    rectangles per call, resources, input rates).
 7. Where in the guest address space should the framebuffer live: the top of RAM (one block) or the gap below 0xC000_0000?
 8. Does a Windows guest's display wait for firmware (stage 8), and which GOP producer is acceptable (a platform built for
-   hvworker, or an emulated card)?
+   hvmkit, or an emulated card)?
 9. A display of the guest in the control-plane tier model: is a screen capture a `read`-tier capability or a separate tier
    (`docs/control-plane-design.md §5.4`; hyperward's GUI design reserves a `console` tier)?
 10. Is an approved test envelope for a framebuffer run the existing one (one partition, 2 vCPUs, 256 MiB, 60 s, no disk, no
@@ -369,8 +369,8 @@ Rules, each testable:
 
 - `AGENTS.md`, `docs/kvp-investigation.md` (method), `docs/control-plane-design.md`, `docs/windows-guest-plan.md`,
   `docs/sources.md` (S12): read in the working tree.
-- `crates/hvworker-boot/src/boot.rs` and `setup.rs`, `crates/hvworker-virtio/src/{lib,device,memory}.rs`,
-  `crates/hvworker-vm/src/pci_host.rs` (constants only): read in the working tree.
+- `crates/hvmkit-boot/src/boot.rs` and `setup.rs`, `crates/hvmkit-virtio/src/{lib,device,memory}.rs`,
+  `crates/hvmkit-vm/src/pci_host.rs` (constants only): read in the working tree.
 - `virtio_search`/`virtio_read`: `virtio:virtio-1.4§5.7` (device ID, queues, features, configuration, requirements),
   `§5.7.6.1`, `§5.7.6.7`, `§5.7.6.8`, `§5.8`, `§5.8.6`. `§5.7.6.6`/`§5.7.7` appear through search or the §5.7 read; the cursor
   command structures and the VGA-compatibility text were not read in full.
@@ -381,10 +381,10 @@ Rules, each testable:
 
 ## Milestone 1 result: the boot-time linear framebuffer (2026-12-19)
 
-Built: `hvworker_boot::boot::FbConfig` and `plan_with_framebuffer` (the zero page's `screen_info` and the e820 reservation),
-`hvworker_vm::fb` (`FbFrame`, PPM writer, snapshot path rules), `VmConfig::framebuffer`, `Vm::framebuffer()`, and
+Built: `hvmkit_boot::boot::FbConfig` and `plan_with_framebuffer` (the zero page's `screen_info` and the e820 reservation),
+`hvmkit_vm::fb` (`FbFrame`, PPM writer, snapshot path rules), `VmConfig::framebuffer`, `Vm::framebuffer()`, and
 `--framebuffer WxH`, `--fb-snapshot <path.ppm>`, `--fb-every-secs N` on the command line. Stages 1 and 2 of section 6 are
-only partly this: there is no `hvworker-display` crate, and the caps live in `hvworker-boot` (`FB_MAX_WIDTH` 1920, `FB_MAX_HEIGHT`
+only partly this: there is no `hvmkit-display` crate, and the caps live in `hvmkit-boot` (`FB_MAX_WIDTH` 1920, `FB_MAX_HEIGHT`
 1200, `FB_MIN_DIMENSION` 64, 32 bits per pixel, stride = width x 4, at most 16 MiB, refused one past each). The counters of
 section 6 (`display_refused_mode` and the rest) do not exist: a refused size is a usage error or `BootError::OutOfMemory`
 before a partition is made, so nothing is counted at run time.
@@ -446,8 +446,8 @@ Nothing here is a display for a person yet: there is no window and no stream; th
 
 ## Milestone 2 device model: virtio-gpu 2D (2026-12-19)
 
-Built: `hvworker_virtio::gpu::GpuDevice` (`crates/hvworker-virtio/src/gpu.rs`), a host-side device model only, with unit
-tests in the module and a test driver, `crates/hvworker-virtio/tests/gpu_driver.rs` (34 tests when written, 37 listed at 1687349; the PCI harness of
+Built: `hvmkit_virtio::gpu::GpuDevice` (`crates/hvmkit-virtio/src/gpu.rs`), a host-side device model only, with unit
+tests in the module and a test driver, `crates/hvmkit-virtio/tests/gpu_driver.rs` (34 tests when written, 37 listed at 1687349; the PCI harness of
 `net_driver.rs` copied and adapted, nothing shared then, and shared through `tests/common/mod.rs` since 287d584). When it was written it was **not** wired into `PciHost`, the slot table, `VmConfig` or the
 command line (66a3610 added the `PciHost` wiring and f76a9bf the monitor and `--gpu`: the two sections below), and no guest has ever driven it: the installed kernel has no virtio-gpu driver (`CONFIG_DRM_VIRTIO_GPU` is not
 set, section 5), so there is no real-guest check. No partition was started.
@@ -517,7 +517,7 @@ check removed): `transfer_flush_and_detach_refuse_every_bad_value` failed.
 
 ## PciHost wiring of the virtio-gpu model (2026-12-19)
 
-`hvworker_vm::pci_host::PciHost` can carry the 2D GPU of "Milestone 2 device model" as a library API. It was not reachable from the command line or from `VmConfig` when this section was written (it is since f76a9bf, see "CLI wiring of the virtio-gpu" below), and nothing in this section ran in a guest.
+`hvmkit_vm::pci_host::PciHost` can carry the 2D GPU of "Milestone 2 device model" as a library API. It was not reachable from the command line or from `VmConfig` when this section was written (it is since f76a9bf, see "CLI wiring of the virtio-gpu" below), and nothing in this section ran in a guest.
 
 * **API.** `PciExtras { gpu: Option<GpuConfig { width, height }>, net_mac }` and `PciHost::with_extras(&PciDevices, &PciExtras, Option<BoxedNetBackend>)`. `PciDevices` is unchanged on purpose: `VmConfig::pci_devices` builds it with a struct literal, so a new field there breaks `vm.rs`, which another change owns. `PciHost::with_devices` is `with_extras` with defaults.
 * **Slot and identity.** The GPU takes the slot after the last of console, net and balloon (slot 3 when it is alone), in a BAR of the same size as every other device (`0x8000`, `layout::BAR_SIZE`) with a config-change vector and one per queue (3). PCI ids are vendor `0x1AF4`, device `0x1040 + 16 = 0x1050`, from the model's `device_id()` and the transport's rule; class `0x03_80_00` is the model's unconfirmed choice (graphics-plan section 8, item 5).
@@ -543,7 +543,7 @@ check removed): `transfer_flush_and_detach_refuse_every_bad_value` failed.
 
 ## GPU review fixes (2026-12-19)
 
-A hostile-guest review of `hvworker-virtio` (HEAD 66a3610) found the points below. Caps are **chosen**.
+A hostile-guest review of `hvmkit-virtio` (HEAD 66a3610) found the points below. Caps are **chosen**.
 
 * **Host work is all counted against the per-call byte budget (MED).** `MAX_COPY_BYTES_PER_CALL` (16 MiB) counted only the rows of a
   transfer that finished. A chain of 64 maximal commands could therefore make the host zero-fill or convert about 590 MB in one
@@ -598,4 +598,4 @@ procedure. The doc comment of `queue.rs::full` cites those two.
 
 ## Optional window viewer (2026-12-19)
 
-The owner approved a window viewer that may use `unsafe`, kept out of the default build: `crates/hvworker-viewer` (H1 for the snapshot file only, not for the live sink). It is excluded from the workspace (root `Cargo.toml` `exclude`, its own `[workspace]` and `Cargo.lock`), has no third-party dependency and shows a P6 PPM from `--fb-snapshot`, optionally re-reading it with `--watch`. How to build and run it, what it accepts and its exit codes are in `crates/hvworker-viewer/README.md`. It does not answer question 4 for a live view of a running partition.
+The owner approved a window viewer that may use `unsafe`, kept out of the default build: `crates/hvmkit-viewer` (H1 for the snapshot file only, not for the live sink). It is excluded from the workspace (root `Cargo.toml` `exclude`, its own `[workspace]` and `Cargo.lock`), has no third-party dependency and shows a P6 PPM from `--fb-snapshot`, optionally re-reading it with `--watch`. How to build and run it, what it accepts and its exit codes are in `crates/hvmkit-viewer/README.md`. It does not answer question 4 for a live view of a running partition.

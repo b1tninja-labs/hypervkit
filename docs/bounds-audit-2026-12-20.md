@@ -1,7 +1,7 @@
 # Bounds audit of guest-controlled and file-controlled numbers, 2026-12-20
 
-Read-only audit of `D:\code\hvworker` at HEAD `cab3d04`, the whole `crates/` tree outside `hvworker-viewer` and the
-dev-only `hvworker-testkit`, with the code of the last two days first. Nothing in the live tree was changed except this
+Read-only audit of `D:\code\hvmkit` at HEAD `cab3d04`, the whole `crates/` tree outside `hvmkit-viewer` and the
+dev-only `hvmkit-testkit`, with the code of the last two days first. Nothing in the live tree was changed except this
 document. Three throwaway tests were run in a scratch copy of `git archive HEAD` (section 6); no partition was started,
 no `#[ignore]` test was run, nothing was committed or pushed.
 
@@ -14,9 +14,9 @@ no `#[ignore]` test was run, nothing was committed or pushed.
 - "Cap" is the named constant and its value. "Pinned" means a test file refers to the constant by name; **that was
   not checked to be a boundary test** (a grep cannot say), so it is a lower bound on pinning, not a verdict. "none by
   name" means no test file mentions the constant; a test may still use the literal.
-- Not read to the end, so their rows say **unknown** or are missing: `hvworker-virtio/src/vsock.rs` beyond its caps
-  (1,100+ lines), `hvworker-vm/src/pci_host.rs` (875), `vm/exits.rs`, `msr.rs`, `hvworker-netport`, and
-  `hvworker-virtio/src/gpu.rs` beyond the attach path. The gpu, blk, queue, console and rng caps were read.
+- Not read to the end, so their rows say **unknown** or are missing: `hvmkit-virtio/src/vsock.rs` beyond its caps
+  (1,100+ lines), `hvmkit-vm/src/pci_host.rs` (875), `vm/exits.rs`, `msr.rs`, `hvmkit-netport`, and
+  `hvmkit-virtio/src/gpu.rs` beyond the attach path. The gpu, blk, queue, console and rng caps were read.
 - The workspace is x86_64 Windows only (WHP), so 32-bit `usize` is not a target; the 32-bit notes below are for
   completeness and are all low.
 - Worst-case figures are arithmetic from the constants unless a row says **measured**.
@@ -36,7 +36,7 @@ the table says so.
 
 Columns: location, controlling field, cap, worst case, pinned. Locations are `file:line` at `cab3d04`.
 
-### 3.1 Synthetic video and HID (`hvworker-vm/src/synthdev/`)
+### 3.1 Synthetic video and HID (`hvmkit-vm/src/synthdev/`)
 
 | Where | Field | Cap | Worst case | Pinned |
 |---|---|---|---|---|
@@ -49,7 +49,7 @@ Columns: location, controlling field, cap, worst case, pinned. Locations are `fi
 | `hid.rs:324` | descriptor | clipped to `MAX_DESCRIPTOR_LEN` 128 | host data, not guest | by name |
 | `hid.rs:410` repeated PROTOCOL_REQUEST | packet rate | each one re-queues one device-info packet; bounded by the ring pass (64 packets) | 64 queued replies per pass | not tested |
 
-### 3.2 Storage (`hvworker-vm/src/storvsc.rs`, `storvsc/disk.rs`, `vm/config.rs`)
+### 3.2 Storage (`hvmkit-vm/src/storvsc.rs`, `storvsc/disk.rs`, `vm/config.rs`)
 
 | Where | Field | Cap | Worst case | Pinned |
 |---|---|---|---|---|
@@ -76,7 +76,7 @@ Columns: location, controlling field, cap, worst case, pinned. Locations are `fi
 | `netswitch` | ports, queues, MAC table | `MAX_PORTS` 8, `QUEUE_FRAMES` 256, `QUEUE_BYTES` 1 MiB, `MAC_TABLE_CAP` 256, `PORT_MAC_QUOTA` 32, `TOTAL_MEMORY_CAP` 16 MiB | 16 MiB | by name |
 | `netpeer` | DHCP options, leases, poll | `MAX_DHCP_OPTIONS` 64 (PAD loop is bounded by the 9,014-byte frame), `MAX_LEASES` 16, `MAX_POLL_FRAMES` 64, `MAX_ECHO_PAYLOAD` 1,472, `MAX_NOW_STEP` 2^32 | small | by name |
 
-### 3.4 VMBus (`hvworker-vmbus`) and hypercalls
+### 3.4 VMBus (`hvmkit-vmbus`) and hypercalls
 
 | Where | Field | Cap | Worst case | Pinned |
 |---|---|---|---|---|
@@ -96,7 +96,7 @@ Columns: location, controlling field, cap, worst case, pinned. Locations are `fi
 | `hypercall.rs:95` | hypercall code (u16) | key space 65,536 in a `BTreeMap<u16, u32>`; log `LOG_LIMIT` | about 1.5 MiB; the u32 value wraps (U4) | not tested |
 | `synic.rs` | message payload | `MAX_PAYLOAD` 240 | 240 | by name |
 
-### 3.5 Integration components (`hvworker-hv/src/ic/`, `hvworker-vm/src/services.rs`)
+### 3.5 Integration components (`hvmkit-hv/src/ic/`, `hvmkit-vm/src/services.rs`)
 
 | Where | Field | Cap | Worst case | Pinned |
 |---|---|---|---|---|
@@ -113,7 +113,7 @@ Columns: location, controlling field, cap, worst case, pinned. Locations are `fi
 | `mod.rs:335` `parse_packet` | `payload_size` | `MAX_PACKET`, `size + HEADER == len` | none | tests |
 | `shutdown.rs:144`, `timesync.rs:228`, `heartbeat.rs:60` | payload | fixed or `MAX_PAYLOAD` checks before indexing | none | tests |
 
-### 3.6 hvsock and relay (`hvworker-guestlink`)
+### 3.6 hvsock and relay (`hvmkit-guestlink`)
 
 | Where | Field | Cap | Worst case | Pinned |
 |---|---|---|---|---|
@@ -170,7 +170,7 @@ Columns: location, controlling field, cap, worst case, pinned. Locations are `fi
 
 ### U1. `FrameReader` has no cap on buffered input and drains in quadratic time
 
-- Where: `crates/hvworker-guestlink/src/frame.rs:110` (`push` appends without a limit) and `:146` (`next_frame` does
+- Where: `crates/hvmkit-guestlink/src/frame.rs:110` (`push` appends without a limit) and `:146` (`next_frame` does
   `self.buf.drain(..total)` per frame).
 - Controlling field: the byte stream a peer sends; the length field is checked (at most `MAX_PAYLOAD` 1 MiB), but
   the number of bytes pushed before `next_frame` is called is not, and a frame of length 5 is 9 bytes.
@@ -188,7 +188,7 @@ Columns: location, controlling field, cap, worst case, pinned. Locations are `fi
 
 ### U2. Kernel and initramfs files are read whole, with no size limit
 
-- Where: `crates/hvworker/src/main.rs:63` (`std::fs::read(&kernel_path)`) and `:80` (`std::fs::read(path)`).
+- Where: `crates/hvmkit/src/main.rs:63` (`std::fs::read(&kernel_path)`) and `:80` (`std::fs::read(path)`).
 - Controlling field: the size of the operator's `--kernel` and `--initrd` files (file-controlled, not guest).
 - Cap: none at read time. `plan_core` checks `initrd_end <= ram` (RAM at most 4 GiB) but only after the bytes are in
   memory, so a 40 GB file is read first and refused after.
@@ -199,7 +199,7 @@ Columns: location, controlling field, cap, worst case, pinned. Locations are `fi
   without allocating.
 - Repro: **not run** (a sparse multi-gigabyte file was judged an unnecessary load on the host).
 
-**Update 2026-12-20 (a5c4de0): U2 is fixed.** `--kernel` and `--initrd` are length-checked before they are read, at most the guest's RAM and never more than `MAX_LINUX_INPUT_BYTES` = 4 GiB, and the read is bounded as well; the error names the flag and no path. Tests: `hvworker/src/main.rs` `a_linux_input_over_the_cap_is_refused_by_flag_before_it_is_read` and `the_linux_input_cap_is_the_guest_ram_within_the_planners_four_gib`; passed 2026-12-20 on a `git archive` copy of 39bc014.
+**Update 2026-12-20 (a5c4de0): U2 is fixed.** `--kernel` and `--initrd` are length-checked before they are read, at most the guest's RAM and never more than `MAX_LINUX_INPUT_BYTES` = 4 GiB, and the read is bounded as well; the error names the flag and no path. Tests: `hvmkit/src/main.rs` `a_linux_input_over_the_cap_is_refused_by_flag_before_it_is_read` and `the_linux_input_cap_is_the_guest_ram_within_the_planners_four_gib`; passed 2026-12-20 on a `git archive` copy of 39bc014.
 
 
 ### U3. The per-connection caps have no aggregate cap
@@ -210,7 +210,7 @@ Columns: location, controlling field, cap, worst case, pinned. Locations are `fi
 - Controlling field: operator configuration, and the guest opening connections up to the connection cap.
 - Worst case, by arithmetic: hvsock link 256 x 2 x 16 MiB = 8 GiB; relay 256 x 2 x 4 MiB = 2 GiB; virtio vsock
   1,024 x 1 MiB = 1 GiB. The defaults are far below this (16 connections of 64 KiB, 64 connections), so the exposure is
-  a configuration that raises them. `hvworker-netswitch` has the model to copy: `TOTAL_MEMORY_CAP`.
+  a configuration that raises them. `hvmkit-netswitch` has the model to copy: `TOTAL_MEMORY_CAP`.
 - Pinned: the per-connection caps are, the product is not.
 - Proposed fix: clamp `max_connections * 2 * ring` to one named total (for example 64 MiB) when the config is built.
   Test: a config at both maxima is refused or clamped.
@@ -239,7 +239,7 @@ Columns: location, controlling field, cap, worst case, pinned. Locations are `fi
 
 ### U5. `WindowsDisk::from_image` copies the whole image for every disk it makes
 
-- Where: `crates/hvworker-vm/src/vm/config.rs:235` (`image.as_ref().clone()` inside the `make` closure).
+- Where: `crates/hvmkit-vm/src/vm/config.rs:235` (`image.as_ref().clone()` inside the `make` closure).
 - Controlling field: image size (caller-supplied, library only; the command line uses `from_file`).
 - Worst case: one full copy per `make_disk`, so N responders hold N copies.
 - Pinned: no (`from_image(vec![0; 513])` is an error test only).
@@ -248,7 +248,7 @@ Columns: location, controlling field, cap, worst case, pinned. Locations are `fi
 
 ### U6. VMBus GPADL table keeps raw range bytes and never evicts failed or half-built entries
 
-- Where: `crates/hvworker-vmbus/src/host.rs:134` (`Gpadl.data` is kept after `parse_ranges`), `:650` and `:514`
+- Where: `crates/hvmkit-vmbus/src/host.rs:134` (`Gpadl.data` is kept after `parse_ranges`), `:650` and `:514`
   (incomplete or failed entries stay in `gpadls` and count against `MAX_GPADLS`).
 - Controlling field: GPADL id (u32), `range_len` (u16), `range_count` (u16) in GPADL_HEADER.
 - Cap: `MAX_GPADLS` 256 holds, **measured**: 256 GPADLs of 8,190 frame numbers were created, the 257th to 300th were
@@ -260,20 +260,20 @@ Columns: location, controlling field, cap, worst case, pinned. Locations are `fi
   header for a relid that was not offered. Test: after a failed GPADL the table length is unchanged, and after a
   good one `data.capacity() == 0`.
 
-**Update 2026-12-20 (a5c4de0): U6 is fixed; U5 is still open.** The GPADL table holds at most `MAX_GPADL_BYTES` = 8 MiB (the host's choice): an entry that fails to parse is answered `GPADL_FAILED` and is not kept, a half-built entry counts its declared length, and replacing a handle does not grow the table. Tests: `hvworker-vmbus/tests/gpadl_bounds.rs` (6); passed 2026-12-20 on a `git archive` copy of 39bc014. `WindowsDisk::from_image` still copies the image for every disk it makes.
+**Update 2026-12-20 (a5c4de0): U6 is fixed; U5 is still open.** The GPADL table holds at most `MAX_GPADL_BYTES` = 8 MiB (the host's choice): an entry that fails to parse is answered `GPADL_FAILED` and is not kept, a half-built entry counts its declared length, and replacing a handle does not grow the table. Tests: `hvmkit-vmbus/tests/gpadl_bounds.rs` (6); passed 2026-12-20 on a `git archive` copy of 39bc014. `WindowsDisk::from_image` still copies the image for every disk it makes.
 
-**Update 2026-12-20 (e380474): half-built GPADLs are bounded by count and by age.** The a5c4de0 fix counted a half-built entry's declared length against `MAX_GPADL_BYTES` but let it wait for its bodies without limit. `Host` now holds at most `MAX_INCOMPLETE_GPADLS` = 128 GPADLs whose range bytes have not all arrived (a header over the cap is answered `GPADL_FAILED`, not kept, and counted in `GpadlStats::incomplete_refused`) and drops one that has waited more than `MAX_INCOMPLETE_GPADL_AGE` = 4096 calls of `Host::handle` for its last body (`GpadlStats::incomplete_expired`; a count of calls, not a clock, since the crate has none; the guest is told nothing, and a later body for the dropped handle is ignored like one for an unknown handle). Both are the host's choice and settable with `Host::with_gpadl_limits(GpadlLimits { max_incomplete, max_age })`; a GPADL that arrives whole is not held against the 128, a completed one never expires, and `MAX_GPADLS` (256) and `MAX_GPADL_BYTES` (8 MiB) are unchanged. Tests: `crates/hvworker-vmbus/tests/gpadl_incomplete.rs` (13, among them a seeded fuzz of 20,000 operations); passed 2026-12-20 on a `git archive` copy of 73127af. **U5 is still open.** The state of the others is as in the note above (U1, U2, U4, U6 fixed; U3 in part).
+**Update 2026-12-20 (e380474): half-built GPADLs are bounded by count and by age.** The a5c4de0 fix counted a half-built entry's declared length against `MAX_GPADL_BYTES` but let it wait for its bodies without limit. `Host` now holds at most `MAX_INCOMPLETE_GPADLS` = 128 GPADLs whose range bytes have not all arrived (a header over the cap is answered `GPADL_FAILED`, not kept, and counted in `GpadlStats::incomplete_refused`) and drops one that has waited more than `MAX_INCOMPLETE_GPADL_AGE` = 4096 calls of `Host::handle` for its last body (`GpadlStats::incomplete_expired`; a count of calls, not a clock, since the crate has none; the guest is told nothing, and a later body for the dropped handle is ignored like one for an unknown handle). Both are the host's choice and settable with `Host::with_gpadl_limits(GpadlLimits { max_incomplete, max_age })`; a GPADL that arrives whole is not held against the 128, a completed one never expires, and `MAX_GPADLS` (256) and `MAX_GPADL_BYTES` (8 MiB) are unchanged. Tests: `crates/hvmkit-vmbus/tests/gpadl_incomplete.rs` (13, among them a seeded fuzz of 20,000 operations); passed 2026-12-20 on a `git archive` copy of 73127af. **U5 is still open.** The state of the others is as in the note above (U1, U2, U4, U6 fixed; U3 in part).
 
 
 ## 5. Unknown
 
 | Item | Why unknown |
 |---|---|
-| `hvworker-virtio/src/vsock.rs` (1,100+ lines) | read only for its constants and `send`; the packet loops and the backlog were not traced |
-| `hvworker-vm/src/pci_host.rs` | 875 lines, read for the counters and `notifies` only (sized by the device, not the guest) |
-| `hvworker-vm/src/vm/exits.rs`, `msr.rs` | read for counters only; `msr.rs` `counts: vec![(0, 0); RULES.len()]` is a fixed table |
-| `hvworker-netport` | `lib.rs` read for caps (inject queue, 60-byte frame pad); the switch tests were not read |
-| `hvworker-virtio/src/gpu.rs` after the attach path | the 1,700-line command loop has `MAX_COMMANDS_PER_CALL` 64 and `MAX_COPY_BYTES_PER_CALL` 16 MiB; not traced past that |
+| `hvmkit-virtio/src/vsock.rs` (1,100+ lines) | read only for its constants and `send`; the packet loops and the backlog were not traced |
+| `hvmkit-vm/src/pci_host.rs` | 875 lines, read for the counters and `notifies` only (sized by the device, not the guest) |
+| `hvmkit-vm/src/vm/exits.rs`, `msr.rs` | read for counters only; `msr.rs` `counts: vec![(0, 0); RULES.len()]` is a fixed table |
+| `hvmkit-netport` | `lib.rs` read for caps (inject queue, 60-byte frame pad); the switch tests were not read |
+| `hvmkit-virtio/src/gpu.rs` after the attach path | the 1,700-line command loop has `MAX_COMMANDS_PER_CALL` 64 and `MAX_COPY_BYTES_PER_CALL` 16 MiB; not traced past that |
 
 ## 6. `unwrap`, `expect` and indexing on guest-derived data outside tests
 
@@ -282,13 +282,13 @@ value except as noted.
 
 | Where | What | Guest-reachable? |
 |---|---|---|
-| `hvworker-pci/src/bus.rs:239,243,245,249,251,273,274,276` | `.expect("decoded")`, `.expect("msix")` after `decode` returned a hit of that kind | no: the hit is built from the function's own MSI-X location |
-| `hvworker-pci/src/function.rs:402` | `try_into().expect("4 bytes")` of a 4-byte slice | no |
-| `hvworker-pci/src/function.rs:532` | `table.entry(n).expect("in range")` in `0..table.len()` | no |
-| `hvworker-virtio/src/blk.rs:115` | `MemBackend::new` size | host |
-| `hvworker-vm/src/empty_pci.rs:39,41`, `vm/offers.rs:237` | build-time invariants | host |
-| `hvworker-boot/src/acpi.rs:228` | `panic!` when an AML package is over the PkgLength limit | host-chosen tables |
-| `hvworker-vm/src/initrd_net.rs:186,573-608` | the assembler of the built-in probe initramfs (`expect` there is an assembler method, not `Option::expect`) | no |
+| `hvmkit-pci/src/bus.rs:239,243,245,249,251,273,274,276` | `.expect("decoded")`, `.expect("msix")` after `decode` returned a hit of that kind | no: the hit is built from the function's own MSI-X location |
+| `hvmkit-pci/src/function.rs:402` | `try_into().expect("4 bytes")` of a 4-byte slice | no |
+| `hvmkit-pci/src/function.rs:532` | `table.entry(n).expect("in range")` in `0..table.len()` | no |
+| `hvmkit-virtio/src/blk.rs:115` | `MemBackend::new` size | host |
+| `hvmkit-vm/src/empty_pci.rs:39,41`, `vm/offers.rs:237` | build-time invariants | host |
+| `hvmkit-boot/src/acpi.rs:228` | `panic!` when an AML package is over the PkgLength limit | host-chosen tables |
+| `hvmkit-vm/src/initrd_net.rs:186,573-608` | the assembler of the built-in probe initramfs (`expect` there is an assembler method, not `Option::expect`) | no |
 | `const _: () = assert!` in `hpet.rs:53`, `interrupt.rs:84`, `chipset_host.rs:90`, `host.rs:713` | compile time | no |
 
 Direct indexing of guest bytes was read in: `video.rs` (`m[8]`, `m[9]` after `m.len() >= 0xa` or an exact size,
@@ -304,7 +304,7 @@ values from `u32`s) could wrap on a 32-bit `usize`; `video.rs:755` `a.received +
 
 ## 7. Top five uncapped, with repro
 
-1. **U1 `FrameReader`**: `hvworker-guestlink` frame reader, quadratic drain and no input cap. Repro (scratch copy, release):
+1. **U1 `FrameReader`**: `hvmkit-guestlink` frame reader, quadratic drain and no input cap. Repro (scratch copy, release):
    build 1, 2 and 4 MiB of the 9-byte frame `[5,0,0,0,0x13,0,0,0,0]`, `push` once, loop `next_frame` until `None`;
    measured 0.32 s, 3.5 s, 22.3 s.
 2. **U6 GPADL table**: 256 GPADLs of 8,190 frame numbers are accepted and hold 45.6 MB (2.7 times the frame numbers),
@@ -322,12 +322,12 @@ values from `u32`s) could wrap on a 32-bit `usize`; `video.rs:755` `a.received +
 
 All in `D:\temp\claude\s\783438191693\scratchpad\bnd` (a `git archive HEAD` of `cab3d04`), target directory
 `D:\temp\claude\s\783438191693\scratchpad\bnd_target`. Three throwaway tests, none kept in the repository:
-`bnd_gpadl_memory_and_cap` and `bnd_hostile_range_count` (appended to `host::tests` in `hvworker-vmbus/src/host.rs`) and
-`bnd_frame_quadratic` (`hvworker-guestlink/tests/bnd_frame.rs`). The first `bnd_gpadl_memory_and_cap` run failed
+`bnd_gpadl_memory_and_cap` and `bnd_hostile_range_count` (appended to `host::tests` in `hvmkit-vmbus/src/host.rs`) and
+`bnd_frame_quadratic` (`hvmkit-guestlink/tests/bnd_frame.rs`). The first `bnd_gpadl_memory_and_cap` run failed
 because 8,191 frame numbers do not fit the u16 `range_len` (65,536); 8,190 is the real maximum, which is also a
 measurement of the u16 cap. The first `bnd_frame_quadratic` run, with a 16 MiB case, was stopped by hand after about
 four minutes (process id 52268, mine); the cases were reduced to 1, 2 and 4 MiB.
 
 **Update 2026-12-20 (60b6a15):** this audit was read at `cab3d04` and its counts (89 capped, 6 uncapped, 5 unknown) are as written; none of U1 to U6 was changed by the commits since. Added since and not covered by it: the Multiboot boot mode reads its kernel and modules with a cap (`MAX_KERNEL_FILE_BYTES`, `MAX_MODULE_FILE_BYTES`, `MAX_BOOT_MODULES` = 16, `MAX_BOOT_CMDLINE`, `MAX_BOOT_MODULE_STRING`; `read_capped` stops one byte past the cap), the MMIO decoder is bounded at 15 instruction bytes, `RunReport::mmio_refusals` is keyed by a fixed set of reason names so it cannot grow with guest input, and the display channels hold at most `MAX_QUEUED_EVENTS` = 32 events per queue and deliver `MAX_EVENTS_PER_POLL` = 8 per poll. The Linux `--kernel` and `--initrd` reads of U2 were not re-read in this pass. Section 5's unread `vm/exits.rs` is now the memory arm that calls the bridge; it was not re-audited.
 
-**Update 2026-12-20 (73127af):** one counter test was added without a code change, `crates/hvworker-vm/tests/pci_dropped.rs` (4 tests; `PciHost::dropped` saturates at `u32::MAX`; this is the U4 counter of `docs/security-review-2026-12-20.md` F8, see there). No other row of this audit was re-read: the new real-partition runs (`docs/string-mmio-real-run-2026-12-20.md`, `docs/multiboot-cli-real-run-2026-12-20.md`) exercised the 4096-element string cap (4097 requested elements stopped at 4096, `mmio_string_elements` 4096, WHP accepted the partial completion) and the `--ide-disk` path; that is a record of those runs only.
+**Update 2026-12-20 (73127af):** one counter test was added without a code change, `crates/hvmkit-vm/tests/pci_dropped.rs` (4 tests; `PciHost::dropped` saturates at `u32::MAX`; this is the U4 counter of `docs/security-review-2026-12-20.md` F8, see there). No other row of this audit was re-read: the new real-partition runs (`docs/string-mmio-real-run-2026-12-20.md`, `docs/multiboot-cli-real-run-2026-12-20.md`) exercised the 4096-element string cap (4097 requested elements stopped at 4096, `mmio_string_elements` 4096, WHP accepted the partial completion) and the `--ide-disk` path; that is a record of those runs only.

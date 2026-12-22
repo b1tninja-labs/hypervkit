@@ -8,12 +8,12 @@
 #![allow(clippy::assert_is_empty, clippy::doc_markdown, clippy::unused_self)]
 #![allow(clippy::many_single_char_names, clippy::too_many_lines)]
 
-use hvworker_virtio::GuestMemory;
-use hvworker_virtio::gpu::{self, GpuDevice};
-use hvworker_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
-use hvworker_virtio::queue::DESC_F_WRITE;
+use hvmkit_virtio::GuestMemory;
+use hvmkit_virtio::gpu::{self, GpuDevice};
+use hvmkit_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
+use hvmkit_virtio::queue::DESC_F_WRITE;
 
-use hvworker_testkit::World;
+use hvmkit_testkit::World;
 
 const CTRL: usize = gpu::CONTROLQ as usize;
 const CUR: usize = gpu::CURSORQ as usize;

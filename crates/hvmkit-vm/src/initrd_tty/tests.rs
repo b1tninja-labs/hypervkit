@@ -1,4 +1,4 @@
-//! The program cannot be run without a guest (`hvworker/tests/serial_stdin_real.rs` does that); these check what can be
+//! The program cannot be run without a guest (`hvmkit/tests/serial_stdin_real.rs` does that); these check what can be
 //! checked on the bytes.
 
 use super::*;

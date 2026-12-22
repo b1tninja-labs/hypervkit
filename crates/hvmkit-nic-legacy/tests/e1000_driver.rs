@@ -11,8 +11,8 @@
 mod e1000_common;
 
 use e1000_common::*;
-use hvworker_nic_legacy::e1000::{self as e, E1000};
-use hvworker_pci::Space;
+use hvmkit_nic_legacy::e1000::{self as e, E1000};
+use hvmkit_pci::Space;
 
 const BCAST: [u8; 6] = [0xff; 6];
 

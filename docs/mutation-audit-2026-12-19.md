@@ -2,7 +2,7 @@
 
 A hand-rolled mutation audit of eight crates. `cargo-mutants` is not installed and nothing was installed, so each
 mutation was made by a small script that edits one line, runs the crate's tests, records the verdict and restores the
-file. Nothing in `D:\code\hvworker` other than this document was touched.
+file. Nothing in `D:\code\hvmkit` other than this document was touched.
 
 ## Method and commands
 
@@ -10,9 +10,9 @@ The base is commit `7fff5c6` (the HEAD when the scratch copy was made; the branc
 other agents' uncommitted work is not in the copy). A byte-for-byte compare of the scratch tree with
 `git archive 7fff5c6` after the last mutation showed no difference, so every mutated file was restored.
 
-    git archive HEAD | tar -x -C <scratch>/mut          # scratch copy, never D:\code\hvworker
+    git archive HEAD | tar -x -C <scratch>/mut          # scratch copy, never D:\code\hvmkit
     export CARGO_TARGET_DIR=<scratch>/tgt               # its own target directory
-    cd <scratch>/mut && cargo test -p hvworker-<crate> --offline   # per mutation, one crate only
+    cd <scratch>/mut && cargo test -p hvmkit-<crate> --offline   # per mutation, one crate only
     diff -rq <scratch>/fresh <scratch>/mut              # fresh `git archive 7fff5c6` vs the mutated tree: empty
 
 No ignored test and no partition was run, nothing was downloaded. The verdict is the exit status of
@@ -25,14 +25,14 @@ There are 160 distinct mutants.
 
 | crate | killed | survived | of which equivalent/dead | compile error |
 |---|---|---|---|---|
-| hvworker-vmbus | 13 | 7 | 2 | 0 |
-| hvworker-hv | 15 | 4 | 2 | 0 |
-| hvworker-pci | 15 | 5 | 2 | 0 |
-| hvworker-chipset | 14 | 5 | 2 | 0 |
-| hvworker-netswitch | 11 | 3 | 0 | 0 |
-| hvworker-netpeer | 9 | 12 | 0 | 0 |
-| hvworker-netvsc | 14 | 7 | 1 | 0 |
-| hvworker-virtio | 16 | 10 | 0 | 1 (re-run, see note) |
+| hvmkit-vmbus | 13 | 7 | 2 | 0 |
+| hvmkit-hv | 15 | 4 | 2 | 0 |
+| hvmkit-pci | 15 | 5 | 2 | 0 |
+| hvmkit-chipset | 14 | 5 | 2 | 0 |
+| hvmkit-netswitch | 11 | 3 | 0 | 0 |
+| hvmkit-netpeer | 9 | 12 | 0 | 0 |
+| hvmkit-netvsc | 14 | 7 | 1 | 0 |
+| hvmkit-virtio | 16 | 10 | 0 | 1 (re-run, see note) |
 | total | 107 | 53 | 9 | 1 |
 
 "Equivalent/dead" is a judgement from reading the code, with the reason in the table; those rows need no test. The
@@ -42,18 +42,18 @@ which drop reason or counter fires.
 
 ## The five most worrying survivors
 
-1. `hvworker-virtio` `queue.rs:388` and `:453` (with `:391` and `:436`): a descriptor head equal to the queue size, and
+1. `hvmkit-virtio` `queue.rs:388` and `:453` (with `:391` and `:436`): a descriptor head equal to the queue size, and
    an indirect `next` equal to the entry count, are not tested as out of range, so a one-past-the-end descriptor read
    could slip in unnoticed; the chain-length caps are off-by-one untested too. Guest-controlled indices in the
    virtqueue walker.
-2. `hvworker-netpeer` `lib.rs:991` (`in_pool` upper bound): the address `pool_first + pool_size` would be treated as
+2. `hvmkit-netpeer` `lib.rs:991` (`in_pool` upper bound): the address `pool_first + pool_size` would be treated as
    inside the DHCP pool and could be offered.
-3. `hvworker-netswitch` `lib.rs:451`: the pinned-source (anti-spoof) check is skipped for a frame of exactly
+3. `hvmkit-netswitch` `lib.rs:451`: the pinned-source (anti-spoof) check is skipped for a frame of exactly
    `MIN_FRAME` bytes and no test notices.
-4. `hvworker-vmbus` `ring.rs:327`, `:254`, `:321`, `:247`: the ring reader accepts a packet whose length field is one
+4. `hvmkit-vmbus` `ring.rs:327`, `:254`, `:321`, `:247`: the ring reader accepts a packet whose length field is one
    qword (shorter than the 16-byte header), the write and read paths do not test an index equal to the data size,
    and the writer's upper bound on the data offset is untested. All of it guest-written ring contents.
-5. `hvworker-netvsc` `responder.rs:414`, `:404`, `:419`: a page-list range with offset 4096 (it must be below a page),
+5. `hvmkit-netvsc` `responder.rs:414`, `:404`, `:419`: a page-list range with offset 4096 (it must be below a page),
    and the exact range, page and byte caps, are untested. Also `netpeer` `lib.rs:873` (a 224.x.x.x multicast source is
    not tested as refused) is close behind.
 

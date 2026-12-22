@@ -1,4 +1,4 @@
-//! Argument parsing and validation for the `hvworker` program. Everything here is pure: no file is opened and no
+//! Argument parsing and validation for the `hvmkit` program. Everything here is pure: no file is opened and no
 //! partition is made, so it is all unit-tested.
 //!
 //! # Exit codes
@@ -14,18 +14,16 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::netsim::{DEFAULT_POOL, PeerOption};
-use hvworker_vm::UnknownMsrPolicy;
-use hvworker_vm::fb::{FbConfig, MAX_SNAPSHOT_FILES};
-use hvworker_vm::legacy_pci::{CARD_MAC, LegacyNic, LegacyNicKind};
-use hvworker_vm::pci_host::{
-    GPU_MAX_HEIGHT, GPU_MAX_WIDTH, GPU_MIN_DIMENSION, GpuConfig, PciExtras,
-};
-use hvworker_vm::vm::AtaCompat;
-use hvworker_vm::vm::multiboot_boot::{MAX_BOOT_CMDLINE, MAX_BOOT_MODULE_STRING, MAX_BOOT_MODULES};
-use hvworker_vm::vm::{
+use hvmkit_vm::UnknownMsrPolicy;
+use hvmkit_vm::fb::{FbConfig, MAX_SNAPSHOT_FILES};
+use hvmkit_vm::legacy_pci::{CARD_MAC, LegacyNic, LegacyNicKind};
+use hvmkit_vm::pci_host::{GPU_MAX_HEIGHT, GPU_MAX_WIDTH, GPU_MIN_DIMENSION, GpuConfig, PciExtras};
+use hvmkit_vm::vm::AtaCompat;
+use hvmkit_vm::vm::multiboot_boot::{MAX_BOOT_CMDLINE, MAX_BOOT_MODULE_STRING, MAX_BOOT_MODULES};
+use hvmkit_vm::vm::{
     GuestDialect, VmConfig, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, ram_limit,
 };
-use hvworker_vm::vm::{HEARTBEAT_INSTANCE, KVP_INSTANCE, SHUTDOWN_INSTANCE, TIMESYNC_INSTANCE};
+use hvmkit_vm::vm::{HEARTBEAT_INSTANCE, KVP_INSTANCE, SHUTDOWN_INSTANCE, TIMESYNC_INSTANCE};
 
 /// Success.
 pub const EXIT_OK: u8 = 0;
@@ -53,7 +51,7 @@ pub const DEFAULT_MEM_MIB: u64 = 256;
 pub const DEFAULT_CPUS: u8 = 1;
 /// Default run time limit in seconds.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 60;
-/// The kernel command line of `hvworker-vm/tests/linux.rs`.
+/// The kernel command line of `hvmkit-vm/tests/linux.rs`.
 pub const DEFAULT_CMDLINE: &str = "earlycon=uart8250,io,0x3f8,115200 console=ttyS0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000 loglevel=8 rdinit=/init";
 /// Where `--kernel wsl` looks, in order.
 pub const WSL_KERNEL_CANDIDATES: &[&str] = &[r"C:\Program Files\WSL\tools\kernel"];
@@ -61,8 +59,8 @@ pub const WSL_KERNEL_CANDIDATES: &[&str] = &[r"C:\Program Files\WSL\tools\kernel
 /// is `/dev/console`, the 8250 ports are off, and the bootconsole stays so that early messages are kept).
 pub const CMDLINE_HVC0_RECORD: &str = "earlycon=uart8250,io,0x3f8,115200 keep_bootcon console=ttyS0 console=hvc0 8250.nr_uarts=0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000 loglevel=8 rdinit=/init";
 /// Largest `--netvsc-trailing-pad`: the receive section a frame and its pad must fit
-/// (`hvworker_netvsc::RECV_SECTION_SIZE`).
-pub const MAX_NETVSC_TRAILING_PAD: usize = hvworker_vm::netvsc::RECV_SECTION_SIZE as usize;
+/// (`hvmkit_netvsc::RECV_SECTION_SIZE`).
+pub const MAX_NETVSC_TRAILING_PAD: usize = hvmkit_vm::netvsc::RECV_SECTION_SIZE as usize;
 /// Most `--probe` channels.
 pub const MAX_PROBES: usize = 4;
 /// Longest probe name, in bytes.
@@ -76,7 +74,7 @@ pub const KVP_DAEMON_MARGIN_SECS: u64 = 10;
 /// `console=` so that the serial port stays the console of record (the last `console=` names `/dev/console`).
 pub const FB_CONSOLE: &str = "console=tty0";
 /// What the `builtin-hvc-writer` initrd writes to the console.
-pub const HVC_WRITER_MESSAGE: &[u8] = b"hello from hvworker\n";
+pub const HVC_WRITER_MESSAGE: &[u8] = b"hello from hvmkit\n";
 
 /// Where the kernel comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,15 +92,15 @@ pub enum KernelSource {
 pub enum InitrdSource {
     /// None: an empty initrd.
     None,
-    /// `hvworker_vm::initrd::sleeper_initrd()`.
+    /// `hvmkit_vm::initrd::sleeper_initrd()`.
     BuiltinSleeper,
-    /// `hvworker_vm::initrd::hvc_writer_initrd(`[`HVC_WRITER_MESSAGE`]`)`.
+    /// `hvmkit_vm::initrd::hvc_writer_initrd(`[`HVC_WRITER_MESSAGE`]`)`.
     BuiltinHvcWriter,
-    /// `hvworker_vm::initrd::kvp_daemon_initrd_for(`[`RunOptions::kvp_daemon_seconds`]`)`; implies `--kvp`.
+    /// `hvmkit_vm::initrd::kvp_daemon_initrd_for(`[`RunOptions::kvp_daemon_seconds`]`)`; implies `--kvp`.
     BuiltinKvpDaemon,
-    /// `hvworker_vm::initrd_net::net_probe_initrd()`: ARP, DHCP and ICMP echo against the `--net-peer`.
+    /// `hvmkit_vm::initrd_net::net_probe_initrd()`: ARP, DHCP and ICMP echo against the `--net-peer`.
     BuiltinNetProbe,
-    /// `hvworker_vm::initrd_tty::serial_echo_initrd()`: echoes the lines typed into `ttyS0`; needs `--serial-stdin`.
+    /// `hvmkit_vm::initrd_tty::serial_echo_initrd()`: echoes the lines typed into `ttyS0`; needs `--serial-stdin`.
     BuiltinSerialEcho,
     /// A file.
     Path(PathBuf),
@@ -111,7 +109,7 @@ pub enum InitrdSource {
 /// One `--probe`: a `VMBus` channel that offers any device class and says nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeOption {
-    /// Class GUID bytes, mixed-endian (as `hvworker_vmbus::message::Offer` holds them).
+    /// Class GUID bytes, mixed-endian (as `hvmkit_vmbus::message::Offer` holds them).
     pub class: [u8; 16],
     /// Instance GUID bytes, mixed-endian.
     pub instance: [u8; 16],
@@ -148,7 +146,7 @@ pub enum ConsoleOfRecord {
 }
 
 /// `--terminal-control`: whether the followed serial output of a `--serial-stdin` run keeps its terminal controls
-/// ([`hvworker_vm::follow::terminal`]).
+/// ([`hvmkit_vm::follow::terminal`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TerminalControl {
     /// When standard output is a console that accepts VT sequences and there are no `--timestamps`.
@@ -319,7 +317,7 @@ impl fmt::Debug for RunOptions {
     }
 }
 
-/// The options of `hvworker run`.
+/// The options of `hvmkit run`.
 #[derive(Clone, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)] // independent on/off switches for independent devices, not a state machine
 pub struct RunOptions {
@@ -602,7 +600,7 @@ fn parse_ipv4(flag: &str, value: &str) -> Result<[u8; 4], UsageError> {
 }
 
 /// The most addresses `--net-dhcp` accepts (the peer's `MAX_LEASES`).
-pub const MAX_DHCP_POOL: u64 = hvworker_netpeer::MAX_LEASES as u64;
+pub const MAX_DHCP_POOL: u64 = hvmkit_netpeer::MAX_LEASES as u64;
 
 /// Parses `--net-dhcp` as `<first>:<size>` (the last octet of the first pool address, and the count) or `off` (`None`).
 fn parse_dhcp(value: &str) -> Result<Option<(u8, u8)>, UsageError> {
@@ -705,7 +703,7 @@ pub fn with_framebuffer_console(cmdline: &str) -> String {
     }
 }
 
-/// The exit-code table at the end of `hvworker --help`.
+/// The exit-code table at the end of `hvmkit --help`.
 const HELP_EXIT_CODES: &str = "
 EXIT CODES:
     0  ok (deadline reached, guest halted or guest powered off; info and --help)
@@ -714,18 +712,18 @@ EXIT CODES:
     4  run ended with a failed call or an exit the monitor does not handle
 ";
 
-/// The text of `hvworker --help`.
+/// The text of `hvmkit --help`.
 #[must_use]
 #[allow(clippy::too_many_lines)] // one entry per flag, in one literal
 pub fn help_text() -> String {
     let options = format!(
-        "hvworker {version}: a user-mode virtual machine monitor on the Windows Hypervisor Platform
+        "hvmkit {version}: a user-mode virtual machine monitor on the Windows Hypervisor Platform
 
 USAGE:
-    hvworker run --kernel <path|wsl> [OPTIONS]
-    hvworker run --multiboot-kernel <path> [OPTIONS]
-    hvworker info
-    hvworker --help
+    hvmkit run --kernel <path|wsl> [OPTIONS]
+    hvmkit run --multiboot-kernel <path> [OPTIONS]
+    hvmkit info
+    hvmkit --help
 
 RUN OPTIONS:
     --kernel <path|wsl>     bzImage to boot (required); 'wsl' uses the first existing of:
@@ -735,7 +733,7 @@ RUN OPTIONS:
                             builtin-kvp-daemon registers with the guest's hv_kvp driver, logs to /dev/kmsg,
                             never answers a request, and implies --kvp; builtin-net-probe: ARP, DHCP, ICMP on eth0 (--net-peer)
                             also builtin-serial-echo: echoes lines typed into ttyS0 (needs --serial-stdin)
-    --cmdline <str>         kernel command line; default is the one of hvworker-vm/tests/linux.rs
+    --cmdline <str>         kernel command line; default is the one of hvmkit-vm/tests/linux.rs
     --cpus <N>              virtual processors, {min_cpus} to {max_cpus}; default {cpus}
     --mem-mib <N>           guest memory in MiB, {min_mem} to {max_mem}; default {mem}
     --console               attach the virtio console; its output is printed to stdout after the run
@@ -828,7 +826,7 @@ RUN OPTIONS:
                             --windows-frequency-msrs
     --multiboot-kernel <path>
                             boot a Multiboot (version 1) kernel, ELF32, instead of a Linux bzImage, entered in 32-bit
-                            protected mode with its modules and information structure placed by hvworker. Opt-in and
+                            protected mode with its modules and information structure placed by hvmkit. Opt-in and
                             **unverified**: no partition has run it, and whether the hypervisor accepts its entry
                             registers is not known. Not with --kernel or any Linux, PCI, framebuffer, VMBus-service or
                             Windows option. The file is opened read-only, at most 1 GiB; its path is not printed
@@ -882,9 +880,9 @@ RUN OPTIONS:
         max_kvp = MAX_KVP_DAEMON_SECONDS,
         max_probes = MAX_PROBES,
         max_name = MAX_PROBE_NAME,
-        fb_min = hvworker_vm::fb::FB_MIN_DIMENSION,
-        fb_max_w = hvworker_vm::fb::FB_MAX_WIDTH,
-        fb_max_h = hvworker_vm::fb::FB_MAX_HEIGHT,
+        fb_min = hvmkit_vm::fb::FB_MIN_DIMENSION,
+        fb_max_w = hvmkit_vm::fb::FB_MAX_WIDTH,
+        fb_max_h = hvmkit_vm::fb::FB_MAX_HEIGHT,
         fb_periodic = MAX_SNAPSHOT_FILES - 1,
         max_pad = MAX_NETVSC_TRAILING_PAD,
         max_modules = MAX_BOOT_MODULES,
@@ -1257,8 +1255,8 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         Some(v) => Some(number(
             "--tsc-hz",
             v,
-            hvworker_sys::MIN_PROCESSOR_CLOCK_HZ,
-            hvworker_sys::MAX_PROCESSOR_CLOCK_HZ,
+            hvmkit_sys::MIN_PROCESSOR_CLOCK_HZ,
+            hvmkit_sys::MAX_PROCESSOR_CLOCK_HZ,
         )?),
     };
     let mut probes: Vec<ProbeOption> = Vec::new();
@@ -1812,8 +1810,8 @@ pub fn check_initrd(
 
 /// The process exit code for how a run ended.
 #[must_use]
-pub fn exit_code(ending: &hvworker_vm::Ending) -> u8 {
-    use hvworker_vm::Ending;
+pub fn exit_code(ending: &hvmkit_vm::Ending) -> u8 {
+    use hvmkit_vm::Ending;
     match ending {
         Ending::Deadline
         | Ending::Halt { .. }
@@ -1832,10 +1830,10 @@ pub const fn mem_bytes(options: &RunOptions) -> u64 {
 
 /// What the program prints after a run without `--follow`: the console output (when there is one), then the `--- serial ---`
 /// line and the serial text. Both streams are guest output and untrusted, so each goes through the same filter as the
-/// `--follow` stream ([`hvworker_vm::follow::sanitise`]): no escape, OSC or other control byte reaches the person's terminal.
+/// `--follow` stream ([`hvmkit_vm::follow::sanitise`]): no escape, OSC or other control byte reaches the person's terminal.
 #[must_use]
 pub fn stream_output(console: Option<&[u8]>, serial: &[u8]) -> Vec<u8> {
-    use hvworker_vm::follow::sanitise;
+    use hvmkit_vm::follow::sanitise;
     let mut out = Vec::new();
     if let Some(console) = console {
         out.extend_from_slice(&sanitise(console));

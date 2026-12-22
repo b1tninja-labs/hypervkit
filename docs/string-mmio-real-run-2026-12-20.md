@@ -1,17 +1,17 @@
 # String instructions against emulated MMIO on a real partition, 2026-12-20
 
 The owner approved (in chat, 2026-12-20) running the ignored partition tests without asking and widening the envelope as needed.
-This records a run of the string-MMIO path (`crates/hvworker-vm/src/vm/mmio_string.rs`: `movs` and `stos`, with and without `rep`,
+This records a run of the string-MMIO path (`crates/hvmkit-vm/src/vm/mmio_string.rs`: `movs` and `stos`, with and without `rep`,
 between guest RAM and a device window the monitor emulates) against WHP; no earlier real-partition record of it exists in `docs/`. Its module contract marked three points "whether WHP accepts that is unconfirmed" or "from memory"; the table at the end
 says which of them this run settled.
 
 ## What ran
 
-- Tree: a clean `git archive HEAD` copy (`0ce67e9`) with the new files overlaid (`crates/hvworker/tests/string_mmio_real.rs`,
-  `crates/hvworker/tests/stub_asm/mod.rs`, `scripts/run-guest-tests.ps1`), a `CARGO_TARGET_DIR` outside the repository.
+- Tree: a clean `git archive HEAD` copy (`0ce67e9`) with the new files overlaid (`crates/hvmkit/tests/string_mmio_real.rs`,
+  `crates/hvmkit/tests/stub_asm/mod.rs`, `scripts/run-guest-tests.ps1`), a `CARGO_TARGET_DIR` outside the repository.
 - Command: `powershell -File scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter string_mmio -TimeoutSeconds 60`
   (the script's lock; one partition at a time). Final run: all 15 tests **passed**, each in 0.1 s to 0.6 s. Log directory of that run:
-  `D:\temp\hvworker-guest-logs-20261220-120112` (the three tests named below that were tightened afterwards were re-run with the
+  `D:\temp\hvmkit-guest-logs-20261220-120112` (the three tests named below that were tightened afterwards were re-run with the
   same result).
 - Envelope: 64 MiB, one vCPU, 10 s run deadline, no disk, no network, no PCI device, no VMBus service; `VmConfig::chipset` on
   (I/O APIC at 0xFEC00000, HPET at 0xFED00000), `legacy_irq` off. No existing VM, nothing under `D:\hurd`, no image of anyone

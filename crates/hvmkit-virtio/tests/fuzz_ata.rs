@@ -1,4 +1,4 @@
-//! Seeded, deterministic, dependency-free fuzz of the ATA PIO disk (`hvworker_virtio::ata::AtaDisk`) at the
+//! Seeded, deterministic, dependency-free fuzz of the ATA PIO disk (`hvmkit_virtio::ata::AtaDisk`) at the
 //! task-file level, in both `AtaCompat::Strict` and `AtaCompat::Legacy`, through the public port interface.
 //!
 //! Each session resets the channel, programs a random task file (LBA28, LBA48 with the previous-value registers,
@@ -18,14 +18,14 @@
     clippy::doc_markdown
 )]
 
-use hvworker_virtio::ata::{
+use hvmkit_virtio::ata::{
     AtaCompat, AtaDisk, CMD_CHECK_POWER_MODE, CMD_DIAGNOSTIC, CMD_FLUSH_CACHE, CMD_IDENTIFY,
     CMD_IDLE, CMD_INIT_PARAMS, CMD_READ, CMD_READ_EXT, CMD_READ_MULTIPLE, CMD_READ_VERIFY,
     CMD_RECALIBRATE, CMD_SEEK, CMD_SET_FEATURES, CMD_SET_MULTIPLE, CMD_STANDBY, CMD_WRITE,
     CMD_WRITE_EXT, CMD_WRITE_MULTIPLE, CTL_SRST, REG_ALT_STATUS, REG_COUNT, REG_DATA, REG_DRIVE,
     REG_ERROR, REG_LBA_HIGH, REG_LBA_LOW, REG_LBA_MID, REG_STATUS, ST_BSY, ST_DRQ, ST_ERR,
 };
-use hvworker_virtio::{BlockBackend, MemBackend};
+use hvmkit_virtio::{BlockBackend, MemBackend};
 
 const SECTORS: u64 = 48;
 const SECTOR: usize = 512;

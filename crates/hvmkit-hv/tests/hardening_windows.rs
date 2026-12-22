@@ -1,18 +1,18 @@
-//! The Windows-shaped profile of `hvworker_hv::ic` (`IcProfile::WindowsShaped`), one test per mismatch proposed in
+//! The Windows-shaped profile of `hvmkit_hv::ic` (`IcProfile::WindowsShaped`), one test per mismatch proposed in
 //! `docs/ghidra-icsvc-findings.md` section 10, plus the guarantee that the default profile still produces the bytes the
 //! Linux observations pin.
 //!
 //! Every Windows claim here is **confirmed by decompile** of the guest's `icsvc.dll` (the findings section is named in each
 //! test), **not observed**: no Windows guest has run against this codec. The small `guest_*` functions below are models of
 //! the decompiled guest checks, written from the findings, and exist so a test can ask "would the guest take this".
-//! Item 9 of section 10 (per-type instance GUIDs) belongs to the offers module of `hvworker-vm` and is not tested here.
+//! Item 9 of section 10 (per-type instance GUIDs) belongs to the offers module of `hvmkit-vm` and is not tested here.
 #![allow(clippy::doc_markdown, clippy::missing_panics_doc)]
 
-use hvworker_hv::ic::timesync::{
+use hvmkit_hv::ic::timesync::{
     self, ClockSource, FLAG_PROBE, FLAG_SAMPLE, FLAG_SYNC, FixedClock, SystemClock, TimeSample,
     UNIX_EPOCH_AS_TICKS, WINDOWS_PAYLOAD_SIZE,
 };
-use hvworker_hv::ic::{
+use hvmkit_hv::ic::{
     HEADER_SIZE, IcError, IcHeader, IcProfile, IcVersion, IcVersions, NEGOTIATE_TYPE, REPLY_FLAGS,
     heartbeat, kvp, negotiate, parse_packet, shutdown,
 };
@@ -188,13 +188,13 @@ fn heartbeat_reply_of_40_bytes_is_read_but_the_host_buffer_refuses_it() {
     assert!(heartbeat::is_valid_reply_for(LINUX, 9, &reply));
     assert_eq!(heartbeat::seq_for(LINUX, &reply), Ok(10));
     // Any length from 16 to the packet limit reads the first 8 bytes only.
-    for n in [16, 17, 39, 41, 1000, hvworker_hv::ic::MAX_PAYLOAD] {
+    for n in [16, 17, 39, 41, 1000, hvmkit_hv::ic::MAX_PAYLOAD] {
         let mut p = vec![0xeeu8; n];
         p[..8].copy_from_slice(&3u64.to_le_bytes());
         assert_eq!(heartbeat::seq_for(WIN, &p), Ok(3), "len {n}");
     }
     assert_eq!(
-        heartbeat::seq_for(WIN, &vec![0; hvworker_hv::ic::MAX_PAYLOAD + 1]),
+        heartbeat::seq_for(WIN, &vec![0; hvmkit_hv::ic::MAX_PAYLOAD + 1]),
         Err(IcError::TooLong)
     );
 }
@@ -369,7 +369,7 @@ fn timesync_reply_of_24_bytes_parses() {
         Err(IcError::SizeMismatch)
     );
     assert_eq!(
-        TimeSample::from_payload_for(WIN, &vec![0; hvworker_hv::ic::MAX_PAYLOAD + 1]),
+        TimeSample::from_payload_for(WIN, &vec![0; hvmkit_hv::ic::MAX_PAYLOAD + 1]),
         Err(IcError::TooLong)
     );
     let mut zero = echo;
@@ -664,7 +664,7 @@ fn a_windows_kvp_offer_without_5_0_is_a_failed_negotiation_and_5_0_is_chosen_oth
     let guest = [V5];
     assert_eq!(negotiate::pick(&guest, &[V3, V4, V5]), Some(V5));
     assert_eq!(negotiate::pick(&guest, &[V3, V4]), None);
-    // The frame list 1.0, 3.0: hvworker's host list picks 3.0.
+    // The frame list 1.0, 3.0: hvmkit's host list picks 3.0.
     assert_eq!(
         negotiate::pick(&[V1, V3], &negotiate::HOST_FRAME_VERSIONS),
         Some(V3)
@@ -742,11 +742,11 @@ fn negotiate_failure_reply_is_reported_as_no_common_version() {
 #[test]
 fn message_size_limits_agree_with_the_guest() {
     // Item 10: 0x33ec payload, 0x3400 packet, header 0x14.
-    assert_eq!(hvworker_hv::ic::MAX_PAYLOAD, 0x33ec);
-    assert_eq!(hvworker_hv::ic::MAX_PACKET, 0x3400);
+    assert_eq!(hvmkit_hv::ic::MAX_PAYLOAD, 0x33ec);
+    assert_eq!(hvmkit_hv::ic::MAX_PACKET, 0x3400);
     assert_eq!(HEADER_SIZE, 0x14);
     assert_eq!(
-        hvworker_hv::ic::MAX_PAYLOAD + HEADER_SIZE,
-        hvworker_hv::ic::MAX_PACKET
+        hvmkit_hv::ic::MAX_PAYLOAD + HEADER_SIZE,
+        hvmkit_hv::ic::MAX_PACKET
     );
 }

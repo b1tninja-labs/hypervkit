@@ -9,13 +9,13 @@ use crate::chipset_host::ChipsetHost;
 use crate::clock::{Clock, ManualClock, SystemClock};
 use crate::pci_host::{PciDevices, PciHost};
 use crate::services::{IcChannel, IcKind};
-use hvworker_sys::{
+use hvmkit_sys::{
     EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, EXIT_MSR_ACCESS, ExitContext, GuestMemory, HResult,
     InterruptControl, REG_PENDING_EVENT, RegisterValue, Run, reg,
 };
-use hvworker_vmbus::HvMessage;
-use hvworker_vmbus::message::{self, InitiateContact, Open};
-use hvworker_vmbus::probe::{ChannelId, ProbeEvent, ProbeResponder};
+use hvmkit_vmbus::HvMessage;
+use hvmkit_vmbus::message::{self, InitiateContact, Open};
+use hvmkit_vmbus::probe::{ChannelId, ProbeEvent, ProbeResponder};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -659,7 +659,7 @@ fn print_line(monitor: &mut Monitor, line: &str) {
 }
 
 fn a_shutdown_channel(monitor: &mut Monitor) {
-    let ring = |first: u64| hvworker_vmbus::Ring::new((first..first + 4).collect()).unwrap();
+    let ring = |first: u64| hvmkit_vmbus::Ring::new((first..first + 4).collect()).unwrap();
     monitor.channels.push(IcChannel::new(
         3,
         IcKind::Shutdown,
@@ -865,7 +865,7 @@ fn an_hpet_timer_wakes_the_monitor_once_and_its_interrupt_is_requested_from_the_
     let sent = hv.interrupts.lock().unwrap().clone();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].vector, 0x41);
-    assert_eq!(sent[0].trigger_mode, hvworker_sys::TriggerMode::Edge);
+    assert_eq!(sent[0].trigger_mode, hvmkit_sys::TriggerMode::Edge);
     assert!(m.next_due().is_none(), "a one-shot is spent");
     assert!(!m.wake_if_due(&hv));
 }
@@ -924,9 +924,9 @@ fn an_apic_eoi_exit_reaches_the_chipset_when_there_is_one_and_ends_the_run_when_
 
 // ---- VMBus probe channels (VmConfig::probe) ----
 
-use hvworker_vmbus::probe::{MAX_PROBE_BYTES, MAX_PROBE_EVENTS, MAX_PROBE_PACKETS};
-use hvworker_vmbus::ring::{Ring, split_gpadl};
-use hvworker_vmbus::{Packet, Reply};
+use hvmkit_vmbus::probe::{MAX_PROBE_BYTES, MAX_PROBE_EVENTS, MAX_PROBE_PACKETS};
+use hvmkit_vmbus::ring::{Ring, split_gpadl};
+use hvmkit_vmbus::{Packet, Reply};
 
 /// A class GUID no integration component uses (the storage candidate of `docs/vmbus-storage-plan.md`, typed as bytes).
 const PROBE_CLASS: [u8; 16] = [
@@ -1606,7 +1606,7 @@ fn an_msr_the_table_does_not_cover_writes_only_the_pending_event_and_leaves_rip(
             writes,
             [(
                 0,
-                vec![(REG_PENDING_EVENT, hvworker_sys::pending_gp_fault().0)]
+                vec![(REG_PENDING_EVENT, hvmkit_sys::pending_gp_fault().0)]
             )],
             "write {write}: no Rax, Rdx or Rip"
         );
@@ -1722,7 +1722,7 @@ fn under_read_zero_a_processor_the_vm_does_not_have_still_gets_the_fault() {
         hv.register_writes.lock().unwrap().clone(),
         [(
             5,
-            vec![(REG_PENDING_EVENT, hvworker_sys::pending_gp_fault().0)]
+            vec![(REG_PENDING_EVENT, hvmkit_sys::pending_gp_fault().0)]
         )]
     );
 }
@@ -1738,7 +1738,7 @@ fn a_processor_the_vm_does_not_have_gets_the_fault_not_a_register_and_not_a_pani
         hv.register_writes.lock().unwrap().clone(),
         [(
             5,
-            vec![(REG_PENDING_EVENT, hvworker_sys::pending_gp_fault().0)]
+            vec![(REG_PENDING_EVENT, hvmkit_sys::pending_gp_fault().0)]
         )]
     );
     assert_eq!(m.vp_exits, [0], "no counter belongs to vp 5");
@@ -1957,7 +1957,7 @@ fn an_idle_run_with_a_net_pump_calls_it_at_the_poll_rate_and_not_in_a_loop() {
 fn a_net_backend_without_a_net_device_is_refused_before_a_partition_is_made_or_not_at_all() {
     // `boot_linux_configured` needs a hypervisor, so the check is exercised through the host it builds.
     use crate::pci_host::{BoxedNetBackend, PciExtras};
-    let backend: BoxedNetBackend = Box::<hvworker_virtio::net::EchoBackend>::default();
+    let backend: BoxedNetBackend = Box::<hvmkit_virtio::net::EchoBackend>::default();
     let refused = PciHost::with_extras(
         &PciDevices {
             console: true,
@@ -1970,16 +1970,16 @@ fn a_net_backend_without_a_net_device_is_refused_before_a_partition_is_made_or_n
 }
 
 /// Monitor-level tests of the Windows-shaped dialect: the configured host, its offers and a scripted Windows guest through
-/// the real [`Monitor`] and [`hvworker_vmbus::Host`] in memory. The guest side is scripted from the findings, not observed:
+/// the real [`Monitor`] and [`hvmkit_vmbus::Host`] in memory. The guest side is scripted from the findings, not observed:
 /// no Windows guest has run.
 mod dialect {
     use super::*;
     use crate::services::pipe_packet;
     use crate::vm::GuestDialect;
-    use hvworker_hv::ic::{self, IcHeader, IcProfile, IcVersion};
-    use hvworker_netvsc::NetProfile;
-    use hvworker_vmbus::Ring;
-    use hvworker_vmbus::message::{InitiateContact, kind};
+    use hvmkit_hv::ic::{self, IcHeader, IcProfile, IcVersion};
+    use hvmkit_netvsc::NetProfile;
+    use hvmkit_vmbus::Ring;
+    use hvmkit_vmbus::message::{InitiateContact, kind};
 
     const V6_0: u32 = 6 << 16;
     const V5_3: u32 = 5 << 16 | 3;
@@ -2430,7 +2430,7 @@ mod dialect {
 
     /// A 48-byte storage packet offering protocol version `version` (`QUERY_PROTOCOL_VERSION`, operation 9) as an in-band
     /// guest packet.
-    fn stor_version_query(version: u16) -> hvworker_vmbus::probe::Packet {
+    fn stor_version_query(version: u16) -> hvmkit_vmbus::probe::Packet {
         let mut payload = vec![0u8; 48];
         payload[0..4].copy_from_slice(&9u32.to_le_bytes());
         payload[4..8].copy_from_slice(&1u32.to_le_bytes());
@@ -2442,7 +2442,7 @@ mod dialect {
         bytes[6..8].copy_from_slice(&1u16.to_le_bytes());
         bytes[8..16].copy_from_slice(&1u64.to_le_bytes());
         bytes[16..].copy_from_slice(&payload);
-        hvworker_vmbus::probe::Packet::from_bytes(0, bytes).unwrap()
+        hvmkit_vmbus::probe::Packet::from_bytes(0, bytes).unwrap()
     }
 
     #[test]
@@ -2465,17 +2465,17 @@ mod dialect {
 }
 
 /// The periodic engine behind the monitor: a scripted Windows guest through the real [`Monitor`] and
-/// [`hvworker_vmbus::Host`] in memory (no partition). The guest side is scripted from the findings, not observed: no
+/// [`hvmkit_vmbus::Host`] in memory (no partition). The guest side is scripted from the findings, not observed: no
 /// Windows guest has run.
 mod engine_wiring {
     use super::*;
     use crate::services::pipe_packet;
     use crate::vm::{GuestClock, GuestDialect};
-    use hvworker_hv::ic::engine::{EngineConfig, GuestState, ShutdownOutcome};
-    use hvworker_hv::ic::timesync::{self, FixedClock};
-    use hvworker_hv::ic::{self, IcHeader, IcProfile, IcVersion};
-    use hvworker_vmbus::Ring;
-    use hvworker_vmbus::message::InitiateContact;
+    use hvmkit_hv::ic::engine::{EngineConfig, GuestState, ShutdownOutcome};
+    use hvmkit_hv::ic::timesync::{self, FixedClock};
+    use hvmkit_hv::ic::{self, IcHeader, IcProfile, IcVersion};
+    use hvmkit_vmbus::Ring;
+    use hvmkit_vmbus::message::InitiateContact;
     use std::collections::BTreeMap;
 
     const HB: u32 = 1;
@@ -2990,7 +2990,7 @@ mod engine_wiring {
         let report = windows_m.report(Ending::Deadline, Duration::ZERO);
         assert_eq!(
             report.engine.as_ref().unwrap().stats,
-            hvworker_hv::ic::engine::EngineStats::default()
+            hvmkit_hv::ic::engine::EngineStats::default()
         );
         assert!(
             report
@@ -3059,7 +3059,7 @@ mod engine_wiring {
     /// Windows guest has run.
     mod host_shaped {
         use super::*;
-        use hvworker_hv::ic::timesync::ClockSource;
+        use hvmkit_hv::ic::timesync::ClockSource;
         use std::sync::atomic::AtomicU64;
 
         /// A guest clock the test sets: host UTC moves only when the test says so.
@@ -3623,7 +3623,7 @@ mod windows_devices {
     use crate::vm::{
         WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, WindowsDisk, WindowsDiskError,
     };
-    use hvworker_netvsc::{NETWORK_CLASS, NetProfile};
+    use hvmkit_netvsc::{NETWORK_CLASS, NetProfile};
 
     const PFN: u64 = 0x20;
     const DATA_GPA: usize = 0x20 * 4096;
@@ -3770,7 +3770,7 @@ mod windows_devices {
             (
                 // A disk with no sectors: the responder would refuse it, so the boot does.
                 windows(Some(WindowsDisk::from_backend(|| {
-                    Box::new(hvworker_virtio::blk::MemBackend::default())
+                    Box::new(hvmkit_virtio::blk::MemBackend::default())
                 }))),
                 Some("the disk backend has no sectors"),
             ),
@@ -3800,15 +3800,15 @@ mod windows_devices {
             WindowsDisk::from_file(&dir).unwrap_err(),
             WindowsDiskError::NotAFile
         );
-        let missing = dir.join("hvworker-no-such-disk-image.img");
+        let missing = dir.join("hvmkit-no-such-disk-image.img");
         let error = WindowsDisk::from_file(&missing).unwrap_err();
         assert!(matches!(
             error,
             WindowsDiskError::Io(std::io::ErrorKind::NotFound)
         ));
-        assert!(!error.to_string().contains("hvworker-no-such"));
+        assert!(!error.to_string().contains("hvmkit-no-such"));
         // A real file: opened read-only and served; the Debug form has no path.
-        let path = dir.join(format!("hvworker-wdisk-{}.img", std::process::id()));
+        let path = dir.join(format!("hvmkit-wdisk-{}.img", std::process::id()));
         std::fs::write(&path, image()).unwrap();
         let disk = WindowsDisk::from_file(&path).unwrap();
         let shown = format!("{disk:?}");
@@ -3817,7 +3817,7 @@ mod windows_devices {
         drop(disk);
         std::fs::remove_file(&path).unwrap();
         assert_eq!(sectors, Ok(8));
-        assert!(!shown.contains("hvworker-wdisk"), "{shown}");
+        assert!(!shown.contains("hvmkit-wdisk"), "{shown}");
     }
 
     #[test]
@@ -3837,7 +3837,7 @@ mod windows_devices {
         ask(&mut m, &hv, &send, 0x11, &[0x12, 0, 0, 0, 36, 0], 36);
         let inquiry = guest_bytes(&m, DATA_GPA, 36);
         assert_eq!(inquiry[0], 0x00, "a disk, not the absent target 0x7f");
-        assert_eq!(&inquiry[8..16], b"HVWORKER");
+        assert_eq!(&inquiry[8..16], b"HVMKIT  ");
         let replies = recv.read(&mut Mem(&mut m.memory));
         assert_eq!(replies.len(), 1);
         assert_eq!(&replies[0][8..16], &0x11u64.to_le_bytes());
@@ -3896,7 +3896,7 @@ mod windows_devices {
         // Nothing has run, so the shared counters are still zero; the section exists because the feature does.
         assert_eq!(
             report.windows_netvsc,
-            Some(hvworker_netvsc::NetvscStats::default())
+            Some(hvmkit_netvsc::NetvscStats::default())
         );
         assert!(report.windows_disk.is_none());
         assert!(
@@ -3908,14 +3908,14 @@ mod windows_devices {
 
     #[test]
     fn the_netvsc_factory_applies_the_pad_and_the_initial_link_and_is_unchanged_without_them() {
-        let shared = || Arc::new(Mutex::new(hvworker_netvsc::NetvscStats::default()));
+        let shared = || Arc::new(Mutex::new(hvmkit_netvsc::NetvscStats::default()));
         // Off: no request on the link, and the profile of the dialect.
-        let link = hvworker_netvsc::NetvscLink::new();
+        let link = hvmkit_netvsc::NetvscLink::new();
         let off = windows(None).netvsc_factory(link.clone(), shared());
         assert_eq!(link.pending_media(), None);
         drop(off);
         // On: the link announces the state once, when the factory is made.
-        let link = hvworker_netvsc::NetvscLink::new();
+        let link = hvmkit_netvsc::NetvscLink::new();
         let config = VmConfig {
             netvsc_trailing_pad: 36,
             netvsc_initial_link: Some(true),
@@ -4402,9 +4402,9 @@ mod ic_channel_close {
     use super::*;
     use crate::services::pipe_packet;
     use crate::vm::GuestDialect;
-    use hvworker_hv::ic::engine::EngineConfig;
-    use hvworker_hv::ic::{self, IcHeader};
-    use hvworker_vmbus::Ring;
+    use hvmkit_hv::ic::engine::EngineConfig;
+    use hvmkit_hv::ic::{self, IcHeader};
+    use hvmkit_vmbus::Ring;
 
     const HB: u32 = 1;
     const MS: fn(u64) -> Duration = Duration::from_millis;
@@ -4830,7 +4830,7 @@ mod survivors4_display {
 mod legacy_nic {
     use super::*;
     use crate::legacy_pci::{E1000_MEM_BASE, LegacyLink, LegacyNicKind, LegacyPci};
-    use hvworker_nic_legacy::e1000 as e;
+    use hvmkit_nic_legacy::e1000 as e;
     use std::collections::VecDeque;
 
     #[derive(Default)]

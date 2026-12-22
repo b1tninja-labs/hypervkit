@@ -1,4 +1,4 @@
-//! Seeded, deterministic, dependency-free fuzz of the guest frame codec (`hvworker_guestlink::frame`).
+//! Seeded, deterministic, dependency-free fuzz of the guest frame codec (`hvmkit_guestlink::frame`).
 //!
 //! The guest's byte stream is untrusted. These tests drive the public `encode`, `FrameReader::push` and
 //! `FrameReader::next_frame` with random frames, random chunking, random bytes and hostile length fields, and
@@ -15,7 +15,7 @@
     clippy::doc_markdown
 )]
 
-use hvworker_guestlink::frame::{
+use hvmkit_guestlink::frame::{
     Frame, FrameError, FrameReader, HEADER_LEN, MAX_BUFFERED, MAX_PAYLOAD, encode,
 };
 

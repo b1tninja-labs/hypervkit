@@ -1,6 +1,6 @@
-# hvworker-viewer
+# hvmkit-viewer
 
-An optional Win32 window that shows the P6 PPM written by `hvworker run --fb-snapshot`. It exists because the owner approved a
+An optional Win32 window that shows the P6 PPM written by `hvmkit run --fb-snapshot`. It exists because the owner approved a
 viewer that uses `unsafe` outside the default build (`docs/graphics-plan.md`, question 4, option H1).
 
 ## Why it is outside the workspace
@@ -13,14 +13,14 @@ file with `unsafe` (each block has a SAFETY comment). `src/ppm.rs`, which parses
 
 ## Build and run
 
-    cargo build --manifest-path crates/hvworker-viewer/Cargo.toml
-    cargo test  --manifest-path crates/hvworker-viewer/Cargo.toml
+    cargo build --manifest-path crates/hvmkit-viewer/Cargo.toml
+    cargo test  --manifest-path crates/hvmkit-viewer/Cargo.toml
 
-Gates, from `crates\hvworker-viewer`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`,
+Gates, from `crates\hvmkit-viewer`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`,
 `cargo +1.85 check --all-targets`. Set `CARGO_TARGET_DIR` outside the repository if you do not want a `target` directory here.
 
-    hvworker-viewer <file.ppm> [--watch <ms>] [--exit-after-ms <ms>]
-    hvworker-viewer --self-test
+    hvmkit-viewer <file.ppm> [--watch <ms>] [--exit-after-ms <ms>]
+    hvmkit-viewer --self-test
 
 * The window is titled with the file name and scales the picture to fit, keeping its aspect ratio. Esc or the close button ends it.
 * `--watch <ms>` polls the file every `ms` (at least 100; less is refused) and repaints when its length or modification time

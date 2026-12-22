@@ -19,11 +19,11 @@
 
 use std::collections::BTreeMap;
 
-use hvworker_vmbus::probe::{
+use hvmkit_vmbus::probe::{
     MAX_PROBE_MEMORY_BYTES, MAX_PROBE_MEMORY_OPS, MAX_PROBE_POLL_MEMORY_BYTES,
     MAX_PROBE_POLL_MEMORY_OPS, MemoryError, PollBudget, ProbeMemory,
 };
-use hvworker_vmbus::{PageMemory, SparseMemory};
+use hvmkit_vmbus::{PageMemory, SparseMemory};
 
 struct Rng(u64);
 impl Rng {

@@ -18,13 +18,13 @@
 mod common;
 
 use common::{INSTANCE, SCSI_LIKE, guest};
-use hvworker_vmbus::message::{self, Offer};
-use hvworker_vmbus::probe::{
+use hvmkit_vmbus::message::{self, Offer};
+use hvmkit_vmbus::probe::{
     MAX_PROBE_BYTES, MAX_PROBE_PACKETS, MAX_REPLIES_PER_PACKET, PacketKind, ProbeEvent,
 };
-use hvworker_vmbus::{Host, Packet, ProbeResponder, Reply};
+use hvmkit_vmbus::{Host, Packet, ProbeResponder, Reply};
 
-fn packets(records: &[hvworker_vmbus::ProbeRecord]) -> Vec<&Packet> {
+fn packets(records: &[hvmkit_vmbus::ProbeRecord]) -> Vec<&Packet> {
     records
         .iter()
         .filter_map(|r| match &r.event {
@@ -230,7 +230,7 @@ fn responder_replies_appear_in_the_guests_receive_ring() {
     assert!(g.host.set_probe_responder(g.id, Box::new(Echo)));
     assert!(
         !g.host
-            .set_probe_responder(hvworker_vmbus::ChannelId(99), Box::new(Echo))
+            .set_probe_responder(hvmkit_vmbus::ChannelId(99), Box::new(Echo))
     );
     g.put(6, 11, 1, b"abcdefgh");
     g.put(6, 12, 0, b"quiet...");
@@ -376,7 +376,7 @@ impl ProbeResponder for Greedy {
     fn on_packet_with_memory(
         &mut self,
         _p: &Packet,
-        memory: &mut hvworker_vmbus::ProbeMemory<'_>,
+        memory: &mut hvmkit_vmbus::ProbeMemory<'_>,
     ) -> Vec<Reply> {
         for _ in 0..self.ops {
             let _ = memory.read_gpa(0x9000_0000, self.len);
@@ -455,7 +455,7 @@ fn drain_is_idempotent_and_sequence_numbers_continue() {
     let second = g.host.drain_probe(g.id);
     assert_eq!(second.len(), 1);
     assert!(second[0].seq > first.last().unwrap().seq);
-    assert!(g.host.drain_probe(hvworker_vmbus::ChannelId(77)).is_empty());
+    assert!(g.host.drain_probe(hvmkit_vmbus::ChannelId(77)).is_empty());
 }
 
 #[test]
@@ -485,7 +485,7 @@ fn hostile_ring_contents_stall_without_a_panic_and_are_recorded_once() {
     g.host.drain_probe(g.id);
     // A descriptor whose length field is 0xffff units (past the ring), with a write index that says it is pending.
     let head = g.send.pages()[0] << 12;
-    use hvworker_vmbus::PageMemory;
+    use hvmkit_vmbus::PageMemory;
     let mut d = vec![0u8; 16];
     d[0] = 6;
     d[2] = 2;
@@ -520,14 +520,14 @@ fn hostile_ring_contents_stall_without_a_panic_and_are_recorded_once() {
 /// A memory whose contents become `future` at the `switch_at`-th read of the send ring's header page: the guest writing
 /// while the host reads.
 struct Racy {
-    now: std::cell::RefCell<hvworker_vmbus::SparseMemory>,
-    future: std::cell::RefCell<Option<hvworker_vmbus::SparseMemory>>,
+    now: std::cell::RefCell<hvmkit_vmbus::SparseMemory>,
+    future: std::cell::RefCell<Option<hvmkit_vmbus::SparseMemory>>,
     head: u64,
     head_reads: std::cell::Cell<u32>,
     switch_at: u32,
 }
 
-impl hvworker_vmbus::PageMemory for Racy {
+impl hvmkit_vmbus::PageMemory for Racy {
     fn read(&self, gpa: u64, len: usize) -> Option<Vec<u8>> {
         if gpa == self.head {
             self.head_reads.set(self.head_reads.get() + 1);
@@ -537,11 +537,11 @@ impl hvworker_vmbus::PageMemory for Racy {
                 }
             }
         }
-        hvworker_vmbus::PageMemory::read(&*self.now.borrow(), gpa, len)
+        hvmkit_vmbus::PageMemory::read(&*self.now.borrow(), gpa, len)
     }
 
     fn write(&mut self, gpa: u64, bytes: &[u8]) -> bool {
-        hvworker_vmbus::PageMemory::write(&mut *self.now.borrow_mut(), gpa, bytes)
+        hvmkit_vmbus::PageMemory::write(&mut *self.now.borrow_mut(), gpa, bytes)
     }
 }
 

@@ -1,11 +1,11 @@
-# Design: `hypervkit`, an all-Rust replacement for hyperward built on hvworker
+# Design: `hypervkit`, an all-Rust replacement for hyperward built on hvmkit
 
 Written 2026-12-21. **A design document. Documents only: no source file, crate, repository, flag, test or other document was
 created or changed, no partition, VM or script was started, nothing was downloaded, and nothing was pushed.** Other agents are
 editing `crates/` and other documents; this file is the only thing this pass wrote.
 
 `hypervkit` is a working name (the owner's remark of 2026-12-20, `docs/targets/windows.md` 7.12). It means: the control plane, the
-front ends and the guest agents that make hvworker usable the way hyperward makes Hyper-V usable, with no C#, no WMI and no
+front ends and the guest agents that make hvmkit usable the way hyperward makes Hyper-V usable, with no C#, no WMI and no
 Hyper-V host service layer.
 
 ## 0. Status, sources and how to read the claims
@@ -17,8 +17,8 @@ seven defaults". **Decided 2026-12-21 (owner in chat, "answer O8 to O10 with the
 
 | Tag | Meaning |
 |---|---|
-| **read** | read in full or in the stated part on 2026-12-21: `AGENTS.md` (hvworker), `docs/targets/windows.md` 7.12 to 7.15 and 8 and 9, `docs/architecture-layering-2026-12-20.md`, `docs/control-plane-design.md`, `docs/vsock-hyperward.md` (first 200 lines), `D:\code\hyperward\src\HyperWard.Core\OpCatalog.cs`, `D:\code\hyperward\docs\architecture.md`, `D:\code\hyperward-rs\PLAN.md` |
-| **not read** | no code of hvworker or hyperward was opened by this pass, only the documents above. So the first version of this document had no request or reply field of hyperward's protocol beyond `OpCatalog`. **Corrected 2026-12-21** from three read-only checks made by another session (a subagent report of `OpCatalog.cs`, `docs/policy.md`, `Models.cs` and `BrokerClient`/`BrokerTransport.cs`; of `crates/hvworker-vm/src/vm/`; and of `hyperward-rs` and `hvworker-guestlink`); those facts are now marked **checked** and carry the reporter's file and line references, which I did not re-open. Statements about hvworker's code are otherwise quoted from the documents and **must be re-checked** before any step starts: the working tree is edited by other agents |
+| **read** | read in full or in the stated part on 2026-12-21: `AGENTS.md` (hvmkit), `docs/targets/windows.md` 7.12 to 7.15 and 8 and 9, `docs/architecture-layering-2026-12-20.md`, `docs/control-plane-design.md`, `docs/vsock-hyperward.md` (first 200 lines), `D:\code\hyperward\src\HyperWard.Core\OpCatalog.cs`, `D:\code\hyperward\docs\architecture.md`, `D:\code\hyperward-rs\PLAN.md` |
+| **not read** | no code of hvmkit or hyperward was opened by this pass, only the documents above. So the first version of this document had no request or reply field of hyperward's protocol beyond `OpCatalog`. **Corrected 2026-12-21** from three read-only checks made by another session (a subagent report of `OpCatalog.cs`, `docs/policy.md`, `Models.cs` and `BrokerClient`/`BrokerTransport.cs`; of `crates/hvmkit-vm/src/vm/`; and of `hyperward-rs` and `hvmkit-guestlink`); those facts are now marked **checked** and carry the reporter's file and line references, which I did not re-open. Statements about hvmkit's code are otherwise quoted from the documents and **must be re-checked** before any step starts: the working tree is edited by other agents |
 | **checked** | reported by the 2026-12-21 read-only checks above (source named; line numbers are from the working tree of that day and may have moved) |
 | **unconfirmed** | from memory or inference; nothing read. Collected in section 13 |
 
@@ -28,12 +28,12 @@ counter" (`AGENTS.md`), a proposal and not an observed value.
 ## 1. What this document asks for, and what it leaves alone
 
 It specifies: the parity list against hyperward's operations (2), the components (3), the process model (4), the control protocols
-and the serialised machine profile (5), the repository options (6), what must change in hvworker (7), policy, audit and approval
+and the serialised machine profile (5), the repository options (6), what must change in hvmkit (7), policy, audit and approval
 (8), a staged plan with tests (9), the guest agents (10), the GUI and viewer options (11), the owner questions (12), the unconfirmed list (13), risks (14) and what was not done (15).
 
 It does **not** change D6 (one worker process per VM), the layer rules (downward only; L0 to L2 never depend on L5), the
 invariants of `AGENTS.md` (no partition without the owner's word, loopback-only relay with an empty allow-list, no guest binary in
-any tree, never push), or the rule that **only the VM-facing crate `hvworker-sys` holds `unsafe`** in hvworker. hypervkit needs its
+any tree, never push), or the rule that **only the VM-facing crate `hvmkit-sys` holds `unsafe`** in hvmkit. hypervkit needs its
 own Win32 code (section 3.3); how that is confined is an owner question (Q4).
 
 **The hard limit has not moved:** only Linux and Multiboot guests run today, and "no Hurd or Windows guest has run" (`AGENTS.md`).
@@ -44,7 +44,7 @@ enhanced console, Windows IC policies) is design for a target that cannot be tri
 
 Source: `OpCatalog.All` (**read**). The status words below are my classification, not hyperward's: **first** (the first usable
 replacement), **later** (meaningful, blocked or not needed first), **never** (no meaning without Hyper-V, or no mechanism in
-hvworker; revisit only on a stated trigger). Tier is hyperward's (`read`, `operate`, `provision`, `guest-exec`, `destructive`);
+hvmkit; revisit only on a stated trigger). Tier is hyperward's (`read`, `operate`, `provision`, `guest-exec`, `destructive`);
 hypervkit keeps the five tiers as independent grants and adds the grants of section 8.
 
 Counts: **21 first, 26 later, 6 never = 53** (counted from the tables below; the classification is a proposal for the owner). Revised 2026-12-21 after the checks: the 8 `guest_*` operations stay in the first set but are **blocked on stage H9** (they need the Rust agent over virtio-vsock, never run), so the first set that can exist after H7 is 13 operations; `attach_vm_disk` and `detach_vm_disk` are definition edits and move to first (folded into `modify_vm`); `export_vm` and `import_vm` move to later, because section 2.3 itself wants a definition bundle. The earlier count was 19, 26 and 8; the total of 53, each operation once and the tiers were confirmed correct.
@@ -53,7 +53,7 @@ Counts: **21 first, 26 later, 6 never = 53** (counted from the tables below; the
 
 | Operation | Tier | What it becomes in hypervkit |
 |---|---|---|
-| `whoami`, `capabilities`, `audit_tail` | none, none, read | the broker's own; `capabilities` returns the one operation table (section 5.3) with `backend: "hvworker"` |
+| `whoami`, `capabilities`, `audit_tail` | none, none, read | the broker's own; `capabilities` returns the one operation table (section 5.3) with `backend: "hvmkit"` |
 | `list_vms` | read | the stored definitions, each with its live state (hyperward's `VmInfo` is `Id`, `Name`, `State`, `Generation`, `MemoryAssignedMb`, `UptimeSeconds`, **checked**; hypervkit's states and their mapping to `expect_state` are in 5.3) and its worker's id; VM ids are UUIDs minted by the supervisor (hyperward ids are `Guid`) |
 | `vm_power` | operate | hyperward's `PowerAction` wire names are `start`, `shutdown`, `turn_off`, `save`, `pause`, `resume`, `reset` (case, hyphen and underscore ignored; **checked**). Mapping: `start` (also needs the `launch` grant, O1) and `shutdown` (graceful: the shutdown IC request, then a bounded wait, O5: 30 s default, then the caller chooses) are first; `turn_off` is a forced stop and is **refused here** in favour of `vm_kill` (destructive, O3), because tier is per operation; `pause` and `resume` are later (7.4) and `NOT_IMPLEMENTED` until then; `save` and `reset` are `NOT_IMPLEMENTED` (no snapshot, no reset mechanism). `expect_state` kept. Forced stop is its own operation below, because tier is per operation |
 | `subscribe` | read | streams state, ending and counter events on the same connection after one reply (kept, `Streams`) |
@@ -76,19 +76,19 @@ and starts nothing).
 |---|---|---|
 | `get_thumbnail`, `get_screen_size` | needs a display channel from the worker; `--framebuffer` and `--fb-snapshot` exist, but no streaming display or protocol | display channel (section 5.2) |
 | `type_text`, `press_keys`, `press_ctrl_alt_del`, `type_scancodes`, `move_mouse`, `click_mouse`, `scroll_mouse` | need a keyboard and pointer device; `VmConfig::windows_display` (synthetic video, HID, keyboard) has no flag and no run, and nothing models one for Linux | an input device with a run recorded; until then serial input is `console_write` |
-| `get_guest_info` | hyperward reads it through Hyper-V IC data; hvworker has a KVP store and a guest daemon initrd, and whether a live host-side query exists is **unconfirmed** | live KVP query or the agent's own report |
+| `get_guest_info` | hyperward reads it through Hyper-V IC data; hvmkit has a KVP store and a guest daemon initrd, and whether a live host-side query exists is **unconfirmed** | live KVP query or the agent's own report |
 | `copy_file_to_guest` | hyperward uses the file-copy integration service; that service is not offered (W5, default no) | replaced by agent file operations, not by the IC service |
-| `export_vm`, `import_vm` | no Hyper-V export format; the operation is a **definition bundle** (definition plus references, no disk contents by default), which has no hvworker mechanism designed | an owner request for definition bundles (Q10) |
+| `export_vm`, `import_vm` | no Hyper-V export format; the operation is a **definition bundle** (definition plus references, no disk contents by default), which has no hvmkit mechanism designed | an owner request for definition bundles (Q10) |
 | `create_vhd` | image creation; today disks are existing regular files of whole 512-byte sectors, the Windows disk is never written | a write policy for images (W12, Q10) |
 | `list_vm_dvd_drives`, `add_vm_dvd_drive`, `insert_vm_dvd`, `eject_vm_dvd`, `remove_vm_dvd_drive` | an optical drive needs ATAPI (B-Q4), not built | ATAPI model |
-| `list_vswitches`, `create_vswitch`, `delete_vswitch` | hvworker's switch is **in one process**; a switch across two workers needs a switch process or a supervisor-owned switch, not designed | a design of cross-worker networking (section 14) |
+| `list_vswitches`, `create_vswitch`, `delete_vswitch` | hvmkit's switch is **in one process**; a switch across two workers needs a switch process or a supervisor-owned switch, not designed | a design of cross-worker networking (section 14) |
 | `list_vm_nics`, `add_vm_nic`, `connect_vm_nic`, `remove_vm_nic` | follow the switch | same |
 
 ### 2.3 Never (for now)
 
 | Operation(s) | Reason | Revisit when |
 |---|---|---|
-| `list_checkpoints`, `create_checkpoint`, `apply_checkpoint`, `delete_checkpoint` | no snapshot or save in hvworker (`control-plane-design.md` section 2); refused `NOT_IMPLEMENTED` | the worker can save and restore state |
+| `list_checkpoints`, `create_checkpoint`, `apply_checkpoint`, `delete_checkpoint` | no snapshot or save in hvmkit (`control-plane-design.md` section 2); refused `NOT_IMPLEMENTED` | the worker can save and restore state |
 | `get_host_settings`, `set_host_settings` | Hyper-V host settings (WMI); hypervkit's own settings are a file and `capabilities` | never as named; a hypervkit settings op is a new row |
 
 ### 2.4 What parity does not cover
@@ -108,12 +108,12 @@ because a DLL that starts partitions under the caller's rights is the weakness `
  hvkit-gui  (later)             --+-- client pipe ---->  hvkit-supervisor: definition store, worker table, spawn, supervise, events
  hvkit-viewer (console, display)--/    JSON lines             |   one child per VM, job object, restricted token (O2)
  other Rust programs (library) -/                           |  worker pipe = child's stdin/stdout, framed (5.2)
-                                                       hvkit-worker  (binary: hvworker-vm + a `Control` adapter)  one partition each
-                                                              |  vsock / hvsock relay (hvworker-guestlink)
+                                                       hvkit-worker  (binary: hvmkit-vm + a `Control` adapter)  one partition each
+                                                              |  vsock / hvsock relay (hvmkit-guestlink)
                                                        guest:  hvkit-agent-linux, hvkit-agent-windows   (separate artefacts)
 ```
 
-Everything left of the worker is new. The worker is hvworker's VMM with a new adapter and no new device model.
+Everything left of the worker is new. The worker is hvmkit's VMM with a new adapter and no new device model.
 
 ### 3.1 Supervisor and broker (`hvkit-supervisor`, `hvkit-broker`, one service process)
 
@@ -151,8 +151,8 @@ Everything left of the worker is new. The worker is hvworker's VMM with a new ad
 
 The supervisor needs Win32 that safe Rust and `std` do not offer: a named-pipe server with an explicit DACL, identifying the caller
 (impersonation or the pipe's client token), job objects (kill-on-close), restricted tokens and creating a child under one (O2; **unconfirmed**: that these suffice for WHP is the H7 question),
-and later a service-control handler. **O7 (decided, `control-plane-design.md` section 13; read there, the rule's wording in `AGENTS.md` is that only `hvworker-sys` may hold `unsafe`):** no new `unsafe` in `hvworker-sys`; the client-facing pipe belongs to the
-supervisor side. So hypervkit gets its own crate `hvkit-sys`, with the same discipline as `hvworker-sys`: the **only** crate that
+and later a service-control handler. **O7 (decided, `control-plane-design.md` section 13; read there, the rule's wording in `AGENTS.md` is that only `hvmkit-sys` may hold `unsafe`):** no new `unsafe` in `hvmkit-sys`; the client-facing pipe belongs to the
+supervisor side. So hypervkit gets its own crate `hvkit-sys`, with the same discipline as `hvmkit-sys`: the **only** crate that
 may hold `unsafe`, a workspace lint forbidding it elsewhere, a narrow safe API, and tests that need no partition (a dummy child
 process, not a VM). Dependency cost: a bindings crate (`windows-sys` or `windows`, **unconfirmed** which is smaller to build) or
 hand-written `extern` declarations (more `unsafe`, no dependency). Whether hypervkit's own `unsafe` is acceptable at all is Q4.
@@ -189,8 +189,8 @@ There are **three** protocols. Keeping them apart is the main design decision of
 | # | Between | Transport | Format | Owner of the definition |
 |---|---|---|---|---|
 | P1 | client and broker | named pipe, owned by the supervisor (O7) | JSON lines | `hvkit-proto` (hypervkit) |
-| P2 | supervisor and worker | the worker's stdin and stdout (O6) | length-framed channels (5.2) | `hvkit-proto` on top of `hvworker-proto` (5.2); the wire messages are defined at H1, the L0 `Command` and `Event` types of 7.1 are created with the `Control` seam at H4 and an adapter maps the two |
-| P3 | host and guest agent | virtio-vsock or hvsock, through `hvworker-guestlink` | the existing frame protocol, version 1 or 2 | `hvworker_guestlink::frame` today (10.2) |
+| P2 | supervisor and worker | the worker's stdin and stdout (O6) | length-framed channels (5.2) | `hvkit-proto` on top of `hvmkit-proto` (5.2); the wire messages are defined at H1, the L0 `Command` and `Event` types of 7.1 are created with the `Control` seam at H4 and an adapter maps the two |
+| P3 | host and guest agent | virtio-vsock or hvsock, through `hvmkit-guestlink` | the existing frame protocol, version 1 or 2 | `hvmkit_guestlink::frame` today (10.2) |
 
 ### 5.1 The serialised machine profile
 
@@ -200,8 +200,8 @@ the note's section 5 says live outside `VmConfig`).
 
 - **Where the type and parser live.** In the low crate that M4 extracts for the profile and the L0 traits (D2 reversal, met at M4),
   so that the worker and the supervisor parse one definition with one parser, and the supervisor can validate a definition on a
-  machine with no WHP (L3 is pure, rule 4). The supervisor must not depend on `hvworker-vm`, which holds the monitor and, through
-  `hvworker-sys`, the WHP bindings. This is the strongest argument for the low crate and for K1 over K2 (section 6). Until M4 the
+  machine with no WHP (L3 is pure, rule 4). The supervisor must not depend on `hvmkit-vm`, which holds the monitor and, through
+  `hvmkit-sys`, the WHP bindings. This is the strongest argument for the low crate and for K1 over K2 (section 6). Until M4 the
   supervisor cannot be built against a stable profile type, so the plan orders it so (9).
 - **What it contains.** The slots of the note's section 5 (name, boot, platform, interface, devices, limits) plus the run inputs. A
   built-in name (`linux`, `multiboot-pc`, `windows-hyperv`, `windows-pc`) with an override list is the common form; the
@@ -235,7 +235,7 @@ way: **frames with a channel id on the one pipe pair**, like the guest frame pro
 
 **Two deliberate departures. O6 said "stdin and stdout", not multiplexing; the owner then decided the multiplexing (2026-12-21, in chat, relayed to me by another session: "Leave it multiplexed over one pipe"), which settles both. This authorises no code, repository or partition run:** (1) channel multiplexing on the one pair is a **new choice inside O6**, not what O6 said; (2) `control-plane-design.md` 9.1 sketched P2 as NDJSON with the console as a separate stream, and its section 5.2 wanted a separate pipe pair or a second stdio pair; framed channels replace both. The reason is the head-of-line rule and the lack of a safe handle-passing facility in `std` (unconfirmed, above). If the owner prefers the control-plane note's shape, the alternative is NDJSON on stdio plus a second inherited pipe pair, which costs `unsafe` in `hvkit-sys`.
 
-**`hvworker-proto` already exists** (per the layering note and a 2026-12-21 check: bounded NDJSON, a worker state machine with `State` and `Ending`, a fake worker, `Op::Stop(StopMode)` in `message.rs`; **I did not read it**). Default: `hvkit-proto` **reuses and extends** it (depends on it by path, adds the P1 operation table, the P2 channel framing and the policy types) and does not replace it, **unless** reading it at the start of H1 shows its bounds or message set do not fit; the decision is made then and recorded. This sits beside O9, which gave hypervkit the protocol: `hvworker-proto` is the worker-side message crate that stays in hvworker, and what hypervkit owns is the supervisor-facing definition built on it. That reconciliation is mine and the owner has not answered it.
+**`hvmkit-proto` already exists** (per the layering note and a 2026-12-21 check: bounded NDJSON, a worker state machine with `State` and `Ending`, a fake worker, `Op::Stop(StopMode)` in `message.rs`; **I did not read it**). Default: `hvkit-proto` **reuses and extends** it (depends on it by path, adds the P1 operation table, the P2 channel framing and the policy types) and does not replace it, **unless** reading it at the start of H1 shows its bounds or message set do not fit; the decision is made then and recorded. This sits beside O9, which gave hypervkit the protocol: `hvmkit-proto` is the worker-side message crate that stays in hvmkit, and what hypervkit owns is the supervisor-facing definition built on it. That reconciliation is mine and the owner has not answered it.
 
 ```
 frame:  u32 length (of everything after it, little-endian)  |  u8 channel  |  payload      length cap = the control-line cap (64 KiB)
@@ -322,13 +322,13 @@ section sharpens K1 against what sections 5 and 7 found.
 
 | Option | What it is | For | Against |
 |---|---|---|---|
-| **K1. `hypervkit` above, `hvworker` below (recommended)** | New repository, Cargo workspace: `hvkit-proto`, `hvkit-sys`, `hvkit-supervisor`, `hvkit-broker`, `hvkit-service`, `hvkit-worker` (binary), `hvkit-client`, `hvkit-cli`, later `hvkit-gui`, `hvkit-viewer`, `agents/`. Depends on `hvworker-*` by path or git. hvworker keeps its gates, its invariants and "never push" | zero churn in hvworker beyond the seams of 7; dependency direction is a repository boundary (hypervkit to hvworker, never back); the control plane's security rules do not live under the research-prototype rules; `hvworker` stays an embeddable VMM (U-6) | version skew between two repositories with one maintainer; the profile type must sit **below** both (7.3), so hvworker must first extract the low crate (M4) |
-| K2. hvworker becomes the umbrella | `control`, `agents`, `cli` members in hvworker's workspace | one set of gates; no skew | the control plane inherits "never push", "research prototype", the 15-crate gate time and the VMM invariants; the all-Rust replacement is a product shape, hvworker's README says it is not one |
+| **K1. `hypervkit` above, `hvmkit` below (recommended)** | New repository, Cargo workspace: `hvkit-proto`, `hvkit-sys`, `hvkit-supervisor`, `hvkit-broker`, `hvkit-service`, `hvkit-worker` (binary), `hvkit-client`, `hvkit-cli`, later `hvkit-gui`, `hvkit-viewer`, `agents/`. Depends on `hvmkit-*` by path or git. hvmkit keeps its gates, its invariants and "never push" | zero churn in hvmkit beyond the seams of 7; dependency direction is a repository boundary (hypervkit to hvmkit, never back); the control plane's security rules do not live under the research-prototype rules; `hvmkit` stays an embeddable VMM (U-6) | version skew between two repositories with one maintainer; the profile type must sit **below** both (7.3), so hvmkit must first extract the low crate (M4) |
+| K2. hvmkit becomes the umbrella | `control`, `agents`, `cli` members in hvmkit's workspace | one set of gates; no skew | the control plane inherits "never push", "research prototype", the 15-crate gate time and the VMM invariants; the all-Rust replacement is a product shape, hvmkit's README says it is not one |
 | K3. several repositories by layer | `machine`, `control`, `agents`, targets | hard boundaries | skew multiplied; AGENTS.md multiplied; premature |
 
-**Refinement of K1 (new in this document).** The worker binary `hvkit-worker` lives in **hypervkit**, not in hvworker: it is
-`hvworker-vm` plus the stdio adapter for the `Control` seam. That keeps every control-plane byte out of hvworker (L0 to L2 never
-depend on L5 holds as a repository fact) and leaves `hvworker run` byte-for-byte what it is. The price is that `cli::parse`'s
+**Refinement of K1 (new in this document).** The worker binary `hvkit-worker` lives in **hypervkit**, not in hvmkit: it is
+`hvmkit-vm` plus the stdio adapter for the `Control` seam. That keeps every control-plane byte out of hvmkit (L0 to L2 never
+depend on L5 holds as a repository fact) and leaves `hvmkit run` byte-for-byte what it is. The price is that `cli::parse`'s
 validation and the file-opening steps now in `main.rs` must be reachable as library calls (the gap M3 already names); hypervkit
 must not reimplement a second copy of the validation rules (the M0 note records that the CLI holds the rules a second time
 already).
@@ -339,9 +339,9 @@ envelope), no-AI-attribution commits with the noreply identity, stage named path
 binaries in the tree, and the gates (`cargo fmt --check`, `clippy -D warnings`, `test`, `doc`, MSRV). **No repository is created
 by this document** (the instruction forbids it); crates.io names are not checked here.
 
-## 7. What must change in hvworker
+## 7. What must change in hvmkit
 
-All of this is design. hvworker's own documents govern: layering steps M1 to M3 precede any of it (D7 amended: "M1 to M3, then a pure
+All of this is design. hvmkit's own documents govern: layering steps M1 to M3 precede any of it (D7 amended: "M1 to M3, then a pure
 protocol crate against a fake worker, then `serve` against a fake VM, then one real partition with the owner's word"). Every item
 below is **opt-in and leaves the default untouched**; the Linux golden pins (`linux_golden.rs`, `linux_golden_cli.rs`) and the M0
 oracle pass unedited.
@@ -367,23 +367,23 @@ A trait defined at L0 (a cold seam: trait objects allowed, D4), implemented by t
 
 - **Checked 2026-12-21: forced stop is partly present.** `SerialInput::stop_run()` (`vm/controls.rs:73`) sends
   `Finished(Ending::HostStopped)` (`run_report.rs:44`; `exit_code` maps it to `EXIT_OK`, `cli.rs:1822`), and the run loop cancels
-  every vCPU (`run_loop.rs:139-144`, `hvworker-sys/src/run.rs:631` and `:677`), so the cancel path exists. The ending is named
+  every vCPU (`run_loop.rs:139-144`, `hvmkit-sys/src/run.rs:631` and `:677`), so the cancel path exists. The ending is named
   **`HostStopped`**, not `Stopped` as the first version said. What is missing: it is tied to the legacy-IRQ COM1 path, and there is
   no graceful-with-wait variant (the supervisor must compose "shutdown IC request, bounded wait, then `HostStopped`"). The work is
   to expose the existing stop through the `Control` seam for every run, not to invent a new ending. `Vm::run` otherwise ends on
   deadline, power-off, halt or failure.
 - **Checked: there is no `Control` trait.** `controls.rs` has four separate handles, `ShutdownControl` (:13), `ConsoleInput` (:30),
   `SerialInput` (:56) and `BalloonControl` (:90), each sending `Request::Wake(WakeReason::Input)`; there is no stop, pause or
-  resume command, no query and no event out. `hvworker-proto/src/worker.rs` has its own worker state machine (`enum State` :146 with `Idle`, `Stopping` and `Stopped` :155, and a separate `enum Ending` :85, verified by a second read) that is **not connected to `hvworker-vm`**: its relation to `hvkit-proto` (reuse it, or leave it and mirror it) is
+  resume command, no query and no event out. `hvmkit-proto/src/worker.rs` has its own worker state machine (`enum State` :146 with `Idle`, `Stopping` and `Stopped` :155, and a separate `enum Ending` :85, verified by a second read) that is **not connected to `hvmkit-vm`**: its relation to `hvkit-proto` (reuse it, or leave it and mirror it) is
   to be read before H1 starts. The seam of 7.1 is therefore a **new trait that unifies those four handles**.
 - **A run with no deadline is a true gap (checked):** `Vm::run` takes a `Duration` (`handle.rs:567`), the CLI default is 60 s and the range 1 to 86400 (`cli.rs:47-55`), and `Duration::MAX` overflow is untested; the first change is a run with an optional deadline and a test for the overflow. A run without `--timeout-secs`: `serve` has no deadline by nature; O5 chose **no maximum lifetime** and a graceful-stop wait of
   30 s, so a worker without a supervisor stops only through O4's EOF rule. A caller-supplied `max_lifetime` stays optional (the relay
   already has an opt-in one, `HvSockRelayConfig::max_lifetime`).
 
-### 7.3 The profile crate below `hvworker-vm` (M4's low crate)
+### 7.3 The profile crate below `hvmkit-vm` (M4's low crate)
 
 For 5.1 and for the trait cycle of `windows.md` 7.13: one low crate holding the profile type, `validate`, the desugaring, the text
-form and the L0 traits. **hypervkit depends on it; so does `hvworker-vm`.** `hvworker-vm` keeps its modules for the platform and
+form and the L0 traits. **hypervkit depends on it; so does `hvmkit-vm`.** `hvmkit-vm` keeps its modules for the platform and
 the interface. This is the one structural change K1 needs. D2's reversal clause says to extract a crate when a second assembly point appears, so the *trigger* has fired; **but the extraction is not settled by the layering note**: it leaves the low crate unresolved against its own rule 4 (L3 is pure, no dependency) and rule 5 (enums that write bytes stay with the wire format, so the profile cannot own `IcProfile`, `NetProfile` and the others and must name them). A low crate that holds the profile and names those enums needs either to depend on the crates that own them or to hold their spec types; which, is **not decided by this document or by the layering note**.
 
 ### 7.4 Pause, resume, streaming console, stats snapshot
@@ -404,9 +404,9 @@ fails first (`AGENTS.md`).
 
 D2's other reversal clause (a supervisor that builds a `Vm` from a profile) is also met. Building from a definition is the worker
 adapter's job (`hvkit-worker`), through the library entry points M3 creates (the steps now private to `main.rs`: file opening,
-path policy, device wiring). hvworker gains **no** supervisor-aware code.
+path policy, device wiring). hvmkit gains **no** supervisor-aware code.
 
-### 7.6 Docs and records hvworker owes
+### 7.6 Docs and records hvmkit owes
 
 `ROADMAP.md` rows, `docs/layout.md` rows for the low crate and the seam, the D7, D8, D10 amendments the note already carries, and
 this document's name in `docs/layout.md` or `README.md` once the owner accepts it. This pass edited none of them.
@@ -441,7 +441,7 @@ VM-count limits applied; forced kill of a worker is `destructive`; a worker runs
   counter).
 - **Per-worker token:** generated from the OS CSPRNG at spawn, delivered on stdin, kept in supervisor memory, never stored, never
   guest-visible. It is a second factor behind the pipe ACL, not a replacement.
-- **Loopback relay:** `hvworker-guestlink` binds `127.0.0.1` only and its port has **no access control** (finding F2 of
+- **Loopback relay:** `hvmkit-guestlink` binds `127.0.0.1` only and its port has **no access control** (finding F2 of
   `docs/security-review-2026-12-20.md`, **open**; `AGENTS.md`). The control plane must not reuse that port style, and an
   agent session is reachable only through a broker `guest_*` operation: the relay port is an in-process detail of the worker, not a
   network service. Whether the relay is even needed once the supervisor owns the carrier (a `GuestLink` trait served over P2 as a
@@ -458,16 +458,16 @@ stage says so **and** the owner's word is given in chat in that session. A new t
 | Stage | Where | Work | Tests that must exist | Done when |
 |---|---|---|---|---|
 | H0 | owner | Q1 to Q14 and O8 to O10 answered 2026-12-21 (defaults) | none | answers recorded in this document or `docs/plan.md` of the new repository |
-| M1 to M3 | hvworker | the layering steps already planned (profile as data, one validator, `--machine`, library entry points) | the M0 oracle, `linux_golden*` | as in `architecture-layering-2026-12-20.md` section 6 |
-| M4a | hvworker | the cost measurement of D4, recorded; then the **low crate** (profile, `validate`, L0 traits) | round trip default profile to `VmConfig`; layer-check test | recorded and green |
+| M1 to M3 | hvmkit | the layering steps already planned (profile as data, one validator, `--machine`, library entry points) | the M0 oracle, `linux_golden*` | as in `architecture-layering-2026-12-20.md` section 6 |
+| M4a | hvmkit | the cost measurement of D4, recorded; then the **low crate** (profile, `validate`, L0 traits) | round trip default profile to `VmConfig`; layer-check test | recorded and green |
 | H1 | hypervkit | `hvkit-proto`: frame codec for P2, JSON bounded parser, the `OPS` table with argument schemas, the parity table of section 2 as data | round trip of every message; a line over the cap; deep nesting; unknown and duplicate members; wrong version; bad token; truncated frames; seeded fuzz in the house style; **the parity test:** every one of the 53 hyperward operation names appears exactly once in the table as first, later or never (the list is a golden copied from `OpCatalog`, with its date); a golden `capabilities` | the parity test fails when an operation is added without a classification |
-| H2 | hvworker low crate | the bounded text form of a profile and the definition (5.1) | hostile-input suite for the profile parser; every M0 command line round-trips profile to text to profile; a text form edited by one byte is refused or changes exactly that field | the suite passes; a mutation of one default fails a test |
+| H2 | hvmkit low crate | the bounded text form of a profile and the definition (5.1) | hostile-input suite for the profile parser; every M0 command line round-trips profile to text to profile; a text form edited by one byte is refused or changes exactly that field | the suite passes; a mutation of one default fails a test |
 | H3 | hypervkit | policy engine, audit writer (in-memory sink), approval state machine, the supervisor's state machine and worker table, **all against a fake worker**; no OS | a table test of grant by operation by state by caller (every cell, including expect_state); the audit-write-failure denies; self-approval refused; single-instance rule; `launch` limits (CPU, memory, VM count); orphan detection with a fake process table | green with no Windows API call |
-| H4 | hvworker | the `Control` seam, the stop handle, the console tap with ring and counters, the stats snapshot, pause as designed, all against a **fake `Hypervisor`** (the `dispatch_tests` harness) | the default run receives exactly the calls it did (recording double); ring overflow counted; `dropped_before` right; a stop returns `Ending::Stopped` with the partition released through `Drop` (a counting fake); `linux_golden*` unedited; the report prints nothing new for a run that never uses them | no partition started |
+| H4 | hvmkit | the `Control` seam, the stop handle, the console tap with ring and counters, the stats snapshot, pause as designed, all against a **fake `Hypervisor`** (the `dispatch_tests` harness) | the default run receives exactly the calls it did (recording double); ring overflow counted; `dropped_before` right; a stop returns `Ending::Stopped` with the partition released through `Drop` (a counting fake); `linux_golden*` unedited; the report prints nothing new for a run that never uses them | no partition started |
 | H5 (before H7, owner's order) | hypervkit | `hvkit-sys`: job object, restricted child, pipe server with DACL, caller identification | tests with a **dummy child process, not a VM**: kill-on-close works; the pipe refuses a second instance; a caller outside the ACL cannot connect (needs a second account: may be unprovable on the dev host, then labelled so); a leak test with no partition | `unsafe` is only in `hvkit-sys` (a lint and a text-level test) |
 | H6 (before H7, owner's order) | hypervkit | `hvkit-service`, `hvkit-cli`, `hvkit-client` end to end over real pipes with a **fake worker binary** that speaks P2 | start, status, events, console attach with a slow reader, stop, kill, supervisor exit stops the worker (EOF rule), worker crash marks `Failed` | no partition; the CLI covers every "first" row except `guest_*` |
 | H7 (after H5 and H6, owner's order) | both | **one real partition**, `hvkit-worker` on the Linux direct-boot guest, within the approved envelope; the first run of any of this | recorded in a dated run document in the style of `docs/partition-run-2026-12-20.md`: start, console stream, graceful stop, forced stop, stats, supervisor death, no leaked partition afterwards, which WHP rights the restricted token needed | **the owner's word in chat is required for this one partition, in that session, and the owner present**; the rows become `verified` only here. Out of scope (an owner remark relayed by another session, not verified by me): virtual TPM, host-service-crash handling and secure-boot needs |
-| H8 | hypervkit | Linux agent (10) and the host side of `guest_*` over `hvworker-guestlink` | the host side against a fake carrier and the agent's logic against an in-process fake (frames, ownership, caps, stall rule, as `vsock-hyperward.md` 2.5 requires); a conformance test of the frame codec against `hvworker_guestlink::frame` vectors | green with no guest |
+| H8 | hypervkit | Linux agent (10) and the host side of `guest_*` over `hvmkit-guestlink` | the host side against a fake carrier and the agent's logic against an in-process fake (frames, ownership, caps, stall rule, as `vsock-hyperward.md` 2.5 requires); a conformance test of the frame codec against `hvmkit_guestlink::frame` vectors | green with no guest |
 | H9 | both | the Linux agent in a real guest over virtio-vsock (first run of `vsock-hyperward.md`'s design) | `guest_open`, `guest_start`, `guest_read`, `guest_kill` on a real partition | owner's word; recorded |
 | H10 | hypervkit | viewer (console first) and then the display channel; GUI | section 11 | later |
 | H11 | hypervkit | Windows agent | cannot run | blocked on a Windows guest (W11 and the Windows boot path) |
@@ -479,7 +479,7 @@ My reading (the labels C1 to C4 were not in the text I read; I take them to be t
 | This document | Layering note | `control-plane-design.md` stages (section 10) |
 |---|---|---|
 | H0 | decisions D7 to D10 amended | stage 0 |
-| M1 to M3 (hvworker's own) | M1 to M3 | (precede stage 2) |
+| M1 to M3 (hvmkit's own) | M1 to M3 | (precede stage 2) |
 | M4a (low crate, D4 measurement) | the profile and trait part of M4 | none |
 | H1 | C1 | stage 1 |
 | H2 | **M3b** (bounded text form), placed after M3 and before M4 there | none |
@@ -493,9 +493,9 @@ My reading (the labels C1 to C4 were not in the text I read; I take them to be t
 **Departures from the other notes (deliberate). Departure 1 is decided by the owner (2026-12-21, in chat, relayed to me by another session: "Supervisor and CLI first, before the real partition run"); departures 2 to 5 the owner left on their defaults (2026-12-21, in chat, relayed to me by another session: "Leave departures 2 to 5 on their defaults"), meaning the choices as stated below stand. This authorises no code, no repository and no partition run:**
 
 1. **Supervisor and CLI (H5, H6) before the first real partition (H7). Decided by the owner, 2026-12-21; the H7a alternative was not chosen.** The layering note (C3 before C4) and the control-plane stages 1 to 4 put the real partition first. Reason for the reversal: a real partition run needs the owner's word each time; running `serve` alone and later the supervisor costs two runs and the first proves less. With H1 to H6 green against a fake worker, one run exercises worker, supervisor and CLI together. Cost: a fault at H7 may be in any of three components. The rejected alternative was an H7a (`hvkit-worker` driven by a minimal harness, one run) before H5 and H6, which would have realigned with the layering note at the cost of one more word. The decision authorises no partition run: H7 still needs the owner's word in chat, in that session.
-2. **The worker binary lives in hypervkit (`hvkit-worker`), not as `serve` in hvworker** (6). The control-plane note and the layering note put `serve` in hvworker. Reason: L0 to L2 never depend on L5 holds as a repository fact. Cost: `hvworker`'s CLI parsing and file-opening steps must be library calls first (M3).
-3. **M3b is merged with H2, after M4a.** The layering note puts the text form after M3 and before M4 (as a profile inside `hvworker-vm`). Here it sits in the low crate, so the parser is written once. If the layering note's order is kept, the parser is written in `hvworker-vm::machine` and moves with the module at M4 as a mechanical move.
-4. **M4's other steps are not scheduled here:** boot-from-the-profile, the `GuestInterface` seam and the `Platform` seam (three commits), and M5 to M7, are hvworker's own schedule. H4 needs only the `Control` seam (7.1), not those seams; H7 needs M1 to M3 and M4a only.
+2. **The worker binary lives in hypervkit (`hvkit-worker`), not as `serve` in hvmkit** (6). The control-plane note and the layering note put `serve` in hvmkit. Reason: L0 to L2 never depend on L5 holds as a repository fact. Cost: `hvmkit`'s CLI parsing and file-opening steps must be library calls first (M3).
+3. **M3b is merged with H2, after M4a.** The layering note puts the text form after M3 and before M4 (as a profile inside `hvmkit-vm`). Here it sits in the low crate, so the parser is written once. If the layering note's order is kept, the parser is written in `hvmkit-vm::machine` and moves with the module at M4 as a mechanical move.
+4. **M4's other steps are not scheduled here:** boot-from-the-profile, the `GuestInterface` seam and the `Platform` seam (three commits), and M5 to M7, are hvmkit's own schedule. H4 needs only the `Control` seam (7.1), not those seams; H7 needs M1 to M3 and M4a only.
 5. **The L0 `Command` and `Event` types arrive with the seam (H4), not at H1.** H1 defines wire messages in `hvkit-proto`; the layering note's C2 needs M4's seam, and so does this document, at H4.
 
 **Ordering rule:** nothing in H7 or later starts before H1 to H6 are green, because every protocol and policy fault found against a
@@ -523,17 +523,17 @@ initrd, a read-only second disk, or the agent itself carried over the channel; a
 ### 10.2 The frame protocol
 
 `u32 length | u8 type | u32 channel | payload`, payload at most 1 MiB, `Hello {agent, version, os}` from the agent, versions 1 and 2
-(**read**, `architecture.md` and `vsock-hyperward.md` 1.1). It exists in Rust as `hvworker_guestlink::frame`; **checked:** that file matches the frame layout (length is 5 plus payload, payload cap 1 MiB, `FrameReader` `MAX_BUFFERED` 2 x (9 + 1 MiB), std only) but has **no `Hello` or version handling**, so "versions 1 and 2" comes from hyperward's documents only and the agent crate owns the hello. That crate depends on `hvworker-virtio` and `hvworker-vmbus`, which confirms option (a) below. The agent must not
-depend on `hvworker-guestlink`, which pulls `hvworker-virtio` and `hvworker-vmbus` into a guest binary. Options: (a) a tiny
+(**read**, `architecture.md` and `vsock-hyperward.md` 1.1). It exists in Rust as `hvmkit_guestlink::frame`; **checked:** that file matches the frame layout (length is 5 plus payload, payload cap 1 MiB, `FrameReader` `MAX_BUFFERED` 2 x (9 + 1 MiB), std only) but has **no `Hello` or version handling**, so "versions 1 and 2" comes from hyperward's documents only and the agent crate owns the hello. That crate depends on `hvmkit-virtio` and `hvmkit-vmbus`, which confirms option (a) below. The agent must not
+depend on `hvmkit-guestlink`, which pulls `hvmkit-virtio` and `hvmkit-vmbus` into a guest binary. Options: (a) a tiny
 `hvkit-frame` crate in hypervkit with its own tests and a conformance test against the host codec's vectors (**recommended**: no
-hvworker change); (b) hvworker extracts `frame` into a dependency-free crate that both use (a change to hvworker's layout, no
+hvmkit change); (b) hvmkit extracts `frame` into a dependency-free crate that both use (a change to hvmkit's layout, no
 duplicate); (c) vendoring. Q11.
 
 ### 10.3 Windows agent (`hvkit-agent-windows`) — cannot be tried
 
 hyperward's Windows agent is C# NativeAOT, runs as SYSTEM, listens on `AF_HYPERV` bound to `HV_GUID_PARENT` and runs processes
 under ConPTY (per `vsock-hyperward.md` 1.1 and `architecture.md`, **documents only; the C# source was not opened by me**). A Rust version needs Win32 for the socket (an `AF_HYPERV` raw socket and `SOCKADDR_HV`), ConPTY and a
-service wrapper: all `unsafe` or a bindings crate. **Reaching it needs a hypervisor-socket offer from hvworker's VMBus**, which
+service wrapper: all `unsafe` or a bindings crate. **Reaching it needs a hypervisor-socket offer from hvmkit's VMBus**, which
 `docs/vmbus-observed.md` records as not provided (it offers IC channels, not hvsock service offers; `vsock-hyperward.md`,
 **read**), plus a booting Windows guest. So this agent is design only until both exist (H11). It is not a stage hypervkit can
 finish.
@@ -568,7 +568,7 @@ toolkit chosen**.
 **Viewer.** Two parts, built in this order: (1) a **console viewer**: attach to the console stream, scrollback with
 `dropped_before`, input through `console_write`, detach without stopping the VM (O4) — pure `std`, no toolkit, and the same code
 serves `hvkit console`; (2) a **display viewer**: a window showing the framebuffer snapshot and later a stream, with keyboard and
-pointer input through the input channel. Today `hvworker-viewer` exists and is **excluded from the workspace** (`AGENTS.md`); what it
+pointer input through the input channel. Today `hvmkit-viewer` exists and is **excluded from the workspace** (`AGENTS.md`); what it
 uses is not read here. The display viewer is blocked on the display and input channels (5.2) and on a guest that has a display
 (Linux `--framebuffer` exists; Windows synthetic video has no flag and no run). Toolkit follows Q6.
 
@@ -586,9 +586,9 @@ Defaults are the safe ones: nothing is built, nothing starts, nothing is downloa
 | O4 | Worker survives supervisor and clients? | **decided**: stops when the supervisor stops; closing a client or viewer leaves it running | EOF on stdin stops it |
 | O5 | Bounds | **decided** (proposed values, not measured): 64 KiB per control line, 4 viewers per worker, 1 MiB console scrollback, 256 KiB queue per viewer, 100 events a second, 30 s graceful wait, no maximum lifetime | as decided |
 | O6 | Control transport | **decided**: the worker's stdin and stdout, held by the supervisor | framed channels on those two pipes (5.2); **the multiplexing was a new choice inside O6, since decided by the owner 2026-12-21 ("Leave it multiplexed over one pipe", relayed)** |
-| O7 | `unsafe` for named pipes in `hvworker-sys`? | **decided**: no; a client-facing pipe belongs to the supervisor side | `hvkit-sys` (Q4) |
+| O7 | `unsafe` for named pipes in `hvmkit-sys`? | **decided**: no; a client-facing pipe belongs to the supervisor side | `hvkit-sys` (Q4) |
 | O8 | Where does the supervisor live? | **decided 2026-12-21** (owner in chat: "answer O8 to O10 with the defaults") | **a separate Rust service that is also the broker** (one process, two crates). **This reinterprets the question:** it asked "inside `hyperward-broker` or a separate service the broker talks to"; with the broker replaced, I read it as "one service or two" and answered one. With hyperward's C# broker not in the picture, "inside hyperward-broker" has no meaning; a second service that the broker talks to adds a second privileged process and a second pipe for no gain |
-| O9 | Which repository holds the integration; who owns the protocol? | **decided 2026-12-21** (same answer) | **hypervkit (K1), owning P1 and P2**; hvworker owns only the L0 `Command` and `Event` types; P3 stays with `hvworker-guestlink::frame` |
+| O9 | Which repository holds the integration; who owns the protocol? | **decided 2026-12-21** (same answer) | **hypervkit (K1), owning P1 and P2**; hvmkit owns only the L0 `Command` and `Event` types; P3 stays with `hvmkit-guestlink::frame` |
 | O10 | A `console` tier before a console stream is exposed? | **decided 2026-12-21** (same answer) | **yes**: no console stream is exposed to any client until the tier exists; until then only the worker-to-supervisor stream exists, and clients see none |
 
 ### 12.2 Questions this document adds
@@ -598,16 +598,16 @@ Defaults are the safe ones: nothing is built, nothing starts, nothing is downloa
 | # | Question | Safe default |
 |---|---|---|
 | Q1 | Repository: K1, K2 or K3, and its name (`hypervkit`, other); create it when? | K1; the name is the working name; **not created** until the owner says so, after M1 to M3 and the accepted design |
-| Q2 | Is hyperward retired for Hyper-V-hosted VMs, or left alone beside hypervkit? | left alone; hypervkit manages hvworker VMs only; no hyperward file is edited |
+| Q2 | Is hyperward retired for Hyper-V-hosted VMs, or left alone beside hypervkit? | left alone; hypervkit manages hvmkit VMs only; no hyperward file is edited |
 | Q3 | Wire compatibility with hyperward's broker protocol for the shared operations? | compatible envelope and shared names, own `protocol_version`; revisit after reading its request shapes |
 | Q4 | May hypervkit hold `unsafe`, in a sys crate only (`hvkit-sys`), and may the agents hold it in one module each? | yes in a sys crate, confined and tested; **no** `unsafe` anywhere else; the agents are the second question, default no `unsafe` outside one named module per agent |
 | Q5 | JSON parser and client runtime: J1, J2 or J3; blocking threads or an async runtime | J1 (hand-written bounded parser), blocking threads, **no dependency chosen** until the owner decides; each dependency is justified in its commit message |
 | Q6 | GUI toolkit | T0 now; a measured spike decides T1, T3 or T4 later |
 | Q7 | Does the loopback relay stay a loopback TCP port, or become a `guest` channel on P2 (F2)? | the channel; the TCP relay stays library-only for tests |
-| Q8 | Is hvworker's `Control` seam named and shaped by this document, or by the layering note's owner? | the note's owner decides; this document only states the need |
+| Q8 | Is hvmkit's `Control` seam named and shaped by this document, or by the layering note's owner? | the note's owner decides; this document only states the need |
 | Q9 | How does an agent reach a guest (image, initrd, extra read-only disk, carried over the channel)? | none; no guest image is built; the agent is tested against fakes |
 | Q10 | Where do definitions live; may a definition name any file; may it delete a disk with the VM? | a directory under the service's data folder, created by the owner; paths only under an allow-root list in the caller's policy; deleting a definition never deletes a disk file |
-| Q11 | The frame codec for the agents: own `hvkit-frame`, or hvworker extracts one | own crate with a conformance test; no hvworker change |
+| Q11 | The frame codec for the agents: own `hvkit-frame`, or hvmkit extracts one | own crate with a conformance test; no hvmkit change |
 | Q12 | The `launch` limits: CPUs, memory, VM count | the approved envelope (2 vCPUs, 256 MiB, one VM); a caller needs a separate grant for more, and the owner's word for any real run |
 | Q13 | Install form: console process, or a Windows service | console process; registering a service is persistent system configuration and needs the owner |
 | Q14 | May the first stage-H7 run also use `--legacy-irq` guests, or only the Linux direct boot? | Linux direct boot only |
@@ -619,7 +619,7 @@ the approval to push, and the partition-run approvals.
 ## 13. Unconfirmed and not read
 
 - hyperward beyond what the 2026-12-21 checks reported: `GuestSessionTable`, `JobObject`/`ConfinedChild` reuse. The request and reply fields, `PowerAction` values and policy file are now **checked** (5.3) and are no longer unconfirmed; the reporter's line references were not re-opened by me.
-- Everything about hvworker's code beyond the documents: whether `vm/controls.rs`, `handle.rs` and the monitor still match the dates
+- Everything about hvmkit's code beyond the documents: whether `vm/controls.rs`, `handle.rs` and the monitor still match the dates
   quoted; where a console tap attaches; whether `Vm::report` can run during `run`; whether the WHP cancel-run call is wrapped.
 - Whether WHP supports partition suspend; whether Windows reclaims a partition of a terminated process; which rights WHP needs.
 - Whether `std` can pass extra handles to a child safely on Windows; whether first-instance named-pipe semantics are reachable
@@ -629,20 +629,20 @@ the approval to push, and the partition-run approvals.
 - The licence of any toolkit.
 - That a Rust agent can reach the CID check and the pty behaviour the C agent has; that virtio-vsock carries the frame protocol at
   all (`vsock-hyperward.md` records it as never run).
-- The file counts: the 15 `hvworker-*` crates and their layout are quoted from `AGENTS.md` and the layering note, not re-counted.
+- The file counts: the 15 `hvmkit-*` crates and their layout are quoted from `AGENTS.md` and the layering note, not re-counted.
 
 ## 14. Risks and open design work
 
 1. **The replacement is built on an unproven run path:** `run` has booted one WSL2 kernel with the owner's word; no Hurd or Windows
    guest has run. The control plane's first real test (H7) tests the worker and the VMM at once; a fault is hard to place. Mitigation:
    H1 to H6 with fakes first.
-2. **Two `unsafe` surfaces now** (`hvworker-sys`, `hvkit-sys`) plus guest agents; each must stay narrow and tested.
+2. **Two `unsafe` surfaces now** (`hvmkit-sys`, `hvkit-sys`) plus guest agents; each must stay narrow and tested.
 3. **The profile text form is a hostile-input parser at the centre of the system** (the supervisor accepts it from clients).
    Mitigation: H2 before any protocol sends one.
 4. **Cross-worker networking is undesigned** (the switch is in one process): sections 2.2 and 2.3 list the switch and NIC
    operations as later for this reason. A design is needed before they move.
-5. **Version skew** between hypervkit and hvworker while M1 to M4 land under other agents' edits: the plan orders hvworker's steps
-   first and depends on the low crate, not on `hvworker-vm`'s internals.
+5. **Version skew** between hypervkit and hvmkit while M1 to M4 land under other agents' edits: the plan orders hvmkit's steps
+   first and depends on the low crate, not on `hvmkit-vm`'s internals.
 6. **A console stream exposed too early** (risk 7 of the control-plane note): the `console` tier is a precondition (O10).
 7. **Scope drift:** "all Rust" can read as "rewrite everything now". This document ranks 21 of 53 operations as first (13 of them
    usable after H7, the 8 `guest_*` after H9); the rest wait for devices that do not exist.
@@ -654,6 +654,6 @@ the approval to push, and the partition-run approvals.
 - It changed no source, crate, flag, test, golden or document other than itself; it created no repository, started no partition,
   VM or script, downloaded nothing and pushed nothing.
 - It did not answer O8 to O10 or Q1 to Q14 (the owner did, 2026-12-21, by taking the defaults), nor any inherited owner question (W11 to W15, B-Q1 to B-Q11, F2, push approval, partition runs).
-- It did not re-measure any figure it quotes, and it did not read the hyperward code or the hvworker code beyond the documents named
+- It did not re-measure any figure it quotes, and it did not read the hyperward code or the hvmkit code beyond the documents named
   in section 0.
 - It proposes names (crates, grants, operations, channel ids) that are not final.

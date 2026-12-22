@@ -1,4 +1,4 @@
-//! The built `hvworker` binary booting a hand-assembled Multiboot kernel that takes the IDE interrupt: the kernel programs the
+//! The built `hvmkit` binary booting a hand-assembled Multiboot kernel that takes the IDE interrupt: the kernel programs the
 //! 8259 pair (bases 0x20 and 0x28, only the cascade and IRQ 14 unmasked), installs IDT gates for vector 0x2E (and for the two
 //! spurious vectors 0x27 and 0x2F), issues IDENTIFY and READ SECTORS (PIO) against a four-sector image the test writes under
 //! the temp directory, waits with `sti; hlt` for IRQ 14, acknowledges by a status read in the handler, sends both EOIs, reads
@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use stub_asm::{Asm, EXPECTED_EAX, field, flat_prologue, newline, show_mem, subroutines, wrap};
 
-const BIN: &str = env!("CARGO_BIN_EXE_hvworker");
+const BIN: &str = env!("CARGO_BIN_EXE_hvmkit");
 const BUF: u32 = 0x20_0000;
 const IDENT: u32 = 0x20_0400;
 /// Interrupt counter, then the status each handler run read (dword per interrupt), then the in-service registers read in the
@@ -35,8 +35,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(tag: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("hvworker-ideirq-{}-{tag}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hvmkit-ideirq-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create the scratch directory");
         Self(dir)
     }
@@ -52,7 +51,7 @@ impl Drop for Scratch {
     }
 }
 
-/// A 4-sector image: sector `n` starts with `HVWORKER-SEC<n>`, the last two bytes of sector 0 are `55 AA`, the rest is a
+/// A 4-sector image: sector `n` starts with `HVMKIT-SEC<n>`, the last two bytes of sector 0 are `55 AA`, the rest is a
 /// counting pattern.
 fn disk_image() -> Vec<u8> {
     let mut v = vec![0u8; 512 * SECTORS];
@@ -60,7 +59,7 @@ fn disk_image() -> Vec<u8> {
         *b = u8::try_from(i % 251).unwrap();
     }
     for n in 0..SECTORS {
-        let tag = format!("HVWORKER-SEC{n}");
+        let tag = format!("HVMKIT-SEC{n}");
         v[512 * n..512 * n + tag.len()].copy_from_slice(tag.as_bytes());
     }
     v[510] = 0x55;
@@ -85,7 +84,7 @@ fn run_cli(dir: &Scratch, args: &[&str]) -> Outcome {
         .stdout(std::fs::File::create(&out).unwrap())
         .stderr(std::fs::File::create(&err).unwrap())
         .spawn()
-        .expect("start hvworker");
+        .expect("start hvmkit");
     let status = loop {
         if let Some(status) = child.try_wait().expect("wait") {
             break Some(status);
@@ -376,7 +375,7 @@ fn ide_irq_14_reaches_a_guest_handler_through_the_8259_pair_and_honours_nien_and
     assert_eq!(field(t, "b_idw60="), Some(4), "{t:?}");
     assert_eq!(field(t, "c_irqs="), Some(2), "{t:?}");
     assert_eq!(field(t, "c_stat=").unwrap() & 0x88, 0x08, "{t:?}");
-    assert!(t.contains("c_sec=HVWORKER-SEC1"), "{t:?}");
+    assert!(t.contains("c_sec=HVMKIT-SEC1"), "{t:?}");
     assert_eq!(field(t, "c_sig="), Some(0x1312), "{t:?}");
     assert_eq!(field(t, "d_irqs="), Some(2), "no further interrupt: {t:?}");
     assert_eq!(field(t, "d_spur="), Some(0), "{t:?}");
@@ -388,7 +387,7 @@ fn ide_irq_14_reaches_a_guest_handler_through_the_8259_pair_and_honours_nien_and
     );
     assert_eq!(field(t, "u_irqs="), Some(3), "delivered on unmask: {t:?}");
     assert_eq!(field(t, "u_stat=").unwrap() & 0x88, 0x08, "{t:?}");
-    assert!(t.contains("u_sec=HVWORKER-SEC2"), "{t:?}");
+    assert!(t.contains("u_sec=HVMKIT-SEC2"), "{t:?}");
     assert!(t.contains("END\n"), "{t:?}");
     assert!(t.contains("guest powered off"), "{t:?}");
     assert!(!out.stderr.contains("ended: deadline"), "{}", out.stderr);

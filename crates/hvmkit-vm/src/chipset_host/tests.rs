@@ -1,6 +1,6 @@
 use super::*;
 use crate::clock::ManualClock;
-use hvworker_virtio::blk::{BlkError, BlockBackend};
+use hvmkit_virtio::blk::{BlkError, BlockBackend};
 
 const BASE: i64 = 1_800_000_000;
 
@@ -315,7 +315,7 @@ fn the_rtc_update_ended_interrupt_comes_once_a_second_until_register_c_is_read()
 
 mod legacy {
     use super::*;
-    use hvworker_virtio::blk::MemBackend;
+    use hvmkit_virtio::blk::MemBackend;
     use std::sync::Mutex;
 
     fn access(write: bool, size: u8) -> IoAccess {
@@ -1190,7 +1190,7 @@ fn the_guest_driven_counters_saturate_instead_of_wrapping() {
 // ---- ide_compat: begin ----
 mod ide_compat {
     use super::*;
-    use hvworker_virtio::blk::MemBackend;
+    use hvmkit_virtio::blk::MemBackend;
 
     fn status_after(compat: AtaCompat, command: u8) -> (u8, u8) {
         let clock = Arc::new(ManualClock::new());

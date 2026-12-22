@@ -1,5 +1,5 @@
 use super::*;
-use hvworker_sys::SegmentInfo;
+use hvmkit_sys::SegmentInfo;
 
 /// `CS.Long`, `CS.Default`, `CR0.PE` and `EFER.LMA` for the three code sizes.
 fn flavor(mode: CodeMode) -> (u16, u16) {

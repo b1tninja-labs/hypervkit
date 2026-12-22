@@ -8,7 +8,7 @@
 //! device, no disk, no network. The write-up is `docs/smp-startup-2026-12-20.md`.
 //!
 //! `#[ignore]`: each test creates a hypervisor partition. The owner approved partition test runs on 2026-12-20.
-//! Run on purpose: `cargo test -p hvworker-sys --test smp -- --ignored --nocapture`, or through
+//! Run on purpose: `cargo test -p hvmkit-sys --test smp -- --ignored --nocapture`, or through
 //! `scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter smp_`.
 //!
 //! Layout of the guest memory: the boot processor (VP 0) runs 32-bit flat protected-mode code at 0x1000 and writes the
@@ -19,10 +19,10 @@
 //! Every exit of both processors is printed with the time since the start of the attempt, and the register image of
 //! VP 1 is printed at its first marker write.
 
-use hvworker_sys::{
+use hvmkit_sys::{
     EXIT_HALT, EXIT_IO_PORT, GuestMemory, Partition, RegisterValue, Run, hypervisor_present, reg,
 };
-use hvworker_sys::{InterruptControl, InterruptType};
+use hvmkit_sys::{InterruptControl, InterruptType};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 

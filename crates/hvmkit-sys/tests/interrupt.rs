@@ -2,13 +2,13 @@
 //! A posted SynIC message raises the SINT vector in the guest, and the guest answers with HvPostMessage.
 //!
 //! `#[ignore]`: creates a hypervisor partition and a virtual processor. The owner approved this in chat on 2026-12-17.
-//! Run on purpose: `cargo test -p hvworker-sys --test interrupt -- --ignored --nocapture`.
+//! Run on purpose: `cargo test -p hvmkit-sys --test interrupt -- --ignored --nocapture`.
 //!
 //! Guest (real mode): SynIC on, SINT2 vector 0x50 (IVT entry at 0x140), hypercall page at 0x1000; `out 0x80` (ready);
 //! `sti`; spin until the handler sets the byte at 0x200; then HvPostMessage (0x5C) with the input page at 0x600,
 //! store EAX at 0x210, `out 0x81`, `hlt`.
 
-use hvworker_sys::{
+use hvmkit_sys::{
     EXIT_HYPERCALL, EXIT_IO_PORT, GuestMemory, Partition, RegisterValue, Run, hypervisor_present,
     reg,
 };

@@ -27,7 +27,7 @@
 
 #![allow(clippy::cast_possible_truncation)] // every narrowing follows a mask or a range check
 
-use hvworker_pci::{BarSpec, Function, PciError};
+use hvmkit_pci::{BarSpec, Function, PciError};
 use std::collections::VecDeque;
 
 /// PCI vendor id of RealTek. netdde id table, 16.28.

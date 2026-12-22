@@ -38,19 +38,19 @@ have a passing test that pins the behaviour; the rest have no test (reason in ea
 
 | # | Severity | Where | One line | Evidence | Tests |
 |---|---|---|---|---|---|
-| F23 | Low | `hvworker-hv/src/ic/engine.rs:773` | A KVP push queue that cannot drain makes `next_deadline_ms` answer "now" | confirmed | `review3_ic.rs` (ignored) |
-| F24 | Low | `engine.rs:1096`, `hvworker-vm/src/services.rs:292` | After a heartbeat disconnect a silent guest is never reported unresponsive | confirmed | `review3_ic.rs` (ignored) |
-| F25 | Info | `hvworker-hv/src/ic/heartbeat.rs:104,160`, `engine.rs:117` | `HostPolicy::OFF` is not "the engine as it was": the codec follows the profile | confirmed | `review3_ic.rs` (passes) |
-| F26 | Low | `hvworker-vm/src/vm/handle.rs:363`, `config.rs:801` | The legacy PC devices attach on `legacy_irq` alone, not on Multiboot | confirmed (config check) | `review3_vm.rs` (ignored) |
-| F27 | Low | `hvworker-vm/src/vm/multiboot_boot.rs:768,790` | `read_file_capped` reads by growth: peak memory is a multiple of the file, plus a second copy | confirmed | `review3_vm.rs` (ignored) |
+| F23 | Low | `hvmkit-hv/src/ic/engine.rs:773` | A KVP push queue that cannot drain makes `next_deadline_ms` answer "now" | confirmed | `review3_ic.rs` (ignored) |
+| F24 | Low | `engine.rs:1096`, `hvmkit-vm/src/services.rs:292` | After a heartbeat disconnect a silent guest is never reported unresponsive | confirmed | `review3_ic.rs` (ignored) |
+| F25 | Info | `hvmkit-hv/src/ic/heartbeat.rs:104,160`, `engine.rs:117` | `HostPolicy::OFF` is not "the engine as it was": the codec follows the profile | confirmed | `review3_ic.rs` (passes) |
+| F26 | Low | `hvmkit-vm/src/vm/handle.rs:363`, `config.rs:801` | The legacy PC devices attach on `legacy_irq` alone, not on Multiboot | confirmed (config check) | `review3_vm.rs` (ignored) |
+| F27 | Low | `hvmkit-vm/src/vm/multiboot_boot.rs:768,790` | `read_file_capped` reads by growth: peak memory is a multiple of the file, plus a second copy | confirmed | `review3_vm.rs` (ignored) |
 | F28 | Info | `multiboot_boot.rs:790`, `config.rs` `open_judged`, `main.rs:236` | The path policy now refuses `\\wsl.localhost`, mapped drives and any `:`/device name in `--kernel`, `--initrd`: a change on the Linux path | confirmed | `review3_vm.rs` (passes) |
-| F29 | Info | `hvworker/src/cli.rs:1583,1615` | Two usage errors print the path the redacted `Debug` was built to hide | by reading | none: stderr text, the redaction test of `input_flags.rs` covers `Debug` only |
-| F30 | Info | `hvworker/src/cli.rs:1626`, `vm/exits.rs:123` | A guest reset ends the run with exit code 0, as a power-off does | by reading | none: pins an exit-code table that `cli/tests.rs` already pins |
+| F29 | Info | `hvmkit/src/cli.rs:1583,1615` | Two usage errors print the path the redacted `Debug` was built to hide | by reading | none: stderr text, the redaction test of `input_flags.rs` covers `Debug` only |
+| F30 | Info | `hvmkit/src/cli.rs:1626`, `vm/exits.rs:123` | A guest reset ends the run with exit code 0, as a power-off does | by reading | none: pins an exit-code table that `cli/tests.rs` already pins |
 | F31 | Info | `services.rs:613` (the inbox walk) | Bytes after the last complete IC message of a read are dropped without a counter | by reading | none: the function is private and needs a ring; the sketch is below |
 
 ### F23 (Low, confirmed): a KVP push queue that cannot drain makes `next_deadline_ms` answer "now"
 
-* Where: `crates/hvworker-hv/src/ic/engine.rs:773-775`
+* Where: `crates/hvmkit-hv/src/ic/engine.rs:773-775`
   (`if !self.kvp_push_queue.is_empty() && negotiated(Kvp) { consider(self.last_now) }`) and the push loop `drain_kvp_push`
   (`:957`), which puts an item back and stops when `send_host_kvp` answers `QueueFull` (16 host requests in flight,
   `max_pending_kvp`).
@@ -62,7 +62,7 @@ have a passing test that pins the behaviour; the rest have no test (reason in ea
   `next_due` (`vm/schedule.rs`, `engine.next_deadline()`) is always already due and the wait never sleeps: a busy wake of the
   monitor thread for the 2 000 ms of each batch, up to 128 batches (about 256 s) for a full stage. Each wake is a `Timer` wake
   that also interrupts the guest's run.
-* Confirmed: `crates/hvworker-hv/tests/review3_ic.rs` `a_stuck_kvp_push_queue_does_not_make_the_deadline_now`, run with
+* Confirmed: `crates/hvmkit-hv/tests/review3_ic.rs` `a_stuck_kvp_push_queue_does_not_make_the_deadline_now`, run with
   `--ignored` on 2026-12-20: it fails with "at 1 ms the deadline is 1 ms: the caller would wake at once".
 * Fix: report `last_now` only when the push can make progress (`host_pending < max_pending_kvp`); otherwise let the pending
   requests' own timeouts (`sent + 2 000`) be the deadline, which `next_deadline_ms` already computes.
@@ -103,7 +103,7 @@ have a passing test that pins the behaviour; the rest have no test (reason in ea
 
 ### F26 (Low, confirmed for the config check): the legacy PC devices attach on `legacy_irq` alone
 
-* Where: `crates/hvworker-vm/src/vm/handle.rs:363` (`.with_legacy_pc(ram)` inside `if config.legacy_irq`) and
+* Where: `crates/hvmkit-vm/src/vm/handle.rs:363` (`.with_legacy_pc(ram)` inside `if config.legacy_irq`) and
   `config.rs:801` (`check_legacy` refuses `legacy_irq` without `chipset` but not without `multiboot`). The doc comment of
   `ChipsetHost::with_legacy_pc` says "the Linux path, which never attaches the legacy devices, is unchanged"; that holds for the
   command line (`cli.rs` refuses `--legacy-irq` without `--multiboot-kernel`) and not for a library caller.
@@ -248,10 +248,10 @@ New files (all under `crates/<crate>/tests/`, none touches a partition; the `#[i
 
 | File | Tests | Ignored |
 |---|---|---|
-| `hvworker-hv/tests/review3_ic.rs` | F23, F24 (ignored); F25 (passes) | 2 |
-| `hvworker-vm/tests/review3_vm.rs` | F26, F27 (ignored); F28 (Windows, passes); SMP placement (passes) | 2 |
-| `hvworker-chipset/tests/review3_legacy.rs` | a million accesses; the 0x92 idiom; `0xFE` as data; CMOS saturation (all pass) | 0 |
-| `hvworker-guestlink/tests/review3_hvsock.rs` | lossless close; relay charge (pass) | 0 |
+| `hvmkit-hv/tests/review3_ic.rs` | F23, F24 (ignored); F25 (passes) | 2 |
+| `hvmkit-vm/tests/review3_vm.rs` | F26, F27 (ignored); F28 (Windows, passes); SMP placement (passes) | 2 |
+| `hvmkit-chipset/tests/review3_legacy.rs` | a million accesses; the 0x92 idiom; `0xFE` as data; CMOS saturation (all pass) | 0 |
+| `hvmkit-guestlink/tests/review3_hvsock.rs` | lossless close; relay charge (pass) | 0 |
 
 Gates (a clean `git archive HEAD` copy of `0c254d9` with only the four files above overlaid; `CARGO_TARGET_DIR` outside the
 repository), 2026-12-20: `cargo fmt --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean;

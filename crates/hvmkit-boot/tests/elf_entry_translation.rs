@@ -3,7 +3,7 @@
 //! physical address a boot loader enters. Images are built by hand; no binary is in the repository.
 #![allow(clippy::missing_panics_doc)]
 
-use hvworker_boot::elf;
+use hvmkit_boot::elf;
 
 /// One `PT_LOAD`: (offset, vaddr, paddr, filesz, memsz).
 fn image(entry: u32, segs: &[(u32, u32, u32, u32, u32)]) -> Vec<u8> {

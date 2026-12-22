@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hvworker_guestlink::hvsock::{Cause, HvConfig, MAX_RING, ServiceId};
-use hvworker_guestlink::hvsock_wire::{HvSockWire, Outbound};
-use hvworker_guestlink::{
+use hvmkit_guestlink::hvsock::{Cause, HvConfig, MAX_RING, ServiceId};
+use hvmkit_guestlink::hvsock_wire::{HvSockWire, Outbound};
+use hvmkit_guestlink::{
     ChannelState, GuestChannel, GuestLink, HVSOCK_TOTAL_MEMORY_CAP, HvSockLink, HvSockRelay,
     HvSockRelayConfig, MAX_CONN_BUFFER, MAX_HVSOCK_CONNECTIONS, MAX_RELAY_CONNECTIONS,
     MIN_CONN_BUFFER, NoopWaker, PeerEvent, RELAY_TOTAL_BUFFER_CAP, Relay, RelayConfig,
@@ -454,7 +454,7 @@ fn the_overflow_set_stays_below_its_cap_plus_the_live_connections_under_churn() 
 // --- F6 idle fairness and F7 wakeups ---
 
 /// Accepts every connect request it can see, once; returns the ids it accepted.
-fn accept_next(peer: &hvworker_guestlink::HvSockPeer) -> u64 {
+fn accept_next(peer: &hvmkit_guestlink::HvSockPeer) -> u64 {
     let end = Instant::now() + LIMIT;
     loop {
         if let Some(PeerEvent::ConnectRequest { id, .. }) = peer.next_event() {

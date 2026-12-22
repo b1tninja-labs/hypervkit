@@ -1,5 +1,5 @@
 //! Seeded, deterministic, dependency-free differential fuzz of the synthetic video, HID and keyboard responders
-//! (`hvworker_vm::synthdev`) through the public API only: `ProbeResponder::on_packet` and the host-side calls
+//! (`hvmkit_vm::synthdev`) through the public API only: `ProbeResponder::on_packet` and the host-side calls
 //! (`input_report`, `key_event`, `queue_feature_change`, `take_unsolicited`, `take_dirty`).
 //!
 //! Each parser gets 20,000 packets (HID: 20,000 for each of the keyboard and the pointer device) generated as
@@ -19,16 +19,16 @@
     clippy::doc_markdown
 )]
 
-use hvworker_vm::synthdev::hid::{
+use hvmkit_vm::synthdev::hid::{
     HID_PROTOCOL_VERSION, HidIds, HidKind, InputError, InputStats, KBD_PROTOCOL_VERSION, KeyInfo,
     SynthHid, SynthKeyboard,
 };
-use hvworker_vm::synthdev::video::{
+use hvmkit_vm::synthdev::video::{
     Features, MAX_MESSAGE_LEN as VIDEO_MAX, MAX_RESOLUTIONS, MAX_UNSOLICITED, Mode,
     PointerPosition, REQUESTED_VERSION, Rect, ShapeInfo, SynthVideo, VideoConfig, VideoConfigError,
     VideoStats, edid,
 };
-use hvworker_vmbus::probe::{Packet, ProbeResponder, Reply};
+use hvmkit_vmbus::probe::{Packet, ProbeResponder, Reply};
 
 struct Rng(u64);
 impl Rng {

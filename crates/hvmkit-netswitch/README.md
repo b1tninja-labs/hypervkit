@@ -1,4 +1,4 @@
-# hvworker-netswitch
+# hvmkit-netswitch
 
 A pure, in-process learning Ethernet switch (`docs/ethernet-nic-plan.md`, section 3.1, option A, milestone M0). No sockets,
 no OS networking, no partitions, no clock, no `unsafe`, no dependencies. The caller passes a monotonic `now` tick to
@@ -52,4 +52,4 @@ length, so the cap is conservative. `take` copies out.
 
 ## Tests
 
-`cargo test -p hvworker-netswitch`: unit tests in `src/tests.rs`, fixed-seed randomized tests in `tests/properties.rs`.
+`cargo test -p hvmkit-netswitch`: unit tests in `src/tests.rs`, fixed-seed randomized tests in `tests/properties.rs`.

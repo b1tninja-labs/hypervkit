@@ -26,7 +26,7 @@ Facts around it `[log]`:
   `APIC: Switch to symmetric I/O mode setup`; `Hyper-V: Using enlightened APIC (xapic mode)`.
 - `NR_IRQS: 524544, nr_irqs: 16, preallocated irqs: 0` with one CPU, `nr_irqs: 32` with two (`two1.log`).
 - `PCI: Using ACPI for IRQ routing`; for every virtio function `can't derive routing for PCI INT A` and `PCI INT A: no GSI`
-  (there is no `_PRT`; `interrupt_pin(1)` is advertised in `hvworker-virtio/src/pci.rs`, `[repo]`).
+  (there is no `_PRT`; `interrupt_pin(1)` is advertised in `hvmkit-virtio/src/pci.rs`, `[repo]`).
 - `serial8250: ttyS0 at I/O 0x3f8 (irq = 4, base_baud = 115200) is a 16450`; `Serial: 8250/16550 driver, 8 ports, IRQ sharing
   enabled`. `0x00000080` is `IRQF_SHARED`: the existing owner of irq 4 is `ttyS0`, the **loser** is the virtio vector.
 - The message comes after `clk: Disabling unused clocks` and before `Freeing unused kernel image`, so inside kernel init,
@@ -42,7 +42,7 @@ The number in the message is a Linux **virtual irq** (a software index), not an 
 The MSI messages the host sees carry vectors 0x20 to 0x26 `[log]`; they are unrelated to the number 4.
 
 Derivation from the logs (this part is observation plus arithmetic, `[log]`): the three devices have 1 + queues table entries
-each (`table_size = n + 1`, `[repo]` `hvworker-virtio/src/pci.rs`), balloon 4 (config, inflate, deflate, stats), console 3,
+each (`table_size = n + 1`, `[repo]` `hvmkit-virtio/src/pci.rs`), balloon 4 (config, inflate, deflate, stats), console 3,
 net 3 or 4. Balloon probed first in `nb2.log`; if its vectors were numbered 1, 2, 3, 4 in order the stats vector is exactly
 irq 4, which is what the message says. In `net1.log` console takes 1, 2, 3 and the net config vector is 4; in `bal1.log`
 console takes 1, 2, 3 and balloon's first vector would be 4, yet the message names `stats` (the fourth: it depends on whether
@@ -72,7 +72,7 @@ Why `ttyS0` wins: its `request_irq(4, ... IRQF_SHARED)` runs when the tty is fir
 
 ## 3. Harmless, or can it break the serial console?
 
-**The uart model never interrupts** `[repo]` `hvworker-vm/src/devices.rs`: `Uart16550` collects transmitted bytes, "nothing is
+**The uart model never interrupts** `[repo]` `hvmkit-vm/src/devices.rs`: `Uart16550` collects transmitted bytes, "nothing is
 ever received, no interrupt is ever raised"; IIR reads 0x01 (none pending), LSR reads 0x60 (transmitter empty), IER and MCR
 are plain stored bytes. And there is no I/O APIC and no 8259 model to carry a line anyway, so even a UART that wanted to
 interrupt has no path to a vCPU. So IRQ 4 is never asserted, whoever owns the number.
@@ -89,7 +89,7 @@ Consequences:
 - **The port number the UART claims is only a label.** Interrupt-driven transmit on `/dev/ttyS0` from user space would depend on
   THRE interrupts that never come; the 8250 driver has a test at startup and a polling fallback for a port with no working
   interrupt (`UART_BUG_THRE`, the backup timer) `[mem]`. **Not exercised here**: the test `/init` writes only to
-  `/dev/hvc0` (`hvworker-vm/src/initrd.rs`, `[repo]`). A guest that writes to `/dev/ttyS0` or `/dev/console` after boot is
+  `/dev/hvc0` (`hvmkit-vm/src/initrd.rs`, `[repo]`). A guest that writes to `/dev/ttyS0` or `/dev/console` after boot is
   untested.
 - **Real risk, order dependent.** If a virtio vector is allocated number 4 and requested **before** `ttyS0` is opened, the later
   `ttyS0` startup (`request_irq` with `IRQF_SHARED` against a non-shared owner) fails, and opening `/dev/ttyS0` or
@@ -135,7 +135,7 @@ Recommended: option 1 now, option 2 when the project's console of record becomes
 ## 5. Test plan (one partition run, 60 s)
 
 Baseline cmdline `earlycon=uart8250,io,0x3f8,115200 console=ttyS0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000
-loglevel=8 rdinit=/init` (`DEFAULT_CMDLINE`, `hvworker/src/cli.rs`, `[repo]`). Use the three-device case of `nb2.log`.
+loglevel=8 rdinit=/init` (`DEFAULT_CMDLINE`, `hvmkit/src/cli.rs`, `[repo]`). Use the three-device case of `nb2.log`.
 
 Run A (option 2, console moved):
 
@@ -174,7 +174,7 @@ Pass criteria for A: all three DRIVER_OK lines present, console text present, no
 
 ## 7. Run A, observed (2026-12-19)
 
-Test `console_of_record_is_hvc0_without_irq_clash` (`crates/hvworker-vm/tests/linux.rs`), 1 vCPU, 256 MiB, console + net +
+Test `console_of_record_is_hvc0_without_irq_clash` (`crates/hvmkit-vm/tests/linux.rs`), 1 vCPU, 256 MiB, console + net +
 balloon, no disk, run once alone (log in the scratchpad, `c2.log`; an earlier run `c1.log` failed only on a test assertion
 that was wrong, see below). Command line, exactly as section 5's run A:
 `earlycon=uart8250,io,0x3f8,115200 keep_bootcon console=ttyS0 console=hvc0 8250.nr_uarts=0 panic=-1 nokaslr
@@ -201,7 +201,7 @@ virtio vectors received (U-a to U-c).
 
 ## 8. I/O APIC, RTC and HPET attached to the monitor (observed 2026-12-19)
 
-`VmConfig::chipset` (opt-in, default off) attaches the `hvworker-chipset` I/O APIC (0xFEC00000, 24 pins), HPET (0xFED00000) and CMOS RTC (ports 0x70 and 0x71) to the monitor, and declares the I/O APIC in the MADT (ACPI 6.6 section 5.2.12.3, Table 5.24, read through `uefi_read`) plus a `PNP0B00` RTC device in the DSDT (ACPI 6.6 sections 9.14.1 and 6.4.2.1, read through `uefi_read`) with IRQ 8. No interrupt source override is declared: ACPI 6.6 section 5.2.12.5 says ISA interrupts are identity mapped to the I/O APIC. No HPET table is built, because its layout is not in primarysource (ACPI 6.6 section 5.2.6 only reserves the signature); the HPET page is decoded but a guest cannot discover it. Run: WSL2 kernel 6.6.87.2, 1 vCPU, 256 MiB, console, net and balloon on, command line as the baseline plus `no_timer_check`, 40 s. Logs: `D:\temp\claude\s\783438191693\scratchpad\chip-ioapic2.log` and `chip-ioapic4.log`.
+`VmConfig::chipset` (opt-in, default off) attaches the `hvmkit-chipset` I/O APIC (0xFEC00000, 24 pins), HPET (0xFED00000) and CMOS RTC (ports 0x70 and 0x71) to the monitor, and declares the I/O APIC in the MADT (ACPI 6.6 section 5.2.12.3, Table 5.24, read through `uefi_read`) plus a `PNP0B00` RTC device in the DSDT (ACPI 6.6 sections 9.14.1 and 6.4.2.1, read through `uefi_read`) with IRQ 8. No interrupt source override is declared: ACPI 6.6 section 5.2.12.5 says ISA interrupts are identity mapped to the I/O APIC. No HPET table is built, because its layout is not in primarysource (ACPI 6.6 section 5.2.6 only reserves the signature); the HPET page is decoded but a guest cannot discover it. Run: WSL2 kernel 6.6.87.2, 1 vCPU, 256 MiB, console, net and balloon on, command line as the baseline plus `no_timer_check`, 40 s. Logs: `D:\temp\claude\s\783438191693\scratchpad\chip-ioapic2.log` and `chip-ioapic4.log`.
 
 Kernel lines observed with the option on:
 

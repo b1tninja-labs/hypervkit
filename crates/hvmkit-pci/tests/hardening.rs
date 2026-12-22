@@ -6,7 +6,7 @@
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 #![allow(clippy::assert_is_empty, clippy::doc_markdown, clippy::similar_names)]
 
-use hvworker_pci::{
+use hvmkit_pci::{
     BarHandler, BarHit, BarKind, BarSpec, EcamAddress, Function, HitTarget, MsixConfig, MsixTable,
     PciBus, PciError, Space, command, reg,
 };

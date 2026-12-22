@@ -13,12 +13,12 @@
 //! guest has run**; nothing here is observed from one.
 
 use crate::vm::{EngineReport, HarvestedPool, MAX_ENGINE_HARVESTS, MAX_ENGINE_LOG_LINES};
-use hvworker_hv::ic::engine::{
+use hvmkit_hv::ic::engine::{
     DisconnectReason, EngineConfig, Event, IcEngine, Service, ShutdownOutcome, TimeSyncEvent,
 };
-use hvworker_hv::ic::timesync::{self, ClockSource, TimeSample};
-use hvworker_hv::ic::{self, IcHeader, IcProfile, IcVersion, IcVersions};
-use hvworker_vmbus::{PageMemory, Ring};
+use hvmkit_hv::ic::timesync::{self, ClockSource, TimeSample};
+use hvmkit_hv::ic::{self, IcHeader, IcProfile, IcVersion, IcVersions};
+use hvmkit_vmbus::{PageMemory, Ring};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -895,7 +895,7 @@ impl IcChannel {
                     reason_code: 0,
                     timeout_seconds: 30,
                     flags: 0,
-                    message: "hvworker shutdown request".to_owned(),
+                    message: "hvmkit shutdown request".to_owned(),
                 }
                 .to_payload_for(self.profile)
                 .ok();
@@ -1067,7 +1067,7 @@ impl EngineHost {
                     reason_code: 0,
                     timeout_seconds: 30,
                     flags: 0,
-                    message: "hvworker shutdown request".to_owned(),
+                    message: "hvmkit shutdown request".to_owned(),
                 };
                 if let Err(error) = self.engine.request_shutdown(now_ms, &request) {
                     self.note(format!("shutdown request not sent: {error:?}"));

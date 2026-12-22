@@ -3,8 +3,8 @@
 use super::MAX_CPUS;
 #[cfg(doc)]
 use super::ram_limit;
-use hvworker_boot::boot::BootError;
-use hvworker_sys::HResult;
+use hvmkit_boot::boot::BootError;
+use hvmkit_sys::HResult;
 use std::fmt;
 
 /// Why a partition could not be built or started.

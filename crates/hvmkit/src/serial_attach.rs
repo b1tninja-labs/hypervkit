@@ -71,7 +71,7 @@ pub trait SerialSink {
     fn pending(&self) -> usize;
 }
 
-impl SerialSink for hvworker_vm::SerialInput {
+impl SerialSink for hvmkit_vm::SerialInput {
     fn push(&self, bytes: &[u8]) {
         Self::push(self, bytes);
     }

@@ -2,8 +2,8 @@
 //! without its fix. The frame builders here are the test's own.
 #![allow(clippy::cast_possible_truncation, clippy::too_many_lines)]
 
-use hvworker_netpeer::{DhcpConfig, Peer, PeerConfig, checksum};
-use hvworker_netport::{SwitchHandle, SwitchPort};
+use hvmkit_netpeer::{DhcpConfig, Peer, PeerConfig, checksum};
+use hvmkit_netport::{SwitchHandle, SwitchPort};
 
 const PEER_MAC: [u8; 6] = [0x02, 0, 0x5e, 0, 0, 0x01];
 const PEER_IP: [u8; 4] = [10, 0, 0, 1];
@@ -148,7 +148,7 @@ fn guest_steals_peer_mac() {
     let _ = peer.poll(0);
     let _ = h.pump(0, 64);
     assert_eq!(
-        h.lookup(PEER_MAC, 0).map(hvworker_netswitch::PortId::index),
+        h.lookup(PEER_MAC, 0).map(hvmkit_netswitch::PortId::index),
         Some(2)
     );
     // Past the move hold (10) and inside the age (300): the attacker sends frames sourced from the peer's MAC.
@@ -162,7 +162,7 @@ fn guest_steals_peer_mac() {
         t += 5;
     }
     assert_eq!(
-        h.lookup(PEER_MAC, t).map(hvworker_netswitch::PortId::index),
+        h.lookup(PEER_MAC, t).map(hvmkit_netswitch::PortId::index),
         Some(2),
         "the peer's address is still on the peer's port"
     );
@@ -192,7 +192,7 @@ fn a_second_peer_cannot_take_a_pinned_mac() {
     };
     let _first = Peer::new(cfg.clone(), h.attach_host().unwrap()).unwrap();
     let e = Peer::new(cfg, h.attach_host().unwrap()).unwrap_err();
-    assert_eq!(e, hvworker_netpeer::ConfigError::MacPinRefused);
+    assert_eq!(e, hvmkit_netpeer::ConfigError::MacPinRefused);
 }
 
 #[test]

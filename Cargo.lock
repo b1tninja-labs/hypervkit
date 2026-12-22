@@ -3,126 +3,126 @@
 version = 4
 
 [[package]]
-name = "hvworker"
+name = "hvmkit"
 version = "0.1.0"
 dependencies = [
- "hvworker-boot",
- "hvworker-netpeer",
- "hvworker-netport",
- "hvworker-sys",
- "hvworker-vm",
+ "hvmkit-boot",
+ "hvmkit-netpeer",
+ "hvmkit-netport",
+ "hvmkit-sys",
+ "hvmkit-vm",
 ]
 
 [[package]]
-name = "hvworker-boot"
+name = "hvmkit-boot"
 version = "0.1.0"
 
 [[package]]
-name = "hvworker-chipset"
+name = "hvmkit-chipset"
 version = "0.1.0"
 
 [[package]]
-name = "hvworker-guestlink"
+name = "hvmkit-guestlink"
 version = "0.1.0"
 dependencies = [
- "hvworker-virtio",
- "hvworker-vmbus",
+ "hvmkit-virtio",
+ "hvmkit-vmbus",
 ]
 
 [[package]]
-name = "hvworker-hv"
+name = "hvmkit-hv"
 version = "0.1.0"
 
 [[package]]
-name = "hvworker-netpeer"
+name = "hvmkit-netpeer"
 version = "0.1.0"
 dependencies = [
- "hvworker-netport",
- "hvworker-netswitch",
- "hvworker-pci",
- "hvworker-testkit",
- "hvworker-virtio",
+ "hvmkit-netport",
+ "hvmkit-netswitch",
+ "hvmkit-pci",
+ "hvmkit-testkit",
+ "hvmkit-virtio",
 ]
 
 [[package]]
-name = "hvworker-netport"
+name = "hvmkit-netport"
 version = "0.1.0"
 dependencies = [
- "hvworker-netswitch",
- "hvworker-netvsc",
- "hvworker-pci",
- "hvworker-sys",
- "hvworker-testkit",
- "hvworker-virtio",
- "hvworker-vm",
+ "hvmkit-netswitch",
+ "hvmkit-netvsc",
+ "hvmkit-pci",
+ "hvmkit-sys",
+ "hvmkit-testkit",
+ "hvmkit-virtio",
+ "hvmkit-vm",
 ]
 
 [[package]]
-name = "hvworker-netswitch"
+name = "hvmkit-netswitch"
 version = "0.1.0"
 
 [[package]]
-name = "hvworker-netvsc"
+name = "hvmkit-netvsc"
 version = "0.1.0"
 dependencies = [
- "hvworker-vmbus",
+ "hvmkit-vmbus",
 ]
 
 [[package]]
-name = "hvworker-nic-legacy"
+name = "hvmkit-nic-legacy"
 version = "0.1.0"
 dependencies = [
- "hvworker-pci",
+ "hvmkit-pci",
 ]
 
 [[package]]
-name = "hvworker-pci"
+name = "hvmkit-pci"
 version = "0.1.0"
 
 [[package]]
-name = "hvworker-proto"
+name = "hvmkit-proto"
 version = "0.1.0"
 
 [[package]]
-name = "hvworker-sys"
+name = "hvmkit-sys"
 version = "0.1.0"
 dependencies = [
- "hvworker-boot",
- "hvworker-hv",
- "hvworker-vmbus",
+ "hvmkit-boot",
+ "hvmkit-hv",
+ "hvmkit-vmbus",
 ]
 
 [[package]]
-name = "hvworker-testkit"
+name = "hvmkit-testkit"
 version = "0.1.0"
 dependencies = [
- "hvworker-pci",
- "hvworker-virtio",
+ "hvmkit-pci",
+ "hvmkit-virtio",
 ]
 
 [[package]]
-name = "hvworker-virtio"
+name = "hvmkit-virtio"
 version = "0.1.0"
 dependencies = [
- "hvworker-pci",
- "hvworker-testkit",
+ "hvmkit-pci",
+ "hvmkit-testkit",
 ]
 
 [[package]]
-name = "hvworker-vm"
+name = "hvmkit-vm"
 version = "0.1.0"
 dependencies = [
- "hvworker-boot",
- "hvworker-chipset",
- "hvworker-hv",
- "hvworker-netvsc",
- "hvworker-nic-legacy",
- "hvworker-pci",
- "hvworker-sys",
- "hvworker-virtio",
- "hvworker-vmbus",
+ "hvmkit-boot",
+ "hvmkit-chipset",
+ "hvmkit-hv",
+ "hvmkit-netvsc",
+ "hvmkit-nic-legacy",
+ "hvmkit-pci",
+ "hvmkit-sys",
+ "hvmkit-virtio",
+ "hvmkit-vmbus",
 ]
 
 [[package]]
-name = "hvworker-vmbus"
+name = "hvmkit-vmbus"
 version = "0.1.0"

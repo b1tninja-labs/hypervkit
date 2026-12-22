@@ -1,7 +1,7 @@
-//! `hvworker-guestlink`: a byte relay between the guest's virtio-vsock connections and local clients
+//! `hvmkit-guestlink`: a byte relay between the guest's virtio-vsock connections and local clients
 //! (`docs/vsock-hyperward.md` sections 2.2 to 2.5).
 //!
-//! The monitor thread is the only owner of a [`hvworker_virtio::vsock::VsockBackend`]. This crate never shares it:
+//! The monitor thread is the only owner of a [`hvmkit_virtio::vsock::VsockBackend`]. This crate never shares it:
 //! other threads talk to a [`Relay`] through bounded per-connection buffers, and the monitor moves bytes between
 //! those buffers and the backend by calling [`Relay::pump`], which never blocks and never does socket I/O. A
 //! [`LinkHandle`] (cloneable, like the monitor's `ConsoleInput`) wakes the monitor through a caller-supplied
@@ -22,7 +22,7 @@
 //! `docs/windows-guest-services-plan.md`): a pure service-id and state-machine module, and a [`GuestLink`] over it
 //! with an in-process peer ([`HvSockPeer`]) standing where the `VMBus` side will stand. [`frame`] is hyperward's
 //! length-framed protocol. None of it starts a partition. [`hvsock_wire`] joins the link to the `VMBus` connect request and result
-//! messages (types 21 and 23, codecs in `hvworker-vmbus`) without opening a channel.
+//! messages (types 21 and 23, codecs in `hvmkit-vmbus`) without opening a channel.
 //!
 //! # Security boundary
 //!

@@ -1,6 +1,6 @@
 use std::io;
 
-use hvworker_virtio::vsock::{CloseReason, VsockError};
+use hvmkit_virtio::vsock::{CloseReason, VsockError};
 
 /// Why a channel ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

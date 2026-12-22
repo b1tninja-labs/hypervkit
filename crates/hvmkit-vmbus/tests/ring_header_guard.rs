@@ -12,7 +12,7 @@
     clippy::assert_is_empty
 )]
 
-use hvworker_vmbus::{PageMemory, Ring, SparseMemory};
+use hvmkit_vmbus::{PageMemory, Ring, SparseMemory};
 
 const HEAD: u64 = 0x100;
 const SIZE: usize = 8192;

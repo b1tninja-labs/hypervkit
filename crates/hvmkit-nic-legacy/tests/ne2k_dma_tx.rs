@@ -94,7 +94,7 @@ fn transmit_in_loopback_completes_without_reaching_the_host() {
 
 #[test]
 fn a_full_transmit_queue_drops_and_counts() {
-    use hvworker_nic_legacy::ne2k::MAX_TX_QUEUE;
+    use hvmkit_nic_legacy::ne2k::MAX_TX_QUEUE;
     let mut d = started();
     for _ in 0..MAX_TX_QUEUE + 3 {
         d.xmit(&frame([0xff; 6], 60));

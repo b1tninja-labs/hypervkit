@@ -2,15 +2,15 @@
 
 Written 2026-12-19. A design note. Nothing here was run: no partition, no VM, no build, no download, no script that changes the
 host, and no file in either repository was changed except this one. It answers one question: how would `hyperward`'s existing
-guest agents and its `GuestClient` talk to a Linux guest that runs under `hvworker` over the virtio-vsock device model
-(`crates/hvworker-virtio/src/vsock.rs`), with no change or the smallest change to `hyperward`.
+guest agents and its `GuestClient` talk to a Linux guest that runs under `hvmkit` over the virtio-vsock device model
+(`crates/hvmkit-virtio/src/vsock.rs`), with no change or the smallest change to `hyperward`.
 
 ## 0. How to read the claims
 
 | Tag | Meaning |
 |---|---|
 | `[src: ref]` | read through `primarysource` `virtio_read` on 2026-12-19: `virtio:virtio-1.4§...` |
-| `[hw: file:line]` | read in this repository (`D:\code\hvworker`) on 2026-12-19 |
+| `[hw: file:line]` | read in this repository (`D:\code\hvmkit`) on 2026-12-19 |
 | `[hyp: file:line]` | read in the hyperward worktree `D:\code\hyperward\.claude\worktrees\heuristic-haslett-c93199` (branch `claude/guest-service-ghidra-bbc101`, HEAD `a32625a`), paths relative to it |
 | `[cfg]` | read in the embedded configuration (`IKCFG_ST`) of the host WSL kernel `C:\Program Files\WSL\tools\kernel` (`Linux version 6.6.87.2-microsoft-standard-WSL2`), decompressed in memory on 2026-12-19 by a script in the session scratchpad; the kernel file was only read, and no copy of it or of its configuration was written into any repository |
 | `[unc]` | **unconfirmed**: from general knowledge or inference, no source read here. Numbered `U1`..`U12` in section 6 |
@@ -51,7 +51,7 @@ sends a hello fails with `TimeoutException` after the open timeout (:79-83).
 
 **The Windows agent** `[hyp: src/HyperWard.Agent/Program.cs:6-37, :59-78]`: modes `--hvsocket [service-guid] [wildcard]` (an
 `AF_HYPERV` listener, bound to `HV_GUID_PARENT` so that only the VM's own host connects, :22-26) and `--tcp-loopback [port]`
-(tests, :28-33). There is no vsock mode. It reaches a guest only through VMBus-backed Hyper-V sockets, which `hvworker` does not
+(tests, :28-33). There is no vsock mode. It reaches a guest only through VMBus-backed Hyper-V sockets, which `hvmkit` does not
 provide (it offers integration-component channels on VMBus, not hvsocket service offers; `docs/vmbus-observed.md`).
 **A Windows guest is out of reach of this note** (see U9).
 
@@ -77,9 +77,9 @@ guest, `virtio_transport` on a virtio guest), so **the agent binary and its sour
 port number is the whole of its address (U1: that the Linux vsock core routes a `VMADDR_CID_ANY` listener identically over the
 virtio transport is general knowledge, not read).
 
-| hyperward over Hyper-V | over hvworker virtio-vsock |
+| hyperward over Hyper-V | over hvmkit virtio-vsock |
 |---|---|
-| VM id (GUID) in `SOCKADDR_HV` | guest CID, a `u64` fixed by `hvworker` when it builds the device: `VsockDevice::new(queue_size_max, guest_cid)` `[hw: vsock.rs:898]`; it must not be 0, 1, 2, `0xffffffff` or `u64::MAX`, and its upper 32 bits are zero `[src: virtio:virtio-1.4§5.10.4]` `[hw: vsock.rs reserved_cid, :372-385]`. Convention: 3 for the first guest (U2). The hyperward GUID has no meaning to the VMM; the adapter keeps a table "VM id string to link" (section 2) |
+| VM id (GUID) in `SOCKADDR_HV` | guest CID, a `u64` fixed by `hvmkit` when it builds the device: `VsockDevice::new(queue_size_max, guest_cid)` `[hw: vsock.rs:898]`; it must not be 0, 1, 2, `0xffffffff` or `u64::MAX`, and its upper 32 bits are zero `[src: virtio:virtio-1.4§5.10.4]` `[hw: vsock.rs reserved_cid, :372-385]`. Convention: 3 for the first guest (U2). The hyperward GUID has no meaning to the VMM; the adapter keeps a table "VM id string to link" (section 2) |
 | service GUID (`91546693-...`, or `00001388-facb-11e6-...` for port 5000) | port number. The agent is started with `5000`; on the host the adapter calls `backend.connect(guest_cid, 5000)` `[hw: vsock.rs:434]` |
 | host connects, agent listens and says hello | **identical**: the host-initiated direction. `VsockBackend::connect` queues a REQUEST from an ephemeral local port at `EPHEMERAL_BASE` (0x4000_0000) with `src_cid = HOST_CID (2)` `[hw: vsock.rs:100, :434-460, :796]`; the guest listener answers RESPONSE `[src: virtio:virtio-1.4§5.10.6.5]`; `ConnState` goes `Connecting` to `Established`; the agent's `accept4` returns, its peer check sees CID 2 and passes, and it sends the hello |
 | agent accepts only the host | the peer CID the guest kernel reports is the REQUEST's `src_cid`, which is always 2 here (U3) |
@@ -104,17 +104,17 @@ after every change to the backend the caller must `VirtioPciDevice::pump` so rep
 The adapter turns "a `ConnId` the monitor owns" into "a byte stream a different thread, or a different process, can read and
 write".
 
-### 2.2 Where it lives: a new crate `hvworker-guestlink`
+### 2.2 Where it lives: a new crate `hvmkit-guestlink`
 
-- A new crate `crates/hvworker-guestlink`, std only, **no `unsafe`** (workspace lint), depending on `hvworker-virtio` for
+- A new crate `crates/hvmkit-guestlink`, std only, **no `unsafe`** (workspace lint), depending on `hvmkit-virtio` for
   `VsockBackend`, `ConnId`, `ConnState` and `VsockError` and on nothing else in the workspace. Dependency direction
-  `docs/layout.md`: `hvworker-vm` would depend on it, never the reverse. Adding a crate and its dependency edge is an owner
+  `docs/layout.md`: `hvmkit-vm` would depend on it, never the reverse. Adding a crate and its dependency edge is an owner
   decision (O3) and a dependency needs a reason in the commit message (`AGENTS.md`).
 - It owns two things and no VM state: (a) the **trait** and the message types below, and (b) the **relay**: one std thread per
   accepted local connection, bridging a byte stream (a `TcpStream` on `127.0.0.1`, later a named pipe) to the monitor. The pure
   trait/queue logic is unit-testable with no partition, exactly like `vsock.rs` is today.
-- `hvworker-vm` owns the one thing that must stay in the monitor: calling the backend. A `Kind::Vsock(VirtioPciDevice<VsockDevice>)`
-  arm next to `Console`, `Net` and `Balloon` in `crates/hvworker-vm/src/pci_host.rs:122-126`, and a `PciDevices.vsock:
+- `hvmkit-vm` owns the one thing that must stay in the monitor: calling the backend. A `Kind::Vsock(VirtioPciDevice<VsockDevice>)`
+  arm next to `Console`, `Net` and `Balloon` in `crates/hvmkit-vm/src/pci_host.rs:122-126`, and a `PciDevices.vsock:
   Option<u64>` (guest CID) beside `console`, `net`, `balloon` (:54-70) `[hw]`. This is the same wiring the net and balloon commit
   (`c2fc2c4`) used.
 
@@ -142,9 +142,9 @@ pub trait GuestLink: Send + Sync {
 ```
 
 `GuestChannel` is the in-process consumer's view (a test can drive it directly, as the `vsock.rs` tests drive the backend).
-Both traits are only message-passing proxies: the real `VsockBackend` is never shared. Because `hvworker_sys::GuestMemory` is not
+Both traits are only message-passing proxies: the real `VsockBackend` is never shared. Because `hvmkit_sys::GuestMemory` is not
 `Send` and the crates forbid `unsafe`, the monitor is the **single owner** of the backend, and everything else talks to it
-through a request channel `[hw: crates/hvworker-vm/src/vm.rs:3-10]`. The proxies follow that rule.
+through a request channel `[hw: crates/hvmkit-vm/src/vm.rs:3-10]`. The proxies follow that rule.
 
 ### 2.4 Threading model with the monitor loop
 
@@ -220,12 +220,12 @@ safe as `Frame.ReadAsync`, and gains nothing.
 | Local carrier | hyperward change | Notes |
 |---|---|---|
 | **A. TCP on 127.0.0.1, ephemeral port, printed as `LISTENING <port>`** | **none for a proof.** Set `HYPERWARD_TEST_HOOKS=1` and `HYPERWARD_GUEST_LOOPBACK_TCP=<port>`; `ConnectGuest` then `FromStream`s it `[hyp: GuestExports.cs:115-124]` | Matches what the agents' own test mode prints (`Program.cs:40`, `hyperward-agent.c:864`). **Any local process can connect**: no authentication at all, which is why hyperward calls it a test hook. Acceptable for a proof on a development host, not for a feature |
-| **B. A named pipe with a restrictive ACL** (`\\.\pipe\hvworker-guest-<name>`) | a small one: `ConnectGuest` gets a branch that opens a `NamedPipeClientStream` and calls `FromStream` (about ten lines, no protocol change) | `FromStream` already takes any `Stream`. Needs `unsafe`-free ACL setup from Rust, which std does not offer; that probably means `hvworker-sys`-style `unsafe` (a `hvworker-sys` job, O6) or a Windows-API crate dependency |
-| **C. In-process `GuestChannel`** | none (hvworker's own tests) | what the unit tests and an `hvworker` self-test use |
+| **B. A named pipe with a restrictive ACL** (`\\.\pipe\hvmkit-guest-<name>`) | a small one: `ConnectGuest` gets a branch that opens a `NamedPipeClientStream` and calls `FromStream` (about ten lines, no protocol change) | `FromStream` already takes any `Stream`. Needs `unsafe`-free ACL setup from Rust, which std does not offer; that probably means `hvmkit-sys`-style `unsafe` (a `hvmkit-sys` job, O6) or a Windows-API crate dependency |
+| **C. In-process `GuestChannel`** | none (hvmkit's own tests) | what the unit tests and an `hvmkit` self-test use |
 
 Recommendation: C for the crate's tests, A for the first end-to-end proof, B as the follow-up that needs an owner decision on
 what `hyperward` should accept (O1). In all three, the VM identity the adapter keys on is a name the *caller* supplies (the
-process that started `hvworker`), not a GUID the guest told it: A has no VM id at all (one port, one VM; hyperward's `vmId` is
+process that started `hvmkit`), not a GUID the guest told it: A has no VM id at all (one port, one VM; hyperward's `vmId` is
 ignored by the loopback hook).
 
 ## 3. Security and policy
@@ -237,7 +237,7 @@ What hyperward says that binds this design:
   **forwards bytes and never interprets them**: no frame parsing (see 2.5), no logging of payload text as if it were safe, no
   "the hello says Linux so do X". All bound checks (`Frame.MaxPayload`, version 1 or 2 only, buffer caps) stay in `GuestClient`.
 - **The VMM must not assume the other end is the real agent.** The guest owns its vsock stack; whatever answers on port 5000 is
-  the guest. A `Closed(Reset)` or a malformed stream is normal and not an `hvworker` fault. The model already treats a
+  the guest. A `Closed(Reset)` or a malformed stream is normal and not an `hvmkit` fault. The model already treats a
   credit violation, an unknown opcode, a wrong CID and a reserved upper CID bit as drop-or-reset events `[hw: vsock.rs module
   comment]`. The relay must keep these as per-connection events and never let them end the run (`Ending::Failed`) or hold the
   monitor.
@@ -247,20 +247,20 @@ What hyperward says that binds this design:
   stuck monitor.
 - **Policy tiers stay host-side and stay in hyperward.** The tiers (`read`, `operate`, `provision`, `guest-exec`, `destructive`)
   are independent grants and `guest_open` requires `guest-exec` on the VM before any connection is made `[hyp: docs/policy.md
-  lines 15, 70; GuestSessionTable.cs:79]`. `hvworker` has no policy engine and must not grow one: the relay is a transport, and
+  lines 15, 70; GuestSessionTable.cs:79]`. `hvmkit` has no policy engine and must not grow one: the relay is a transport, and
   anything that can reach the local port can drive the agent, so **the local carrier is the policy boundary**. That is the real
   reason carrier A (any local process) is a test hook and carrier B (ACL on the pipe) is the feature: the pipe's access list is the
   only thing standing between "can reach the socket" and "runs commands in the guest". `docs/policy.md` says DLL mode's policy is a
-  guard inside one process and not a boundary and the broker is the boundary `[hyp: AGENTS.md invariants]`; an `hvworker` link is a
+  guard inside one process and not a boundary and the broker is the boundary `[hyp: AGENTS.md invariants]`; an `hvmkit` link is a
   second place a caller can reach a guest without the broker, so the hyperward owner should decide whether it is allowed at all
   (O1).
-- **Other people's VMs run on the development host** and `hvworker` runs its own partitions only `[hw: AGENTS.md]`: this link
-  gives access to a guest the user started under `hvworker` and to no Hyper-V VM. It must not accept a hyperward VM GUID and try a
+- **Other people's VMs run on the development host** and `hvmkit` runs its own partitions only `[hw: AGENTS.md]`: this link
+  gives access to a guest the user started under `hvmkit` and to no Hyper-V VM. It must not accept a hyperward VM GUID and try a
   Hyper-V socket as a fallback.
 - **No secrets in the tree**: a guest image, an initramfs containing the agent, kernel modules, and the printed port are build
   products and live in the temp directory, never in the repository (`AGENTS.md` of both projects).
 - **The agent runs commands as root in the guest by design** (`guest-exec`), and logs process starts and arguments to its own
-  stderr `[hyp: docs/threat-model.md:122]`. In an `hvworker` guest that log goes to the serial console, which the monitor captures
+  stderr `[hyp: docs/threat-model.md:122]`. In an `hvmkit` guest that log goes to the serial console, which the monitor captures
   (`RunReport::serial_text`, `vm.rs:221`); do not put real secrets in a proof command line.
 
 ## 4. A minimal end-to-end proof plan
@@ -300,11 +300,11 @@ the module files are not in the 2.7 MB `initrd.img` of that directory (not exami
 | **K1** | Take `virtio_vsock.ko` and `vmw_vsock_virtio_transport_common.ko` (the module names in 6.6; U7) from `modules.vhd`, read-only, **into the temp directory**, and put them in the initramfs built there. `finit_module` them in `/init` | needs read access to an ext4 image inside a VHD: mounting it (WSL `--mount --vhd`) is a system change, so **[owner]**; reading it with a user-space ext4 reader needs a tool that does not exist in the workspace as far as read here; the files must never be copied into a repository | feasible, preferred for a first proof, **[owner]** on the read method. The modules match this kernel build by construction (`MODVERSIONS`) |
 | **K2** | Build a kernel with `VIRTIO_VSOCKETS=y` (and `VIRTIO_VSOCKETS_COMMON=y`) | needs the kernel source (a download, **[owner]**), a build in WSL, hours of CPU, and a kernel that is then ours to maintain | not for a first proof; the right answer if the project ever wants its own guest kernel |
 | **K3** | A distribution kernel from a download | a download (source, name, size to be named, **[owner]**), and the plan at `docs/linux-guest-plan.md` already notes this as the alternative | only if K1 fails |
-| **K4** | Skip vsock: carry the same frame stream over a second `virtio-console` port, with `socat` in the guest | changes the agent's transport; needs a second console port in `hvworker-virtio` (the current model has one) and a relay in the guest | a fallback; it would also not exercise the vsock device this note is about |
+| **K4** | Skip vsock: carry the same frame stream over a second `virtio-console` port, with `socat` in the guest | changes the agent's transport; needs a second console port in `hvmkit-virtio` (the current model has one) and a relay in the guest | a fallback; it would also not exercise the vsock device this note is about |
 
 ### 4.3 Getting the agent into an initramfs
 
-`hvworker-vm` builds initramfs images in memory (`crates/hvworker-vm/src/initrd.rs`: `sleeper_initrd`, `hvc_writer_initrd`,
+`hvmkit-vm` builds initramfs images in memory (`crates/hvmkit-vm/src/initrd.rs`: `sleeper_initrd`, `hvc_writer_initrd`,
 `net_sender_initrd`; a hand-assembled ELF as `/init`, no libc). That is enough for a probe that opens a vsock socket by raw
 `syscall`, but the real agent is 893 lines of C using `fork`, `poll`, `posix_openpt`, `execve` and `snprintf`.
 
@@ -329,7 +329,7 @@ Plan (nothing run; **[owner]** where marked):
 
 ### 4.4 The steps of the proof, in order, each with what would settle it
 
-1. **No VM, pure Rust**: `hvworker-guestlink` unit tests with a `VsockBackend` driven by a scripted "guest" (the existing
+1. **No VM, pure Rust**: `hvmkit-guestlink` unit tests with a `VsockBackend` driven by a scripted "guest" (the existing
    vsock tests already drive `guest_packet`/`next_packet` by hand `[hw: vsock.rs:629, :826]`): open to port 5000, scripted
    RESPONSE, scripted hello frame bytes arrive on the local `TcpStream`, a `Frame` of 1 MiB + 9 bytes crosses in both directions in
    64 KiB RW packets, a stalled local reader stops `fwd_cnt`, a guest that over-sends is reset and the relay reports `Closed`.
@@ -338,7 +338,7 @@ Plan (nothing run; **[owner]** where marked):
    other side wired to a *Rust-implemented scripted agent* that answers `Hello` and one `Start`/`Exit` (or hyperward's loopback
    agent bytes recorded once). It proves the byte pipe is transparent to `Frame.ReadAsync` and the hello timeout path. Requires
    running `dotnet test --filter` in hyperward (no VM; host-neutral) and is within the "no host change" rules.
-3. **Boot test, owner's word needed**: an `#[ignore]` partition test in `crates/hvworker-vm/tests` boots the K1 initramfs with a
+3. **Boot test, owner's word needed**: an `#[ignore]` partition test in `crates/hvmkit-vm/tests` boots the K1 initramfs with a
    vsock device, waits for the console line `HYPERWARD-AGENT-READY`, opens a link to port 5000 and reads the hello. Success
    criterion: the first frame is `Hello` with `agent` `hyperward-agent-linux`, `version` 2 and `os` containing `Linux`
    `[hyp: hyperward-agent.c:233]`, and `RunReport` shows the vsock device reached `DRIVER_OK` (the `PciHost` log already reports
@@ -354,7 +354,7 @@ the build choices above.
 ## 5. Recommendation (five lines)
 
 1. Keep the guest side unchanged: run the existing Linux agent as `hyperward-agent 5000` over virtio-vsock (guest CID 3), host-initiated through `VsockBackend::connect(3, 5000)`; no hyperward code changes for a proof.
-2. Add `hvworker-guestlink` (std only): a `GuestChannel`/`GuestLink` trait pair, a bounded per-connection relay, and a `LinkHandle` that wakes the monitor exactly as `ConsoleInput` does; the monitor stays the sole owner of the backend and pumps it beside `pump_console`.
+2. Add `hvmkit-guestlink` (std only): a `GuestChannel`/`GuestLink` trait pair, a bounded per-connection relay, and a `LinkHandle` that wakes the monitor exactly as `ConsoleInput` does; the monitor stays the sole owner of the backend and pumps it beside `pump_console`.
 3. Expose the relay as `127.0.0.1:<ephemeral>` and let hyperward's existing `HYPERWARD_GUEST_LOOPBACK_TCP` test hook reach it through `GuestClient.FromStream`; treat a named pipe with an ACL as the production carrier and ask the hyperward owner before any change there.
 4. The WSL kernel has `VSOCKETS=y` but `VIRTIO_VSOCKETS=m`, so the proof needs the two `.ko` files from `modules.vhd` (read-only, temp directory, owner decides how) and a statically built agent plus a tiny init in WSL; do the first two proof steps (no VM) before asking for a partition run.
 5. The relay forwards bytes and never parses frames; guest output stays untrusted, policy stays in hyperward's `guest-exec` check, and the local carrier's access control is the boundary.
@@ -368,7 +368,7 @@ the build choices above.
 | U1 | A Linux `AF_VSOCK` listener bound to `VMADDR_CID_ANY` and a port serves host-initiated connections over the virtio transport exactly as over `hv_sock` | Linux docs not in the catalogue | the boot proof, step 3 |
 | U2 | Guest CID 3 is conventional for the first guest | general knowledge; the spec only says 0, 1, 2 and the two top values are reserved `[src: virtio:virtio-1.4§5.10.4]` | irrelevant to correctness; any non-reserved value works |
 | U3 | The peer CID `accept4` reports on the guest is the REQUEST's `src_cid` (2), so the agent's peer check passes | kernel behaviour, not read | boot proof: the agent logs `accepted peer cid 2` |
-| U4 | `CONFIG_HYPERV_VSOCKETS=y` and `virtio_vsock` can both be a guest's transport. The Linux vsock core keeps one guest-to-host transport; if `hv_sock` registers first (it is built in, and `hvworker` offers VMBus), loading `virtio_vsock` may fail | kernel behaviour, not read | the boot proof; candidate mitigation `initcall_blacklist=hvs_init` is itself unverified (U11) |
+| U4 | `CONFIG_HYPERV_VSOCKETS=y` and `virtio_vsock` can both be a guest's transport. The Linux vsock core keeps one guest-to-host transport; if `hv_sock` registers first (it is built in, and `hvmkit` offers VMBus), loading `virtio_vsock` may fail | kernel behaviour, not read | the boot proof; candidate mitigation `initcall_blacklist=hvs_init` is itself unverified (U11) |
 | U5 | The vsock `.ko` files on `modules.vhd` are uncompressed and loadable with plain `finit_module` | `[cfg]` says the build compresses none, but the layout of `modules.vhd` was not opened | reading the image |
 | U6 | The module files are absent from the WSL `initrd.img` | not examined | listing the cpio read-only |
 | U7 | The module names in 6.6 are `virtio_vsock.ko` and `vmw_vsock_virtio_transport_common.ko` (the `_COMMON` symbol suggests a second file) | general knowledge | `modules.dep` on the image |
@@ -376,18 +376,18 @@ the build choices above.
 | U9 | A Windows guest cannot use this path: it needs a vsock driver (the virtio-win project has one) and a Windows agent mode that listens on it; the existing Windows agent has neither | general knowledge | out of scope for this note; no source read |
 | U10 | The poll interval (`OUTBOX_RETRY`) is short enough for bulk transfer; CREDIT_UPDATE timing (half of `buf_alloc`) gives acceptable throughput at a 64 KiB window | not measured | a throughput test; a larger `buf_alloc` is a one-line change |
 | U11 | `initcall_blacklist=` can suppress a built-in `module_init` function by name | general knowledge | the boot proof |
-| U12 | hyperward's `guest_open` passes the `vmId` to `ConnectGuest` and the loopback hook ignores it; a per-VM mapping for several `hvworker` guests needs a design | read only the code path at `GuestExports.cs:115-127`, not its callers' tests | reading `GuestExports` tests or asking the hyperward owner |
+| U12 | hyperward's `guest_open` passes the `vmId` to `ConnectGuest` and the loopback hook ignores it; a per-VM mapping for several `hvmkit` guests needs a design | read only the code path at `GuestExports.cs:115-127`, not its callers' tests | reading `GuestExports` tests or asking the hyperward owner |
 
 ### Open owner decisions
 
 | # | Decision | Who |
 |---|---|---|
-| O1 | Whether `hyperward` may ever reach an `hvworker` guest at all, and with which carrier: test hook only, or a supported `ConnectGuest` branch (named pipe, ACL) | hyperward owner; the policy angle is section 3 |
+| O1 | Whether `hyperward` may ever reach an `hvmkit` guest at all, and with which carrier: test hook only, or a supported `ConnectGuest` branch (named pipe, ACL) | hyperward owner; the policy angle is section 3 |
 | O2 | Whether and how the proof may use the host's `modules.vhd` (read-only mount, a user-space reader, or neither) | owner |
-| O3 | A new crate `hvworker-guestlink` and its one dependency edge on `hvworker-virtio` | owner (`docs/layout.md`, `AGENTS.md` dependency rule) |
+| O3 | A new crate `hvmkit-guestlink` and its one dependency edge on `hvmkit-virtio` | owner (`docs/layout.md`, `AGENTS.md` dependency rule) |
 | O4 | The trait names and whether `GuestChannel` is the public surface or an implementation detail | owner |
-| O5 | A dedicated `WakeReason::Link` versus reusing `Input` | owner of `hvworker-vm` |
-| O6 | Named-pipe ACLs from Rust: a dependency, or `unsafe` in `hvworker-sys` (the only crate allowed to have it) | owner |
+| O5 | A dedicated `WakeReason::Link` versus reusing `Input` | owner of `hvmkit-vm` |
+| O6 | Named-pipe ACLs from Rust: a dependency, or `unsafe` in `hvmkit-sys` (the only crate allowed to have it) | owner |
 | O7 | Installing packages in the `archlinux` WSL distro, or any download (kernel source, a distribution kernel, a static BusyBox) | owner; **no network access or download is assumed anywhere in this plan** |
 | O8 | Starting any partition for steps 3 and 4 (`AGENTS.md`, `PLAN.md` D3) | owner, in chat, per session |
-| O9 | Whether `hvworker` should ever carry a Windows guest through virtio-vsock | owner; depends on U9 |
+| O9 | Whether `hvmkit` should ever carry a Windows guest through virtio-vsock | owner; depends on U9 |

@@ -3,8 +3,8 @@
 
 #![allow(clippy::cast_possible_truncation)]
 
-use hvworker_chipset::cmos_map;
-use hvworker_chipset::pcmisc::{LegacyPc, PORT_SYSCTL_A};
+use hvmkit_chipset::cmos_map;
+use hvmkit_chipset::pcmisc::{LegacyPc, PORT_SYSCTL_A};
 
 /// A fixed-seed generator: no wall clock, no dependency.
 struct Lcg(u64);
@@ -54,7 +54,7 @@ fn a_million_arbitrary_accesses_never_panic_and_the_buffers_stay_bounded() {
         } else if pc.read(port).is_some() {
             claimed += 1;
         }
-        assert!(pc.kbc().pending_output() <= hvworker_chipset::i8042::OUTPUT_CAP);
+        assert!(pc.kbc().pending_output() <= hvmkit_chipset::i8042::OUTPUT_CAP);
     }
     assert!(claimed > 100_000, "the generator reached the devices");
     let counts = pc.counts();

@@ -1,9 +1,9 @@
 # How a second virtual processor is started under WHP (xApic emulation), measured 2026-12-20
 
 The owner approved running the ignored partition tests without asking and widening the envelope (2026-12-20). This note records what
-the SDK headers say, four attempts on a real partition (`crates/hvworker-sys/tests/smp.rs`, four `#[ignore]` tests), what they show,
-and the plan for a later pass that makes a Multiboot guest bring up its second processor. Nothing in `crates/hvworker-vm/src`,
-`hvworker-chipset` or the command-line program was edited by this pass.
+the SDK headers say, four attempts on a real partition (`crates/hvmkit-sys/tests/smp.rs`, four `#[ignore]` tests), what they show,
+and the plan for a later pass that makes a Multiboot guest bring up its second processor. Nothing in `crates/hvmkit-vm/src`,
+`hvmkit-chipset` or the command-line program was edited by this pass.
 
 ## Why `--cpus 2` showed no exit on processor 1
 
@@ -43,8 +43,8 @@ xAPIC ICR; VP 1 is expected at real-mode 0800:0000 (0x8000) where it writes 0x42
 its own thread with `run_once`; a watchdog cancels at the deadline. Times are since the start of the attempt and include the cost of
 reading registers from another thread (about 22 ms each in the first reads; a measurement artefact, not WHP latency).
 Runs: `powershell -File scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter smp_attempt` on a clean `git archive HEAD`
-(73127af) copy plus the new file, own `CARGO_TARGET_DIR`. Logs: `D:\temp\hvworker-guest-logs-20261220-122611` (first run, recording) and
-`D:\temp\hvworker-guest-logs-20261220-122727` (second run, with the assertions); all four passed both times (4.4 s, 3.1 s, 4.1 s, 3.1 s).
+(73127af) copy plus the new file, own `CARGO_TARGET_DIR`. Logs: `D:\temp\hvmkit-guest-logs-20261220-122611` (first run, recording) and
+`D:\temp\hvmkit-guest-logs-20261220-122727` (second run, with the assertions); all four passed both times (4.4 s, 3.1 s, 4.1 s, 3.1 s).
 No change to the baseline host process set was reported by the run script (it printed no warning).
 
 ### Attempt 1: a fresh VP 1, registers set by the host, no start event
@@ -125,7 +125,7 @@ and `RIP` (created: CS 0xf000 base 0xffff0000, RIP 0xfff0). **No register image 
   nothing says a Multiboot kernel expects it, and it would be a deviation from the hardware sequence.
 - **Unconfirmed, and decisive for gnumach/Hurd:** how Mach discovers its processors. The Multiboot path builds no ACPI tables and no MP
   tables (`docs/multiboot-cli-real-run-2026-12-20.md`: "no ACPI tables, so no guest finds them"; a case-insensitive search for "acpi" and "madt" in
-  `vm/multiboot_boot.rs` finds nothing). The Linux path builds a MADT with `cpus` local APICs (`hvworker-boot::acpi`). A Multiboot kernel
+  `vm/multiboot_boot.rs` finds nothing). The Linux path builds a MADT with `cpus` local APICs (`hvmkit-boot::acpi`). A Multiboot kernel
   cannot start an AP it cannot find; an MP floating pointer structure or a MADT in the BIOS area is the likely need and is not read
   from any source here.
 - The local APIC of a Multiboot kernel on `--legacy-irq` is the emulated one; attempt 2 shows the memory-mapped ICR works from 32-bit
@@ -156,22 +156,22 @@ vector)` from any thread (attempt 4), or write the registers and then `InternalA
 
 Goal: a Multiboot kernel started with `--cpus 2` brings up processor 1 and processor 1 runs guest code. Order:
 
-1. **Test kernel first, no product change** (`crates/hvworker/tests/multiboot_cli_real.rs`, `crates/hvworker/tests/stub_asm/mod.rs`): one more
+1. **Test kernel first, no product change** (`crates/hvmkit/tests/multiboot_cli_real.rs`, `crates/hvmkit/tests/stub_asm/mod.rs`): one more
    `#[ignore]` test, `multiboot_cli_kernel_brings_up_its_second_processor`. The stub copies a 16-bit trampoline to 0x8000 that writes a byte
-   to COM1 or a sentinel word in RAM, writes ICR high 0x01000000 and ICR low 0x4500 and 0x4608 as in `hvworker-sys/tests/smp.rs`
+   to COM1 or a sentinel word in RAM, writes ICR high 0x01000000 and ICR low 0x4500 and 0x4608 as in `hvmkit-sys/tests/smp.rs`
    (`bsp_code`), waits (bounded) for the sentinel, prints `AP OK`, then the usual `END` and power-off. It passes `--cpus 2` and asserts serial
    `AP OK` and `exits per vp` with a non-zero second entry. The assembler needs `mov dword [abs32], imm32` (`C7 05`) and a real-mode
    trampoline blob, both small additions to `stub_asm/mod.rs`. Expected from this note: it works with no product change, since the monitor
    is unchanged. Run it with `-Filter second_processor`.
-2. **Report per-VP facts** (`crates/hvworker-vm/src/vm/run_report.rs`, the CLI's report line): keep `exits per vp`; add the count of
+2. **Report per-VP facts** (`crates/hvmkit-vm/src/vm/run_report.rs`, the CLI's report line): keep `exits per vp`; add the count of
    `Halt` exits per VP only if a test needs it. Not required by the sequence.
 3. **If a kernel cannot find its AP** (gnumach): the Multiboot path needs tables. Options, owner's choice (not taken here): a MADT through the
-   existing `hvworker-boot::acpi` builder placed in the BIOS area with an RSDP, or an Intel MP floating pointer. Files: `crates/hvworker-boot/src/multiboot.rs`
-   (or its loader), `crates/hvworker-vm/src/vm/multiboot_boot.rs`, a new field in `multiboot_boot` config, `crates/hvworker/src/cli` for a flag. Which
+   existing `hvmkit-boot::acpi` builder placed in the BIOS area with an RSDP, or an Intel MP floating pointer. Files: `crates/hvmkit-boot/src/multiboot.rs`
+   (or its loader), `crates/hvmkit-vm/src/vm/multiboot_boot.rs`, a new field in `multiboot_boot` config, `crates/hvmkit/src/cli` for a flag. Which
    one Mach reads is unconfirmed (`docs/hurd-plan.md` section 7).
-4. **Optional trap handling** (only if section 5's veto/count is wanted): `crates/hvworker-vm/src/vm.rs` (`EXITS` |= 1 << 6), `crates/hvworker-vm/src/vm/exits.rs`
-   (a new `EXIT_APIC_INIT_SIPI_TRAP` arm that calls a new `Hypervisor::request_interrupt` method), `crates/hvworker-vm/src/vm/hypervisor.rs` (the trait method and the
-   fake used by `monitor_tests.rs`), `crates/hvworker-sys/src/run.rs` (an exported constant 0x1006 and a typed ICR accessor on `ExitContext`; the decode
+4. **Optional trap handling** (only if section 5's veto/count is wanted): `crates/hvmkit-vm/src/vm.rs` (`EXITS` |= 1 << 6), `crates/hvmkit-vm/src/vm/exits.rs`
+   (a new `EXIT_APIC_INIT_SIPI_TRAP` arm that calls a new `Hypervisor::request_interrupt` method), `crates/hvmkit-vm/src/vm/hypervisor.rs` (the trait method and the
+   fake used by `monitor_tests.rs`), `crates/hvmkit-sys/src/run.rs` (an exported constant 0x1006 and a typed ICR accessor on `ExitContext`; the decode
    already keeps `union_words[0]`), tests with a fake for: INIT then SIPI order, a bad destination, a vector outside RAM, a SIPI with no preceding INIT.
 5. **Do not forget the cancel path**: `run_vps` cancels every VP on stop, and a VP that has never started is blocked in `run_once`; attempts 2 to 4 ended
    with `run returned canceled` on a halted or blocked VP, so the existing cancel path is sufficient. Attempt 1 phase a shows a cancelled blocked VP returns

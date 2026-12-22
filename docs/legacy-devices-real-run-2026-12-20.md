@@ -1,7 +1,7 @@
 # The small legacy PC devices on a real partition, 2026-12-20
 
-The owner approved running the ignored partition tests (chat, 2026-12-20). The test is `crates/hvworker/tests/legacy_devices_real.rs`
-(three ignored tests). It drives the built `hvworker` program (`run --multiboot-kernel <k> --mem-mib <n> --timeout-secs 20
+The owner approved running the ignored partition tests (chat, 2026-12-20). The test is `crates/hvmkit/tests/legacy_devices_real.rs`
+(three ignored tests). It drives the built `hvmkit` program (`run --multiboot-kernel <k> --mem-mib <n> --timeout-secs 20
 --verbose`, with or without `--legacy-irq`) with a 2146-byte Multiboot kernel assembled in the test (`stub_asm/mod.rs`, read only)
 that prints every probe result to COM1. Design and unconfirmed register facts: `docs/legacy-pc-devices-2026-12-20.md`.
 
@@ -11,7 +11,7 @@ that prints every probe result to COM1. Design and unconfirmed register facts: `
   `chipset_host.rs` and `vm/handle.rs` hunks of this change, `chipset_host/pc_tests.rs`, the new test file and one line of
   `scripts/run-guest-tests.ps1`; its own `CARGO_TARGET_DIR`.
 - Command: `powershell -File scripts\run-guest-tests.ps1 -IKnowThisStartsPartitions -Filter legacy_devices`. Log directory of the
-  final run: `D:\temp\hvworker-guest-logs-20261220-133659`. All three tests **passed**, 1 to 2 s each.
+  final run: `D:\temp\hvmkit-guest-logs-20261220-133659`. All three tests **passed**, 1 to 2 s each.
 - Envelope: 64 MiB (128 MiB in one), 1 vCPU, no disk, no network, no existing VM, no module.
 
 ## Measured, with `--legacy-irq`, 64 MiB

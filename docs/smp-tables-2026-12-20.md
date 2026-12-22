@@ -1,6 +1,6 @@
 # SMP processor-discovery tables (2026-12-20)
 
-`crates/hvworker-boot/src/smp_tables.rs` builds, as pure bytes, the two things a Multiboot kernel may scan the BIOS area for
+`crates/hvmkit-boot/src/smp_tables.rs` builds, as pure bytes, the two things a Multiboot kernel may scan the BIOS area for
 to find its application processors: an Intel MultiProcessor Specification (MP) floating pointer with its configuration
 table, and a minimal ACPI set. `smp_tables::build` returns `Vec<(gpa, bytes)>`; the Multiboot boot mode places it behind the opt-in
 `--multiboot-smp-tables` (`VmConfig::multiboot_smp_tables`; `docs/multiboot-smp-tables-real-run-2026-12-20.md`). The Linux boot
@@ -36,7 +36,7 @@ It does not offer the last-KiB-of-base-memory window.
 ## MP configuration table, unconfirmed (from memory)
 
 Header, 44 bytes: 0 `PCMP`; 4 u16 base table length (header plus entries); 6 revision 4; 7 checksum (whole base table sums to
-0); 8 OEM id `HVWORKER`; 16 product id `HVWORKER-SMP`; 28 u32 OEM table pointer 0; 32 u16 OEM table size 0; 34 u16 entry count;
+0); 8 OEM id `HVMKIT`; 16 product id `HVMKIT-SMP`; 28 u32 OEM table pointer 0; 32 u16 OEM table size 0; 34 u16 entry count;
 36 u32 local APIC address; 40 u16 extended table length 0; 42 extended checksum 0; 43 reserved. Entries follow in this order:
 
 | Type | Size | Entry | Fields written |
@@ -85,7 +85,7 @@ and the first real guest settles it.
 
 ## Tests
 
-`crates/hvworker-boot/src/smp_tables/tests.rs`: lengths, signatures and checksums for every N = 1 to 255 (exhaustively), offset
+`crates/hvmkit-boot/src/smp_tables/tests.rs`: lengths, signatures and checksums for every N = 1 to 255 (exhaustively), offset
 tables for N = 2, overrides and flags, refusal cases, an EBDA layout, and a seeded fuzz of 20,000 parameter and layout sets
 checked against an independent oracle. Two mutations were applied, seen to fail and reverted: the overlap test made inclusive
 (9 tests fail), and the BSP flag set on every processor (2 tests fail).

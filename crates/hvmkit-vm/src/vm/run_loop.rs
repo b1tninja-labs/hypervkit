@@ -2,7 +2,7 @@
 
 use super::{Ending, Hypervisor, Monitor, Step, WakeReason};
 use crate::chipset_host::ChipsetHost;
-use hvworker_sys::{ExitContext, Run, TimerResolution};
+use hvmkit_sys::{ExitContext, Run, TimerResolution};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -231,7 +231,7 @@ mod timer_tests {
     use crate::chipset_host::ChipsetHost;
     use crate::clock::ManualClock;
     use crate::vm::Monitor;
-    use hvworker_sys::GuestMemory;
+    use hvmkit_sys::GuestMemory;
     use std::sync::Arc;
 
     fn monitor(chipset: Option<fn(Arc<ManualClock>) -> ChipsetHost>) -> Monitor {

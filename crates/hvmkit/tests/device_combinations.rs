@@ -12,17 +12,17 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use hvworker::cli::{self, Command, RunOptions};
-use hvworker::netsim;
-use hvworker_boot::boot::{self, BootPlan};
-use hvworker_netport::SwitchBackend;
-use hvworker_vm::bus::{IoAccess, PortBus};
-use hvworker_vm::pci_host::{
+use hvmkit::cli::{self, Command, RunOptions};
+use hvmkit::netsim;
+use hvmkit_boot::boot::{self, BootPlan};
+use hvmkit_netport::SwitchBackend;
+use hvmkit_vm::bus::{IoAccess, PortBus};
+use hvmkit_vm::pci_host::{
     FIRST_DEVICE_SLOT, HOST_BRIDGE_SLOT, MEM32_BASE, MEM32_LEN, MEM64_BASE, MEM64_LEN, PciDevices,
     PciHost,
 };
-use hvworker_vm::vm::{LOWEST_CHIPSET_MMIO, ram_limit};
-use hvworker_vm::{PciExtras, SystemClock};
+use hvmkit_vm::vm::{LOWEST_CHIPSET_MMIO, ram_limit};
+use hvmkit_vm::{PciExtras, SystemClock};
 
 /// One optional switch of the command line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -526,7 +526,7 @@ fn build_and_check(on: &[Atom]) -> Built {
         .net_switch
         .then(|| netsim::build(options.net_peer.as_ref()).expect("the switch builds"));
     let backend = sim.as_ref().map(|s| {
-        Box::new(SwitchBackend::new(s.guest_port.clone())) as hvworker_vm::pci_host::BoxedNetBackend
+        Box::new(SwitchBackend::new(s.guest_port.clone())) as hvmkit_vm::pci_host::BoxedNetBackend
     });
     let mut host = PciHost::with_extras(&devices, &extras, backend)
         .unwrap_or_else(|e| panic!("{label}: the PCI host is refused: {e}"));
@@ -590,7 +590,7 @@ fn build_and_check(on: &[Atom]) -> Built {
     }
 
     // Per device: the BAR size, the MSI-X table and PBA inside it, and the vector count against the queue count.
-    let mut memory = hvworker_sys::GuestMemory::new(1 << 20).expect("a megabyte of host memory");
+    let mut memory = hvmkit_sys::GuestMemory::new(1 << 20).expect("a megabyte of host memory");
     let mut placed: Vec<(u64, u64, u64)> = Vec::new(); // (base, size, queues)
     let mut stride = 0;
     for report in &reports {
@@ -925,7 +925,7 @@ fn the_help_text_describes_every_flag_the_parser_accepts() {
     for flag in parser_flags() {
         if flag == "--help" {
             // Listed in USAGE rather than among the run options.
-            assert!(help.contains("hvworker --help"), "usage lacks --help");
+            assert!(help.contains("hvmkit --help"), "usage lacks --help");
             continue;
         }
         // Each run option has its own entry: a line that begins with the flag, indented.
@@ -937,7 +937,7 @@ fn the_help_text_describes_every_flag_the_parser_accepts() {
             "--help has no entry for {flag}"
         );
     }
-    for subcommand in ["hvworker run --kernel", "hvworker info"] {
+    for subcommand in ["hvmkit run --kernel", "hvmkit info"] {
         assert!(help.contains(subcommand), "usage lacks {subcommand}");
     }
 }

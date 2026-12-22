@@ -1,4 +1,4 @@
-//! Tests that kill the survivors of `docs/mutation-audit-round6-2026-12-20.md` for `hvworker-chipset`: the CMOS image
+//! Tests that kill the survivors of `docs/mutation-audit-round6-2026-12-20.md` for `hvmkit-chipset`: the CMOS image
 //! map, the 8042, the legacy DMA pair, the VGA register file and the `LegacyPc` router. Public API only.
 //!
 //! The expected values are the values the modules write today, stated here as literals so that a changed constant or
@@ -6,11 +6,11 @@
 //! **unconfirmed (from memory)** as in the modules themselves.
 #![allow(clippy::missing_panics_doc, clippy::cast_possible_truncation)]
 
-use hvworker_chipset::cmos_map::{self, image};
-use hvworker_chipset::dma::{self, Dma};
-use hvworker_chipset::i8042::{self, I8042};
-use hvworker_chipset::pcmisc::{self, LegacyPc};
-use hvworker_chipset::vga::{self, Vga};
+use hvmkit_chipset::cmos_map::{self, image};
+use hvmkit_chipset::dma::{self, Dma};
+use hvmkit_chipset::i8042::{self, I8042};
+use hvmkit_chipset::pcmisc::{self, LegacyPc};
+use hvmkit_chipset::vga::{self, Vga};
 
 const MIB: u64 = 1 << 20;
 

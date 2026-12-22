@@ -6,7 +6,7 @@ use super::{EXTINT_ARMED_RECHECK, EXTINT_RETRY, can_take_external_interrupt};
 use crate::bus::IoAccess;
 use crate::chipset_host::ChipsetHost;
 use crate::clock::ManualClock;
-use hvworker_sys::{
+use hvmkit_sys::{
     DELIVERABILITY_INTERRUPT_NOTIFICATION, EXIT_INTERRUPT_WINDOW, ExitContext, GuestMemory,
     HResult, INTERNAL_ACTIVITY_HALT_SUSPEND, InterruptControl, REG_DELIVERABILITY_NOTIFICATIONS,
     REG_INTERNAL_ACTIVITY_STATE, REG_INTERRUPT_STATE, REG_PENDING_INTERRUPTION, RegisterValue, Run,
@@ -523,7 +523,7 @@ fn monitor_with_ide() -> Monitor {
     let clock = Arc::new(ManualClock::new());
     let memory = GuestMemory::new(1 << 20).expect("guest memory");
     let mut m = Monitor::new(memory, clock.clone(), 2);
-    let ide = crate::chipset_host::IdeBackend::new(hvworker_virtio::blk::MemBackend::new(4));
+    let ide = crate::chipset_host::IdeBackend::new(hvmkit_virtio::blk::MemBackend::new(4));
     let mut host = ChipsetHost::new(clock, 1_800_000_000)
         .with_legacy(Some(ide), &[])
         .with_extint_delivery();

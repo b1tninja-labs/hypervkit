@@ -1,4 +1,4 @@
-//! Test-gap pass over `hvworker-guestlink`: exact configuration clamps, the bounded channel write at its edges
+//! Test-gap pass over `hvmkit-guestlink`: exact configuration clamps, the bounded channel write at its edges
 //! (zero bytes, exactly the buffer, one more), error kinds for every way a channel can end, read edge cases, and a
 //! fixed-seed property test: random reads, writes and write-side shutdowns on several channels against an echo guest
 //! lose, duplicate and reorder no byte and never hold more than the configured buffer.
@@ -14,11 +14,11 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use common::{Guest, Rig, pattern};
-use hvworker_guestlink::{
+use hvmkit_guestlink::{
     ChannelState, CloseCause, GuestChannel, GuestLink, MAX_CONN_BUFFER, MAX_CONNECT_TIMEOUT,
     MAX_RELAY_CONNECTIONS, MIN_CONN_BUFFER, MIN_CONNECT_TIMEOUT, NoopWaker, Relay, RelayConfig,
 };
-use hvworker_virtio::vsock::CloseReason;
+use hvmkit_virtio::vsock::CloseReason;
 
 const PORT: u32 = 5000;
 const N: usize = 4;

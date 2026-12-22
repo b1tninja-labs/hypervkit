@@ -1,13 +1,13 @@
 //! Two [`PciHost`] values (each a virtio-net device behind the PCI host the monitor drives) on one in-process switch,
 //! through [`SwitchBackend`]. One thread, no partition: the test is the monitor, calling `PciHost::pump` for each host
 //! and `SwitchHandle::pump` between them. The guest side is a minimal driver over the BAR, as in
-//! `hvworker-vm`'s `pci_host` tests.
+//! `hvmkit-vm`'s `pci_host` tests.
 
-use hvworker_netport::{SwitchBackend, SwitchHandle};
-use hvworker_sys::GuestMemory;
-use hvworker_vm::IoAccess;
-use hvworker_vm::pci_host::{FIRST_DEVICE_SLOT, MEM64_BASE, PciExtras};
-use hvworker_vm::{PciDevices, PciHost};
+use hvmkit_netport::{SwitchBackend, SwitchHandle};
+use hvmkit_sys::GuestMemory;
+use hvmkit_vm::IoAccess;
+use hvmkit_vm::pci_host::{FIRST_DEVICE_SLOT, MEM64_BASE, PciExtras};
+use hvmkit_vm::{PciDevices, PciHost};
 
 const MAC_A: [u8; 6] = [0x02, 0, 0, 0, 0, 0xa1];
 const MAC_B: [u8; 6] = [0x02, 0, 0, 0, 0, 0xb2];

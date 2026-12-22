@@ -1,4 +1,4 @@
-//! Seeded, deterministic, dependency-free session fuzz of `hvworker_vmbus::Host` through its public API: more than
+//! Seeded, deterministic, dependency-free session fuzz of `hvmkit_vmbus::Host` through its public API: more than
 //! 20,000 operations in 100 sessions of offer, version negotiation, request offers, GPADL header and body (whole,
 //! partial, duplicated, for unknown handles, with hostile range lengths and counts), open, close, teardown, relid
 //! release, unload, late offers, rescinds and garbage, with random GPADL bounds and version ceilings.
@@ -20,12 +20,12 @@
     clippy::assert_is_empty
 )]
 
-use hvworker_vmbus::host::{
+use hvmkit_vmbus::host::{
     GPADL_FAILED, MAX_CHANNELS, MAX_GPADL_BYTES, MAX_GPADLS, SUPPORTED_VERSIONS,
 };
-use hvworker_vmbus::message::{self, InitiateContact, Offer, Open, gpadl_messages};
-use hvworker_vmbus::synic::MAX_PAYLOAD;
-use hvworker_vmbus::{
+use hvmkit_vmbus::message::{self, InitiateContact, Offer, Open, gpadl_messages};
+use hvmkit_vmbus::synic::MAX_PAYLOAD;
+use hvmkit_vmbus::{
     GpadlLimits, GpadlStats, GuestMessage, Host, HostMessage, LateStats, MAX_OFFERS,
     MAX_PENDING_HOST_MESSAGES,
 };
@@ -57,7 +57,7 @@ impl Rng {
     }
 }
 
-fn parse_all(out: &[hvworker_vmbus::HvMessage]) -> Vec<HostMessage> {
+fn parse_all(out: &[hvmkit_vmbus::HvMessage]) -> Vec<HostMessage> {
     out.iter()
         .map(|m| {
             assert!(m.payload.len() <= MAX_PAYLOAD);
@@ -444,7 +444,7 @@ impl Session {
                     );
                 } else {
                     totals.opens_refused += 1;
-                    assert_eq!(r.status, hvworker_vmbus::host::OPEN_REFUSED);
+                    assert_eq!(r.status, hvmkit_vmbus::host::OPEN_REFUSED);
                     assert_eq!(
                         self.host.channels().len(),
                         was,

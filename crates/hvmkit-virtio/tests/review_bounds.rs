@@ -3,12 +3,12 @@
 //! control packets, and the stale vsock control packet that used to reset a well-behaved device.
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 
-use hvworker_testkit::{World, q_avail, q_used};
-use hvworker_virtio::mmio::{F_VERSION_1, status};
-use hvworker_virtio::pci::layout;
-use hvworker_virtio::queue::{DESC_F_NEXT, DESC_F_WRITE};
-use hvworker_virtio::vsock::{self, VsockBackend, VsockDevice, VsockHdr};
-use hvworker_virtio::{
+use hvmkit_testkit::{World, q_avail, q_used};
+use hvmkit_virtio::mmio::{F_VERSION_1, status};
+use hvmkit_virtio::pci::layout;
+use hvmkit_virtio::queue::{DESC_F_NEXT, DESC_F_WRITE};
+use hvmkit_virtio::vsock::{self, VsockBackend, VsockDevice, VsockHdr};
+use hvmkit_virtio::{
     BalloonDevice, BlkDevice, ConsoleDevice, EntropyDevice, GuestMemory, MemBackend, VecMemory,
     VirtioDevice, balloon, console,
 };

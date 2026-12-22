@@ -1,5 +1,5 @@
 //! Tests that kill the surviving mutants of `docs/mutation-audit-round3-2026-12-20.md` for the Hyper-V socket wire
-//! adapter and relay of `hvworker-guestlink`. Public API only. Line numbers are those of audit base `420ce88`.
+//! adapter and relay of `hvmkit-guestlink`. Public API only. Line numbers are those of audit base `420ce88`.
 #![allow(clippy::missing_panics_doc)]
 
 use std::net::TcpStream;
@@ -7,12 +7,12 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hvworker_guestlink::hvsock::{HvConfig, ServiceId};
-use hvworker_guestlink::hvsock_wire::{
+use hvmkit_guestlink::hvsock::{HvConfig, ServiceId};
+use hvmkit_guestlink::hvsock_wire::{
     HvSockWire, STATUS_REFUSED, WireIds, decode_connect_result, encode_connect_request,
     encode_connect_result,
 };
-use hvworker_guestlink::{
+use hvmkit_guestlink::{
     DEFAULT_RELAY_CONNECTIONS, HvSockLink, HvSockRelay, HvSockRelayConfig, HvSockRelayStats,
 };
 

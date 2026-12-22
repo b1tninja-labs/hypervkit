@@ -1,4 +1,4 @@
-//! Two or more virtio-net devices, driven like `hvworker-virtio/tests/net_driver.rs` drives one, talking
+//! Two or more virtio-net devices, driven like `hvmkit-virtio/tests/net_driver.rs` drives one, talking
 //! through the in-process switch. No guest, no partition.
 
 #![allow(clippy::cast_possible_truncation, clippy::many_single_char_names)]
@@ -6,8 +6,8 @@
 mod common;
 
 use common::{BCAST, Guest, eth};
-use hvworker_netport::SwitchHandle;
-use hvworker_netswitch::{
+use hvmkit_netport::SwitchHandle;
+use hvmkit_netswitch::{
     EGRESS_GROUP_FRAMES, MAX_FRAME, POLL_BUDGET, QUEUE_FRAMES, Switch, TOTAL_MEMORY_CAP,
 };
 

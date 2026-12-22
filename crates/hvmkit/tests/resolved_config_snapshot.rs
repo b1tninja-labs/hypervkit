@@ -17,10 +17,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use hvworker::cli::{self, Command, RunOptions};
-use hvworker_vm::vm::multiboot_boot::ide_factory_from_file;
-use hvworker_vm::vm::{MultibootBoot, VmConfig, WindowsDisk};
-use hvworker_vm::{FollowHandle, SystemClock, TerminalFollow};
+use hvmkit::cli::{self, Command, RunOptions};
+use hvmkit_vm::vm::multiboot_boot::ide_factory_from_file;
+use hvmkit_vm::vm::{MultibootBoot, VmConfig, WindowsDisk};
+use hvmkit_vm::{FollowHandle, SystemClock, TerminalFollow};
 
 #[path = "resolved_config/conversion.rs"]
 mod conversion;
@@ -1003,7 +1003,7 @@ fn main_fills(options: &RunOptions, scratch: &Scratch) -> VmConfig {
         probe: options
             .probes
             .iter()
-            .map(|p| hvworker_vm::vm::ProbeSpec::new(p.class, p.instance, &p.name))
+            .map(|p| hvmkit_vm::vm::ProbeSpec::new(p.class, p.instance, &p.name))
             .collect(),
         follow: options.follow.then(|| {
             FollowHandle::new(TerminalFollow::new(
@@ -1136,7 +1136,7 @@ fn render_matrix(scratch: &Scratch) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "# Resolved configuration of {} command lines (hvworker run). Generated; see docs/targets/migration-m0-2026-12-20.md.\n",
+        "# Resolved configuration of {} command lines (hvmkit run). Generated; see docs/targets/migration-m0-2026-12-20.md.\n",
         all_cases().len()
     );
     for (name, case) in all_cases() {

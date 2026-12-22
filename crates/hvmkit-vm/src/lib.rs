@@ -1,11 +1,11 @@
-//! The virtual machine monitor logic that the first-boot prototype (`hvworker-sys/tests/linux.rs`) kept inside one test,
+//! The virtual machine monitor logic that the first-boot prototype (`hvmkit-sys/tests/linux.rs`) kept inside one test,
 //! as a library: device models for the port-I/O devices a Linux guest probes, a port bus, a hypercall decoder, the
 //! integration-component exchanges that drive a heartbeat and a time-sync channel, and a [`Vm`] that owns a partition
 //! and runs it.
 //!
 //! Everything except [`Vm`] is plain data and logic that needs no partition: the device models, [`PortBus`],
 //! [`HypercallHandler`] and [`IcChannel`] have unit tests that run in `cargo test`. This crate contains no `unsafe`; all
-//! of it stays in `hvworker-sys`.
+//! of it stays in `hvmkit-sys`.
 
 #![allow(clippy::doc_markdown)] // port numbers, VMBus and register names are prose, not code
 #![cfg_attr(test, allow(clippy::assert_is_empty))]
@@ -40,8 +40,8 @@ pub use chipset_host::{
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use devices::{CmosStub, Pit, Pm1a, SleepRegs, Uart16550};
 pub use follow::{ConsoleFollow, FollowHandle, Stream, TerminalFollow};
-/// The netvsc responder; the crate `hvworker-netvsc`, re-exported so `hvworker_vm::netvsc::...` paths keep working.
-pub use hvworker_netvsc as netvsc;
+/// The netvsc responder; the crate `hvmkit-netvsc`, re-exported so `hvmkit_vm::netvsc::...` paths keep working.
+pub use hvmkit_netvsc as netvsc;
 pub use hypercall::{Effect, HypercallHandler, HypercallOutcome};
 pub use msr::UnknownMsrPolicy;
 pub use pci_host::{GpuConfig, PciDeviceReport, PciDevices, PciExtras, PciHost};

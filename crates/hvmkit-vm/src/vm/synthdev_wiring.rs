@@ -20,7 +20,7 @@ use crate::synthdev::hid::{
     pointer_report,
 };
 use crate::synthdev::video::{Mode, SynthVideo, VideoConfig, VideoStats};
-use hvworker_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
+use hvmkit_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 

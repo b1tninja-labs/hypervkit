@@ -4,7 +4,7 @@ Measured on the development host (AMD Ryzen 9 9950X3D, Windows 11 26300, Hyper-V
 reports it), guest kernel `C:\Program Files\WSL\tools\kernel` (Linux 6.6.87.2-microsoft-standard-WSL2). Built from a
 `git archive` copy of HEAD 287d584 (not the live tree, so other agents' edits did not enter), `CARGO_TARGET_DIR` outside the
 repository. One partition at a time, 256 MiB, at most 2 vCPUs, no disk, no external network. Before each run the process list
-was checked for stray `hvworker` and test processes; the only one seen was another agent's `hvworker_virtio-*` test binary
+was checked for stray `hvmkit` and test processes; the only one seen was another agent's `hvmkit_virtio-*` test binary
 (not a partition, not started here, left alone). Nothing was committed, pushed, downloaded or elevated. No product code was
 changed and no assertion was loosened.
 
@@ -14,54 +14,54 @@ figure the test harness printed. Soak durations are the `ended:` host time.
 ## 1. Ignored partition tests, each alone
 
 Each was run as `cargo test -p <crate> --test <file> -- --ignored --exact <name> --nocapture --test-threads=1`.
-`scripts\run-guest-tests.ps1 -List` prints only the tests of `linux.rs` and `hvworker-sys/tests/*.rs` and
+`scripts\run-guest-tests.ps1 -List` prints only the tests of `linux.rs` and `hvmkit-sys/tests/*.rs` and
 `real_net_probe.rs`; the full list is from `cargo test --workspace -- --ignored --list`: **37 ignored tests, 37 passed, 0 failed**.
 Nothing failed, so there was nothing to re-run.
 
 | Crate / file | Test | Result | Wall (s) | Internal (s) |
 |---|---|---|---|---|
-| hvworker / real_net_probe | the_real_guest_gets_an_arp_reply_a_dhcp_offer_and_an_echo_reply_from_the_peer | ok | 3 | 2.34 |
-| hvworker-sys / apic | two_processors_report_their_apic_ids_and_topology_leaves | ok | 1 | 0.83 |
-| hvworker-sys / cpuid | does_setup_accept_synic_with_apic_emulation | ok | 5 | 4.25 |
-| hvworker-sys / cpuid | the_guest_reads_the_hyper_v_cpuid_leaves_after_setting_synthetic_features | ok | 1 | 0.57 |
-| hvworker-sys / cpuid | the_guest_reads_the_hyper_v_cpuid_leaves_on_a_default_partition | ok | 1 | 0.80 |
-| hvworker-sys / cpuid | the_guest_reads_the_synic_msrs_with_apic_emulation | ok | 1 | 0.66 |
-| hvworker-sys / cpuid | which_synthetic_feature_masks_setup_accepts | ok | 3 | 2.29 |
-| hvworker-sys / dirty_bitmap | a_tracked_mapping_reports_a_bitmap_of_one_bit_per_page | ok | 1 | 0.38 |
-| hvworker-sys / hypercall | the_guest_calls_hv_signal_event_through_the_hypercall_page | ok | 1 | 0.76 |
-| hvworker-sys / interrupt | a_posted_message_interrupts_the_guest_and_it_posts_one_back | ok | 2 | 0.81 |
-| hvworker-sys / linux | the_host_kernel_boots_far_enough_to_print | ok | 62 | 61.04 |
-| hvworker-sys / partition | an_empty_partition_can_be_created_set_up_and_deleted | ok | 2 | 0.54 |
-| hvworker-sys / synic | a_posted_message_reaches_the_guest_slot | ok | 1 | 0.81 |
-| hvworker-sys / translate_gva | identity_mapped_long_mode_tables_translate_gva_to_the_same_gpa | ok | 1 | 0.56 |
-| hvworker-sys / vp | five_bytes_of_real_mode_code_exit_on_an_io_port_write | ok | 2 | 1.44 |
-| hvworker-sys / xsave_state | the_xsave_area_read_back_can_be_written_back | ok | 2 | 0.81 |
-| hvworker-vm / kvp_linux | kvp_negotiates_once_a_daemon_registers | ok | 16 | 14.77 |
-| hvworker-vm / kvp_linux | kvp_request_a_silent_daemon_leaves_unanswered_is_failed_by_the_driver | ok | 45 | 42.69 |
-| hvworker-vm / linux | console_of_record_is_hvc0_without_irq_clash | ok | 61 | 60.31 |
-| hvworker-vm / linux | ioapic_and_hpet_are_seen_by_the_guest | ok | 41 | 40.28 |
-| hvworker-vm / linux | kvp_channel_opens_and_the_guest_never_answers_without_a_daemon | ok | 32 | 15.56 |
-| hvworker-vm / linux | pci_balloon_target_reaches_the_driver | ok | 80 | 60.42 |
-| hvworker-vm / linux | pci_console_binds_and_carries_data | ok | 65 | 60.07 |
-| hvworker-vm / linux | pci_devices_bind_on_two_processors | ok | 60 | 60.11 |
-| hvworker-vm / linux | pci_net_and_balloon_bind | ok | 60 | 60.09 |
-| hvworker-vm / linux | pci_net_carries_a_raw_frame_and_echoes_it | ok | 62 | 60.40 |
-| hvworker-vm / linux | shutdown_request_powers_the_guest_off | ok | 7 | 6.09 |
-| hvworker-vm / linux | the_host_kernel_boots_and_answers_the_integration_components | ok | 62 | 60.63 |
-| hvworker-vm / linux | two_processors_boot_and_exchange_ic | ok | 61 | 60.24 |
-| hvworker-vm / netvsc_linux | the_guest_gets_nvsp_and_rndis_control_answers_from_a_responder | ok | 47 | 45.25 |
-| hvworker-vm / netvsc_linux | the_guest_probe_alone_with_a_sleeper_initrd_is_answered | ok | 45 | 45.14 |
-| hvworker-vm / netvsc_linux | the_guests_frames_reach_the_sink_and_an_injected_frame_is_completed | ok | 48 | 46.30 |
-| hvworker-vm / probe_linux | probe_channel_records_the_network_class_probe | ok | 64 | 60.24 |
-| hvworker-vm / probe_linux | probe_channel_records_the_scsi_class_probe | ok | 60 | 60.22 |
-| hvworker-vm / probe_linux | probe_channel_records_the_shutdown_class_control | ok | 63 | 60.10 |
-| hvworker-vm / storvsc_linux | storvsc_absent_target_is_answered | ok | 58 | 45.56 |
-| hvworker-vm / storvsc_linux | the_guest_completes_the_storvsc_handshake_against_a_responder_with_no_disk | ok | 51 | 46.20 |
+| hvmkit / real_net_probe | the_real_guest_gets_an_arp_reply_a_dhcp_offer_and_an_echo_reply_from_the_peer | ok | 3 | 2.34 |
+| hvmkit-sys / apic | two_processors_report_their_apic_ids_and_topology_leaves | ok | 1 | 0.83 |
+| hvmkit-sys / cpuid | does_setup_accept_synic_with_apic_emulation | ok | 5 | 4.25 |
+| hvmkit-sys / cpuid | the_guest_reads_the_hyper_v_cpuid_leaves_after_setting_synthetic_features | ok | 1 | 0.57 |
+| hvmkit-sys / cpuid | the_guest_reads_the_hyper_v_cpuid_leaves_on_a_default_partition | ok | 1 | 0.80 |
+| hvmkit-sys / cpuid | the_guest_reads_the_synic_msrs_with_apic_emulation | ok | 1 | 0.66 |
+| hvmkit-sys / cpuid | which_synthetic_feature_masks_setup_accepts | ok | 3 | 2.29 |
+| hvmkit-sys / dirty_bitmap | a_tracked_mapping_reports_a_bitmap_of_one_bit_per_page | ok | 1 | 0.38 |
+| hvmkit-sys / hypercall | the_guest_calls_hv_signal_event_through_the_hypercall_page | ok | 1 | 0.76 |
+| hvmkit-sys / interrupt | a_posted_message_interrupts_the_guest_and_it_posts_one_back | ok | 2 | 0.81 |
+| hvmkit-sys / linux | the_host_kernel_boots_far_enough_to_print | ok | 62 | 61.04 |
+| hvmkit-sys / partition | an_empty_partition_can_be_created_set_up_and_deleted | ok | 2 | 0.54 |
+| hvmkit-sys / synic | a_posted_message_reaches_the_guest_slot | ok | 1 | 0.81 |
+| hvmkit-sys / translate_gva | identity_mapped_long_mode_tables_translate_gva_to_the_same_gpa | ok | 1 | 0.56 |
+| hvmkit-sys / vp | five_bytes_of_real_mode_code_exit_on_an_io_port_write | ok | 2 | 1.44 |
+| hvmkit-sys / xsave_state | the_xsave_area_read_back_can_be_written_back | ok | 2 | 0.81 |
+| hvmkit-vm / kvp_linux | kvp_negotiates_once_a_daemon_registers | ok | 16 | 14.77 |
+| hvmkit-vm / kvp_linux | kvp_request_a_silent_daemon_leaves_unanswered_is_failed_by_the_driver | ok | 45 | 42.69 |
+| hvmkit-vm / linux | console_of_record_is_hvc0_without_irq_clash | ok | 61 | 60.31 |
+| hvmkit-vm / linux | ioapic_and_hpet_are_seen_by_the_guest | ok | 41 | 40.28 |
+| hvmkit-vm / linux | kvp_channel_opens_and_the_guest_never_answers_without_a_daemon | ok | 32 | 15.56 |
+| hvmkit-vm / linux | pci_balloon_target_reaches_the_driver | ok | 80 | 60.42 |
+| hvmkit-vm / linux | pci_console_binds_and_carries_data | ok | 65 | 60.07 |
+| hvmkit-vm / linux | pci_devices_bind_on_two_processors | ok | 60 | 60.11 |
+| hvmkit-vm / linux | pci_net_and_balloon_bind | ok | 60 | 60.09 |
+| hvmkit-vm / linux | pci_net_carries_a_raw_frame_and_echoes_it | ok | 62 | 60.40 |
+| hvmkit-vm / linux | shutdown_request_powers_the_guest_off | ok | 7 | 6.09 |
+| hvmkit-vm / linux | the_host_kernel_boots_and_answers_the_integration_components | ok | 62 | 60.63 |
+| hvmkit-vm / linux | two_processors_boot_and_exchange_ic | ok | 61 | 60.24 |
+| hvmkit-vm / netvsc_linux | the_guest_gets_nvsp_and_rndis_control_answers_from_a_responder | ok | 47 | 45.25 |
+| hvmkit-vm / netvsc_linux | the_guest_probe_alone_with_a_sleeper_initrd_is_answered | ok | 45 | 45.14 |
+| hvmkit-vm / netvsc_linux | the_guests_frames_reach_the_sink_and_an_injected_frame_is_completed | ok | 48 | 46.30 |
+| hvmkit-vm / probe_linux | probe_channel_records_the_network_class_probe | ok | 64 | 60.24 |
+| hvmkit-vm / probe_linux | probe_channel_records_the_scsi_class_probe | ok | 60 | 60.22 |
+| hvmkit-vm / probe_linux | probe_channel_records_the_shutdown_class_control | ok | 63 | 60.10 |
+| hvmkit-vm / storvsc_linux | storvsc_absent_target_is_answered | ok | 58 | 45.56 |
+| hvmkit-vm / storvsc_linux | the_guest_completes_the_storvsc_handshake_against_a_responder_with_no_disk | ok | 51 | 46.20 |
 
 Notes:
 
-- The doc and `AGENTS.md` count 34 ignored tests in `hvworker-vm` and `hvworker-sys`; today's listing shows 15 in
-  `hvworker-sys`, 21 in `hvworker-vm` (`netvsc_linux` has 3, not 1) and 1 in `hvworker` (`real_net_probe`): 37 in all.
+- The doc and `AGENTS.md` count 34 ignored tests in `hvmkit-vm` and `hvmkit-sys`; today's listing shows 15 in
+  `hvmkit-sys`, 21 in `hvmkit-vm` (`netvsc_linux` has 3, not 1) and 1 in `hvmkit` (`real_net_probe`): 37 in all.
 - Eleven tests run to their own 60 s deadline (internal 60.0 to 61.0 s), so a test's wall time can exceed 60 s by the
   start-up and teardown time (up to 65 s here). That is the tests' design, not a hang. The extra wall time of
   `pci_balloon_target_reaches_the_driver` (80 s against 60.42 s internal) and of `kvp_channel_opens_...` and the two
@@ -70,7 +70,7 @@ Notes:
 
 ## 2. Release binary runs
 
-Binary: `hvworker run --kernel wsl ...` (release build of 287d584). `--follow --timestamps` prefix is host seconds since the
+Binary: `hvmkit run --kernel wsl ...` (release build of 287d584). `--follow --timestamps` prefix is host seconds since the
 start, then the guest's own kernel clock. The exit code was not captured by the harness (the `ended:` line is the evidence);
 every run ended with a clean `ended: guest powered off`.
 
@@ -155,7 +155,7 @@ was not possible.
 
 `python -I scripts\ppm2png.py fb1.ppm fb1.png` and `fb2.ppm` -> PNG: both 1024x768, the PNGs are 29590 and 29766 bytes (the PPM is
 2359312 bytes). `scripts\view-snapshot.ps1` gave a byte-identical PNG for fb1 and exited 0. Non-black pixels, counted from the
-PPM independently: fb1 54538, fb2 54409 (both equal the figures `hvworker` printed). The fb1 PNG was opened and shows the kernel boot text up to
+PPM independently: fb1 54538, fb2 54409 (both equal the figures `hvmkit` printed). The fb1 PNG was opened and shows the kernel boot text up to
 `net-probe: done` and `reboot: Power down`; fb2 was not looked at.
 
 ### f: net-probe against the echo peer (`--net`)
@@ -200,7 +200,7 @@ the probe's own request does not count as a reply. This is the expected behaviou
 
 Same host as above (the host was busier this time: other agents were compiling, so the host-clock figures are larger than in
 sections 1 and 2). Built from `git archive HEAD` of **45b61ee** extracted to a scratch directory outside the repository, own
-`CARGO_TARGET_DIR` (debug profile for the `#[ignore]` tests, release profile for the `hvworker` binary), so the uncommitted edits other
+`CARGO_TARGET_DIR` (debug profile for the `#[ignore]` tests, release profile for the `hvmkit` binary), so the uncommitted edits other
 agents had in the live tree at that moment did not enter. Envelope kept: one partition at a time, 256 MiB, 1 vCPU (2 where a row says
 so), at most 60 s per run (the tests' own deadline), no disk, no external network, the WSL kernel read only. Nothing was committed,
 pushed, downloaded or elevated; no product code and no assertion was changed. The five `two_guests` partition tests were not run in this
@@ -209,60 +209,60 @@ section (they are the subject of `docs/two-guests-2026-12-19.md`).
 ### 5.1 Ignored tests, each alone
 
 `cargo test --workspace -- --ignored --list` printed **42** ignored tests: the previous 37 plus the 5 of
-`crates/hvworker/tests/two_guests.rs`. The 37 others were each started alone from their built test executable as
+`crates/hvmkit/tests/two_guests.rs`. The 37 others were each started alone from their built test executable as
 `<exe> --ignored --exact <name> --nocapture --test-threads=1` (working directory the crate's directory): **37 run, 37 passed, 0 failed,
 0 timed out**, so there was nothing to reproduce. The total wall time of the 37 was 1125 s. The wall figure includes process start-up;
 "internal" is the harness's `finished in`.
 
 | Crate / file | Test | Result | Wall (s) | Internal (s) |
 |---|---|---|---|---|
-| hvworker / real_net_probe | the_real_guest_gets_an_arp_reply_a_dhcp_offer_and_an_echo_reply_from_the_peer | ok | 3.3 | 3.03 |
-| hvworker-sys / apic | two_processors_report_their_apic_ids_and_topology_leaves | ok | 1.5 | 1.32 |
-| hvworker-sys / cpuid | does_setup_accept_synic_with_apic_emulation | ok | 1.7 | 1.56 |
-| hvworker-sys / cpuid | the_guest_reads_the_hyper_v_cpuid_leaves_after_setting_synthetic_features | ok | 0.6 | 0.49 |
-| hvworker-sys / cpuid | the_guest_reads_the_hyper_v_cpuid_leaves_on_a_default_partition | ok | 0.5 | 0.42 |
-| hvworker-sys / cpuid | the_guest_reads_the_synic_msrs_with_apic_emulation | ok | 0.5 | 0.43 |
-| hvworker-sys / cpuid | which_synthetic_feature_masks_setup_accepts | ok | 1 | 0.88 |
-| hvworker-sys / dirty_bitmap | a_tracked_mapping_reports_a_bitmap_of_one_bit_per_page | ok | 0.3 | 0.14 |
-| hvworker-sys / hypercall | the_guest_calls_hv_signal_event_through_the_hypercall_page | ok | 1.8 | 1.60 |
-| hvworker-sys / interrupt | a_posted_message_interrupts_the_guest_and_it_posts_one_back | ok | 1.4 | 1.03 |
-| hvworker-sys / linux | the_host_kernel_boots_far_enough_to_print | ok | 61.6 | 60.90 |
-| hvworker-sys / partition | an_empty_partition_can_be_created_set_up_and_deleted | ok | 1.8 | 0.14 |
-| hvworker-sys / synic | a_posted_message_reaches_the_guest_slot | ok | 1.4 | 0.91 |
-| hvworker-sys / translate_gva | identity_mapped_long_mode_tables_translate_gva_to_the_same_gpa | ok | 0.4 | 0.19 |
-| hvworker-sys / vp | five_bytes_of_real_mode_code_exit_on_an_io_port_write | ok | 0.7 | 0.45 |
-| hvworker-sys / xsave_state | the_xsave_area_read_back_can_be_written_back | ok | 0.6 | 0.11 |
-| hvworker-vm / kvp_linux | kvp_negotiates_once_a_daemon_registers | ok | 15.8 | 14.51 |
-| hvworker-vm / kvp_linux | kvp_request_a_silent_daemon_leaves_unanswered_is_failed_by_the_driver | ok | 42.9 | 42.56 |
-| hvworker-vm / linux | console_of_record_is_hvc0_without_irq_clash | ok | 61.3 | 60.34 |
-| hvworker-vm / linux | ioapic_and_hpet_are_seen_by_the_guest | ok | 42 | 40.64 |
-| hvworker-vm / linux | kvp_channel_opens_and_the_guest_never_answers_without_a_daemon | ok | 18.3 | 15.96 |
-| hvworker-vm / linux | pci_balloon_target_reaches_the_driver | ok | 62.5 | 60.80 |
-| hvworker-vm / linux | pci_console_binds_and_carries_data | ok | 63.1 | 60.29 |
-| hvworker-vm / linux | pci_devices_bind_on_two_processors | ok | 62.9 | 60.44 |
-| hvworker-vm / linux | pci_net_and_balloon_bind | ok | 60.6 | 60.20 |
-| hvworker-vm / linux | pci_net_carries_a_raw_frame_and_echoes_it | ok | 60.6 | 60.20 |
-| hvworker-vm / linux | shutdown_request_powers_the_guest_off | ok | 9.4 | 7.55 |
-| hvworker-vm / linux | the_host_kernel_boots_and_answers_the_integration_components | ok | 61.7 | 60.32 |
-| hvworker-vm / linux | two_processors_boot_and_exchange_ic | ok | 61.6 | 60.34 |
-| hvworker-vm / netvsc_linux | the_guest_gets_nvsp_and_rndis_control_answers_from_a_responder | ok | 48.4 | 45.31 |
-| hvworker-vm / netvsc_linux | the_guest_probe_alone_with_a_sleeper_initrd_is_answered | ok | 46.4 | 45.54 |
-| hvworker-vm / netvsc_linux | the_guests_frames_reach_the_sink_and_an_injected_frame_is_completed | ok | 46.7 | 45.32 |
-| hvworker-vm / probe_linux | probe_channel_records_the_network_class_probe | ok | 62.3 | 60.52 |
-| hvworker-vm / probe_linux | probe_channel_records_the_scsi_class_probe | ok | 61.9 | 60.33 |
-| hvworker-vm / probe_linux | probe_channel_records_the_shutdown_class_control | ok | 64.2 | 60.64 |
-| hvworker-vm / storvsc_linux | storvsc_absent_target_is_answered | ok | 46.4 | 45.20 |
-| hvworker-vm / storvsc_linux | the_guest_completes_the_storvsc_handshake_against_a_responder_with_no_disk | ok | 47.1 | 45.58 |
+| hvmkit / real_net_probe | the_real_guest_gets_an_arp_reply_a_dhcp_offer_and_an_echo_reply_from_the_peer | ok | 3.3 | 3.03 |
+| hvmkit-sys / apic | two_processors_report_their_apic_ids_and_topology_leaves | ok | 1.5 | 1.32 |
+| hvmkit-sys / cpuid | does_setup_accept_synic_with_apic_emulation | ok | 1.7 | 1.56 |
+| hvmkit-sys / cpuid | the_guest_reads_the_hyper_v_cpuid_leaves_after_setting_synthetic_features | ok | 0.6 | 0.49 |
+| hvmkit-sys / cpuid | the_guest_reads_the_hyper_v_cpuid_leaves_on_a_default_partition | ok | 0.5 | 0.42 |
+| hvmkit-sys / cpuid | the_guest_reads_the_synic_msrs_with_apic_emulation | ok | 0.5 | 0.43 |
+| hvmkit-sys / cpuid | which_synthetic_feature_masks_setup_accepts | ok | 1 | 0.88 |
+| hvmkit-sys / dirty_bitmap | a_tracked_mapping_reports_a_bitmap_of_one_bit_per_page | ok | 0.3 | 0.14 |
+| hvmkit-sys / hypercall | the_guest_calls_hv_signal_event_through_the_hypercall_page | ok | 1.8 | 1.60 |
+| hvmkit-sys / interrupt | a_posted_message_interrupts_the_guest_and_it_posts_one_back | ok | 1.4 | 1.03 |
+| hvmkit-sys / linux | the_host_kernel_boots_far_enough_to_print | ok | 61.6 | 60.90 |
+| hvmkit-sys / partition | an_empty_partition_can_be_created_set_up_and_deleted | ok | 1.8 | 0.14 |
+| hvmkit-sys / synic | a_posted_message_reaches_the_guest_slot | ok | 1.4 | 0.91 |
+| hvmkit-sys / translate_gva | identity_mapped_long_mode_tables_translate_gva_to_the_same_gpa | ok | 0.4 | 0.19 |
+| hvmkit-sys / vp | five_bytes_of_real_mode_code_exit_on_an_io_port_write | ok | 0.7 | 0.45 |
+| hvmkit-sys / xsave_state | the_xsave_area_read_back_can_be_written_back | ok | 0.6 | 0.11 |
+| hvmkit-vm / kvp_linux | kvp_negotiates_once_a_daemon_registers | ok | 15.8 | 14.51 |
+| hvmkit-vm / kvp_linux | kvp_request_a_silent_daemon_leaves_unanswered_is_failed_by_the_driver | ok | 42.9 | 42.56 |
+| hvmkit-vm / linux | console_of_record_is_hvc0_without_irq_clash | ok | 61.3 | 60.34 |
+| hvmkit-vm / linux | ioapic_and_hpet_are_seen_by_the_guest | ok | 42 | 40.64 |
+| hvmkit-vm / linux | kvp_channel_opens_and_the_guest_never_answers_without_a_daemon | ok | 18.3 | 15.96 |
+| hvmkit-vm / linux | pci_balloon_target_reaches_the_driver | ok | 62.5 | 60.80 |
+| hvmkit-vm / linux | pci_console_binds_and_carries_data | ok | 63.1 | 60.29 |
+| hvmkit-vm / linux | pci_devices_bind_on_two_processors | ok | 62.9 | 60.44 |
+| hvmkit-vm / linux | pci_net_and_balloon_bind | ok | 60.6 | 60.20 |
+| hvmkit-vm / linux | pci_net_carries_a_raw_frame_and_echoes_it | ok | 60.6 | 60.20 |
+| hvmkit-vm / linux | shutdown_request_powers_the_guest_off | ok | 9.4 | 7.55 |
+| hvmkit-vm / linux | the_host_kernel_boots_and_answers_the_integration_components | ok | 61.7 | 60.32 |
+| hvmkit-vm / linux | two_processors_boot_and_exchange_ic | ok | 61.6 | 60.34 |
+| hvmkit-vm / netvsc_linux | the_guest_gets_nvsp_and_rndis_control_answers_from_a_responder | ok | 48.4 | 45.31 |
+| hvmkit-vm / netvsc_linux | the_guest_probe_alone_with_a_sleeper_initrd_is_answered | ok | 46.4 | 45.54 |
+| hvmkit-vm / netvsc_linux | the_guests_frames_reach_the_sink_and_an_injected_frame_is_completed | ok | 46.7 | 45.32 |
+| hvmkit-vm / probe_linux | probe_channel_records_the_network_class_probe | ok | 62.3 | 60.52 |
+| hvmkit-vm / probe_linux | probe_channel_records_the_scsi_class_probe | ok | 61.9 | 60.33 |
+| hvmkit-vm / probe_linux | probe_channel_records_the_shutdown_class_control | ok | 64.2 | 60.64 |
+| hvmkit-vm / storvsc_linux | storvsc_absent_target_is_answered | ok | 46.4 | 45.20 |
+| hvmkit-vm / storvsc_linux | the_guest_completes_the_storvsc_handshake_against_a_responder_with_no_disk | ok | 47.1 | 45.58 |
 
-Process check before each test (by process name: `hvworker*` and the names of the test executables): clean before 32 of the 37. Five
+Process check before each test (by process name: `hvmkit*` and the names of the test executables): clean before 32 of the 37. Five
 times a process carrying the name of one of this repository's test executables belonged to someone else, and it is not known whether
 any of them was a partition: `two_guests-44dd5b42cde04920` (pid 82628, seen once, before
-`an_empty_partition_can_be_created_set_up_and_deleted`, gone a few seconds later), `hvworker_netport-...` (pid 45380),
-`hvworker_netpeer-...` (pid 104408) and `hvworker_vm-...` (pid 34464), which are model or unit-test binaries that start no partition, and
-`linux-913a2fe09751e09c` (pid 59544, the `hvworker-sys` `linux` test executable, which holds an ignored partition test; it may have been a
+`an_empty_partition_can_be_created_set_up_and_deleted`, gone a few seconds later), `hvmkit_netport-...` (pid 45380),
+`hvmkit_netpeer-...` (pid 104408) and `hvmkit_vm-...` (pid 34464), which are model or unit-test binaries that start no partition, and
+`linux-913a2fe09751e09c` (pid 59544, the `hvmkit-sys` `linux` test executable, which holds an ignored partition test; it may have been a
 `--list`). None of them was started or touched by this run.
 
-### 5.2 Release binary runs (`hvworker run --kernel wsl ...`, release build of 45b61ee)
+### 5.2 Release binary runs (`hvmkit run --kernel wsl ...`, release build of 45b61ee)
 
 Every run exited with code 0 and ended `guest powered off`. Wall is the process wall clock. Arguments are those after `run --kernel wsl`:
 
@@ -328,7 +328,7 @@ Row d: `smp: Brought up 1 node, 2 CPUs`, `msr answered 8`, `msr faults ... : 4` 
 ### 5.3 PPM to PNG
 
 `python -I scripts\ppm2png.py fb1.ppm fb1.png` (and fb2): both 1024x768 PNGs (30466 and 30469 bytes; PPM 2359312 bytes, header and size
-checked), exit 0. Non-black pixels counted independently from the PPM: fb1 55732 and fb2 55742, equal to the figures `hvworker` printed.
+checked), exit 0. Non-black pixels counted independently from the PPM: fb1 55732 and fb2 55742, equal to the figures `hvmkit` printed.
 fb2.png was opened: it shows the kernel boot text down to `net-probe: done` and `reboot: Power down` (the boot framebuffer, as before).
 
 ### 5.4 Differences from the earlier run (sections 1 to 3)
@@ -345,4 +345,4 @@ fb2.png was opened: it shows the kernel boot text down to `net-probe: done` and 
 * Host-clock times were longer (a: 37.7 to 45.4 s against 36.6 to 38.3 s; c1 24.9 s against 15.4 s) with the host loaded by other agents;
   the guest-clock time to `Power down` was 33.3, 35.9 and 37.4 s against 33.4 to 33.5 s before, so a2 and a3 also ran slower on the guest clock.
 * The `--unknown-msr read-zero-write-ignore` policy was not exercised in the earlier run; see the comparison above.
-* No panic, no `unchecked` line, no `trap` line, no switch refusal (`refused 0`) and no leftover `hvworker` process after any run.
+* No panic, no `unchecked` line, no `trap` line, no switch refusal (`refused 0`) and no leftover `hvmkit` process after any run.

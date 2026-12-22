@@ -1,9 +1,9 @@
-//! Test-gap pass over `hvworker-pci`: BAR decode at the top of the 64-bit address space, MSI-X table and PBA
+//! Test-gap pass over `hvmkit-pci`: BAR decode at the top of the 64-bit address space, MSI-X table and PBA
 //! accesses that straddle a structure boundary, and the mechanism #1 port window checked against a small model
 //! (latch lanes, data lanes, enable bit, widths) over a fixed-seed sequence of port accesses.
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 
-use hvworker_pci::{
+use hvmkit_pci::{
     BarHandler, BarHit, BarSpec, Function, HitTarget, MsixConfig, PciBus, Space, reg,
 };
 

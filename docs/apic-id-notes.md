@@ -44,19 +44,19 @@ package 1 (no conversion needed). That is exactly what `package id = initial API
 So the observable is consistent with: **the guest's topology leaves tell the kernel that a package holds one logical processor, while
 the two VPs have APIC ids 0 and 1.** Each VP is then its own single-CPU package.
 
-## 3. What hvworker does with CPUID [R]
+## 3. What hvmkit does with CPUID [R]
 
-- `crates/hvworker-hv/src/cpuid.rs` only builds the Hyper-V leaves 0x4000_0000..0x4000_0005 (`minimal_leaf`, line 108 onward) and
+- `crates/hvmkit-hv/src/cpuid.rs` only builds the Hyper-V leaves 0x4000_0000..0x4000_0005 (`minimal_leaf`, line 108 onward) and
   constants. It has nothing for leaf 1, 0xB, 0x1F, 0x8000_0008 or 0x8000_001E, and its doc says it does not set the
   hypervisor-present bit in leaf 1.
 - No code in `crates/` handles a CPUID exit or sets a CPUID property. A search for `cpuid`, `CpuidResultList`, `InitialApicId`,
-  `ApicId`, `0x200C` and `0x3002` finds only `hvworker-hv/src/cpuid.rs`, the test `hvworker-sys/tests/cpuid.rs` and `docs/`.
-- `crates/hvworker-vm/src/vm.rs:34-44` and `:1008-1026`: partition properties set are `ProcessorCount` (0x1fff, count = `cpus`),
+  `ApicId`, `0x200C` and `0x3002` finds only `hvmkit-hv/src/cpuid.rs`, the test `hvmkit-sys/tests/cpuid.rs` and `docs/`.
+- `crates/hvmkit-vm/src/vm.rs:34-44` and `:1008-1026`: partition properties set are `ProcessorCount` (0x1fff, count = `cpus`),
   `LocalApicEmulationMode` (0x1005, value 1 = xApic), `SyntheticProcessorFeaturesBanks` (0x100C, mask 0x0040_05ff) and
   `ExtendedVmExits` (0x1, `EXITS` = bits 5 and 10: hypercall and unknown SynIC connection). CPUID exit is bit 0 and is **not**
   requested (`Defs:1488`), so WHP answers every CPUID itself. No per-VP register is written except VP 0's boot registers
   (`vm.rs:1036-1054`).
-- `crates/hvworker-sys/src/run.rs:398` has `set_property_raw`; `:432` `create_vp` passes flags 0 to `WHvCreateVirtualProcessor`;
+- `crates/hvmkit-sys/src/run.rs:398` has `set_property_raw`; `:432` `create_vp` passes flags 0 to `WHvCreateVirtualProcessor`;
   `:500` `get_registers`. There is no wrapper for `WHvGetVirtualProcessorCpuidOutput` yet.
 
 [I] Conclusion: the topology leaves the guest saw are whatever WHP produced for a partition with `ProcessorCount` 2. The
@@ -82,13 +82,13 @@ repository never touches them.
 - `Plat:644-650` `WHvGetVirtualProcessorCpuidOutput(Partition, VpIndex, Eax, Ecx, WHV_CPUID_OUTPUT*)` (`Defs:2632-2638`): reads
   what the partition would return for a leaf and sub-leaf on a given VP, without running guest code. Presence is checked with
   `IsWHvGetVirtualProcessorCpuidOutputPresent` (`Plat:1136`). Whether it needs the VP to exist or to have run is [U].
-- `Defs:2221` and `:2567`, `:2775`: `WHvPartitionPropertyCodeDisableSmt = 0xd`, a `BOOL`. Not used by hvworker. Its effect on
+- `Defs:2221` and `:2567`, `:2775`: `WHvPartitionPropertyCodeDisableSmt = 0xd`, a `BOOL`. Not used by hvmkit. Its effect on
   leaves 1/0xB/0x8000_001E is [U]; worth reading with `WHvGetVirtualProcessorCpuidOutput` before and after, because a partition that
   WHP lays out as SMT pairs would put VPs 0 and 1 in one package.
 
 ## 5. Does the MADT agree with WHP? [R] / [U]
 
-- The MADT (`crates/hvworker-boot/src/acpi.rs:386-401`, function `madt`) writes one type-0 Processor Local APIC entry per CPU with
+- The MADT (`crates/hvmkit-boot/src/acpi.rs:386-401`, function `madt`) writes one type-0 Processor Local APIC entry per CPU with
   ACPI processor UID = index and APIC id = index (`:395-396`), flags Enabled, local APIC address 0xFEE0_0000 (`:55`). There is no
   x2APIC entry (type 9). The unit test is at `acpi.rs:565`.
 - What WHP gives each VP as APIC id is **not recorded anywhere** in this repository: no register read of 0x200C or 0x3002 has been
@@ -106,7 +106,7 @@ repository never touches them.
 
 1. **Most likely: the topology leaves present one logical processor per package (no HTT, no extended topology, NC = 0), so the
    package id is the APIC id.** WHP's own CPUID emulation for a two-VP partition does not describe the VPs as siblings of one package.
-   Evidence: both log lines [I]; the AMD host and the absence of anything in hvworker that touches leaf 1/0xB/0x8000_0008 [R]. Cheap
+   Evidence: both log lines [I]; the AMD host and the absence of anything in hvmkit that touches leaf 1/0xB/0x8000_0008 [R]. Cheap
    to confirm: read leaves for each VP (section 8, step 1).
 2. **Leaf 0xB/0x1F or 0x8000_001E present but inconsistent between VPs** (for example the x2APIC id in EDX not equal to VP index, or
    a level shift too small). Same visible symptom, different fix. Same read of the leaves separates it from 1.
@@ -118,7 +118,7 @@ repository never touches them.
 
 ## 7. Smallest fix
 
-Cosmetic first: the guest ran, heartbeat and time sync passed (`docs/smp-plan.md` line 307 onward). Nothing in hvworker depends on
+Cosmetic first: the guest ran, heartbeat and time sync passed (`docs/smp-plan.md` line 307 onward). Nothing in hvmkit depends on
 the package id. Fixing it matters for scheduler domains, `lscpu`, cache sharing and future work that assumes one package; it is
 not a correctness blocker for the current Hyper-V VMBus/SynIC path. If the owner wants it fixed, in order of increasing cost:
 
@@ -134,16 +134,16 @@ not a correctness blocker for the current Hyper-V VMBus/SynIC path. If the owner
      leaves exist at all and 0xB is advertised (leaf 0 EAX >= 0xB); do not add leaf 0x1F unless leaf 0 EAX is >= 0x1F.
    - On this AMD host also check leaf 0x8000_001E (EAX extended APIC id = v; EBX threads per core minus 1 in 15:8, core id in 7:0;
      ECX node id) and leaf 0x8000_0001 ECX bit 22 TOPOEXT, because the kernel is believed to prefer them on AMD [U].
-   Where: a new function in `crates/hvworker-hv/src/cpuid.rs` (pure, unit-testable) that builds the `Vec<[u8;48]>`, called from
-   `crates/hvworker-vm/src/vm.rs` next to `LOCAL_APIC_EMULATION_MODE` at about line 1019, with a new constant
-   `CPUID_RESULT_LIST_2: u32 = 0x0000_100D`. No new `unsafe`: `set_property_raw` already exists in `hvworker-sys`.
+   Where: a new function in `crates/hvmkit-hv/src/cpuid.rs` (pure, unit-testable) that builds the `Vec<[u8;48]>`, called from
+   `crates/hvmkit-vm/src/vm.rs` next to `LOCAL_APIC_EMULATION_MODE` at about line 1019, with a new constant
+   `CPUID_RESULT_LIST_2: u32 = 0x0000_100D`. No new `unsafe`: `set_property_raw` already exists in `hvmkit-sys`.
 3. **Set `InitialApicId` per VP before first run** (only if step 1 shows hypothesis 3): `Run::set_registers(vp,
    &[(0x0000_200C, RegisterValue::from_u64(vp as u64))])` right after the `create_vp` loop at `vm.rs:1030`. Whether the register is
    writable on WHP is [U] (the header gives no direction). If it is writable and the MADT is changed to match, keep the MADT as
    the source of truth: change `acpi.rs:395-396` rather than inventing ids.
 4. **CPUID exits** (`X64CpuidExit`, bit 0 of `EXITS`, `vm.rs:41`): answer leaves 1, 0xB, 0x8000_0008, 0x8000_001E per VP in the exit
    handler using `DefaultResult*` plus overrides. Largest change (a new exit arm in the run loop, an exit per CPUID, hot during early
-   kernel boot) and it needs the exit mask changed together with `hvworker-sys/src/run.rs` context decoding. Use only if step 2 is
+   kernel boot) and it needs the exit mask changed together with `hvmkit-sys/src/run.rs` context decoding. Use only if step 2 is
    refused by WHP.
 
 Ordering note: `WHvPartitionPropertyCodeCpuidResultList2` is a property set **before** `WHvSetupPartition`, like
@@ -154,10 +154,10 @@ Ordering note: `WHvPartitionPropertyCodeCpuidResultList2` is a property set **be
 All of these create a partition; run them only with the owner's go-ahead for partitions (given in chat on 2026-12-19 per
 `docs/smp-plan.md`). None needs the kernel.
 
-1. **Read, do not change.** A new `#[ignore]` test in `crates/hvworker-sys/tests/` (model: `tests/cpuid.rs`, which already stores
+1. **Read, do not change.** A new `#[ignore]` test in `crates/hvmkit-sys/tests/` (model: `tests/cpuid.rs`, which already stores
    leaf results from a real-mode guest). Create the partition with `ProcessorCount` 2 and the same properties as `vm.rs:1015-1026`,
    `setup`, `create_vp(0)`, `create_vp(1)`, then for VP in {0,1} read registers 0x200C (`InitialApicId`) and 0x3002 (`ApicId`) with
-   `get_registers`, and, if `WHvGetVirtualProcessorCpuidOutput` loads (wrapper to be added in `hvworker-sys/src/lib.rs` ffi block),
+   `get_registers`, and, if `WHvGetVirtualProcessorCpuidOutput` loads (wrapper to be added in `hvmkit-sys/src/lib.rs` ffi block),
    print leaves: 0x0, 0x1, 0x4 (sub-leaves 0..3), 0xB (sub-leaves 0..3), 0x1F (0..3), 0x8000_0001, 0x8000_0008, 0x8000_001E.
    Alternative without a new wrapper: a guest real-mode program like `tests/cpuid.rs` that runs `cpuid` per VP and stores the results
    at distinct addresses; this needs the two VPs run, so it costs a run loop for VP 1 (use the INIT/SIPI-free approach: give VP 1
@@ -166,12 +166,12 @@ All of these create a partition; run them only with the owner's go-ahead for par
    0xB, and whether `InitialApicId` equals `ApicId` equals VP index equals the MADT id.
 3. **Apply the smallest fix** (section 7 step 2 or 3), then repeat step 1: expect EBX[31:24] = VP index per VP and consistent shifts.
    A negative result (WHP rejects the property, or ignores `Mask`) is itself a recorded finding.
-4. **One full two-CPU boot** (`HVWORKER_CPUS=2`, the existing `crates/hvworker-sys/tests/linux.rs`, same command line as the first
+4. **One full two-CPU boot** (`HVMKIT_CPUS=2`, the existing `crates/hvmkit-sys/tests/linux.rs`, same command line as the first
    run): expect no `Converting physical ... to logical die` line and `Max logical packages: 1`. Also look for `lscpu`-equivalent
    evidence: the guest has no shell, so use `smpboot` lines and, if the initramfs allows, `/sys/devices/system/cpu/cpu1/topology/
    physical_package_id` (0 expected) written to the serial port. Assertions of the existing test (heartbeat, time sync) must still
    hold, and the VP 1 exit count must stay comparable to the 436 recorded.
-5. **Regression on one CPU:** `HVWORKER_CPUS=1` must still print no topology messages and pass; the override list must be omitted
+5. **Regression on one CPU:** `HVMKIT_CPUS=1` must still print no topology messages and pass; the override list must be omitted
    or harmless for `cpus == 1`.
 
 ## 9. Unconfirmed items
@@ -189,7 +189,7 @@ All of these create a partition; run them only with the owner's go-ahead for par
 ## 10. Measured on 2026-12-19: leaves, decision, result
 
 Tags as above; everything here is [R] as a recorded run unless marked. Host: AMD Ryzen 9 9950X3D, WHP build 10.0.26100. Test:
-`crates/hvworker-sys/tests/apic.rs` (`cargo test -p hvworker-sys --test apic -- --ignored --nocapture`; log
+`crates/hvmkit-sys/tests/apic.rs` (`cargo test -p hvmkit-sys --test apic -- --ignored --nocapture`; log
 `D:\temp\claude\s\783438191693\scratchpad\apic.log`). One partition, 2 VPs, xApic mode, no memory mapped, no guest code run, read
 through the new `Partition::cpuid_output` (`WHvGetVirtualProcessorCpuidOutput`, works after `create_vp`).
 
@@ -212,13 +212,13 @@ other fields describe one core). Not run: `DisableSmt`.
 
 ### Decision and implementation
 
-Smallest fix = section 7 step 2, reduced to what WHP accepts. `hvworker_hv::cpuid::topology_overrides(cpus)` returns two
+Smallest fix = section 7 step 2, reduced to what WHP accepts. `hvmkit_hv::cpuid::topology_overrides(cpus)` returns two
 `WHV_X64_CPUID_RESULT2` entries for `cpus >= 2` (none for 1): leaf 1 (EDX bit 28; EBX[23:16] = `cpus` rounded up to a power of
 two) and leaf 0x8000_0008 (ECX[7:0] = `cpus - 1`, ECX[15:12] = ceil(log2 `cpus`)). `Partition::set_cpuid_results2` sets property
 0x100D; `vm.rs` calls it right after `LocalApicEmulationMode`, before `WHvSetupPartition`.
 
-Findings from the rejected variants (read back with the apic test, `HVWORKER_APIC_OVERRIDE=1`, `HVWORKER_APIC_ONLY=<hex leaf>`,
-`HVWORKER_APIC_FLAGS=<n>`):
+Findings from the rejected variants (read back with the apic test, `HVMKIT_APIC_OVERRIDE=1`, `HVMKIT_APIC_ONLY=<hex leaf>`,
+`HVMKIT_APIC_FLAGS=<n>`):
 
 - `Mask` is a bit mask of the bits of `Output` that replace WHP's default: leaf 1 with mask EBX 0x00ff0000 gave EBX
   00020800 (VP 0) and 01020800 (VP 1), i.e. the per-VP APIC id byte survived; EDX 078bfbff -> 178bfbff. Leaf 0x8000_0008 ECX
@@ -230,7 +230,7 @@ Findings from the rejected variants (read back with the apic test, `HVWORKER_API
   guest; the boot below shows no sibling warning.]
 - No leaf 0xB or 0x1F is added (the kernel did not need it).
 
-### Linux boots (`hvworker-vm`, `tests/linux.rs`, 60 s deadline each, logs `boot2.log`, `boot1.log` in the scratchpad)
+### Linux boots (`hvmkit-vm`, `tests/linux.rs`, 60 s deadline each, logs `boot2.log`, `boot1.log` in the scratchpad)
 
 - 2 CPUs (`two_processors_boot_and_exchange_ic`, passed): `smp: Brought up 1 node, 2 CPUs`, **`smpboot: Max logical packages: 1`**
   (was 2), **no `Converting physical ... to logical die` line**, heartbeat and time sync asserts held. Exits per VP

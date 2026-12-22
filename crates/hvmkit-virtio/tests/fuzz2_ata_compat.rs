@@ -1,5 +1,5 @@
 //! Seeded, deterministic, dependency-free differential fuzz of `AtaCompat::Legacy` against `AtaCompat::Strict`
-//! (`hvworker_virtio::ata::AtaDisk`), through the public port interface.
+//! (`hvmkit_virtio::ata::AtaDisk`), through the public port interface.
 //!
 //! Two disks over equal backends receive the same port accesses (task-file writes in random order and with random
 //! values, commands, data words, garbage, register and status reads). Every value either disk returns is recorded
@@ -25,7 +25,7 @@
     clippy::doc_markdown
 )]
 
-use hvworker_virtio::ata::{
+use hvmkit_virtio::ata::{
     AtaCompat, AtaDisk, CMD_CHECK_POWER_MODE, CMD_DIAGNOSTIC, CMD_FLUSH_CACHE, CMD_IDENTIFY,
     CMD_IDLE, CMD_IDLE_IMMEDIATE, CMD_INIT_PARAMS, CMD_READ, CMD_READ_EXT, CMD_READ_MULTIPLE,
     CMD_READ_VERIFY, CMD_READ_VERIFY_NORETRY, CMD_RECALIBRATE, CMD_SEEK, CMD_SET_FEATURES,
@@ -34,7 +34,7 @@ use hvworker_virtio::ata::{
     REG_DRIVE, REG_ERROR, REG_LBA_HIGH, REG_LBA_LOW, REG_LBA_MID, REG_STATUS, ST_BSY, ST_DRQ,
     ST_ERR,
 };
-use hvworker_virtio::{BlockBackend, MemBackend, ReadOnlyMemBackend};
+use hvmkit_virtio::{BlockBackend, MemBackend, ReadOnlyMemBackend};
 
 const SECTORS: u64 = 40;
 const SECTOR: usize = 512;

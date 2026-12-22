@@ -5,7 +5,7 @@
     clippy::many_single_char_names
 )]
 
-use hvworker_netswitch::{
+use hvmkit_netswitch::{
     MAC_TABLE_CAP, MAX_FRAME, MAX_PORTS, MIN_FRAME, POLL_BUDGET, PortId, QUEUE_BYTES, QUEUE_FRAMES,
     SendError, Switch, TOTAL_MEMORY_CAP,
 };

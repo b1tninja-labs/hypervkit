@@ -70,7 +70,7 @@ fn a_block_has_every_field_where_the_offsets_say() {
     let base = 0x50_0000;
     let b = BootInfo {
         cmdline: "root=device:hd0",
-        loader_name: "hvworker",
+        loader_name: "hvmkit",
         modules: &mods,
         layout: &layout,
     }
@@ -84,7 +84,7 @@ fn a_block_has_every_field_where_the_offsets_say() {
     assert_eq!(w32(&b, OFF_MEM_LOWER), 636);
     assert_eq!(w32(&b, OFF_MEM_UPPER), 0x3FF0_0000 / 1024);
     assert_eq!(cstr(&b, base, w32(&b, OFF_CMDLINE)), "root=device:hd0");
-    assert_eq!(cstr(&b, base, w32(&b, OFF_LOADER_NAME)), "hvworker");
+    assert_eq!(cstr(&b, base, w32(&b, OFF_LOADER_NAME)), "hvmkit");
     assert_eq!(w32(&b, OFF_MODS_COUNT), 2);
     let ma = (w32(&b, OFF_MODS_ADDR) - base) as usize;
     assert_eq!(ma, INFO_SIZE);

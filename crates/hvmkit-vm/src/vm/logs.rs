@@ -1,7 +1,7 @@
 //! The two bounded logs the monitor keeps for a report: the VMBus and IC log, and the probe log.
 
 use super::MAX_VMBUS_LOG_LINES;
-use hvworker_vmbus::probe::{
+use hvmkit_vmbus::probe::{
     MAX_PROBE_BYTES, MAX_PROBE_EVENTS, MAX_PROBE_PACKETS, ProbeEvent, ProbeRecord,
 };
 

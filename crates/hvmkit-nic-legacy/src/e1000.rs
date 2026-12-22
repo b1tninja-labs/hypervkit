@@ -41,7 +41,7 @@
 
 use std::collections::VecDeque;
 
-use hvworker_pci::{BarSpec, Function, PciError};
+use hvmkit_pci::{BarSpec, Function, PciError};
 
 use crate::GuestMemory;
 

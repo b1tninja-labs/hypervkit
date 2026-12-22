@@ -9,11 +9,11 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use common::{GUEST_BUF, Guest, Rd, Rig, client, nb_read, nb_write, pattern, small_cfg};
-use hvworker_guestlink::{
+use hvmkit_guestlink::{
     ChannelState, CloseCause, GuestLink, MAX_CONN_BUFFER, MAX_RELAY_CONNECTIONS, MIN_CONN_BUFFER,
     RelayConfig,
 };
-use hvworker_virtio::vsock::CloseReason;
+use hvmkit_virtio::vsock::CloseReason;
 
 const PORT: u32 = 5000;
 
@@ -526,23 +526,23 @@ fn waker_is_coalesced_between_pumps() {
 
 #[test]
 fn config_is_clamped() {
-    let (r, _h) = hvworker_guestlink::Relay::new(
+    let (r, _h) = hvmkit_guestlink::Relay::new(
         RelayConfig {
             max_connections: 100_000,
             conn_buffer: 1,
             ..RelayConfig::default()
         },
-        std::sync::Arc::new(hvworker_guestlink::NoopWaker),
+        std::sync::Arc::new(hvmkit_guestlink::NoopWaker),
     );
     assert_eq!(r.config().max_connections, MAX_RELAY_CONNECTIONS);
     assert_eq!(r.config().conn_buffer, MIN_CONN_BUFFER);
-    let (r, _h) = hvworker_guestlink::Relay::new(
+    let (r, _h) = hvmkit_guestlink::Relay::new(
         RelayConfig {
             max_connections: 0,
             conn_buffer: usize::MAX,
             ..RelayConfig::default()
         },
-        std::sync::Arc::new(hvworker_guestlink::NoopWaker),
+        std::sync::Arc::new(hvmkit_guestlink::NoopWaker),
     );
     assert_eq!(r.config().max_connections, 1);
     assert_eq!(r.config().conn_buffer, MAX_CONN_BUFFER);

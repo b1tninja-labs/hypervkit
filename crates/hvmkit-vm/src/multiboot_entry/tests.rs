@@ -1,6 +1,6 @@
 use super::*;
-use hvworker_boot::bootinfo::RamRegion;
-use hvworker_sys::GDT_LIMIT;
+use hvmkit_boot::bootinfo::RamRegion;
+use hvmkit_sys::GDT_LIMIT;
 
 const MIB: u64 = 1 << 20;
 
@@ -151,15 +151,12 @@ fn the_default_base_is_clear_of_a_loaded_placement_and_the_table_is_decoded_thro
         (0x10_0000, 0xFF_FFF0, 0x2BAD_B002, 0x40_0000, 0x7000)
     );
     let regs = e.registers();
-    let gdtr = regs
-        .iter()
-        .find(|r| r.0 == hvworker_sys::reg::GDTR)
-        .unwrap();
+    let gdtr = regs.iter().find(|r| r.0 == hvmkit_sys::reg::GDTR).unwrap();
     assert_eq!(
         gdtr.1.0,
-        hvworker_sys::RegisterValue::table(0x7000, GDT_LIMIT).0
+        hvmkit_sys::RegisterValue::table(0x7000, GDT_LIMIT).0
     );
-    let cr0 = regs.iter().find(|r| r.0 == hvworker_sys::reg::CR0).unwrap();
+    let cr0 = regs.iter().find(|r| r.0 == hvmkit_sys::reg::CR0).unwrap();
     assert_eq!(cr0.1.as_u64(), u64::from(p.entry.cr0));
 }
 

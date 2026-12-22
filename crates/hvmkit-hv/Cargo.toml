@@ -1,10 +1,10 @@
 [package]
-name = "hvworker-hv"
+name = "hvmkit-hv"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "hvworker-hv: documented Hyper-V synthetic interface facts (CPUID leaves, MSR indices, SynIC page layouts, hypercall codes); pure Rust, no OS calls"
+description = "hvmkit-hv: documented Hyper-V synthetic interface facts (CPUID leaves, MSR indices, SynIC page layouts, hypercall codes); pure Rust, no OS calls"
 publish = false
 
 [lints]

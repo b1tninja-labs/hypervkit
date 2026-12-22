@@ -3,12 +3,12 @@
 //! specification and the libata source were not available (`docs/ata-libata-crosscheck-2026-12-20.md`).
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 
-use hvworker_virtio::ata::{
+use hvmkit_virtio::ata::{
     AtaCompat, AtaDisk, CMD_IDENTIFY, CTL_NIEN, CTL_SRST, ER_ABRT, ER_IDNF, REG_ALT_STATUS,
     REG_COUNT, REG_DATA, REG_DRIVE, REG_ERROR, REG_LBA_HIGH, REG_LBA_LOW, REG_LBA_MID, REG_STATUS,
     ST_BSY, ST_DRDY, ST_DRQ, ST_DSC, ST_ERR,
 };
-use hvworker_virtio::{BlkError, BlockBackend, MemBackend};
+use hvmkit_virtio::{BlkError, BlockBackend, MemBackend};
 
 const IDLE: u8 = ST_DRDY | ST_DSC;
 const SECTOR: usize = 512;

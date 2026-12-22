@@ -11,16 +11,16 @@
 
 use std::cell::Cell;
 
-use hvworker_virtio::blk::{self, BlkDevice, BlkError, BlockBackend};
-use hvworker_virtio::net::{
+use hvmkit_virtio::blk::{self, BlkDevice, BlkError, BlockBackend};
+use hvmkit_virtio::net::{
     LoopbackBackend, MAX_BACKEND_QUEUE_BYTES, MAX_BACKEND_QUEUE_FRAMES, NetBackend,
 };
-use hvworker_virtio::queue::{DESC_F_INDIRECT, DESC_F_NEXT, DESC_F_WRITE, DESC_SIZE};
-use hvworker_virtio::vsock::{
+use hvmkit_virtio::queue::{DESC_F_INDIRECT, DESC_F_NEXT, DESC_F_WRITE, DESC_SIZE};
+use hvmkit_virtio::vsock::{
     self, ConnState, HOST_CID, MAX_CONNECTIONS, MAX_PAYLOAD, OP_REQUEST, OP_RW, VsockBackend,
     VsockDevice, VsockError, VsockHdr,
 };
-use hvworker_virtio::{GuestMemory, Queue, QueueError, QueueLayout, VecMemory, VirtioDevice};
+use hvmkit_virtio::{GuestMemory, Queue, QueueError, QueueLayout, VecMemory, VirtioDevice};
 
 const DESC: u64 = 0x0;
 const AVAIL: u64 = 0x1000;
@@ -81,7 +81,7 @@ impl<M: GuestMemory> Rig<M> {
         self.poke(AVAIL + 2, &self.avail_idx.to_le_bytes());
     }
 
-    fn pop(&mut self) -> Result<Option<hvworker_virtio::Chain>, QueueError> {
+    fn pop(&mut self) -> Result<Option<hvmkit_virtio::Chain>, QueueError> {
         self.q.pop(&self.mem)
     }
 }

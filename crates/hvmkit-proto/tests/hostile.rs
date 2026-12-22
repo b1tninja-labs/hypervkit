@@ -1,10 +1,10 @@
 //! Hostile bytes against the line reader, the codec and the request reader.
 
-use hvworker_proto::frame::{FrameError, LineReader};
-use hvworker_proto::json::{JsonError, Value, parse};
-use hvworker_proto::limits::{MAX_DEPTH, MAX_ECHO, MAX_LINE, MAX_VALUES};
-use hvworker_proto::message::{ErrorCode, OnTimeout, StartSpec, StopMode};
-use hvworker_proto::{Grant, Op, Request};
+use hvmkit_proto::frame::{FrameError, LineReader};
+use hvmkit_proto::json::{JsonError, Value, parse};
+use hvmkit_proto::limits::{MAX_DEPTH, MAX_ECHO, MAX_LINE, MAX_VALUES};
+use hvmkit_proto::message::{ErrorCode, OnTimeout, StartSpec, StopMode};
+use hvmkit_proto::{Grant, Op, Request};
 
 fn drain(reader: &mut LineReader, mut bytes: &[u8]) -> Vec<Result<Vec<u8>, FrameError>> {
     let mut lines = Vec::new();

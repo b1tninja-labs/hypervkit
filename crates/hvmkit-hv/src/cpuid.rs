@@ -257,7 +257,7 @@ pub fn topology_overrides(cpus: u32) -> Vec<CpuidResult2> {
 mod tests {
     use super::*;
 
-    // Each assertion restates a number from the notes (hvworker-src-tlfs.md, hvworker-src-hvif.md).
+    // Each assertion restates a number from the notes (hvmkit-src-tlfs.md, hvmkit-src-hvif.md).
     #[test]
     fn leaf_numbers_match_the_notes() {
         assert_eq!(LEAF_MAX_AND_VENDOR, 0x4000_0000);

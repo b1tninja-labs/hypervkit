@@ -1,12 +1,12 @@
 //! Tests that kill the surviving mutants of `docs/mutation-audit-round3-2026-12-20.md` for the engine of
-//! `hvworker-hv`. Public API only. Line numbers are those of audit base `420ce88`.
+//! `hvmkit-hv`. Public API only. Line numbers are those of audit base `420ce88`.
 #![allow(clippy::missing_panics_doc)]
 
-use hvworker_hv::ic::engine::{
+use hvmkit_hv::ic::engine::{
     AbortReason, EngineConfig, Event, IcEngine, KvpEvent, Service, ShutdownOutcome,
 };
-use hvworker_hv::ic::timesync::FixedClock;
-use hvworker_hv::ic::{IcVersion, IcVersions, kvp, parse_packet, shutdown};
+use hvmkit_hv::ic::timesync::FixedClock;
+use hvmkit_hv::ic::{IcVersion, IcVersions, kvp, parse_packet, shutdown};
 
 fn versions(major: u16) -> IcVersions {
     IcVersions {

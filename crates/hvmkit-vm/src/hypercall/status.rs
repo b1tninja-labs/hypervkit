@@ -1,16 +1,16 @@
 //! The hypercall status table and the calls the Windows decompile expects that this monitor does not implement.
 //!
-//! The values are `u16`, the status field of the result word (`hvworker_hv::hypercall::RESULT_STATUS_MASK`). Every entry
+//! The values are `u16`, the status field of the result word (`hvmkit_hv::hypercall::RESULT_STATUS_MASK`). Every entry
 //! carries where it comes from. No TLFS section number is cited here: the repository's notes name the statuses but give
 //! only `0` and `0x0002` (`docs/enlightenment-matrix.md` row H09), so a value marked "unconfirmed (from memory)" was not
 //! read from any recorded source and must be checked against the TLFS copy before anything relies on it. The dispatcher
 //! uses only [`SUCCESS`] and [`INVALID_HYPERCALL_CODE`].
 
-use hvworker_hv::hypercall::STATUS_INVALID_HYPERCALL_CODE;
+use hvmkit_hv::hypercall::STATUS_INVALID_HYPERCALL_CODE;
 
 /// Success. Source: `docs/enlightenment-matrix.md` row H09 ("success 0"); the monitor has always answered it.
 pub const SUCCESS: u16 = 0x0000;
-/// Invalid hypercall code. Source: `hvworker_hv::hypercall::STATUS_INVALID_HYPERCALL_CODE` (HVREQ's stub returns 0x02;
+/// Invalid hypercall code. Source: `hvmkit_hv::hypercall::STATUS_INVALID_HYPERCALL_CODE` (HVREQ's stub returns 0x02;
 /// its comment says "invalid hypercall code", its prose says `HV_STATUS_NOT_IMPLEMENTED`: unreconciled, matrix H09).
 pub const INVALID_HYPERCALL_CODE: u16 = STATUS_INVALID_HYPERCALL_CODE;
 /// Invalid hypercall input. Unconfirmed (from memory); unused by the dispatcher.
@@ -41,7 +41,7 @@ pub const STATUS_TABLE: &[StatusEntry] = &[
     StatusEntry {
         value: INVALID_HYPERCALL_CODE,
         name: "INVALID_HYPERCALL_CODE",
-        source: "hvworker_hv::hypercall (HVREQ stub); matrix H09",
+        source: "hvmkit_hv::hypercall (HVREQ stub); matrix H09",
     },
     StatusEntry {
         value: INVALID_HYPERCALL_INPUT,

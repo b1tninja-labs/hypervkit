@@ -10,12 +10,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hvworker_netvsc::{
+use hvmkit_netvsc::{
     MAC, NetProfile, NetvscResponder, RNDIS_MAX_PACKETS, STATUS_BUFFER_TOO_SHORT,
     STATUS_NOT_SUPPORTED,
 };
-use hvworker_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
-use hvworker_vmbus::{PageMemory, SparseMemory};
+use hvmkit_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
+use hvmkit_vmbus::{PageMemory, SparseMemory};
 
 const RECV_HANDLE: u32 = 0xe1e11;
 const RECV_PFN0: u64 = 0x2000;
@@ -1004,7 +1004,7 @@ fn the_scripted_windows_probe_fails_under_linux_observed() {
 #[test]
 fn a_host_packet_above_the_maximum_is_refused_and_counted_under_windows_only() {
     // The unconfirmed default (0x8008) is far above every packet the responder builds.
-    assert_eq!(hvworker_netvsc::NETVSC_MAX_PACKET_UNCONFIRMED, 0x8008);
+    assert_eq!(hvmkit_netvsc::NETVSC_MAX_PACKET_UNCONFIRMED, 0x8008);
     let init = nvsp(28, &[(0, 1), (4, 0x60001), (8, 0x60001)]);
     let mut w = World::bare(NetProfile::WindowsShaped);
     assert_eq!(w.send(&packet(6, 1, &init)).len(), 1);

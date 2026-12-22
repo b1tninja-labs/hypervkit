@@ -25,7 +25,7 @@ decision and is **not** implemented here. Gated on a `git archive` copy of 59aab
 
 ## Consequences for other files
 
-`crates/hvworker-guestlink/tests/fuzz2_hvsock.rs` modelled the eviction (a `closed_evicted` count and a bound of `overflow_cap`).
+`crates/hvmkit-guestlink/tests/fuzz2_hvsock.rs` modelled the eviction (a `closed_evicted` count and a bound of `overflow_cap`).
 It must follow the lossless rule: the model's two drop sites only `push_back`, an open is refused with
 `refused_close_backlog` when the set is non-empty and at its cap (checked after the connection cap and before the queue-full
 check), `closed_evicted` is asserted 0, the set is bounded by `overflow_cap + max_conn`, and at the end every released

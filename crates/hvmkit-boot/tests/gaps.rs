@@ -1,10 +1,10 @@
-//! Test-gap pass over `hvworker-boot`: framebuffer geometry for every dimension on a grid, the RAM-top and
+//! Test-gap pass over `hvmkit-boot`: framebuffer geometry for every dimension on a grid, the RAM-top and
 //! initramfs-versus-framebuffer boundaries to the byte, RAM at exactly 4 GiB with a framebuffer, and the
 //! `plan_with_*` wrappers against each other. Fixed inputs, no randomness.
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 
-use hvworker_boot::acpi::PowerManagement;
-use hvworker_boot::boot::{
+use hvmkit_boot::acpi::PowerManagement;
+use hvmkit_boot::boot::{
     self, BootError, BootPlan, FB_BYTES_PER_PIXEL, FB_MAX_BYTES, FB_MAX_HEIGHT, FB_MAX_WIDTH,
     FB_MIN_DIMENSION, FbConfig, VIDEO_TYPE_EFI,
 };
@@ -227,7 +227,7 @@ fn a_sleep_type_wider_than_three_bits_is_refused() {
     assert_eq!(
         boot::plan_with_pm(&kernel(), &[1], "", 64 << 20, 1, None, Some(pm(255))),
         Err(BootError::Chipset(
-            hvworker_boot::acpi::ChipsetError::SleepType
+            hvmkit_boot::acpi::ChipsetError::SleepType
         ))
     );
 }

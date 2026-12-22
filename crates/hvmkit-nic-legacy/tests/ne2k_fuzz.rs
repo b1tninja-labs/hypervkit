@@ -8,7 +8,7 @@
     clippy::too_many_lines
 )]
 
-use hvworker_nic_legacy::ne2k::{IO_SIZE, MAX_TX_FRAME, MAX_TX_QUEUE, Ne2k};
+use hvmkit_nic_legacy::ne2k::{IO_SIZE, MAX_TX_FRAME, MAX_TX_QUEUE, Ne2k};
 
 struct Rng(u64);
 impl Rng {

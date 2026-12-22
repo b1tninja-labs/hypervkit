@@ -20,7 +20,7 @@
     clippy::unreadable_literal
 )]
 
-use hvworker_pci::{
+use hvmkit_pci::{
     BarHandler, BarHit, BarKind, BarSpec, Function, HitTarget, MsixConfig, MsixMessage, PciBus,
     Space, command,
 };

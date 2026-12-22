@@ -273,7 +273,7 @@ round trips and a 15 MiB receive buffer cap; accepting `0x60001` is the shorter 
 1. **No reply was ever tried.** Every statement of the form "the guest then continues" is read from control flow, not seen on
    a console. The first test must run the INIT_COMPLETE bytes above and read the guest's next packet (NDIS_CONFIG, NDIS_VER,
    then the GPADL header for a 16 MiB buffer, then RECV_BUF).
-2. **GPADL scale.** The receive buffer is 4096 pages and the send buffer 255 pages. `hvworker-vmbus` has a count cap
+2. **GPADL scale.** The receive buffer is 4096 pages and the send buffer 255 pages. `hvmkit-vmbus` has a count cap
    (256 GPADLs) but this note did not check whether its GPADL header and body assembly, its guest-memory mapping and its
    cap on pages per GPADL cover 4096 pages. This is the most likely first failure after the INIT reply.
 3. **Real Microsoft host values.** What a Windows host puts in `max_mdl_chain_length`, the receive-section size and count, the
@@ -298,7 +298,7 @@ round trips and a 15 MiB receive buffer cap; accepting `0x60001` is the shorter 
 
 ## 10. Stage 2: what was observed against a real guest (2026-12-19)
 
-Method: two runs of the WSL2 kernel in a partition against the responder of `crates/hvworker-vm/src/netvsc.rs`, reading the
+Method: two runs of the WSL2 kernel in a partition against the responder of `crates/hvmkit-vm/src/netvsc.rs`, reading the
 probe's record of the guest's ring and the responder's counters. No Capstone or BTF reading was needed: every field below was
 read from the guest's packets or is a statement that the guest accepted a reply. Labels as in the head of this note; "observed"
 means seen on the wire in a run.
@@ -316,7 +316,7 @@ means seen on the wire in a run.
 
 ## 11. Review fixes (2026-12-19)
 
-A read-only review of `crates/hvworker-vm/src/netvsc.rs` found no way for the guest to reach host memory; it found ways to hang
+A read-only review of `crates/hvmkit-vm/src/netvsc.rs` found no way for the guest to reach host memory; it found ways to hang
 or confuse the guest and to make the host write into guest memory the guest did not mean as a receive buffer. Fixed in the
 responder (tests are named in `docs/vmbus-storage-plan.md`, "Netvsc review fixes"). Facts this note supplies or lacks for them:
 
@@ -334,7 +334,7 @@ pages, so a `RECV_BUF` whose GPADL is shorter than 7 pages is not the guest's.
 
 ## 12. Stage 3: the frame path (2026-12-19)
 
-Method: the responder of `crates/hvworker-vm/src/netvsc.rs` now reads the guest's data packets and delivers frames; one run of
+Method: the responder of `crates/hvmkit-vm/src/netvsc.rs` now reads the guest's data packets and delivers frames; one run of
 the WSL2 kernel (6.6.87.2, `net_sender_initrd`, 1 vCPU, 256 MiB, 45 s, no disk, no network on the host) against it. Labels as in
 the head of this note. Everything below that says "observed" was seen in that run's counters or on the sink; nothing was read
 from the kernel image again.

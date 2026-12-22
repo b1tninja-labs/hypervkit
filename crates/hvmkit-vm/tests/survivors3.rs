@@ -1,24 +1,24 @@
 //! Tests that kill the survivors of the third mutation audit (`docs/mutation-audit-round3-2026-12-20.md`) that sit in
-//! `hvworker-vm` and are reachable through its public API: the synthetic video and HID devices, the read-only disk's
+//! `hvmkit-vm` and are reachable through its public API: the synthetic video and HID devices, the read-only disk's
 //! page-range check, string port I/O and the chipset's MMIO window edges. Every test names `file:line old -> new` of the
 //! mutant it kills (lines of `4c5c417`). The in-crate survivors (private counters of `chipset_host.rs`, the engine host
 //! of `services.rs`) are in `src/chipset_host/tests.rs` and `src/services/tests.rs`.
 
 use std::sync::{Arc, Mutex};
 
-use hvworker_virtio::blk::ReadOnlyMemBackend;
-use hvworker_vm::chipset_host::{HPET_BASE, IOAPIC_BASE, RTC_PIN};
-use hvworker_vm::services::{MAX_LOGGED_PACKETS, MAX_PACKET_BYTES, MAX_PACKETS_PER_PASS};
-use hvworker_vm::storvsc::disk::ReadOnlyDisk;
-use hvworker_vm::storvsc::{StorProfile, StorvscResponder};
-use hvworker_vm::synthdev::hid::{self, HidIds, HidKind, SynthHid};
-use hvworker_vm::synthdev::video::{self, SynthVideo, VideoConfig};
-use hvworker_vm::vm::string_io::{
+use hvmkit_virtio::blk::ReadOnlyMemBackend;
+use hvmkit_vm::chipset_host::{HPET_BASE, IOAPIC_BASE, RTC_PIN};
+use hvmkit_vm::services::{MAX_LOGGED_PACKETS, MAX_PACKET_BYTES, MAX_PACKETS_PER_PASS};
+use hvmkit_vm::storvsc::disk::ReadOnlyDisk;
+use hvmkit_vm::storvsc::{StorProfile, StorvscResponder};
+use hvmkit_vm::synthdev::hid::{self, HidIds, HidKind, SynthHid};
+use hvmkit_vm::synthdev::video::{self, SynthVideo, VideoConfig};
+use hvmkit_vm::vm::string_io::{
     AddrWidth, MAX_STRING_ELEMENTS, MemFault, StringIoRequest, StringIoStatus, StringMemory,
     StringPort, run_string_io,
 };
-use hvworker_vm::{ChipsetHost, ManualClock};
-use hvworker_vmbus::probe::{Packet, ProbeResponder};
+use hvmkit_vm::{ChipsetHost, ManualClock};
+use hvmkit_vmbus::probe::{Packet, ProbeResponder};
 
 // ---- packets ------------------------------------------------------------------------------------------------------
 
@@ -464,7 +464,7 @@ fn the_rtc_drives_isa_pin_8_on_the_wire() {
     let out = |h: &mut ChipsetHost, port: u16, value: u8| {
         h.port_io(
             port,
-            hvworker_vm::IoAccess {
+            hvmkit_vm::IoAccess {
                 write: true,
                 size: 1,
             },

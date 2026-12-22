@@ -3,7 +3,7 @@
 
 use std::process::Command;
 
-use hvworker_vm::initrd_net::{
+use hvmkit_vm::initrd_net::{
     NET_PROBE_ARP_REPLY, NET_PROBE_DHCP_OFFER, NET_PROBE_DONE, NET_PROBE_ECHO_REPLY,
     NET_PROBE_START,
 };
@@ -11,7 +11,7 @@ use hvworker_vm::initrd_net::{
 #[test]
 #[ignore = "boots the host's WSL2 kernel with the virtio-net device on the in-process switch in a hypervisor partition (256 MiB, 1 vCPU, 45 s at most); run on purpose"]
 fn the_real_guest_gets_an_arp_reply_a_dhcp_offer_and_an_echo_reply_from_the_peer() {
-    let output = Command::new(env!("CARGO_BIN_EXE_hvworker"))
+    let output = Command::new(env!("CARGO_BIN_EXE_hvmkit"))
         .args([
             "run",
             "--kernel",
@@ -33,7 +33,7 @@ fn the_real_guest_gets_an_arp_reply_a_dhcp_offer_and_an_echo_reply_from_the_peer
             "--verbose",
         ])
         .output()
-        .expect("start hvworker");
+        .expect("start hvmkit");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let seen = |prefix: &str| stdout.lines().any(|l| l.contains(prefix));

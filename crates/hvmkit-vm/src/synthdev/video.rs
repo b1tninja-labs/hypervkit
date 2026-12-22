@@ -41,7 +41,7 @@
 //! request gets **no reply**, so a guest that sends one waits as it would for a silent host; that is the host's choice
 //! for hostile input, not an observed behaviour.
 
-use hvworker_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
+use hvmkit_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
 
 use super::{bump, completion, guest_waits, inband_payload, u32_at, u64_at, unsolicited};
 

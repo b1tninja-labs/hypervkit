@@ -80,9 +80,9 @@ const MADT_ISO_LEN: usize = 10;
 /// MADT revision as printed in Table 5.19.
 pub const MADT_REVISION: u8 = 7;
 const OEM_ID6: &[u8; 6] = b"HVWRKR";
-const OEM_ID8: &[u8; 8] = b"HVWORKER";
+const OEM_ID8: &[u8; 8] = b"HVMKIT  ";
 const OEM_TABLE_ID: &[u8; 8] = b"HVWSMP  ";
-const MP_PRODUCT_ID: &[u8; 12] = b"HVWORKER-SMP";
+const MP_PRODUCT_ID: &[u8; 12] = b"HVMKIT-SMP  ";
 const CREATOR_ID: &[u8; 4] = b"HVWR";
 
 /// An ISA interrupt that does not sit on the I/O APIC input of the same number.

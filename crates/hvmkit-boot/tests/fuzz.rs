@@ -22,10 +22,10 @@
     clippy::unreadable_literal
 )]
 
-use hvworker_boot::acpi::{
+use hvmkit_boot::acpi::{
     Chipset, IoApicEntry, PciBridge, PciWindows, PowerManagement, SourceOverride,
 };
-use hvworker_boot::boot::{self, BootError, BootPlan, FB_MAX_HEIGHT, FB_MAX_WIDTH, FbConfig};
+use hvmkit_boot::boot::{self, BootError, BootPlan, FB_MAX_HEIGHT, FB_MAX_WIDTH, FbConfig};
 
 struct Rng(u64);
 

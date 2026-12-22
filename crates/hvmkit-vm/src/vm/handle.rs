@@ -15,8 +15,8 @@ use crate::chipset_host::ChipsetHost;
 use crate::clock::{Clock, SystemClock};
 use crate::devices::SleepRegs;
 use crate::pci_host::PciHost;
-use hvworker_boot::boot::{self, BOOT_CS, BOOT_DS};
-use hvworker_sys::{
+use hvmkit_boot::boot::{self, BOOT_CS, BOOT_DS};
+use hvmkit_sys::{
     Capabilities, GuestMemory, HResult, Partition, RegisterValue, TranslateFlags, TranslateResult,
     hypervisor_present, reg,
 };
@@ -315,9 +315,9 @@ impl Vm {
             .set_property_raw(LOCAL_APIC_EMULATION_MODE, &1u32.to_le_bytes())
             .map_err(platform("LocalApicEmulationMode"))?;
         // Topology leaves (HTT, NC, ApicIdSize) so that the processors share one package; empty for one processor.
-        let topology: Vec<_> = hvworker_hv::cpuid::topology_overrides(u32::from(cpus))
+        let topology: Vec<_> = hvmkit_hv::cpuid::topology_overrides(u32::from(cpus))
             .iter()
-            .map(hvworker_hv::cpuid::CpuidResult2::to_bytes)
+            .map(hvmkit_hv::cpuid::CpuidResult2::to_bytes)
             .collect();
         if !topology.is_empty() {
             partition

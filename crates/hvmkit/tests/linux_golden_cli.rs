@@ -1,10 +1,10 @@
 //! Golden regression test for the default command line: the usage text and the options a run gets when no Windows flag
 //! is given.
 //!
-//! `OLD_HELP` is `hvworker --help` (`cli::help_text()`) of `git archive 4f875d9`, captured by running this same file
+//! `OLD_HELP` is `hvmkit --help` (`cli::help_text()`) of `git archive 4f875d9`, captured by running this same file
 //! there; `DEFAULTS` is the transcript of the default options of the same tree. Both pass on 4f875d9 and on HEAD.
 //!
-//! | `hvworker --help` | 4f875d9 | HEAD |
+//! | `hvmkit --help` | 4f875d9 | HEAD |
 //! |---|---|---|
 //! | `--guest-dialect <windows\|linux>` and its 3 continuation lines | absent | added (default `linux`) |
 //! | `--ic-engine` and its 2 continuation lines | absent | added |
@@ -16,7 +16,7 @@
 //! The old tree's copy of this file is this file with the lines tagged head-only and the blocks bracketed by the
 //! head-begin and head-end comments (written with an at sign) removed.
 
-use hvworker::cli::{self, Command, RunOptions, UsageError};
+use hvmkit::cli::{self, Command, RunOptions, UsageError};
 
 fn run(args: &[&str]) -> Result<RunOptions, UsageError> {
     let mut all = vec!["run"];
@@ -144,7 +144,7 @@ fn the_default_options_and_the_old_usage_errors_are_unchanged() {
 // @head-begin
 #[test]
 fn the_windows_options_are_off_in_the_default_run() {
-    use hvworker_vm::GuestDialect;
+    use hvmkit_vm::GuestDialect;
     let o = run(&["--kernel", "k"]).unwrap();
     assert_eq!(o.guest_dialect, GuestDialect::Linux);
     assert!(!o.ic_engine);
@@ -213,12 +213,12 @@ fn every_old_help_line_is_still_there_verbatim_and_in_order() {
 }
 
 const OLD_HELP: &str = r"
-hvworker 0.1.0: a user-mode virtual machine monitor on the Windows Hypervisor Platform
+hvmkit 0.1.0: a user-mode virtual machine monitor on the Windows Hypervisor Platform
 
 USAGE:
-    hvworker run --kernel <path|wsl> [OPTIONS]
-    hvworker info
-    hvworker --help
+    hvmkit run --kernel <path|wsl> [OPTIONS]
+    hvmkit info
+    hvmkit --help
 
 RUN OPTIONS:
     --kernel <path|wsl>     bzImage to boot (required); 'wsl' uses the first existing of:
@@ -227,7 +227,7 @@ RUN OPTIONS:
                             initial ramdisk; default none; builtin-hvc-writer needs --console;
                             builtin-kvp-daemon registers with the guest's hv_kvp driver, logs to /dev/kmsg,
                             never answers a request, and implies --kvp; builtin-net-probe: ARP, DHCP, ICMP on eth0 (--net-peer)
-    --cmdline <str>         kernel command line; default is the one of hvworker-vm/tests/linux.rs
+    --cmdline <str>         kernel command line; default is the one of hvmkit-vm/tests/linux.rs
     --cpus <N>              virtual processors, 1 to 8; default 1
     --mem-mib <N>           guest memory in MiB, 64 to 16384; default 256
     --console               attach the virtio console; its output is printed to stdout after the run

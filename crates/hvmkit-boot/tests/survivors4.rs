@@ -7,10 +7,10 @@
 //! change, so that a rewrite of the clamp that did change it would be seen.
 #![allow(clippy::missing_panics_doc, clippy::cast_possible_truncation)]
 
-use hvworker_boot::bootinfo::{RamKind, RamRegion};
-use hvworker_boot::elf::GuestMemory;
-use hvworker_boot::loader::{self, LoadRequest};
-use hvworker_boot::multiboot::{HEADER_MAGIC, checksum_for};
+use hvmkit_boot::bootinfo::{RamKind, RamRegion};
+use hvmkit_boot::elf::GuestMemory;
+use hvmkit_boot::loader::{self, LoadRequest};
+use hvmkit_boot::multiboot::{HEADER_MAGIC, checksum_for};
 
 const MIB: u64 = 1 << 20;
 
