@@ -229,6 +229,18 @@ finds a violation worth a move (D2).
 
 Notes on the draw.
 
+- **The drawing is the intended layout, not today's table.** Compared on 2026-12-21 with `crates/hvmkit-vm/tests/layer_check.rs`
+  (read, the test not run), these placements differ, and where they do the test is what is enforced:
+  `hvmkit-nic-legacy` is L2 here and `Platform` (L1) there; the 16550 UART in `hvmkit-chipset` is L2 here and `Platform` there; ATA PIO
+  is a legacy-PC family here and `Virtio` there until M5; and every module under `vm/` (`offers`, `extint`, `multiboot_boot`,
+  `synthdev_wiring`, `hypervisor`, `schedule`, `clock_mask`) is `Core` there, except `multiboot_entry` (`Platform`). The test also places
+  modules the drawing omits: `services` (`HyperV`); `devices`, `empty_pci`, `legacy_pci`, `fb`, `initrd`, `initrd_net` and `initrd_tty`
+  (`Platform`); `follow`, `msr` and `clock` (`Core`); and the crate `hvmkit-testkit` (test support).
+  **Open by the boundary rule below:** `hvmkit-nic-legacy` should be L2 (how a guest talks to the host), so the test or this drawing
+  changes; the UART could be defended either way; `initrd_net` and `initrd_tty` build guest payloads and fit neither L1 nor L2;
+  `fb` looks like a backend (L0) if it is only a framebuffer sink; and `bus` (L0) names `devices`, `empty_pci` and `legacy_pci` (L1),
+  which `MODULE_ALLOW` lists. None of this is decided here.
+
 - **Boundary rule for a device.** In L0 when it is a backend (a file, a switch port); in L1 when it is part of the machine a firmware or
   kernel expects (PIC, PIT, RTC, I/O APIC, PCI host); in L2 when it is how a guest talks to the host (a VMBus channel, a virtio queue,
   an IDE register file). The ATA PIO model is an L2 legacy-PC device on an L0 `BlockBackend` (its home is still `hvmkit-virtio`; M5).
