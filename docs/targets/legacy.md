@@ -1254,3 +1254,71 @@ bit-banged EEPROM that the probe checksum-validates, a PHY, and descriptor rings
 guest's memory is DMA, so an e1000 model needs guest-memory access and the bounds and counter discipline of
 `hvworker-virtio`; the NE2000 needs none. In return one model (the `1000..10b5` ids) would serve Linux, the Hurd and, if the
 owner's remark that Windows supports it holds, Windows. The choice stays the owner's (`docs/hurd-plan.md` Q8).
+
+### 16.30 The e1000 driver in `netdde`, second pass: EEPROM bits, PHY, rings, interrupts (2026-12-21, static Ghidra reading, no run)
+
+Continues 16.29 (same program `/hurd/netdde`, current program restored to `webauthn.dll`). All **from decompile**. Register
+names are mine from the usual Intel names, **unconfirmed** without the datasheet (not served, 16.27); the numbers (offsets, bit
+values) are what the code writes or tests. Functions are `FUN_...` addresses of that program, so a reader can check each.
+
+**EEPROM bit-banging, register `0x10` (EECD).** Bits as the helpers use them: `0x1` clock, `0x2` chip select, `0x4` data in
+(to the EEPROM), `0x8` data out (from it), `0x40` request, `0x80` grant. Acquire (`FUN_080884c0`, types above 4 only): set `0x40`,
+wait up to 1000 x 5 us for `0x80`, else clear `0x40` and fail; then clear `0x1|0x4` and set `0x2`. Shift-out (`FUN_08088570`):
+for each bit, MSB first, put it on `0x4`, raise `0x1`, lower `0x1`, each step after the delay in the adapter (50 us for the
+type-5 family, from `FUN_0808c330`); shift-in (`FUN_080887a0`): 16 times raise `0x1`, sample `0x8`, lower `0x1`. Per word the
+driver does two shift-outs then one 16-bit shift-in, with a chip-select pulse between words (`FUN_08088630`) and a release at the
+end (`FUN_08088700`: clear `0x1|0x2|0x4`, then clear request `0x40`). The two shift-out groups are, by the sizes that
+`FUN_0808c330` stores, a **3-bit opcode and a 6- or 8-bit address** (the Microwire read, `110` then the word address); the
+actual argument values are hidden by the register calling convention in the decompile and are **unconfirmed**. The size is
+the `0x200` bit of `0x10` (set: 256 words and 8 address bits; clear: 64 words and 6).
+
+**PHY, register `0x20` (MDIC), for type 5 and above (`FUN_08088c10`).** Read: write `((reg & 0x1f) << 16) | 0x08200000`
+(opcode read in bit 27, PHY address 1 in bits 21 to 25), then poll up to 64 x 50 us for bit 28 (ready); bit 30 set means error;
+the data is the low 16 bits. The write path (opcode write) was **not read**. Types below 4 bit-bang the MDIO pins through the
+control register instead; not relevant to `100e`. `e1000_open` also reads PHY register 0 and writes it back with bit 11
+(`0x0800`, power down) cleared.
+
+**Open (`FUN_08092bc0`).** In order: set up the transmit ring, the receive ring (guest memory), clear PHY power-down,
+`FUN_08091160` (configure), request the interrupt (`pci_dev->irq`, offset `0x16c` of the PCI device; the PCI layer's value),
+then write **`0x9d` to `0xd0` (interrupt mask set)** and `0x4` to `0xc8` (interrupt cause set) to force a link-status
+interrupt. `0x9d` is `0x1 | 0x4 | 0x8 | 0x10 | 0x80`.
+
+**Configure (`FUN_08091160`) for type 5 (`> 2`): transmit.** `0x3800` TDBAL = ring address, `0x3804` TDBAH = 0, `0x3808` TDLEN =
+`descriptors << 4` (16-byte descriptors), `0x3810` TDH = 0, `0x3818` TDT = 0, `0x3820` TIDV, `0x382c` TADV (types above 4),
+`0x410` TIPG = `0x00602008` (`0x00602009` for fiber), `0x400` TCTL = old value with bits `0xff0` cleared (`& 0xfffff00f`), then
+`| 0x010000f8`. TCTL bit 1 (enable) is not in that constant: **where the transmitter is enabled was not read**. The descriptor
+command bits the driver ORs into every transmit descriptor: `0x01000000` end of packet, `0x02000000` insert FCS, `0x08000000`
+report status (`0x80000000` delay when `TIDV` is non-zero). So descriptors are the **legacy 16-byte format**.
+
+**Configure: receive (`FUN_0808d860`, `FUN_0808d910`).** RCTL (`0x100`) gets enable `0x2` and broadcast accept `0x8000`
+(`0x8006` when the promiscuous flag is set), the multicast-offset field in bits 12 and 13, long-packet enable `0x20` for an
+MTU of 1501 or more, and a buffer size by the adapter's setting: 2048 bytes as the default (BSIZE bits clear), 4096 =
+`0x2030000`, 8192 = `0x2020000`, 16384 = `0x2010000` (bit 25 is the extension). Then RCTL is cleared of enable, and
+`0x2820` RDTR, `0x282c` RADV (types above 4), `0xc4` ITR (if set), `0x2808` RDLEN = `descriptors << 4`, `0x2804` RDBAH = 0,
+`0x2800` RDBAL, `0x2810` RDH = 0, `0x2818` RDT = 0 are written, `0x5000` bit `0x200` set according to the receive-checksum
+option, and RCTL is restored with enable. The driver then posts buffers by writing **RDT** (`0x2818`) through its
+`alloc_rx_buffers` callbacks (`FUN_0808e750`, `FUN_0808e480`). The model must therefore read legacy 16-byte
+receive descriptors from `RDBAL + 16 * RDH`, write back length and status, and honour RDT as the software tail.
+
+**Interrupt handler (`FUN_0808df20`).** Reads **ICR `0xc0`** (the read clears it, as the driver relies on). If bit `0x40` is set
+(overrun) it clears RCTL enable, zeroes the receive ring bytes and `0x2810`, restores RCTL and counts a drop. If bits `0x4 | 0x8`
+are set it schedules the link watchdog. It writes `0xffffffff` to **IMC `0xd8`** and defers the work (a polling thread in this
+DDE port); when the poll finishes the driver writes `0x9d` to IMS `0xd0` again. So the model's interrupt line must be
+**level**: asserted while `ICR & IMS` is non-zero, cleared by the ICR read and by IMC. The 8259 pair of this project injects
+vectors (`vm::extint`); whether a level source on a PIC pin works as the guest expects (the guest unmasks and EOIs the pin) is
+**not known** and needs a test with the PIC model.
+
+**Registers the minimal model must answer**, from everything above: `0x0`, `0x8`, `0x10`, `0x18`, `0x20`, `0xc0`, `0xc4`, `0xc8`,
+`0xd0`, `0xd8`, `0x100`, `0x400`, `0x410`, `0x2800` to `0x2820` and `0x282c`, `0x3800` to `0x3820` and `0x382c`, `0x5000`, the
+receive-address array (`RAL`/`RAH`, `0x5400` for the station address, offset **not verified**), the multicast table and the VLAN
+filter table written by `set_rx_mode` and `FUN_0808e370` (**not read**), and an I/O BAR with an address/data window (the
+probe records an I/O base for `100e`; whether the driver ever uses it for this type was not checked).
+
+**Not read.** The link watchdog and link-status decode (STATUS `0x8` bits, `check_for_link`); the PHY write opcode; where TCTL
+enable is set; `set_rx_mode` (promiscuous, multicast hash, receive addresses); how `xmit` fills and kicks a descriptor (the
+`TDT` write) and how it reclaims one (the status write-back bit); the `FUN_08088930` PHY helper. None of these is guessed.
+
+**Reading.** The size of an e1000 model is now bounded: the registers above, a Microwire EEPROM with a PHY behind MDIC, two
+legacy-descriptor rings with the bounds and counters of 16.26 step 2, a level interrupt. It is clearly larger than the NE2000
+of 16.28 (no guest-memory access there), and the driver reading is no substitute for an Intel datasheet where the register
+fields are more than a code path shows. The choice is still the owner's (Q8).
