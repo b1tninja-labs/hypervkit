@@ -648,7 +648,7 @@ fn the_policy_file() {
             br#"{"callers":[{"sid":"S-1-1","switches":["x"]}]}"#,
         ),
         (
-            "a TPM limit (out of scope per owner)",
+            "a TPM limit (in scope, not in the MVP, stage not yet chosen)",
             br#"{"callers":[{"sid":"S-1-1","limits":{"allow_tpm":1}}]}"#,
         ),
         ("missing sid", br#"{"callers":[{"tiers":["read"]}]}"#),

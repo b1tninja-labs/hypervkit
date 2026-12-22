@@ -8,8 +8,8 @@
 //!
 //! Fields of hyperward's file that are not here, and why: `audit_file` (a path is the service's business, H6),
 //! `max_subscriptions_per_caller` (the subscription table is H4 and later), `copy_paths`, `vhdkit_cli`, `paths`,
-//! `switches`, `trust_existing_disks` (Hyper-V disk and switch policy), and the virtual-TPM limit (out of scope per
-//! owner). Unknown members are refused, so a file that still has one fails closed.
+//! `switches`, `trust_existing_disks` (Hyper-V disk and switch policy), and the virtual-TPM limit (in scope, not in the MVP,
+//! stage not yet chosen: an open item for the owner). Unknown members are refused, so a file that still has one fails closed.
 
 use hvkit_proto::error::ErrorCode;
 use hvkit_proto::json::{self, Value};

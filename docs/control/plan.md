@@ -107,7 +107,7 @@ The design left these open; they are this stage's choices, not the owner's.
 4. **Policy file** is hyperward's shape minus what belongs to Hyper-V: `approval_ttl_seconds`, `callers` of
    `sid`, `tiers`, `vms`, `limits{cpus,mem_mib,vms}`, `approval`. Dropped: `audit_file` (the service's concern),
    `max_subscriptions_per_caller` (subscriptions arrive later), `copy_paths`, `vhdkit_cli`, `paths`, `switches`,
-   `trust_existing_disks`, and the virtual-TPM limit (out of scope per owner). Unknown members are refused. An entry
+   `trust_existing_disks`, and the virtual-TPM limit (in scope, not in the MVP, stage not yet chosen: open item for the owner). Unknown members are refused. An entry
    with no `tiers` is `read` only; an explicit empty list grants nothing. A token with more than 32 SIDs is refused,
    because the intersection could not be complete. `launch` may be listed under `approval`.
 5. **State rule per operation** (`policy::allowed_states`): start needs `Off` (the single-instance rule is this row,
