@@ -13,7 +13,7 @@ Hyper-V host service layer.
 **Decided by the owner in chat, 2026-12-20** (recorded in `docs/targets/windows.md` 7.14 and 7.15 and in the amendments to D7, D8
 and D10 of `docs/architecture-layering-2026-12-20.md`): a hyperward replacement is in scope; it is **all Rust** (no C# front ends,
 no C# or C guest agents). **Decided 2026-12-20 to 2026-12-21** (`docs/control-plane-design.md` section 13): O1 to O7, "accept all
-seven defaults". **Not decided:** O8 to O10, the repository (D9), the serialised profile form, the GUI toolkit, whether hyperward
+seven defaults". **Decided 2026-12-21 (owner in chat, "answer O8 to O10 with the defaults"):** O8 to O10 take the defaults of 12.1 (one Rust service that is also the broker; hypervkit owns the protocol; a `console` tier before any console stream is exposed). O9's answer fixes the protocol owner, not the repository: **not decided:** the repository itself (D9, Q1), the serialised profile form, the GUI toolkit, whether hyperward
 itself is retired, and every question of section 12. Nothing here authorises a partition run.
 
 | Tag | Meaning |
@@ -420,7 +420,7 @@ stage says so **and** the owner's word is given in chat in that session. A new t
 
 | Stage | Where | Work | Tests that must exist | Done when |
 |---|---|---|---|---|
-| H0 | owner | answer O8 to O10 and Q1 to Q12 (section 12) | none | answers recorded in this document or `docs/plan.md` of the new repository |
+| H0 | owner | answer Q1 to Q14 (section 12); O8 to O10 are answered | none | answers recorded in this document or `docs/plan.md` of the new repository |
 | M1 to M3 | hvworker | the layering steps already planned (profile as data, one validator, `--machine`, library entry points) | the M0 oracle, `linux_golden*` | as in `architecture-layering-2026-12-20.md` section 6 |
 | M4a | hvworker | the cost measurement of D4, recorded; then the **low crate** (profile, `validate`, L0 traits) | round trip default profile to `VmConfig`; layer-check test | recorded and green |
 | H1 | hypervkit | `hvkit-proto`: frame codec for P2, JSON bounded parser, the `OPS` table with argument schemas, the parity table of section 2 as data | round trip of every message; a line over the cap; deep nesting; unknown and duplicate members; wrong version; bad token; truncated frames; seeded fuzz in the house style; **the parity test:** every one of the 53 hyperward operation names appears exactly once in the table as first, later or never (the list is a golden copied from `OpCatalog`, with its date); a golden `capabilities` | the parity test fails when an operation is added without a classification |
@@ -511,8 +511,7 @@ uses is not read here. The display viewer is blocked on the display and input ch
 
 ## 12. Owner questions
 
-Defaults are the safe ones: nothing is built, nothing starts, nothing is downloaded or pushed. **No question is answered by this
-document.**
+Defaults are the safe ones: nothing is built, nothing starts, nothing is downloaded or pushed. O1 to O10 are now all decided (O8 to O10 on 2026-12-21, by taking the defaults). Q1 to Q14 are open.
 
 ### 12.1 The control-plane questions O1 to O10
 
@@ -525,9 +524,9 @@ document.**
 | O5 | Bounds | **decided** (proposed values, not measured): 64 KiB per control line, 4 viewers per worker, 1 MiB console scrollback, 256 KiB queue per viewer, 100 events a second, 30 s graceful wait, no maximum lifetime | as decided |
 | O6 | Control transport | **decided**: the worker's stdin and stdout, held by the supervisor | framed channels on those two pipes (5.2); a second pipe pair is not used |
 | O7 | `unsafe` for named pipes in `hvworker-sys`? | **decided**: no; a client-facing pipe belongs to the supervisor side | `hvkit-sys` (Q4) |
-| O8 | Where does the supervisor live? | **open** | **a separate Rust service that is also the broker** (one process, two crates). With hyperward's C# broker not in the picture, "inside hyperward-broker" has no meaning; a second service that the broker talks to adds a second privileged process and a second pipe for no gain |
-| O9 | Which repository holds the integration; who owns the protocol? | **open** | **hypervkit (K1), owning P1 and P2**; hvworker owns only the L0 `Command` and `Event` types; P3 stays with `hvworker-guestlink::frame` |
-| O10 | A `console` tier before a console stream is exposed? | **open** | **yes**: no console stream is exposed to any client until the tier exists; until then only the worker-to-supervisor stream exists, and clients see none |
+| O8 | Where does the supervisor live? | **decided 2026-12-21** (owner in chat: "answer O8 to O10 with the defaults") | **a separate Rust service that is also the broker** (one process, two crates). With hyperward's C# broker not in the picture, "inside hyperward-broker" has no meaning; a second service that the broker talks to adds a second privileged process and a second pipe for no gain |
+| O9 | Which repository holds the integration; who owns the protocol? | **decided 2026-12-21** (same answer) | **hypervkit (K1), owning P1 and P2**; hvworker owns only the L0 `Command` and `Event` types; P3 stays with `hvworker-guestlink::frame` |
+| O10 | A `console` tier before a console stream is exposed? | **decided 2026-12-21** (same answer) | **yes**: no console stream is exposed to any client until the tier exists; until then only the worker-to-supervisor stream exists, and clients see none |
 
 ### 12.2 Questions this document adds
 
@@ -591,7 +590,7 @@ the approval to push, and the partition-run approvals.
 
 - It changed no source, crate, flag, test, golden or document other than itself; it created no repository, started no partition,
   VM or script, downloaded nothing and pushed nothing.
-- It did not answer O8 to O10, nor any inherited owner question; each has its default above and the owner decides.
+- It did not answer O8 to O10 (the owner did, 2026-12-21, by taking the defaults), nor any inherited owner question or Q1 to Q14; each has its default above and the owner decides.
 - It did not re-measure any figure it quotes, and it did not read the hyperward code or the hvworker code beyond the documents named
   in section 0.
 - It proposes names (crates, grants, operations, channel ids) that are not final.
