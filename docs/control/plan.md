@@ -174,6 +174,32 @@ The design left these open; they are this stage's choices, not the owner's.
     *Approvals*: `deny` clears the approver (a lapsed denied entry names none); `len` and `is_empty` take `now_ms`
     and skip lapsed entries, as `pending` does.
 
+13. **Third review pass** (three more read-only reviews; each fix seen failing when broken).
+    *Approval summary*: the summary an operator saw was the request in wire order cut to 200 characters, so a long
+    argument could hide the ones that matter while the approval stayed bound to the whole request. The operator is
+    now shown the canonical text the approval is bound to, whole (`pending` lists it; the reply to the caller is cut
+    by the reply layer as before). A request over `MAX_SUMMARY` (now 2048 bytes) or with a character that is not
+    printable ASCII is refused `POLICY_DENIED` and not held (`summary_refusals`). A request that needs approval but
+    cannot run at this stage (an operation `execute` does not wire, or `create_vm` without `kernel`) is refused before
+    it is held, so no approval is spent on it (`unrunnable_refusals`).
+    *Supervisor*: a stop has a deadline, the grace (at most `MAX_SHUTDOWN_WAIT_MS`, also the default; a longer one is
+    refused) plus `KILL_WAIT_MS`, set by `stop` (which now takes `now_ms`), by a worker that says it is `Stopping`, and
+    pulled in by a kill; a pending stop or kill suppresses the silence check, so a quiet worker ends as a forced stop.
+    The start timeout holds until the worker is `Running`, not only until the start Ack, and a `State` reply to the
+    start is applied. A process given up on after `MAX_TERMINATE_ATTEMPTS` is kept as `leaked`: the row ends
+    (`Failed`, not a forced termination), but the process still counts against the live cap and blocks a second worker
+    for that VM until `on_exit` or the orphan scan sees it gone. `reap_orphans` counts a process already gone as
+    ended; `terminate_attempts` resets when the process exits.
+    *Audit*: a clock that goes back no longer stalls the limiter's refill or pins slots; a VM id written as `?`
+    (`ids_unwritable`) and a cut `op_hint` (`strings_cut`) are counted; an `expired` record that cannot be written is
+    counted (`expiry_unrecorded`); the reserve is checked against the largest record, so a routine write never takes
+    the sink below `AUDIT_RESERVE_BYTES`.
+    *Not changed*: a caller with `read` can fill the log down to the reserve, which then drops routine records of other
+    callers (counted, and carried as `suppressed_other`): that is the trade-off of decisions 11 and 12. A caller without
+    `read` can still learn from the answers of the operations `execute` does not wire (`modify_vm`, the disk
+    operations) that a VM exists and is `Off`; it goes away as they are wired (**unconfirmed** which stage), and
+    deciding it in `decide` would change every policy table test.
+
 ## Caps and counters added at H3
 
 All in `hvkit-proto/src/limits.rs`, none measured. Each is refused past the cap with a counter and a test that
@@ -181,7 +207,7 @@ fails when the cap is off by one: `MAX_WORKERS` 64, `MAX_LIVE_WORKERS` 16, `SILE
 `config_clamped`), `KILL_WAIT_MS` 5 s, `MAX_PROCESS_SCAN` 4096 (`scan_truncated`), `MAX_VM_NAME` 64, `MAX_VIEWERS` 4
 (`viewer_refusals`, from H1), `MAX_POLICY_ENTRIES` 32, `MAX_CALLER_SIDS` 32, `MAX_SID` 184, `MAX_SCOPE_VMS` 16,
 `MAX_APPROVAL_RULES` 16, `APPROVAL_TTL_SECONDS` 10 to 3600, `MAX_APPROVALS_PER_CALLER` 5, `MAX_APPROVALS` 100 (both
-`table_full_refusals`), `MAX_SUMMARY` 200, `MAX_AUDIT_STRING` 160 (`strings_cut`), `MAX_AUDIT_RECORD` 4096,
+`table_full_refusals`), `MAX_SUMMARY` 2048 (`summary_refusals`), `MAX_AUDIT_STRING` 160 (`strings_cut`), `MAX_AUDIT_RECORD` 4096,
 `MAX_MEMORY_SINK_BYTES` 1 MiB (a failed write, `refused_full`), `BAD_REQUESTS_PER_MINUTE` 60 (`suppressed`),
 `MAX_LIMITER_CALLERS` 256 (`limiter_full`), `AUDIT_RESERVE_BYTES` 64 KiB (`reserve_refused`), `START_TIMEOUT_MS` 5 s to 600 s (`start_timeouts`), `MAX_TERMINATE_ATTEMPTS` 10 (`terminate_abandoned`). Every counter is bumped with `hvkit_proto::limits::bump`, which saturates.
 
