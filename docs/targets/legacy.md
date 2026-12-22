@@ -1149,3 +1149,59 @@ so that specification cannot make the installer's network work.
 code in `netdde` (16.26 step 1) or from a datasheet the owner supplies. Ghidra is one shared instance, so several readers
 at once would switch each other's current program; reading drivers one after another (or one subagent per driver, one at a
 time) is the safe form.
+
+### 16.28 What `netdde`'s NE2000 driver does, read from the binary (2026-12-21, static Ghidra reading, no run)
+
+Step 1 of 16.26 for the NE2000: `hurd/netdde` imported into the shared Ghidra project as `/hurd/netdde` (x86 32-bit, base
+`0x08048000`; the first analysis found 216 functions, a second `reanalyze` 4,326; the program stays in the project and the
+current program was put back to `webauthn.dll`). Functions are unnamed (`FUN_...`); the names below are mine, from the strings
+they print. Every statement is **from decompile**; no datasheet was read and nothing was run, so an interpretation of a register
+by its usual 8390 name is **unconfirmed** and marked "reading".
+
+**The PCI side.** The driver struct (`name` at `0x8247fe8`, string `ne2k-pci`) has probe `FUN_081878ba` and an id table at
+`0x8248060` of 28-byte entries, subvendor and subdevice `0xffffffff`: `10ec:8029` (RealTek RTL-8029, `driver_data` 0),
+`1050:0940` (Winbond 89C940), `11f6:1401` (Compex RL2000), `8e2e:3000` (KTI ET32P2), `4a14:5000` (NetVin NV5000SC),
+`1106:0926` (Via 86C926), `10bd:0e34` (SureCom NE34), `1050:5a5a` (Winbond W89C940F), `12c3:0058` (Holtek HT80232),
+`12c3:5598` (Holtek HT80229), `8c4a:1980` (Winbond W89C940, misprogrammed); then the zero entry. The chip-name table at
+`0x8261220` (name, flags) gives the RTL-8029 flags `0x40`, and **bits 0x4 and 0x8 of the flags choose the data-port width**; the
+RTL-8029 has neither, so its data port is read and written in 32-bit units.
+
+**What the probe needs, in order (`FUN_081878ba`).** BAR 0 must be an I/O range (flag bit 0 set) and a region of **0x20
+bytes** is requested there; otherwise it logs `no I/O resource at PCI BAR #0` and fails. Then, with `base` the BAR:
+
+1. `in(base+0)`; the value `0xff` means no card (it then fails without writing anything).
+2. `out(base+0, 0x61)`; read `base+0xd` and keep it; `out(base+0xd, 0xff)`; `out(base+0, 0x20)`; read `base+0xd` twice and
+   **require the second read to be 0**; otherwise it writes the saved values back and fails. Reading: a page-1 register
+   keeps a written value and the page-0 counter at the same offset is cleared by a read.
+3. Reset: `x = in(base+0x1f); out(base+0x1f, x)`, then poll `in(base+7)` until bit 7 is set, within about 2 timer ticks, else
+   `Card failure (no reset ack)`; then `out(base+7, 0xff)`. Reading: `0x1f` is the reset port and `7` the interrupt status.
+4. Thirteen (value, offset) writes, from the table in the probe: `0x21->0x00`, `0x49->0x0e`, `0x00->0x0a`, `0x00->0x0b`,
+   `0x00->0x0f`, `0xff->0x07`, `0x20->0x0c`, `0x02->0x0d`, `0x20->0x0a`, `0x00->0x0b`, `0x00->0x08`, `0x00->0x09`,
+   `0x0a->0x00`. Reading: stop, word-wide DCR, clear byte counts and interrupt mask and status, monitor and loopback modes,
+   then a 32-byte remote read from address 0 started.
+5. The 32 bytes are read from the data port `base+0x10` (32 byte reads when the flags have no 0x4, four dword reads when
+   they do) as the station PROM; the **first six bytes become the MAC address**. Then `out(base+0xe, 0x49)`.
+6. The driver records the page layout: a transmit start page `0x40`, a receive start page `0x4c` and a stop page `0x80`
+   (`0x60` when flag bit 8 is set). Reading: pages are 256 bytes, so the buffer is `0x40` pages, 16 KiB, as `docs/hurd-plan.md`
+   expected.
+7. It registers the device and prints `<chip name> found at <base>, IRQ <n>, <mac>`. The `IRQ` is the PCI device's interrupt
+   field (the value the PCI layer read from configuration offset `0x3c`, **reading**, not checked).
+
+**Data paths.** Block input (`FUN_080d3ea0`): `out(base,0x22)`, remote byte count to offsets `0x0a`/`0x0b`, remote start
+address to `0x08`/`0x09`, `out(base,0x0a)`, then `count>>2` dword reads from the data port (with a rounding of the count up to
+a multiple of 4 when flag 0x4 is set), then `out(base+7, 0x40)` (acknowledge remote-DMA complete). Block output
+(`FUN_080d4060`): `out(base,0x22)`, `out(base+7,0x40)`, byte count and start address, `out(base,0x12)`, dword writes to the
+data port, then **polls `in(base+7)` for bit 0x40 within about 2 ticks** and on a timeout logs `timeout waiting for Tx RDC`
+and resets the card. The ring header read (`FUN_080d3df0`) is the same read with a count of 4. Reset (`FUN_080d3fd0`) is the
+`0x1f` port as in step 3, with the same bit-7 poll and the log line `ne2k_pci_reset_8390() did not complete`.
+
+**Not read.** The 8390 core that these routines are hooked into (the open, start, receive-ring walk, transmit start and the
+interrupt handler, entered through the function pointers the probe stores) was not decompiled. So the model's transmit-page
+start, the receive-ring pointers (page-0 `BNRY` and page-1 `CURR`), the interrupt-status bits it expects and the multicast
+filter writes are still **unknown**. They are the next reading, before step 2 of 16.26.
+
+**A note from the owner.** The owner observed that the e1000 is also very well supported by Windows. That is **unconfirmed here**
+(no source read), but it matters for the choice: `netdde` has an `e1000` driver too (16.25), so one e1000 model could serve the
+Hurd, Linux and Windows targets, where an NE2000 serves only the Hurd. The cost is a larger model (descriptor rings in guest
+memory, DMA, an EEPROM and a PHY) and no served datasheet (16.27); the same kind of reading of the driver would stand in for it.
+Which card is the owner's decision (`docs/hurd-plan.md` Q8).
