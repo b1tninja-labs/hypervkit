@@ -485,15 +485,15 @@ Further sources a reader would need (named from memory, not found in the served 
 |---|---|---|
 | **LB-Q1** | Is the BIOS boot-sector method wanted at all, or is direct Multiboot enough for the Hurd and the legacy class? (restates `legacy.md` L2/Q7) | not wanted yet; direct Multiboot first (this ordering is itself the decision; `legacy.md` 16.18 shows the installer running on the direct path, which weakens the case for BIOS) |
 | **LB-Q2** | Option **B** (minimal trap-and-emulate in Rust) if wanted: accept the ladder of section 9, ten-plus partition runs asking for the owner's word each? | no runs without the word |
-| **LB-Q3** | Option **C**: is a firmware image ever acceptable, and may the tree hold a **build recipe document** (no blob, no download, owner builds outside the tree)? | no blob; no recipe |
+| **LB-Q3** | Option **C**, two separate decisions: (a) is a firmware image ever acceptable (no blob, no download, owner builds outside the tree)? (b) may the tree hold a **build recipe document**? | (a) no blob; (b) no recipe |
 | **LB-Q4** | Names for the CLI spelling (`--bios-boot`?) and whether the disk is the existing `--ide-disk` or a separate option (the `--machine` spelling is decided by architecture D3, and the `BiosBootSector` variant name is accepted as a future name, `legacy.md` 16.3) | no new flag; reuse `--ide-disk` when built |
 | **LB-Q5** | Is the host-side stage-1 hybrid (6.1) worth considering if BS3 shows boot.img is the only obstacle? | no |
 | **LB-Q6** | CD (El Torito/ATAPI) and PXE (6.3, 6.4) as first-seam standards: out of scope or separate targets? | out of scope |
-| **LB-Q7** | May a **disk copy** be placed outside `D:\hurd` for BS0, BS3 and later, and who makes it (restates hurd-plan Q3)? | no disk |
-| **LB-Q8** | May BS0's offline scan read the **copy's** first 1 MiB (the owner's earlier allowance covered the original, once)? | no, until the copy exists |
+| **LB-Q7** | May a **disk copy** be placed outside `D:\hurd` for BS0, BS3 and later, and who makes it (restates hurd-plan Q3 and `legacy.md` Q3; the two ids must be answered together, `legacy.md`'s answer governs)? | no disk |
+| **LB-Q8** | May BS0's offline scan read the **copy's** first 1 MiB (the owner's earlier allowance covered the original, once)? This is the BIOS-specific half of `legacy.md` Q10 and is conditional on LB-Q7. | no, until the copy exists |
 | **LB-Q9** | Keyboard: may a host-injected scancode path exist for INT 16h, or is the console serial only (restates hurd-plan Q9)? | serial only (typed input via the existing `--serial-stdin`); no key injection (`legacy.md` Q9 already defaults to serial; withdrawn unless the owner raises it) |
 | **LB-Q10** | Tick rate for this path: BIOS-style 18.2 Hz (default, set by the BIOS-path init) or 100 Hz (a rate stub kernels programmed and measured, `b84a057`)? 18.2 Hz is what BIOS init would program (a technical fact); the question is only whether 100 Hz may be an override, which would add a profile `tick_hz` field | BIOS-style 18.2 Hz by the BIOS-path PIT init; the 1 ms timer hold is unchanged |
-| **LB-Q11** | Failure endings: map `INT 18h`/`19h` to existing `GuestReset`-style endings, or add named ones with exit codes (L4)? | existing endings |
+| **LB-Q11** | Failure endings: map `INT 18h`/`19h` to existing `GuestReset`-style endings, or add named ones with exit codes (parent: `legacy.md` L4, still only a default, "no; ends")? | existing endings |
 | **LB-Q12** | A fixed **per-run BIOS call budget** and sector cap (3.10): host's-choice numbers (127 sectors per call; a budget over the timeout), which `AGENTS.md` leaves to the host, so this is not a question: the design adopts them with a `RunReport` counter and a test that fails first |
 
 ## 13. Cross-target questions
