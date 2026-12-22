@@ -285,6 +285,7 @@ directory first, because the target name was then free; plan step numbers are gi
 | **S1** (new) | Move the existing `D:\code\hypervkit` aside (rename it to a name that is not `hypervkit`, kept read-only; its choice is the executing step's) | the broker repository is intact (`git status`, `git log`) and nothing refers to the old path in a build | local; **its agent (`hypervkit-h1`) must be idle** |
 | **S2** (plan S2) | Bring that repository in **with history**: in a scratch clone, `git filter-repo` moves its docs under `docs/control/`; then in this repository `git fetch` the scratch clone and `git merge --allow-unrelated-histories` | all 13 commits reachable; the gate green with both workspaces' tests and the counts added up | local; revert the merge or reset (nothing is pushed) |
 | **S3** (plan S1) | Rename `D:\code\hvworker` to `D:\code\hypervkit`; `git worktree repair` for nested worktrees (or prune them first). **Only after S1 and S2** | the gate passes from the new path | local; **every session in that tree idle** (`hvworker-h4`, `hvw-legacy` and others) |
+| **S3a** (new) | Merge the two `AGENTS.md` files into one at the root (see below) | no heading deleted (`git diff` read line by line); the pre-commit hook passes | local |
 | **S4** (plan S3) | Rename the crates in one rename-only commit (the name table); add the L5 rows to `layer_check.rs` | `git diff -M` shows only renames; the layer check is green | local |
 | **S5** (plan S4) | Fold the older protocol crate into `hypervkit-protocol` and delete it | its tests pass, ported unedited where possible | local |
 | **S6** (plan S5) | The profile track P1 to P4 (D11), then delete the vendored JSON reader of the broker repository: the supervisor uses the in-workspace crate | the M0 goldens are byte-identical; one reader is left (`grep`) | local |
@@ -294,13 +295,20 @@ directory first, because the target name was then free; plan step numbers are gi
 | **S10** (plan S9) | Docs and registry: `PORTFOLIO.md`, the projecthub registry, the root `AGENTS.md`, the hyperward docs that mention `hvworker`, memory notes | `grep -r hvworker` finds only history | local commits; pushing the workspace root and hyperward needs the owner |
 | **S11** (plan S10 and S11) | Create the private repository and push; add the Windows CI workflow with the push (decision 7); archive the old directories; later publish the kits first, then the crates | the remote matches local | **the owner**, each time (repository creation, push and publish) |
 
-**How the tracks fit the steps (flagged, not decided).** The profile track P1 to P4 is S6; M2 and M3 wait for P4; M4 to M7 and C1 to C4
-are not placed among S0 to S11 by the layout plan and are not placed here. Two orderings are **open for the owner or the executing
-step**: P3 re-exports from `hvmkit-proto`, which S5 deletes (so either P3 runs before S3 to S5 under the old names, or after S5 it
-re-exports from `hypervkit-protocol`); and the pins of section 6 name `hvmkit-*` paths, which S4's rename-only commit changes (the
-reading used here, **inferred**: "unedited" means no content edit, and the same commit renames the paths in the pinned test files).
-The plan also moves `AGENTS.md` and `README.md` of the merged repository under `docs/control/` at S2 and wants a single `AGENTS.md`;
-no step here merges the two files, which is left to S2. In `PLAN.md` these decisions are numbered D8 and D9, in this note D11 and D12.
+**How the tracks fit the steps (decided 2026-12-22 by the owner's instruction to execute S0 to S9, relayed by the parent session).**
+- **P3 runs after S5.** After S5 the JSON reader lives in `hypervkit-protocol` (folded in from the old `hvmkit-proto`); P3 moves it into
+  `hypervkit-machine::json` and `hypervkit-protocol` re-exports it. Where the P3 and C1 rows above say `hvmkit-proto`, read
+  `hypervkit-protocol` from S5 on.
+- **Placement of the other tracks.** P1 to P4 are S6. M2 and M3 come after P4. M4 (the low crate, with the `Control` seam) and then M5 to
+  M7 come after S6, in that order. C1 (completing the protocol crate) comes after S5; C2 after the `Control` seam of M4; C3 needs the
+  owner's word in chat for a partition; C4 comes after C2. None of these is part of the S0 to S9 run.
+- **Pins and the rename.** The pins of section 6 name `hvmkit-*` paths. S4's rename-only commit may change the crate-name and path
+  strings in the pinned test files and in `layer_check.rs`'s `CRATES` table and nothing else; after it the pins are read with the new
+  names, and the golden byte contents must not change.
+- **One `AGENTS.md`.** Step **S3a** (new, after S3) merges the root `AGENTS.md` of this repository with the broker repository's, which S2
+  moved to `docs/control/AGENTS.md`, into a single `AGENTS.md` at the root; the moved file stays as the control-plane section's source until
+  the merge, and no heading is deleted (a heading that a merge makes redundant is edited into its section, not dropped).
+In `PLAN.md` these decisions are numbered D8 and D9, in this note D11 and D12.
 
 **Pins that gate every step** are those of section 6 (the golden pins, the four gates and `cargo +1.85 check` on a `git archive` copy
 with a fresh target directory, a quiet tree). **No step starts a partition.** The risks recorded by the plan: about 90 docs and 660 lines
