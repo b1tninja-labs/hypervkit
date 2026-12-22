@@ -105,6 +105,7 @@ pub(super) fn run_vp(
 /// deadline, or whatever [`Monitor::next_due`] names (an IC negotiation delay, a retry of a refused post, a poll for an
 /// unanswered IC request). With nothing due it waits for the deadline alone. It cancels the processors once, to end the
 /// run; a servicing pass needs no processor to leave `run_once`.
+#[cfg(test)]
 pub(super) fn run_vps(
     hv: &impl Hypervisor,
     monitor: &mut Monitor,
@@ -116,6 +117,7 @@ pub(super) fn run_vps(
 
 /// [`run_vps`] with an optional deadline: `None` is a run with no limit of its own, which ends only through an exit, a
 /// stop or a failure. No `Duration` is added to an `Instant` here, so there is no overflow to guard.
+#[allow(clippy::too_many_lines)] // one loop over the requests; the pause and the wait are already helpers
 pub(super) fn run_vps_limited(
     hv: &impl Hypervisor,
     monitor: &mut Monitor,
@@ -160,28 +162,18 @@ pub(super) fn run_vps_limited(
         let mut live = cpus;
         while live > 0 {
             monitor.pump_follow();
-            let step = monitor.control_poll();
-            if let Some(reason) = step.end {
+            let ctrl = monitor.control_poll();
+            if let Some(reason) = ctrl.end {
                 finish(reason, &mut ending);
             }
-            if let Some(hold) = step.pause {
-                paused = hold;
-                if hold {
-                    for vp in 0..cpus {
-                        hv.cancel(vp);
-                    }
-                } else {
-                    for vp in parked.drain(..) {
-                        send_reply(&answers, vp, Reply::Go);
-                    }
-                }
-            }
-            if stop.load(Ordering::Acquire) {
-                // A stop outranks a pause: let every held processor go to be stopped.
-                for vp in parked.drain(..) {
-                    send_reply(&answers, vp, Reply::Stop);
-                }
-            }
+            hold_or_release(
+                hv,
+                ctrl.pause,
+                &mut paused,
+                &mut parked,
+                &answers,
+                stop.load(Ordering::Acquire),
+            );
             if !stop.load(Ordering::Acquire) && monitor.power_off_by_text() {
                 finish(Ending::GuestPoweredOff, &mut ending);
             }
@@ -192,18 +184,7 @@ pub(super) fn run_vps_limited(
                     Err(_) => break,
                 }
             } else {
-                let left = deadline.map(|limit| limit.saturating_sub(started.elapsed()));
-                let wait = match (monitor.wait_for_due(), left) {
-                    (Some(due), Some(left)) => Some(due.min(left)),
-                    (due, left) => due.or(left),
-                };
-                let received = match wait {
-                    Some(wait) => monitor.inbox.recv_timeout(wait),
-                    None => monitor
-                        .inbox
-                        .recv()
-                        .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
-                };
+                let received = receive(monitor, deadline, started);
                 match received {
                     Ok(request) => request,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -272,6 +253,56 @@ pub(super) fn run_vps_limited(
     monitor.pump_net();
     monitor.pump_follow();
     ending.unwrap_or(Ending::Deadline)
+}
+
+/// Waits for the next request for at most the time to the next thing that is due or to the deadline, whichever is first;
+/// with neither, until one arrives. The monitor holds a sender itself, so the channel does not close under it.
+fn receive(
+    monitor: &Monitor,
+    deadline: Option<Duration>,
+    started: Instant,
+) -> Result<Request, mpsc::RecvTimeoutError> {
+    let left = deadline.map(|limit| limit.saturating_sub(started.elapsed()));
+    let wait = match (monitor.wait_for_due(), left) {
+        (Some(due), Some(left)) => Some(due.min(left)),
+        (due, left) => due.or(left),
+    };
+    match wait {
+        Some(wait) => monitor.inbox.recv_timeout(wait),
+        None => monitor
+            .inbox
+            .recv()
+            .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+    }
+}
+
+/// Applies a pause or resume and, when the run is stopping, lets every held processor go to be stopped (a stop outranks a
+/// pause). A pause cancels every processor so that each one's next answer is held; a resume answers the ones held.
+fn hold_or_release(
+    hv: &impl Hypervisor,
+    change: Option<bool>,
+    paused: &mut bool,
+    parked: &mut Vec<u32>,
+    answers: &[mpsc::Sender<Reply>],
+    stopping: bool,
+) {
+    if let Some(hold) = change {
+        *paused = hold;
+        if hold {
+            for vp in 0..answers.len() {
+                hv.cancel(u32::try_from(vp).unwrap_or(u32::MAX));
+            }
+        } else {
+            for vp in parked.drain(..) {
+                send_reply(answers, vp, Reply::Go);
+            }
+        }
+    }
+    if stopping {
+        for vp in parked.drain(..) {
+            send_reply(answers, vp, Reply::Stop);
+        }
+    }
 }
 
 pub(super) fn send_reply(answers: &[mpsc::Sender<Reply>], vp: u32, reply: Reply) {
