@@ -138,6 +138,8 @@ pub struct ApprovalCounters {
     pub table_full_refusals: u64,
     /// Steps not taken because the audit record could not be written.
     pub audit_failures: u64,
+    /// Entries dropped as lapsed whose `expired` record could not be written.
+    pub expiry_unrecorded: u64,
 }
 
 /// The table.
@@ -238,7 +240,9 @@ impl ApprovalTable {
         self.entries = live;
         for e in &gone {
             bump(&mut self.counters.expired, 1);
-            let _ = Self::record(audit, e, "expired", rid, None, now_ms);
+            if Self::record(audit, e, "expired", rid, None, now_ms).is_err() {
+                bump(&mut self.counters.expiry_unrecorded, 1);
+            }
         }
     }
 

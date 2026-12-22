@@ -1285,3 +1285,20 @@ fn a_request_that_could_never_run_is_refused_before_an_approval_is_spent() {
     assert_eq!(h.broker.approvals().counters().requested, 0);
     assert_eq!(h.broker.counters().held, 0);
 }
+
+#[test]
+fn an_expiry_that_cannot_be_recorded_is_counted() {
+    let mut h = harness();
+    let who = admin();
+    let vm = running(&mut h);
+    assert_eq!(
+        code(&call(&mut h, &who, &kill_line(&vm), 0)),
+        ErrorCode::ApprovalRequired
+    );
+    h.sink.set_fail(true);
+    // After the lifetime (60 s): the entry is dropped, and its `expired` record is lost.
+    let _ = call(&mut h, &reader(), r#"{"op":"list_vms"}"#, 61_000);
+    assert_eq!(h.broker.approvals().counters().expired, 1);
+    assert_eq!(h.broker.approvals().counters().expiry_unrecorded, 1);
+    assert_eq!(h.broker.pending(61_000).len(), 0);
+}

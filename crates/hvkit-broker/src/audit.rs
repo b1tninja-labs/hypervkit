@@ -184,6 +184,8 @@ pub struct AuditCounters {
     pub reserve_refused: u64,
     /// Callers the limiter had no room to track (every slot busy), treated as over their allowance.
     pub limiter_full: u64,
+    /// VM ids written as `?` because they are not a short ASCII token.
+    pub ids_unwritable: u64,
 }
 
 /// Printable ASCII only, no quote or backslash (so no escaping and no growth), cut to `max` bytes. Returns the text
@@ -207,13 +209,18 @@ fn clean(s: &str, max: usize) -> (String, bool) {
     (out, cut)
 }
 
-/// An id is kept only when it is a short ASCII token; anything else is shown as `?`.
-fn id_text(s: &str) -> String {
+/// An id is kept only when it is a short ASCII token; anything else is shown as `?` (the flag says so, for the
+/// counter).
+fn id_text(s: &str) -> (String, bool) {
     let ok = !s.is_empty()
         && s.len() <= 64
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-    if ok { s.to_owned() } else { "?".to_owned() }
+    if ok {
+        (s.to_owned(), true)
+    } else {
+        ("?".to_owned(), false)
+    }
 }
 
 #[derive(Debug)]
@@ -243,6 +250,11 @@ struct Limiter {
 impl Limiter {
     fn allow(&mut self, sid: &str, now_ms: u64) -> bool {
         let cap = u64::from(BAD_REQUESTS_PER_MINUTE) * 1000;
+        // A clock that went back must not leave a bucket waiting for time that is already past: it would never
+        // refill, and could never be reused.
+        for b in &mut self.buckets {
+            b.last_ms = b.last_ms.min(now_ms);
+        }
         let idx = if let Some(i) = self.buckets.iter().position(|b| b.sid == sid) {
             i
         } else {
@@ -278,7 +290,7 @@ impl Limiter {
         };
         let b = &mut self.buckets[idx];
         let elapsed = now_ms.saturating_sub(b.last_ms);
-        b.last_ms = now_ms.max(b.last_ms);
+        b.last_ms = now_ms;
         // 60 a minute is 1000 milli-records per second: `BAD_REQUESTS_PER_MINUTE` milli-records per 60 ms... in
         // whole numbers, `elapsed * BAD / 60` milli-records.
         b.milli = b
@@ -340,6 +352,8 @@ impl AuditWriter {
         let known = ops::find(r.op).is_some() || r.op == "connect";
         let op = if known { r.op } else { "?" };
         let mut cut_count = 0_u64;
+        let mut ids_unwritable = 0_u64;
+        let mut hint_cut = 0_u64;
         let mut text = |s: &str| {
             let (t, cut) = clean(s, MAX_AUDIT_STRING);
             cut_count += u64::from(cut);
@@ -354,6 +368,7 @@ impl AuditWriter {
         );
         if let Some(h) = r.op_hint.filter(|_| !known) {
             let (hint, cut) = clean(h, 32);
+            hint_cut += u64::from(cut);
             let _ = write!(
                 line,
                 ",\"op_hint\":\"{hint}{}\"",
@@ -361,7 +376,9 @@ impl AuditWriter {
             );
         }
         if let Some(vm) = r.vm {
-            let _ = write!(line, ",\"vm\":\"{}\"", id_text(vm));
+            let (id, ok) = id_text(vm);
+            ids_unwritable += u64::from(!ok);
+            let _ = write!(line, ",\"vm\":\"{id}\"");
         }
         if let Some(code) = r.code {
             let _ = write!(
@@ -388,7 +405,11 @@ impl AuditWriter {
             let _ = write!(line, ",\"suppressed_other\":{}", self.limiter.lost);
         }
         line.push('}');
-        bump(&mut self.counters.strings_cut, cut_count);
+        bump(
+            &mut self.counters.strings_cut,
+            cut_count.saturating_add(hint_cut),
+        );
+        bump(&mut self.counters.ids_unwritable, ids_unwritable);
         debug_assert!(line.len() <= MAX_AUDIT_RECORD);
         line
     }
@@ -424,8 +445,8 @@ impl AuditWriter {
         }
     }
 
-    /// A record that may be dropped when the sink is nearly full: it is written only while at least
-    /// [`AUDIT_RESERVE_BYTES`] are free, so a flood of reads cannot starve the records state changes need. A
+    /// A record that may be dropped when the sink is nearly full: it is written only while the sink would still
+    /// have [`AUDIT_RESERVE_BYTES`] free after the largest record ([`MAX_AUDIT_RECORD`]), so a flood of reads cannot starve the records state changes need. A
     /// refusal is counted. Errors are the caller's to count.
     ///
     /// # Errors
@@ -434,7 +455,7 @@ impl AuditWriter {
         if self
             .sink
             .free_bytes()
-            .is_some_and(|f| f < AUDIT_RESERVE_BYTES)
+            .is_some_and(|f| f < AUDIT_RESERVE_BYTES.saturating_add(MAX_AUDIT_RECORD))
         {
             bump(&mut self.counters.reserve_refused, 1);
             self.note_dropped(r.sid);

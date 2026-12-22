@@ -61,6 +61,7 @@ fn only_a_known_operation_is_copied_and_the_hint_is_cleaned() {
         panic!()
     };
     assert!(hint.ends_with('~'), "cut hints are marked");
+    assert_eq!(w.counters().strings_cut, 1, "and counted");
     assert!(hint.len() <= 33);
     assert!(hint.chars().all(|c| c.is_ascii_graphic() || c == ' '));
     // `connect` is the one non-table word, and a known op carries no hint.
@@ -95,6 +96,7 @@ fn ids_are_kept_only_when_they_look_like_ids() {
         .iter()
         .map(|l| get(&parse(l), "vm").cloned().unwrap())
         .collect();
+    assert_eq!(w.counters().ids_unwritable, 4);
     assert_eq!(vms[0], Value::str("vm-12"));
     assert_eq!(vms[1], Value::str("a.b_c-D"));
     for v in &vms[2..] {
@@ -355,12 +357,19 @@ fn a_record_lost_to_the_reserve_is_said_on_the_next_record() {
             .is_err()
     );
     assert_eq!(w.counters().reserve_refused, 1);
-    free.set(AUDIT_RESERVE_BYTES);
-    // Exactly the reserve is enough (the boundary), and the earlier loss is said.
+    // The reserve is what is left after the largest record: one byte short is refused, the exact size is enough.
+    free.set(AUDIT_RESERVE_BYTES + MAX_AUDIT_RECORD - 1);
+    assert!(
+        w.write_routine(&Record::new(Phase::Outcome, 1, "a", sid, "list_vms"), 0)
+            .is_err()
+    );
+    assert_eq!(w.counters().reserve_refused, 2);
+    free.set(AUDIT_RESERVE_BYTES + MAX_AUDIT_RECORD);
+    // The earlier losses are said.
     w.write_routine(&Record::new(Phase::Outcome, 2, "a", sid, "list_vms"), 1)
         .unwrap();
     let last = lines.borrow().last().cloned().unwrap();
-    assert!(last.contains("\"suppressed_other\":1"), "{last}");
+    assert!(last.contains("\"suppressed_other\":2"), "{last}");
 }
 
 #[test]
@@ -379,4 +388,41 @@ fn the_dropped_notice_rides_on_the_next_record_of_any_kind() {
     w.write(&ok, 2).unwrap();
     let v = parse(&sink.lines().pop().unwrap());
     assert_eq!(get(&v, "suppressed"), None);
+}
+
+#[test]
+fn a_clock_that_goes_back_does_not_stall_the_limiter() {
+    let (mut w, sink) = writer();
+    let sid = "S-1-9-clock";
+    let bad = |w: &mut AuditWriter, now: u64| {
+        w.write_bad_request(&Record::new(Phase::Outcome, 1, "a", sid, "?"), now);
+    };
+    // A time far in the future (a bad host clock), the allowance spent there...
+    for _ in 0..=BAD_REQUESTS_PER_MINUTE {
+        bad(&mut w, u64::MAX);
+    }
+    let written = sink.lines().len();
+    // ...then the clock is right again. The bucket is empty, and it refills with the real time, one a second.
+    bad(&mut w, 1_000);
+    assert_eq!(sink.lines().len(), written, "still empty just after");
+    bad(&mut w, 62_000);
+    assert_eq!(sink.lines().len(), written + 1, "refilled with real time");
+}
+
+#[test]
+fn slots_set_in_a_future_time_are_reusable_once_the_clock_is_right() {
+    let (mut w, sink) = writer();
+    for i in 0..MAX_LIMITER_CALLERS {
+        let sid = format!("S-1-9-{i}");
+        w.write_bad_request(&Record::new(Phase::Outcome, 1, "a", &sid, "?"), u64::MAX);
+    }
+    // The clock is right again: every slot has spent a token, so none is full yet, and a newcomer is refused.
+    let newcomer = Record::new(Phase::Outcome, 1, "a", "S-1-9-new", "?");
+    w.write_bad_request(&newcomer, 1_000);
+    assert_eq!(w.counters().limiter_full, 1);
+    // Two seconds on, the slots have their allowance back, by the real time, and one is reused.
+    let before = sink.lines().len();
+    w.write_bad_request(&newcomer, 3_000);
+    assert_eq!(w.counters().limiter_full, 1);
+    assert_eq!(sink.lines().len(), before + 1);
 }
