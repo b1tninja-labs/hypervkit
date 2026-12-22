@@ -104,3 +104,12 @@ The 53 names, tiers and `NamesVm` flags in `crates/hvkit-proto/tests/parity.rs` 
 `ddaaefccd68c937c596ca370d522732c108b9725` (2026-12-14) and its working copy was clean at the reading. The parity test
 fails when that list and the parity table disagree; to follow hyperward, update the golden from a newer reading and
 classify what the test reports.
+
+## Provenance of the copied code
+
+`crates/hvkit-proto/src/json.rs` is derived from `crates/hvmkit-proto/src/json.rs` of `D:\code\hvworker`, read at
+hvworker HEAD `da6b13c` (2026-12-21; the crate was formerly named `hvworker-proto`, same files). Changes: added
+`MAX_MEMBERS`, `MAX_ITEMS`, `MAX_STRING` and `MAX_KEY` bounds with their errors. Nothing else was copied: `frame.rs`
+(NDJSON `LineReader`), `message.rs`, `worker.rs`, `console.rs` and `fake.rs` stay in hvworker. The decision is copy
+with a recorded source, not a path dependency, so the two checkouts are not coupled; a fix to either parser should be
+looked for in the other.
