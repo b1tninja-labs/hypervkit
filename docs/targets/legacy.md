@@ -1416,3 +1416,29 @@ card models are consistent with a reading of the driver, not with the driver (16
 
 **Not decided (the owner's).** The names (`--legacy-nic`, the crate, the IRQ number), the fixed MAC, the I/O port range, whether two cards may coexist, and whether the run is
 allowed.
+
+### 16.33 Wiring steps 1 and 2 of 16.32: a PCI bus with the card, BARs placed, ports routed (2026-12-21, no partition run)
+
+**What exists.** `hvworker_vm::legacy_pci::LegacyPci` (`crates/hvworker-vm/src/legacy_pci.rs`, tests in `legacy_pci/tests.rs`): a `PciBus` with the host bridge at slot 0
+and one card at slot 3 (`CARD_SLOT`, the virtio host's first device slot). `PortBus::set_legacy_pci` installs it and removes the empty bus; the port bus asks it
+first, so the configuration ports, a plain `in`/`out` and the string-I/O path (which already goes through `PortBus::handle`) all reach it with no change to `vm/exits.rs`.
+Nothing constructs it yet: no `VmConfig` field, no flag, no monitor call (16.32 step 6), so every existing run is byte-identical. New dependency `hvworker-vm` on
+`hvworker-nic-legacy` (the models of 16.31); `layer_check.rs` lists the crate and the module as Platform and one dated module edge, `bus` to `legacy_pci`.
+
+**What it does.** At construction it does what a BIOS would: writes the BAR (NE2000: I/O `0xC000`; e1000: BAR 0 memory `0xC000_0000` and BAR 2 I/O `0xC100`), sets
+command to 7 (I/O, memory, bus master) and the interrupt line to IRQ 11, all through the bus's own configuration writes. It claims the card's ports **where the BAR is
+now**, so a guest that moves a BAR moves the claim and one that clears the I/O enable bit silences the card. A BAR placed below port `0x100` or over the serial
+range `0x3F8` to `0x3FF` is not claimed and is counted (`refused_claims`). `irq_asserted()` reports the model's level line; nothing reads it (step 4). The e1000's I/O window
+is passed a zero-length memory, so a ring-register write through it is a counted memory fault in the model; its memory BAR is not routed (step 3).
+
+**Tests (10, none starts a partition).** A scan of slots 0 to 31 finds the bridge (`1B36:0008`) and the card (`10ec:8029`) and nothing else; class, pin and line; BAR placement, size
+probe and restore; the first steps of the driver's probe from 16.28 replayed through the port bus (id byte, reset ack, the 13-write init table, the PROM's first six bytes the MAC, read as
+dwords); BAR move; I/O enable clear; the legacy-port guard; the e1000's two BARs and its I/O window against the model's own register read; the level line after a remote DMA; a seeded storm of
+20,000 accesses of every width on both cards. Two mutations were tried and each made tests fail: the legacy-port guard removed (1 test), the command preset set to 0 (7 tests); both reverted.
+
+**Gates (2026-12-21, `git archive HEAD` copy plus the named files, own target directory):** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps`,
+`cargo +1.85 check --workspace --all-targets` exit 0; `cargo test --workspace --no-fail-fast` passed everything except `layer_check` (two tests, which needed the table entries above); after adding them
+`layer_check` passes 6 of 6 and clippy on `hvworker-vm` is clean. The whole workspace test run was not repeated after that one change.
+
+**Still inferred, not read.** That `pci-arbiter` and `netdde` take BARs a host has already placed (no firmware ran), that IRQ 11 is a line the guest will accept, and the I/O window semantics of the e1000.
+Not done: steps 3 to 6 and 8 of 16.32.

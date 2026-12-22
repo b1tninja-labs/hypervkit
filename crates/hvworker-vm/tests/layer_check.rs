@@ -57,6 +57,7 @@ const CRATES: &[(&str, Layer)] = &[
     ("hvworker-boot", Layer::Platform),
     ("hvworker-chipset", Layer::Platform),
     ("hvworker-pci", Layer::Platform),
+    ("hvworker-nic-legacy", Layer::Platform),
     ("hvworker-hv", Layer::HyperV),
     ("hvworker-vmbus", Layer::HyperV),
     ("hvworker-netvsc", Layer::HyperV),
@@ -84,6 +85,7 @@ const MODULES: &[(&str, Layer)] = &[
     ("devices", Layer::Platform),
     ("empty_pci", Layer::Platform),
     ("fb", Layer::Platform),
+    ("legacy_pci", Layer::Platform),
     ("initrd", Layer::Platform),
     ("initrd_net", Layer::Platform),
     ("initrd_tty", Layer::Platform),
@@ -126,6 +128,8 @@ const L0_DEV_UPWARD: &[(&str, &str)] = &[
 const MODULE_ALLOW: &[(&str, &str)] = &[
     ("bus", "devices"),
     ("bus", "empty_pci"),
+    // 2026-12-21: the port bus answers the legacy PCI bus beside the empty one (docs/targets/legacy.md 16.33).
+    ("bus", "legacy_pci"),
     ("chipset_host", "hvworker-virtio"),
     ("pci_host", "hvworker-virtio"),
     ("storvsc", "hvworker-virtio"),

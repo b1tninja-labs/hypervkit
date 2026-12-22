@@ -3,6 +3,7 @@
 use crate::clock::Clock;
 use crate::devices::{CmosStub, Pit, Pm1a, SleepRegs, Uart16550};
 use crate::empty_pci::EmptyPci;
+use crate::legacy_pci::LegacyPci;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -63,6 +64,7 @@ pub struct PortBus {
     pm1a: Option<Pm1a>,
     sleep: Option<SleepRegs>,
     empty_pci: Option<EmptyPci>,
+    legacy_pci: Option<LegacyPci>,
     counts: BTreeMap<u16, u32>,
 }
 
@@ -77,6 +79,7 @@ impl PortBus {
             pm1a: None,
             sleep: None,
             empty_pci: None,
+            legacy_pci: None,
             counts: BTreeMap::new(),
         }
     }
@@ -85,6 +88,19 @@ impl PortBus {
     /// [`crate::PciHost`] exists; see [`EmptyPci`].
     pub fn set_empty_pci(&mut self) {
         self.empty_pci = Some(EmptyPci::new());
+    }
+
+    /// Installs the legacy PCI bus with a network card ([`LegacyPci`]); it answers the configuration ports and the card's
+    /// I/O BAR in place of the empty bus, which is removed.
+    pub fn set_legacy_pci(&mut self, pci: LegacyPci) {
+        self.empty_pci = None;
+        self.legacy_pci = Some(pci);
+    }
+
+    /// The legacy PCI bus, when installed.
+    #[must_use]
+    pub fn legacy_pci(&self) -> Option<&LegacyPci> {
+        self.legacy_pci.as_ref()
     }
 
     /// The empty PCI bus, when installed.
@@ -130,6 +146,11 @@ impl PortBus {
         if let Some(sleep) = self.sleep.as_ref().filter(|s| s.claims(port)) {
             return u32::from(sleep.read(port));
         }
+        if let Some(pci) = self.legacy_pci.as_mut() {
+            if pci.claims(port) {
+                return pci.read(port, access);
+            }
+        }
         if let Some(pci) = self.empty_pci.as_mut().filter(|_| EmptyPci::claims(port)) {
             return pci.read(port, access);
         }
@@ -159,6 +180,12 @@ impl PortBus {
         if let Some(sleep) = self.sleep.as_mut().filter(|s| s.claims(port)) {
             sleep.write(port, value.to_le_bytes()[0]);
             return;
+        }
+        if let Some(pci) = self.legacy_pci.as_mut() {
+            if pci.claims(port) {
+                pci.write(port, IoAccess { write: true, size }, value);
+                return;
+            }
         }
         if let Some(pci) = self.empty_pci.as_mut().filter(|_| EmptyPci::claims(port)) {
             pci.write(port, IoAccess { write: true, size }, value);

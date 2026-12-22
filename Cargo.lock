@@ -116,6 +116,7 @@ dependencies = [
  "hvworker-chipset",
  "hvworker-hv",
  "hvworker-netvsc",
+ "hvworker-nic-legacy",
  "hvworker-pci",
  "hvworker-sys",
  "hvworker-virtio",
