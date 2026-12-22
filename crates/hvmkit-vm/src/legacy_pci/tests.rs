@@ -630,4 +630,48 @@ mod card_counters {
         );
         assert!(line.ends_with("irq low"), "{line}");
     }
+    #[test]
+    fn the_trace_keeps_the_cards_accesses_in_order_with_their_values() {
+        let mut bus = bus_with(LegacyNicKind::Ne2000);
+        cfg_read(&mut bus, 0, 0); // the bridge: not the card's
+        cfg_read(&mut bus, u32::from(CARD_SLOT), 0);
+        cfg_write(&mut bus, u32::from(CARD_SLOT), 4, 0x0006);
+        let trace = bus.legacy_pci().unwrap().config_trace().to_vec();
+        assert_eq!(trace.len(), 2);
+        assert_eq!(
+            (
+                trace[0].write,
+                trace[0].register,
+                trace[0].size,
+                trace[0].value
+            ),
+            (false, 0, 4, 0x8029_10ec)
+        );
+        assert_eq!(
+            (
+                trace[1].write,
+                trace[1].register,
+                trace[1].size,
+                trace[1].value
+            ),
+            (true, 4, 4, 0x0006)
+        );
+        let line = bus.legacy_pci().unwrap().trace_line();
+        assert_eq!(
+            line,
+            "legacy nic trace: r00:4=0x802910ec w04:4=0x6 (kept 2, not kept 0)"
+        );
+    }
+
+    #[test]
+    fn the_trace_stops_at_its_cap_and_counts_the_rest() {
+        let mut bus = bus_with(LegacyNicKind::Ne2000);
+        for _ in 0..(MAX_CONFIG_TRACE + 5) {
+            cfg_read(&mut bus, u32::from(CARD_SLOT), 0);
+        }
+        let card = bus.legacy_pci().unwrap();
+        assert_eq!(card.config_trace().len(), MAX_CONFIG_TRACE);
+        assert_eq!(card.counters().config_trace_dropped, 5);
+        assert!(card.trace_line().ends_with("(kept 64, not kept 5)"));
+    }
 }

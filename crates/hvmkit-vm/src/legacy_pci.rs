@@ -41,6 +41,22 @@ pub const MIN_CLAIMED_PORT: u16 = 0x100;
 /// Frames moved in each direction by one [`LegacyPci::pump`]; the host's choice, not an observed value. What is left waits
 /// for the next pump and is counted in [`LegacyPciCounters::pump_budget_hits`].
 pub const MAX_PUMP_FRAMES: usize = 64;
+/// The configuration accesses to the card's slot that are kept for the report, oldest first; later ones are counted in
+/// [`LegacyPciCounters::config_trace_dropped`]. The host's choice, not an observed value.
+pub const MAX_CONFIG_TRACE: usize = 64;
+
+/// One configuration access to the card's slot, as the guest made it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConfigAccess {
+    /// `true` for a write.
+    pub write: bool,
+    /// The byte offset in configuration space (the latched register plus the data port's byte lane).
+    pub register: u16,
+    /// The width in bytes.
+    pub size: u8,
+    /// The value read or written.
+    pub value: u32,
+}
 
 /// The other end of the card: where the frames it transmits go and where the frames it receives come from (a port of the
 /// in-process switch, in a run). `Send` so that the monitor stays movable between threads.
@@ -156,6 +172,8 @@ pub struct LegacyPciCounters {
     pub card_bar_writes: u64,
     /// Of those writes, the ones to the command register (0x04).
     pub card_command_writes: u64,
+    /// Accesses to the card's slot that did not fit in the trace of [`MAX_CONFIG_TRACE`].
+    pub config_trace_dropped: u64,
     /// Frames the card transmitted that went to the link.
     pub tx_frames: u64,
     /// Frames the card transmitted that had no link to go to, or that the link refused.
@@ -176,6 +194,8 @@ pub struct LegacyPci {
     link: Option<Box<dyn LegacyLink>>,
     /// The guest's last write to the configuration address port, kept to tell which function a data access addresses.
     cf8: u32,
+    /// The first [`MAX_CONFIG_TRACE`] configuration accesses to the card's slot.
+    trace: Vec<ConfigAccess>,
 }
 
 impl LegacyPci {
@@ -210,6 +230,7 @@ impl LegacyPci {
             counters: LegacyPciCounters::default(),
             link: None,
             cf8: 0,
+            trace: Vec::new(),
         };
         me.place_bars();
         Ok(me)
@@ -268,6 +289,50 @@ impl LegacyPci {
         Some(u16::try_from(self.cf8 & 0xfc).unwrap_or(0) + (port - 0xCFC))
     }
 
+    fn record(&mut self, write: bool, register: u16, size: u8, value: u32) {
+        if self.trace.len() < MAX_CONFIG_TRACE {
+            self.trace.push(ConfigAccess {
+                write,
+                register,
+                size,
+                value,
+            });
+        } else {
+            let c = &mut self.counters;
+            c.config_trace_dropped = c.config_trace_dropped.saturating_add(1);
+        }
+    }
+
+    /// The kept configuration accesses to the card's slot, oldest first.
+    #[must_use]
+    pub fn config_trace(&self) -> &[ConfigAccess] {
+        &self.trace
+    }
+
+    /// One report line with the kept configuration accesses: `r04:2=0x0007` is a read of 2 bytes at 0x04, `w` a write.
+    #[must_use]
+    pub fn trace_line(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::from("legacy nic trace:");
+        for a in &self.trace {
+            let _ = write!(
+                out,
+                " {}{:02x}:{}={:#x}",
+                if a.write { 'w' } else { 'r' },
+                a.register,
+                a.size,
+                a.value
+            );
+        }
+        let _ = write!(
+            out,
+            " (kept {}, not kept {})",
+            self.trace.len(),
+            self.counters.config_trace_dropped
+        );
+        out
+    }
+
     /// One report line: what the guest did to the card. The monitor prints it only when a card is configured.
     #[must_use]
     pub fn report_line(&self) -> String {
@@ -301,10 +366,15 @@ impl LegacyPci {
         let size = usize::from(access.size);
         if PciHost::claims_port(port) {
             self.counters.config_accesses = self.counters.config_accesses.saturating_add(1);
-            if self.card_data_register(port).is_some() {
+            let reg = self.card_data_register(port);
+            if reg.is_some() {
                 self.counters.card_config_reads = self.counters.card_config_reads.saturating_add(1);
             }
-            return self.bus.io_read(port, size).unwrap_or(access.mask());
+            let value = self.bus.io_read(port, size).unwrap_or(access.mask());
+            if let Some(register) = reg {
+                self.record(false, register, access.size, value);
+            }
+            return value;
         }
         let Some(hit) = self
             .bus
@@ -339,6 +409,7 @@ impl LegacyPci {
                     self.cf8 = (self.cf8 & !m) | ((value << (8 * lane)) & m);
                 }
             } else if let Some(reg) = self.card_data_register(port) {
+                self.record(true, reg, access.size, value);
                 let c = &mut self.counters;
                 c.card_config_writes = c.card_config_writes.saturating_add(1);
                 match reg {

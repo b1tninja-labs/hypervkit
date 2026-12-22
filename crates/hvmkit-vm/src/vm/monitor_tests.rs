@@ -4993,6 +4993,13 @@ mod legacy_nic {
             1,
             "{log:?}"
         );
+        assert_eq!(
+            log.iter()
+                .filter(|l| l.starts_with("legacy nic trace:"))
+                .count(),
+            1,
+            "{log:?}"
+        );
         let (mut bare, clock) = monitor(1);
         bare.chipset = Some(ChipsetHost::new(clock, 1_800_000_000).with_legacy(None, &[]));
         let log = bare
