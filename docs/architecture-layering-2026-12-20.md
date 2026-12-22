@@ -134,7 +134,8 @@ answer; the owner also told this note's author to record it). The control plane 
 authorises design work and the order below, not a partition run, and it answers none of O1 to O10. Consequences:
 
 - **L5 is planned, not yet built,** and the `Control` seam is added at L0 (commands in, events out; `hvworker-vm` never learns the
-  transport). O1 to O7 need the owner before any protocol code.
+  transport). **O1 to O7 are decided** (`docs/control-plane-design.md` section 13: "accept all seven defaults", the worker's standard
+  input and output as the control channel); O8 to O10 stay open, and no partition run is authorised by the answers.
 - **D2** holds for M1 to M3. Its reversal test is met at M4: a trait in a module of `hvworker-vm` cannot be implemented by the crates
   below it, so M4 extracts one low crate for the L0 traits and the profile.
 - **D3:** a bounded text form of a profile, with a hostile-input test suite, is its own step after M3 and before the protocol sends a
@@ -200,7 +201,7 @@ A layer is a dependency level. Crates and modules are assigned to layers; the cr
 finds a violation worth a move (D2).
 
 ```
- L5  control plane (supervisor, protocol, client)      PLANNED, NOT BUILT (D7 amended)  [O1 to O10 open]
+ L5  control plane (supervisor, protocol, client)      PLANNED (D7 amended); `hvworker-proto` exists   [O8 to O10 open]
  ------------------------------------------------------------------------------------------------
  L4  front end         `hvworker` CLI: parses flags, builds a profile (name + overrides), prints the report, exit codes
         |                                  (calls L3; never reaches into L1 or L2 for a decision)
@@ -238,8 +239,9 @@ Notes on the draw.
   `hvworker-netvsc` (the last two are L2 siblings), and `hvworker-netpeer`'s only normal dependency is `hvworker-netport` (both
   manifests read 2026-12-20; `-virtio` is a dev-dependency of `-netpeer`). `-netport` is the adapter that uses the allowed sideways
   pattern: an adapter may depend on two L2 crates; nothing depends on an adapter except the assembly (the `hvworker` program, L4, has
-  normal dependencies on both) and `-netpeer`, itself an adapter, on `-netport`. `hvworker-vm` does not depend on either. Two other edges need a place on M1's allow-list: `hvworker-guestlink` depends on `hvworker-virtio` and
-  `hvworker-vmbus`, and `hvworker-virtio` on `hvworker-pci` (an L2 crate on an L1 one, against rule 2). `windows.md` 7.2 placed the
+  normal dependencies on both) and `-netpeer`, itself an adapter, on `-netport`. `hvworker-vm` does not depend on either. Two other edges break rule 2 and are in `CRATE_ALLOW`
+  (dated 2026-12-21): `hvworker-guestlink` depends on `hvworker-virtio` and `hvworker-vmbus`, and `hvworker-virtio` on `hvworker-pci`
+  (an L2 crate on an L1 one). `windows.md` 7.2 placed the
   adapters in L0; this note places them as L2 adapters because of their dependencies (section 8).
 - **`hvworker-vm` is split by module, not by crate** (D2): its monitor part is L0, `platform/*` is L1, `guest_interface/*` is L2,
   `machine` is L3. **The `platform/` and `guest_interface/` directories do not exist yet**: `hvworker-vm/src` is flat today (checked
@@ -278,8 +280,12 @@ Notes on the draw.
 
 Landed with M1 (07442b3, `crates/hvworker-vm/tests/layer_check.rs`; its `CRATE_ALLOW` and `MODULE_ALLOW` lists are the allow-lists
 and win over any list in this note). The text below is the design; it was **not re-checked against the test file** line by line.
-Edges seen in manifests on 2026-12-21 that this section did not name: `hvworker-nic-legacy` to `hvworker-pci` (the same kind of edge as
-`-virtio` to `-pci`), and `hvworker-proto`, `hvworker-viewer` and `hvworker-testkit`, which have no layer here.
+The test places `hvworker-nic-legacy` (Platform), `hvworker-proto` (Control) and `hvworker-testkit` (test support) in its `CRATES`
+table; the `-nic-legacy` to `-pci` edge is Platform to Platform and needs no allow-list entry. `hvworker-viewer` has no layer: the
+workspace excludes it, so `cargo metadata` never reports it and the test cannot see it (checked 2026-12-21). As built, the test scans
+`crate::<module>` and `hvworker_<crate>` paths in production code (not only `use` lines), allows Platform only on Core or Platform,
+HyperV only on Core or HyperV and Virtio only on Core or Virtio (so it also forbids sideways edges between L2 families), and checks only
+`GuestDialect::` for rule 3 (allow-list: `machine.rs`, `vm/config.rs`, `vm/monitor.rs`; the `hvworker` crate is not scanned).
 
 - **Crate edges.** A test reads `cargo metadata --no-deps` and fails on a normal-dependency edge that the layer table forbids. Edges that
   exist today and break a rule are listed in a **dated allow-list that only shrinks**. Dev-dependencies are checked separately and
@@ -354,15 +360,20 @@ once M3b is done, but C2 needs M4's `Control` seam (this dependency is **inferre
 
 | Step | Change | Needs the owner first |
 |---|---|---|
-| **C1** | a pure protocol crate (messages, framing, version, bounds) tested against a **fake worker**; every length and count is a stated cap with a counter and a test that fails first; no transport | O1 to O7 of `docs/control-plane-design.md` (who may start a partition, accounts, transports) before any protocol code |
-| **C2** | `serve`: a worker-side loop that answers C1 messages against a **fake VM** through the `Control` seam | the transport choice (an O question) |
+| **C1** | a pure protocol crate (messages, framing, version, bounds) tested against a **fake worker**; every length and count is a stated cap with a counter and a test that fails first (the `AGENTS.md` rule). **`hvworker-proto` already exists** (bounded NDJSON framing and codec, messages, a worker state machine and an in-memory fake worker; no dependencies), so C1 is its completion, not a new crate | none: O1 to O7 are decided (O5 gives the bounds as proposed, unmeasured values) |
+| **C2** | `serve`: a worker-side loop that answers C1 messages against a **fake VM** through the `Control` seam | none for the transport: O6 fixes it as the worker's standard input and output; O10 (console tier) before a console stream is exposed |
 | **C3** | one real partition driven through `serve`, within the standing envelope (one partition, at most 2 vCPUs, 60 s, no disk, no external network) | **the owner's word in chat in that session**, per partition run |
-| **C4** | the supervisor and the command line (D7), then the Rust front ends, broker, client library and viewer the owner asked for in D8's second amendment (not designed here) | O8 and O9 (repository, K1), and a design note per front end |
+| **C4** | the supervisor and the command line (D7), then the Rust front ends, broker, client library and viewer the owner asked for in D8's second amendment (not designed here) | O8 and O9 (repository, K1) |
 
 **Limits that stay.** Only Linux and Multiboot guests run today; a replacement cannot manage a Windows guest until that boot path
 exists (D7 amendment). Whether hyperward itself is retired for Hyper-V VMs is not decided and nothing here edits it (D8). Agents inside
-guests are all Rust by the owner's answer (D10); none is designed here. The control plane's L5 stays empty until C1 starts; the
-layer-check test must list any new crate with its layer on the day it is added (section 4).
+guests are all Rust by the owner's answer (D10); none is designed here. `hvworker-proto` is already in the layer test as `Control`; the
+layer-check test must list any new crate with its layer on the day it is added (section 4). **Beyond D7 and labelled inferred here:**
+the hostile-input cases listed for M3b, the version tag on the text form, the `Control` seam's placement and null default inside M4, and
+the seam order; D7 says only "added at L0" and "a bounded text form ... with a hostile-input test suite". M4's "one low crate for the
+L0 traits and the profile" is **unresolved against rules 4 and 5**: the profile names types that live in L1/L2 crates and in
+`hvworker-vm`, so a low crate holding it needs those types moved down or the profile made generic over them; the owner or the M4 design
+decides, not this note. D3's "deferred until a supervisor exists" is superseded by the D7 amendment (M3b).
 
 **Which steps need a quiet tree.** M0 only added files. **M1 and every later step touch files other agents edit** (`vm/config.rs`,
 `cli.rs`, `lib.rs`, `handle.rs`, `multiboot_boot.rs`, the chipset and boot crates, and a working-tree change in
@@ -395,14 +406,16 @@ none is fixed by a refactor.
 |---|---|---|---|
 | Home of the profile and the L0 traits | `windows.md` 7.10 item 1 leans to a new `hvworker-machine` crate; `windows.md` 7.6 proposes a `hvworker-fw` and a `hvworker-storage` crate; `linux.md` 7.5 and `legacy.md` 12.8 a module of `hvworker-vm` | a module of `hvworker-vm`; no new crate for M1 to M3 (D2); the D7 amendment extracts one low crate at M4, as `windows.md` 7.14 proposes | `windows.md` 7.6 rows marked "new crate" become "later, when forced" |
 | Dialect as a field of the profile | `windows.md` 7.4: `interface.hv_surface.dialect`; `legacy.md` 12.8: `hyperv: Option<HypervProfile>` inside the interface set | a separate slot beside boot and platform (D1) | `windows.md` 7.4 already puts `hv_surface` in a slot beside boot and platform, so only `legacy.md` 12.8 nests it; see the reading below |
-| Serialised profile | `windows.md` 7.12 item 1: a text form is required once there is a supervisor | deferred with the supervisor (D3, D7) | consistent: this note adds no supervisor |
+| Serialised profile | `windows.md` 7.12 item 1: a text form is required once there is a supervisor | deferred with the supervisor when written (D3); **its own step M3b** after the D7 amendment | follow the amendment |
 | The `Control` seam (a sixth seam) | `windows.md` 7.12 item 2 adds it | not added when written (D7); **reversed by the D7 amendment** (a hyperward replacement is in scope), so `windows.md` 7.12 item 2 and 7.14 stand | follow the amendment |
 | Layer check timing | `windows.md` 7.7 rule 7: with M1; `legacy.md` 12.10 said M7, but `legacy.md` now says M1 (its 16.3) | with M1, an allow-list that only shrinks | agreed; M7 tightens |
 | Step order | `windows.md` 7.8 has M4 extracting seams before module moves; `legacy.md` 12.10 is now superseded and adopts this order; `linux.md` 7.7 is now a pointer to this note | boot-from-profile, then the two seams, then module moves (M4 then M5) | M4 is split in three commits |
 | `hvworker-netport` and `-netpeer` layer | `windows.md` 7.2 lists `-netpeer` (and `-netswitch`) in L0; `-netport` is not in 7.2, and `windows.md` 7.13 says 7.2 was wrong there | L2 adapters: `-netport` depends on two L2 crates, `-netpeer` on `-netport` | not a code move |
 | `hvworker-sys` edges | `legacy.md` 12.6: depends on `-boot`, `-hv`, `-vmbus` (`legacy.md` now marks that wrong, dev-dependencies only, its 16.2) | dev-dependencies only, per the manifest read on 2026-12-20 | agreed; the remaining open check is in section 4 |
-| Repository | `windows.md` 7.12 recommends K1 | deferred (D9) | no relocation |
-| Guest agent | `windows.md` 7.12 item 4 names a Rust agent as one answer | none when written (D10); reversed, Rust agents (see D10) | none |
+| Repository | `windows.md` 7.12 recommends K1 | deferred when written (D9); **due, not decided** after the D7 reversal (its amendment; O8 and O9) | no code moves until the supervisor design is accepted |
+| Guest agent | `windows.md` 7.12 item 4 names a Rust agent as one answer | none when written; **reversed 2026-12-20** (`windows.md` 7.15, D10's second amendment): Rust agents | no guest binary enters the tree; none is designed here |
+| L1 over L2 | `legacy.md` 12.7 rule 3: L1 never imports L2 (one direction) | rule 2: L1 and L2 do not depend on each other | `legacy.md` 16.3 adopts this note's rule; its 12.7 text is not updated in place |
+| ATA extraction | `windows.md` 7.6 and its M5: a `hvworker-storage` crate unconditionally; `legacy.md` 12.3: an `hvworker-ata` crate; `linux.md` 7.5 and `legacy.md` 16.3: only when a second consumer exists | M5: a neutral storage crate only if a second consumer exists (D2); its home today is `hvworker-virtio`; the name is open | follows `linux.md` and `legacy.md` 16.3 |
 
 **Reading of D1 to confirm.** The instruction was "the guest dialect is a separate slot from the machine profile, not nested". This
 note reads it as: the dialect is a sibling slot of boot, platform, devices and limits (not a field inside any of them), and a built-in
@@ -414,7 +427,7 @@ author judged the first reading the one that keeps one name per machine; **flagg
 ## 9. What this note does not do
 
 - It does not change code, a flag, a test or a golden.
-- It does not answer O1 to O10, the `W11` to `W15` and `B-Q1` to `B-Q11` questions, or any other open owner question of `AGENTS.md`.
+- It does not answer O8 to O10 (O1 to O7 were decided by the owner, `docs/control-plane-design.md` section 13), the `W11` to `W15` and `B-Q1` to `B-Q11` questions, or any other open owner question of `AGENTS.md`.
 - It claims few sizes, counts or timings (section 6 states 134 command lines and 512 subsets, from the M0 note); the three documents'
   figures carry their own dates.
 - No partition, VM or Hyper-V script was started; nothing was downloaded; nothing under `D:\hurd` was opened.
