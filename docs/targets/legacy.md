@@ -1322,3 +1322,36 @@ enable is set; `set_rx_mode` (promiscuous, multicast hash, receive addresses); h
 legacy-descriptor rings with the bounds and counters of 16.26 step 2, a level interrupt. It is clearly larger than the NE2000
 of 16.28 (no guest-memory access there), and the driver reading is no substitute for an Intel datasheet where the register
 fields are more than a code path shows. The choice is still the owner's (Q8).
+
+### 16.31 The two card models, built and merged (2026-12-21, no partition run)
+
+The owner asked for both cards to be implemented. Two subagents each wrote one module of a new crate, `hvworker-nic-legacy`
+(scaffold `9111d56`), in isolated worktrees on disjoint files: the NE2000 (`d200f9e`) and the e1000 (`e288ef3`), merged into
+`main` as `f34eb99`. Their reports are their own words; what this session checked is the gate on a clean `git archive HEAD` copy of
+`f34eb99` with its own target directory: `cargo fmt -p hvworker-nic-legacy --check`, `cargo clippy -p hvworker-nic-legacy
+--all-targets -- -D warnings`, `cargo test -p hvworker-nic-legacy` (13 unit, 6 + 8 + 8 + 7 + 2 for the NE2000 tests files, 22 + 29 + 2 for the
+e1000 files: 97 passed, 0 failed), `cargo doc --no-deps` and `cargo +1.85 check --all-targets` all exit 0. The workspace-wide gates
+were **not** run, so the other crates are not re-checked here. Neither model is wired anywhere: no `PciHost` routing of I/O BARs, no flag, no run.
+
+**NE2000 (`ne2k`).** Read from `netdde` in this round, beyond 16.28: the 8390 initialisation `FUN_080548a0` (CR `0x21`, DCR `0x49`,
+RBCR 0, RCR `0x20`, TCR 2, then the page registers, CURR, ISR `0xff`, IMR 0) and the multicast routine `FUN_08054760` (CR `0x60`, eight MAR
+bytes at page-1 offsets 8 to `0xf`, hash byte `crc >> 29` and bit `(crc >> 26) & 7`). Still **unconfirmed (from memory)**: the
+ISR bits other than `0x40` and `0x80`, the transmit start and the interrupt handler, the receive walk (header = status, next page, count),
+the overflow behaviour (the model sets OVW and drops; the real chip halts the receiver until the driver recovers it), the multicast CRC
+polynomial, the PROM layout beyond the six MAC bytes. Mutations tried by the agent: loosened transmit length cap, loosened ring-full check,
+removed remote-count clamp; each made a named test fail.
+
+**e1000 (`e1000`).** Read from `netdde` in this round, beyond 16.29 and 16.30: the watchdog `0x080936a0` (on link up it sets `TCTL |= 2`, which is where
+the transmitter is enabled, then forces the RXDMT0 cause), `check_for_link` `0x0808a460` (PHY register 1 read twice, bit 2 is link, autoneg required),
+speed and duplex from STATUS `0x08089090` (`0x80` 1000, `0x40` 100, `0x1` full), the PHY write `0x08088930` (`reg << 16 | data | 0x04200000`, ready
+bit 28), the transmit path `0x0808f100` (legacy descriptors, `EOP|IFCS|RS` on the last, an optional context descriptor, buffers split at 4096) and
+`set_rx_mode` `0x08090e20` (RCTL UPE `0x8`, MPE `0x10`, BAM `0x8000`, VFE `0x40000`; RAR at `0x5400` stride 8; MTA at `0x5200`, dword `hash >> 5`, bit
+`hash & 31`). Still **unconfirmed (from memory)**: the Microwire details (opcode, dummy bit), PHY register values and ids, the STATUS and CTRL reset values,
+the transmit write-back and padding, the receive descriptor layout and CRC accounting, the multicast hash, the RXDMT0 threshold, the I/O window
+semantics and the subsystem ids. Not modelled: a frame that needs several receive descriptors (dropped and counted), RDTR and RADV timers, ITR,
+offloads. Mutations tried by the agent: removed head/tail bound, removed address-wrap check, removed per-kick budget, ICR read that does not clear.
+
+**What this does not show.** That a Hurd `netdde` finds, probes and drives either model is not shown: the models were written against a reading of the driver
+and tested against a replay of that reading, so a test that passes proves consistency with the reading, not with the driver. The first real test is a partition
+run of the installer against a wired model, which needs the wiring (I/O BAR routing in `PciHost`, a PCI bus and interrupt line the legacy path does not
+give today, an opt-in flag, goldens) and the owner's word for the run. The level-interrupt question of 16.30 (a level source on an 8259 pin) is still open.
