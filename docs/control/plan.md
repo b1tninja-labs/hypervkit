@@ -133,6 +133,22 @@ The design left these open; they are this stage's choices, not the owner's.
     `vm_power` (start, shutdown) and `vm_kill`. Every other operation is decided by the engine and then answers
     `NOT_IMPLEMENTED` ("not wired at stage H3").
 
+11. **Review fixes after H3** (a read-only review of the three crates, each fix with a test seen failing without it):
+    a refusal by the policy is recorded through the per-caller limiter, and a routine record (a refusal, or the
+    outcome of an operation that does not change state) is not written when the sink has under `AUDIT_RESERVE_BYTES`
+    (64 KiB) free, so a flood of either cannot make state-changing operations fail for everyone (a granted caller
+    that changes state over and over can still fill the sink; rotation is H6 and **unconfirmed**); the limiter
+    reuses a slot whose caller has its whole allowance back and owes no dropped notice, and counts a newcomer it had
+    no slot for (`limiter_full`); a caller without `read` gets one answer for an unknown VM, an `expect_state` that
+    does not match and a state the operation does not apply in (a launch-limit refusal and the operation's own
+    success still tell such a caller the VM was in a usable state); the dropped-record count rides on the caller's
+    next record of any kind; the `approver` is stored on the approval and named on `consumed`; `pending()` does not
+    list a lapsed entry; and the five guest-session operations with no grant (`guest_hello`, `guest_read`,
+    `guest_resize`, `guest_kill`, `guest_close`) answer `NOT_IMPLEMENTED` to everyone until stage H9 has sessions. The
+    supervisor counts a row that still holds a process against the live cap, ignores events from a worker whose
+    run has ended or failed, takes the pid in `on_exit`, keeps the first kill deadline, counts a forced termination
+    only when the process is gone, and fails a worker that never finishes starting.
+
 ## Caps and counters added at H3
 
 All in `hvkit-proto/src/limits.rs`, none measured. Each is refused past the cap with a counter and a test that
@@ -142,7 +158,7 @@ fails when the cap is off by one: `MAX_WORKERS` 64, `MAX_LIVE_WORKERS` 16, `SILE
 `MAX_APPROVAL_RULES` 16, `APPROVAL_TTL_SECONDS` 10 to 3600, `MAX_APPROVALS_PER_CALLER` 5, `MAX_APPROVALS` 100 (both
 `table_full_refusals`), `MAX_SUMMARY` 200, `MAX_AUDIT_STRING` 160 (`strings_cut`), `MAX_AUDIT_RECORD` 4096,
 `MAX_MEMORY_SINK_BYTES` 1 MiB (a failed write, `refused_full`), `BAD_REQUESTS_PER_MINUTE` 60 (`suppressed`),
-`MAX_LIMITER_CALLERS` 256. Every counter is bumped with `hvkit_proto::limits::bump`, which saturates.
+`MAX_LIMITER_CALLERS` 256 (`limiter_full`), `AUDIT_RESERVE_BYTES` 64 KiB (`reserve_refused`). Every counter is bumped with `hvkit_proto::limits::bump`, which saturates.
 
 ## Unconfirmed
 
