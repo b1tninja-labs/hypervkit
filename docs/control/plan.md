@@ -48,7 +48,8 @@ restart, the symbol-server authorisation, approval to push, and every partition-
 | Stage | State |
 |---|---|
 | H1 `hvkit-proto` | this commit series: P2 frame codec, bounded JSON, messages, handshake, `OPS`, parity table, golden `capabilities` |
-| H2 to H11 | not started; see design section 9. H2 needs the low crate from hvmkit's M4a; H3 and H4 are independent of each other |
+| H3 `hvkit-supervisor`, `hvkit-broker` | done 2026-12-22 (see "Decisions made at H3"); no OS call, tested against a fake worker |
+| H2, H4 to H11 | not started; see design section 9. H2 needs the low crate from hvmkit's M4a; H4 is independent of H3 |
 
 ## Decisions the design left open, made at H1
 
@@ -88,6 +89,60 @@ restart, the symbol-server authorisation, approval to push, and every partition-
    session and not re-read: compatibility of member names with hyperward's clients is **unconfirmed**.
 9. **The token** is 16 to 128 printable ASCII bytes, compared without an early exit, never printed, checked before the
    version in the handshake.
+
+## Decisions made at H3
+
+The design left these open; they are this stage's choices, not the owner's.
+
+1. **Two crates, not `hvkit-service`.** `hvkit-supervisor` (worker table, state machine, the seams `WorkerHost`,
+   `ProcessTable`, `TokenSource`) and `hvkit-broker` (policy, audit, approval, the request pipeline). Both are
+   OS-free and depend on `hvkit-proto`; the broker also depends on the supervisor. `hvkit-service` (the binary) is
+   H6, where the real seams are bound. A text-level test (`tests/no_os.rs`) keeps both free of the OS.
+2. **Time and randomness are arguments.** Every method that needs the time takes `now_ms`; the token and approval-id
+   sources are traits (`TokenSource`, `IdSource`). Which OS call fills them is **unconfirmed** and an H5 question.
+3. **The default `limits` are the approved envelope** (decision Q12): 2 vCPUs, 256 MiB, one VM alive at a time,
+   where hyperward's defaults are 4, 8192 and 20. `limits.vms` counts workers alive when this caller starts another,
+   not definitions. Limits also cap `cpus` and `mem_mib` of `create_vm` (with its defaults 1 and 256) and
+   `modify_vm`.
+4. **Policy file** is hyperward's shape minus what belongs to Hyper-V: `approval_ttl_seconds`, `callers` of
+   `sid`, `tiers`, `vms`, `limits{cpus,mem_mib,vms}`, `approval`. Dropped: `audit_file` (the service's concern),
+   `max_subscriptions_per_caller` (subscriptions arrive later), `copy_paths`, `vhdkit_cli`, `paths`, `switches`,
+   `trust_existing_disks`, and the virtual-TPM limit (out of scope per owner). Unknown members are refused. An entry
+   with no `tiers` is `read` only; an explicit empty list grants nothing. A token with more than 32 SIDs is refused,
+   because the intersection could not be complete. `launch` may be listed under `approval`.
+5. **State rule per operation** (`policy::allowed_states`): start needs `Off` (the single-instance rule is this row,
+   and the supervisor refuses again); shutdown and `guest_open` need `Running`; `modify_vm`, disk changes and
+   `delete_vm` need `Off`; `vm_kill`, console attach and write and `vm_stats` need a live worker. These are the
+   author's reading of hyperward's "VM must be off" rules and of the design; **unconfirmed** against the owner.
+6. **Audit** records carry `ts_ms` (milliseconds since the epoch), not hyperward's calendar text. A record's strings
+   are printable ASCII without quote or backslash, so a record is bounded by construction (about 2 KiB worst case,
+   asserted under 4096). A state-changing operation (grants `operate`, `launch`, `provision`, `guest-exec`,
+   `destructive`) writes `started` first and is refused `BACKEND_FAILURE` when it cannot; `console` and `read`
+   operations are not gated. `started` is written before an approval is consumed, so a failed `started` leaves the
+   approval unspent.
+7. **Approval** compares the canonical request text (members sorted at every level, no request `id`) instead of a
+   SHA-256 of it, because the crate has no hash and no dependency. A SHA-256 is **unconfirmed** as needed. The
+   approver may not be any SID of the caller's token, must be elevated, and the table holds 5 live entries per
+   caller and 100 in all. A held request answers `APPROVAL_REQUIRED` with the id and a summary in the error text.
+8. **Forced stop**: `Stop{Force}` now, then the supervisor terminates the process after `KILL_WAIT_MS` (5 s); the
+   row ends `Stopped` with `HostStopped` (decision O3 puts the grant at `destructive`). A graceful stop sends
+   `Stop{Graceful, then: PowerOff}` and relies on the silence timeout if the worker never answers.
+9. **Orphans**: any worker-image process not owned by a row is a leak, whatever its parent; this assumes one
+   service per host (**unconfirmed**).
+10. **Executed by the broker at H3**: `whoami`, `capabilities`, `list_vms`, `worker_list`, `create_vm`, `delete_vm`,
+    `vm_power` (start, shutdown) and `vm_kill`. Every other operation is decided by the engine and then answers
+    `NOT_IMPLEMENTED` ("not wired at stage H3").
+
+## Caps and counters added at H3
+
+All in `hvkit-proto/src/limits.rs`, none measured. Each is refused past the cap with a counter and a test that
+fails when the cap is off by one: `MAX_WORKERS` 64, `MAX_LIVE_WORKERS` 16, `SILENT_TIMEOUT_MS` 1 s to 300 s (clamped,
+`config_clamped`), `KILL_WAIT_MS` 5 s, `MAX_PROCESS_SCAN` 4096 (`scan_truncated`), `MAX_VM_NAME` 64, `MAX_VIEWERS` 4
+(`viewer_refusals`, from H1), `MAX_POLICY_ENTRIES` 32, `MAX_CALLER_SIDS` 32, `MAX_SID` 184, `MAX_SCOPE_VMS` 16,
+`MAX_APPROVAL_RULES` 16, `APPROVAL_TTL_SECONDS` 10 to 3600, `MAX_APPROVALS_PER_CALLER` 5, `MAX_APPROVALS` 100 (both
+`table_full_refusals`), `MAX_SUMMARY` 200, `MAX_AUDIT_STRING` 160 (`strings_cut`), `MAX_AUDIT_RECORD` 4096,
+`MAX_MEMORY_SINK_BYTES` 1 MiB (a failed write, `refused_full`), `BAD_REQUESTS_PER_MINUTE` 60 (`suppressed`),
+`MAX_LIMITER_CALLERS` 256. Every counter is bumped with `hvkit_proto::limits::bump`, which saturates.
 
 ## Unconfirmed
 

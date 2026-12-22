@@ -50,6 +50,13 @@ Run these from this directory; all four must pass before a change is done.
 
 ## Crates
 
+- `hvkit-supervisor` (stage H3, OS-free): the worker table and state machine (`supervisor`), the seams the real
+  service fills at H5 (`host`: `WorkerHost`, `ProcessTable`, `TokenSource`), the client-facing states (`state`) and
+  the fake host and process table (`fake`). Time is a `now_ms` argument. Depends on `hvkit-proto` only.
+- `hvkit-broker` (stage H3, OS-free): the pure policy engine and policy file (`policy`), the audit writer and its
+  in-memory sink (`audit`), the approval state machine (`approval`) and the broker (`broker`). Depends on
+  `hvkit-proto` and `hvkit-supervisor`. A test (`tests/no_os.rs`) fails if either crate names a process, file,
+  socket, thread, clock or `unsafe`.
 - `hvkit-proto` (stage H1, std only): the P2 frame codec (`frame`), the bounded JSON parser (`json`), argument
   schemas (`schema`), P2 messages (`message`, `handshake`), the P1 operation table `OPS` (`ops`), P1 request and reply
   lines (`request`), the `capabilities` reply (`capabilities`) and the hyperward parity table (`parity`).

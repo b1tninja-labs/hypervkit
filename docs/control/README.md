@@ -4,9 +4,15 @@ An all-Rust replacement for hyperward as a manager of
 hvmkit (the `D:\code\hvworker` repository) virtual machines: a supervisor and broker, a command-line client, guest agents and, later, a
 viewer. The design is `hvworker/docs/hypervkit-design.md`; this repository follows its stages.
 
-**Status (2026-12-21): stage H1 only.** The one crate, `hvkit-proto`, is pure and tested with fakes. It starts no
-partition, no VM and no thread, does no I/O and has no dependency beyond `std`. Nothing here has run against a real
-partition, so every operation in the table has status `written`, never `verified`.
+**Status (2026-12-22): stages H1 and H3.** Three crates, all pure and tested with fakes. None starts a partition, a
+VM, a process or a thread, none does I/O, and none has a dependency beyond `std` and each other. Nothing here has run
+against a real partition, so every operation in the table has status `written`, never `verified`.
+
+- `hvkit-proto` (H1): the protocols, below.
+- `hvkit-supervisor` (H3): the worker table and its state machine against a fake worker host: single-instance rule,
+  live cap, handshake, graceful and forced stop, heartbeat, crash classification, viewer cap, orphan scan.
+- `hvkit-broker` (H3): the policy engine and the policy file, the audit writer on an in-memory sink, the approval
+  state machine, and the broker that joins them to the supervisor (one request line in, one reply out).
 
 `hvkit-proto` holds:
 
