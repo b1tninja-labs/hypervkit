@@ -142,6 +142,8 @@ const MODULE_ALLOW: &[(&str, &str)] = &[
     ("vm", "hvworker-virtio"),
     ("vm", "hvworker-vmbus"),
     ("vm", "hypercall"),
+    // 2026-12-21: the monitor reaches the legacy card through memory and interrupt paths (docs/targets/legacy.md 16.34).
+    ("vm", "legacy_pci"),
     ("vm", "multiboot_entry"),
     ("vm", "pci_host"),
     ("vm", "services"),

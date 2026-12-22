@@ -8,6 +8,7 @@ use super::{EXIT_APIC_EOI, Ending, Hypervisor, Mem, Monitor, Step, next_rip};
 use crate::bus::{IoAccess, PortBus};
 use crate::chipset_host::ChipsetHost;
 use crate::hypercall::Effect;
+use crate::legacy_pci::LegacyMem;
 use crate::msr::MsrOutcome;
 use crate::pci_host::PciHost;
 use hvworker_sys::{
@@ -135,6 +136,10 @@ impl Monitor {
         let Some(chipset) = self.chipset.as_mut() else {
             return;
         };
+        if let Some(nic) = self.bus.legacy_pci_mut() {
+            nic.pump(&mut LegacyMem(&mut self.memory));
+            chipset.set_nic_line(nic.irq_asserted());
+        }
         for control in chipset.sync() {
             if let Err(error) = hv.request_interrupt(control) {
                 chipset.request_failed(&control, &format!("{error:?}"));
@@ -188,7 +193,7 @@ impl Monitor {
             .memory_access()
             .ok_or_else(|| "memory exit without detail".to_string())?;
         let chipset_hit = self.chipset.is_some() && ChipsetHost::claims_mmio(access.gpa);
-        if !chipset_hit && self.pci.is_none() {
+        if !chipset_hit && self.pci.is_none() && self.bus.legacy_pci().is_none() {
             return Err(format!(
                 "memory access at {:#x} with no PCI host",
                 access.gpa
@@ -271,6 +276,13 @@ impl Monitor {
                 return chipset.mmio_read(gpa, size);
             }
         }
+        if let Some(value) = self
+            .bus
+            .legacy_pci_mut()
+            .and_then(|nic| nic.mmio_read(gpa, size))
+        {
+            return Some(value);
+        }
         self.pci.as_mut()?.mmio_read(gpa, size, &mut self.memory)
     }
 
@@ -279,6 +291,11 @@ impl Monitor {
         if ChipsetHost::claims_mmio(gpa) {
             if let Some(chipset) = self.chipset.as_mut() {
                 return chipset.mmio_write(gpa, size, value);
+            }
+        }
+        if let Some(nic) = self.bus.legacy_pci_mut() {
+            if nic.mmio_write(gpa, size, value, &mut LegacyMem(&mut self.memory)) {
+                return true;
             }
         }
         self.pci

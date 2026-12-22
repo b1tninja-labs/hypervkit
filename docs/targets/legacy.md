@@ -1442,3 +1442,25 @@ dwords); BAR move; I/O enable clear; the legacy-port guard; the e1000's two BARs
 
 **Still inferred, not read.** That `pci-arbiter` and `netdde` take BARs a host has already placed (no firmware ran), that IRQ 11 is a line the guest will accept, and the I/O window semantics of the e1000.
 Not done: steps 3 to 6 and 8 of 16.32.
+
+### 16.34 Wiring steps 3 to 5 of 16.32: register BAR with guest memory, interrupt line into the 8259, frame pump (2026-12-21, no partition run)
+
+**Step 3, the e1000's register BAR.** `LegacyPci::mmio_read` and `mmio_write` decode BAR 0 where the guest has it now (command memory enable honoured), accept widths 1, 2 and 4 only, and hand the model guest memory
+(`LegacyMem`, the partition's block as the models' `GuestMemory`) so that a tail-pointer write reads its descriptors. The monitor's `mmio_load` and `mmio_store` ask it after the chipset and before the virtio PCI host; the memory-exit
+early refusal ("no PCI host") now also lets a legacy card through. An address the card does not decode is still refused as before. The NE2000 has no memory BAR.
+
+**Step 4, the interrupt line.** `Pic8259::set_level_triggered` (new, `hvworker-chipset`) forces an input to level whatever the ELCR holds, and `ChipsetHost::with_nic_irq(irq)` / `set_nic_line(level)` drive that input from `sync_legacy`, the way the IDE line is driven.
+This answers the open question of 16.30 *for the model*: a level source on an 8259 pin is delivered once per assertion and again after each EOI while it stays high, a masked line is not lost, and a line that falls before it is taken leaves no latch (`chipset_host/nic_tests.rs`, 4 tests).
+Whether the Hurd's e1000 handler is content with that on a real partition is not shown. The rising edges of the line are counted (`nic_irqs`, not in the report, so no golden changes).
+
+**Step 5, the frame pump.** `LegacyLink` (a small `Send` trait: `send`, `take`) is the other end of the card; `LegacyPci::pump` resumes the e1000's stopped transmit ring, hands up to `MAX_PUMP_FRAMES` = 64 transmitted frames to the link (a frame with no link, or one the link refuses, is dropped and counted),
+then gives the card up to 64 frames the link has (refused ones are counted). The host's choice, not an observed value; both directions have counters in `LegacyPciCounters` (`tx_frames`, `tx_dropped`, `rx_frames`, `rx_dropped`, `pump_budget_hits`, `mmio_accesses`). The monitor calls the pump in `deliver_chipset`, before it reads the line,
+so the pump runs on every exit and every scheduling pass the chipset already runs on. No adapter for `hvworker-netport::SwitchPort` exists yet (it belongs with the command line, step 6).
+
+**Tests.** 17 in `legacy_pci/tests.rs` (7 new: BAR decode and its limits, tail write to a sent frame with write-back in guest memory, a received frame in the ring with the line raised and cleared by an ICR read, refusing and absent links, the pump budget, the NE2000 through the pump after the `ei_init` sequence of 16.28), 4 in `chipset_host/nic_tests.rs`, and 2 in `vm/monitor_tests.rs`
+(`legacy_nic`): a monitor with a chipset and an e1000, a guest programming both rings through the BAR, a frame out on the wire, a frame in the buffer, vector `0x2b` requested of the platform once, and no second interrupt after the EOI and the ICR read. Two mutations each made tests fail and were reverted: the level forcing removed (2 tests), the pump budget removed (1).
+`layer_check.rs` gained one dated module edge, `vm` to `legacy_pci`.
+
+**Gates (2026-12-21, `git archive HEAD` plus the changed files, own target directory):** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo doc --no-deps` exit 0 and print nothing; `cargo +1.85 check --workspace --all-targets` exit 0; `cargo test --workspace --no-fail-fast`: 3000 passed, 0 failed, 106 ignored.
+
+**Not done:** the `VmConfig` field, the check, the flag and the link to `SwitchPort` (step 6), the regenerated goldens (nothing in the resolved configuration changed yet), and the run (step 8, which needs the owner's word). **Open:** a ring write through the e1000's I/O window still has no guest memory (a counted memory fault); `pci-arbiter` taking pre-placed BARs, IRQ 11 and the unread parts of the drivers (16.28 to 16.30) are as before.

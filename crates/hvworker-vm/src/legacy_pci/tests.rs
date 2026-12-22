@@ -225,3 +225,262 @@ fn a_seeded_storm_of_port_accesses_does_not_panic() {
         }
     }
 }
+
+// ---- steps 3 and 5 of 16.32: the register BAR with guest memory, and the frame pump ---------------------------------------
+
+mod datapath {
+    use super::*;
+    use hvworker_nic_legacy::e1000 as e;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Shared {
+        sent: Vec<Vec<u8>>,
+        inbox: VecDeque<Vec<u8>>,
+        refuse: bool,
+    }
+
+    struct Link(Arc<Mutex<Shared>>);
+
+    impl LegacyLink for Link {
+        fn send(&mut self, frame: &[u8]) -> bool {
+            let mut s = self.0.lock().unwrap();
+            if s.refuse {
+                return false;
+            }
+            s.sent.push(frame.to_vec());
+            true
+        }
+
+        fn take(&mut self) -> Option<Vec<u8>> {
+            self.0.lock().unwrap().inbox.pop_front()
+        }
+    }
+
+    const TX_RING: u64 = 0x1000;
+    const RX_RING: u64 = 0x2000;
+    const TX_BUF: u64 = 0x1_0000;
+    const RX_BUF: u64 = 0x2_0000;
+
+    fn frame(tag: u8) -> Vec<u8> {
+        let mut f = vec![0xff; 6];
+        f.extend_from_slice(&[0x02, 0, 0, 0, 0, tag]);
+        f.extend_from_slice(&[0x08, 0x00]);
+        f.resize(60, tag);
+        f
+    }
+
+    fn rig(kind: LegacyNicKind) -> (LegacyPci, Arc<Mutex<Shared>>, VecMemory) {
+        let mut pci = LegacyPci::new(kind, MAC).unwrap();
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        pci.attach_link(Box::new(Link(shared.clone())));
+        (pci, shared, VecMemory::new(0x10_0000))
+    }
+
+    fn wr(pci: &mut LegacyPci, mem: &mut VecMemory, reg: u32, value: u32) {
+        assert!(pci.mmio_write(E1000_MEM_BASE + u64::from(reg), 4, u64::from(value), mem));
+    }
+
+    fn rd(pci: &mut LegacyPci, reg: u32) -> u32 {
+        pci.mmio_read(E1000_MEM_BASE + u64::from(reg), 4).unwrap() as u32
+    }
+
+    /// One legacy transmit descriptor at ring slot `slot`.
+    fn tx_desc(mem: &mut VecMemory, slot: u64, buf: u64, len: u16) {
+        let mut d = [0u8; 16];
+        d[..8].copy_from_slice(&buf.to_le_bytes());
+        d[8..10].copy_from_slice(&len.to_le_bytes());
+        d[11] = e::CMD_EOP | e::CMD_IFCS | e::CMD_RS;
+        assert!(mem.write(TX_RING + slot * 16, &d));
+    }
+
+    fn setup_tx(pci: &mut LegacyPci, mem: &mut VecMemory) {
+        wr(pci, mem, e::TDBAL, TX_RING as u32);
+        wr(pci, mem, e::TDLEN, 8 * 16);
+        wr(pci, mem, e::TDH, 0);
+        wr(pci, mem, e::TDT, 0);
+        wr(pci, mem, e::TCTL, e::TCTL_EN | e::TCTL_PSP);
+    }
+
+    fn setup_rx(pci: &mut LegacyPci, mem: &mut VecMemory) {
+        for slot in 0..8u64 {
+            let mut d = [0u8; 16];
+            d[..8].copy_from_slice(&(RX_BUF + slot * 0x800).to_le_bytes());
+            assert!(mem.write(RX_RING + slot * 16, &d));
+        }
+        wr(pci, mem, e::RDBAL, RX_RING as u32);
+        wr(pci, mem, e::RDLEN, 8 * 16);
+        wr(pci, mem, e::RDH, 0);
+        wr(pci, mem, e::RCTL, e::RCTL_EN | e::RCTL_BAM);
+        wr(pci, mem, e::RDT, 7);
+    }
+
+    #[test]
+    fn the_register_bar_answers_where_the_host_put_it_and_nowhere_else() {
+        let (mut pci, _, mut mem) = rig(LegacyNicKind::E1000);
+        let mut reference = E1000::new(MAC);
+        assert_eq!(
+            pci.mmio_read(E1000_MEM_BASE + 8, 4),
+            Some(u64::from(reference.mmio_read(8, 4)))
+        );
+        assert_eq!(pci.mmio_read(E1000_MEM_BASE - 4, 4), None);
+        assert_eq!(pci.mmio_read(E1000_MEM_BASE + e::REG_BAR_SIZE, 4), None);
+        assert_eq!(
+            pci.mmio_read(E1000_MEM_BASE, 8),
+            None,
+            "an 8-byte access is refused"
+        );
+        assert!(!pci.mmio_write(E1000_MEM_BASE + e::REG_BAR_SIZE, 4, 0, &mut mem));
+        // A guest that clears the memory enable bit silences it.
+        pci.bus.config_write(0, CARD_SLOT, 0, 4, 2, 0x5);
+        assert_eq!(pci.mmio_read(E1000_MEM_BASE + 8, 4), None);
+    }
+
+    #[test]
+    fn the_ne2000_has_no_register_bar() {
+        let (mut pci, _, mut mem) = rig(LegacyNicKind::Ne2000);
+        assert_eq!(pci.mmio_read(E1000_MEM_BASE, 4), None);
+        assert!(!pci.mmio_write(E1000_MEM_BASE, 4, 0, &mut mem));
+    }
+
+    #[test]
+    fn a_tail_write_through_the_bar_reads_the_ring_and_the_pump_sends_the_frame() {
+        let (mut pci, shared, mut mem) = rig(LegacyNicKind::E1000);
+        setup_tx(&mut pci, &mut mem);
+        let f = frame(7);
+        assert!(mem.write(TX_BUF, &f));
+        tx_desc(&mut mem, 0, TX_BUF, f.len() as u16);
+        wr(&mut pci, &mut mem, e::TDT, 1);
+        pci.pump(&mut mem);
+        assert_eq!(shared.lock().unwrap().sent, vec![f]);
+        assert_eq!(pci.counters().tx_frames, 1);
+        let mut status = [0u8; 1];
+        assert!(mem.read(TX_RING + 12, &mut status));
+        assert_ne!(status[0] & e::STAT_DD, 0, "write-back reached guest memory");
+    }
+
+    #[test]
+    fn a_frame_from_the_link_lands_in_the_ring_and_raises_the_line() {
+        let (mut pci, shared, mut mem) = rig(LegacyNicKind::E1000);
+        setup_rx(&mut pci, &mut mem);
+        wr(&mut pci, &mut mem, e::IMS, e::INT_RXT0);
+        assert!(!pci.irq_asserted());
+        let f = frame(9);
+        shared.lock().unwrap().inbox.push_back(f.clone());
+        pci.pump(&mut mem);
+        assert_eq!(pci.counters().rx_frames, 1);
+        assert!(pci.irq_asserted(), "RXT0 is unmasked");
+        let mut got = vec![0u8; f.len()];
+        assert!(mem.read(RX_BUF, &mut got));
+        assert_eq!(got, f);
+        // Reading ICR clears the cause and drops the line, as the driver's handler expects.
+        assert_ne!(rd(&mut pci, e::ICR) & e::INT_RXT0, 0);
+        assert!(!pci.irq_asserted());
+    }
+
+    #[test]
+    fn without_a_link_or_with_a_refusing_one_transmitted_frames_are_counted_and_dropped() {
+        let (mut pci, shared, mut mem) = rig(LegacyNicKind::E1000);
+        setup_tx(&mut pci, &mut mem);
+        shared.lock().unwrap().refuse = true;
+        let f = frame(1);
+        assert!(mem.write(TX_BUF, &f));
+        tx_desc(&mut mem, 0, TX_BUF, f.len() as u16);
+        wr(&mut pci, &mut mem, e::TDT, 1);
+        pci.pump(&mut mem);
+        assert_eq!(
+            (pci.counters().tx_frames, pci.counters().tx_dropped),
+            (0, 1)
+        );
+        let mut bare = LegacyPci::new(LegacyNicKind::E1000, MAC).unwrap();
+        setup_tx(&mut bare, &mut mem);
+        tx_desc(&mut mem, 0, TX_BUF, f.len() as u16);
+        wr(&mut bare, &mut mem, e::TDT, 1);
+        bare.pump(&mut mem);
+        assert_eq!(bare.counters().tx_dropped, 1);
+    }
+
+    #[test]
+    fn one_pump_moves_a_bounded_number_of_frames_and_the_rest_wait() {
+        let (mut pci, shared, mut mem) = rig(LegacyNicKind::E1000);
+        setup_rx(&mut pci, &mut mem);
+        {
+            let mut s = shared.lock().unwrap();
+            for n in 0..200u8 {
+                s.inbox.push_back(frame(n));
+            }
+        }
+        pci.pump(&mut mem);
+        let c = pci.counters();
+        assert_eq!(c.rx_frames + c.rx_dropped, MAX_PUMP_FRAMES as u64);
+        assert!(c.rx_frames <= 7, "only seven buffers were posted: {c:?}");
+        assert!(c.pump_budget_hits >= 1);
+        assert_eq!(shared.lock().unwrap().inbox.len(), 200 - MAX_PUMP_FRAMES);
+    }
+
+    #[test]
+    fn the_ne2000_sends_through_the_pump_and_receives_from_it() {
+        let (mut pci, shared, mut mem) = rig(LegacyNicKind::Ne2000);
+        let b = NE2K_IO_BASE;
+        let io = |pci: &mut LegacyPci, off: u16, v: u32| {
+            pci.write(b + off, acc(true, 1), v);
+        };
+        // Transmit: remote-DMA the frame into page 0x40, then TPSR, TBCR, TXP.
+        let f = frame(3);
+        io(&mut pci, 0, 0x22);
+        io(&mut pci, 0x0e, 0x49);
+        io(&mut pci, 0x0a, f.len() as u32);
+        io(&mut pci, 0x0b, 0);
+        io(&mut pci, 0x08, 0);
+        io(&mut pci, 0x09, 0x40);
+        io(&mut pci, 0, 0x12);
+        for chunk in f.chunks(4) {
+            let mut w = [0u8; 4];
+            w[..chunk.len()].copy_from_slice(chunk);
+            pci.write(b + 0x10, acc(true, 4), u32::from_le_bytes(w));
+        }
+        io(&mut pci, 0x04, 0x40);
+        io(&mut pci, 0x05, f.len() as u32);
+        io(&mut pci, 0x06, 0);
+        io(&mut pci, 0, 0x26);
+        pci.pump(&mut mem);
+        assert_eq!(shared.lock().unwrap().sent, vec![f]);
+        // Receive: a started card in normal mode takes a broadcast frame from the link.
+        // The driver's `ei_init` (16.28, 8390 initialisation): stop, set the ring, put the station address in page 1, start.
+        for (off, v) in [
+            (0u16, 0x21u32),
+            (0x0e, 0x49),
+            (0x0a, 0),
+            (0x0b, 0),
+            (0x0c, 0x20),
+            (0x0d, 2),
+            (0x04, 0x40),
+            (0x01, 0x4c),
+            (0x03, 0x7f),
+            (0x02, 0x80),
+            (0x07, 0xff),
+            (0x0f, 0),
+            (0x00, 0x61),
+        ] {
+            io(&mut pci, off, v);
+        }
+        for (i, byte) in MAC.iter().enumerate() {
+            io(&mut pci, 1 + i as u16, u32::from(*byte));
+        }
+        for (off, v) in [
+            (0x07u16, 0x4cu32),
+            (0x00, 0x21),
+            (0x07, 0xff),
+            (0x0f, 0x3f),
+            (0x00, 0x22),
+            (0x0d, 0),
+            (0x0c, 4),
+        ] {
+            io(&mut pci, off, v);
+        }
+        shared.lock().unwrap().inbox.push_back(frame(5));
+        pci.pump(&mut mem);
+        assert_eq!(pci.counters().rx_frames, 1);
+    }
+}

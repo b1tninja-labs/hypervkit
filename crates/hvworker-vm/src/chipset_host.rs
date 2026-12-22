@@ -391,6 +391,11 @@ struct Legacy {
     /// The compatibility level the disk was built with (for the report).
     ide_compat: AtaCompat,
     ide_line: bool,
+    /// A network card's interrupt: its PC IRQ and the level the monitor last gave it ([`ChipsetHost::with_nic_irq`]).
+    nic_irq: Option<u8>,
+    nic_line: bool,
+    nic_prev: bool,
+    nic_irqs: u32,
     out: Vec<u8>,
     out_dropped: u64,
     /// Transmitted bytes the serial path of the bus has not been given yet (what one access produced, unless the caller
@@ -492,6 +497,10 @@ impl ChipsetHost {
             pc: None,
             ide_compat,
             ide_line: false,
+            nic_irq: None,
+            nic_line: false,
+            nic_prev: false,
+            nic_irqs: 0,
             out: Vec::new(),
             out_dropped: 0,
             pending: Vec::new(),
@@ -516,6 +525,34 @@ impl ChipsetHost {
             self.rtc.load_nvram(&cmos_map::image(ram_bytes));
         }
         self
+    }
+
+    /// Gives a network card's interrupt line to PC IRQ `irq` of the 8259 pair, as a **level** input (a level source the guest
+    /// never configures: `Pic8259::set_level_triggered`). Does nothing without [`ChipsetHost::with_legacy`]. The monitor then
+    /// drives the line with [`ChipsetHost::set_nic_line`]. `docs/targets/legacy.md` 16.32 step 4.
+    #[must_use]
+    pub fn with_nic_irq(mut self, irq: u8) -> Self {
+        if let Some(l) = self.legacy.as_mut() {
+            l.pic.set_level_triggered(irq);
+            l.nic_irq = Some(irq);
+        }
+        self
+    }
+
+    /// The level of the card's interrupt line, taken at the next [`ChipsetHost::sync`]. Ignored without
+    /// [`ChipsetHost::with_nic_irq`].
+    pub fn set_nic_line(&mut self, level: bool) {
+        if let Some(l) = self.legacy.as_mut() {
+            if l.nic_irq.is_some() {
+                l.nic_line = level;
+            }
+        }
+    }
+
+    /// Rising edges of the card's interrupt line seen by [`ChipsetHost::sync`] (saturating).
+    #[must_use]
+    pub fn nic_irqs(&self) -> u32 {
+        self.legacy.as_ref().map_or(0, |l| l.nic_irqs)
     }
 
     /// The small PC devices, when [`ChipsetHost::with_legacy_pc`] attached them.
@@ -1096,6 +1133,17 @@ impl ChipsetHost {
             }
             l.ide_line = level;
         }
+        if let Some(irq) = l.nic_irq {
+            if l.nic_line && !l.nic_prev {
+                l.nic_irqs = l.nic_irqs.saturating_add(1);
+            }
+            l.nic_prev = l.nic_line;
+            if l.nic_line {
+                l.pic.raise_irq(irq);
+            } else {
+                l.pic.lower_irq(irq);
+            }
+        }
         for _ in 0..MAX_ACKS_PER_SYNC {
             if !l.pic.intr_pending() {
                 break;
@@ -1256,6 +1304,9 @@ pub fn to_control(delivery: &Delivery) -> Option<InterruptControl> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod nic_tests;
 
 #[cfg(test)]
 mod pc_tests;

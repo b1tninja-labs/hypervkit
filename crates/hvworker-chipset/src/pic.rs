@@ -275,6 +275,17 @@ impl Pic8259 {
         self.sync_cascade();
     }
 
+    /// Makes input `irq` level-triggered whatever the guest writes to the edge/level control registers: the request stays
+    /// while the line is high, as for a PCI device (the host's choice for a card whose interrupt is a level; the guest
+    /// never programs the ELCR for it). Line 2 and values from 16 are ignored.
+    pub fn set_level_triggered(&mut self, irq: u8) {
+        match irq {
+            2 | 16.. => {}
+            0..=7 => self.chips[0].force_level |= 1 << irq,
+            _ => self.chips[1].force_level |= 1 << (irq - 8),
+        }
+    }
+
     /// Lowers request line `irq`. An edge already latched stays latched until acknowledged.
     pub fn lower_irq(&mut self, irq: u8) {
         match irq {

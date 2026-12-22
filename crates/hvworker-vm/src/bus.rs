@@ -97,6 +97,11 @@ impl PortBus {
         self.legacy_pci = Some(pci);
     }
 
+    /// The legacy PCI bus, when installed, for the monitor's memory and interrupt paths.
+    pub fn legacy_pci_mut(&mut self) -> Option<&mut LegacyPci> {
+        self.legacy_pci.as_mut()
+    }
+
     /// The legacy PCI bus, when installed.
     #[must_use]
     pub fn legacy_pci(&self) -> Option<&LegacyPci> {

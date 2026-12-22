@@ -4825,3 +4825,160 @@ mod survivors4_display {
     }
 }
 // ---- END round 4 survivors: channels.rs and synthdev_wiring.rs ----
+
+// ---- the legacy network card through the monitor (docs/targets/legacy.md 16.32 steps 3 to 5) ----
+mod legacy_nic {
+    use super::*;
+    use crate::legacy_pci::{E1000_MEM_BASE, LegacyLink, LegacyNicKind, LegacyPci};
+    use hvworker_nic_legacy::e1000 as e;
+    use std::collections::VecDeque;
+
+    #[derive(Default)]
+    struct Wire {
+        sent: Vec<Vec<u8>>,
+        inbox: VecDeque<Vec<u8>>,
+    }
+
+    struct Link(Arc<Mutex<Wire>>);
+
+    impl LegacyLink for Link {
+        fn send(&mut self, frame: &[u8]) -> bool {
+            self.0.lock().unwrap().sent.push(frame.to_vec());
+            true
+        }
+
+        fn take(&mut self) -> Option<Vec<u8>> {
+            self.0.lock().unwrap().inbox.pop_front()
+        }
+    }
+
+    fn frame(tag: u8) -> Vec<u8> {
+        let mut f = vec![0xff; 6];
+        f.extend_from_slice(&[0x02, 0, 0, 0, 0, tag, 0x08, 0x00]);
+        f.resize(60, tag);
+        f
+    }
+
+    fn setup() -> (Monitor, Arc<Mutex<Wire>>) {
+        let (mut m, clock) = monitor(1);
+        m.chipset = Some(
+            ChipsetHost::new(clock, 1_800_000_000)
+                .with_legacy(None, &[])
+                .with_nic_irq(11),
+        );
+        let mut pci =
+            LegacyPci::new(LegacyNicKind::E1000, [0x52, 0x54, 0, 0x12, 0x34, 0x56]).unwrap();
+        let wire = Arc::new(Mutex::new(Wire::default()));
+        pci.attach_link(Box::new(Link(wire.clone())));
+        m.bus.set_legacy_pci(pci);
+        // The usual PC/AT 8259 programming: master base 0x20, slave base 0x28, everything unmasked.
+        let acc = IoAccess {
+            write: true,
+            size: 1,
+        };
+        let chipset = m.chipset.as_mut().unwrap();
+        for (port, value) in [
+            (0x20u16, 0x11u64),
+            (0x21, 0x20),
+            (0x21, 0x04),
+            (0x21, 0x01),
+            (0xa0, 0x11),
+            (0xa1, 0x28),
+            (0xa1, 0x02),
+            (0xa1, 0x01),
+            (0x21, 0),
+            (0xa1, 0),
+        ] {
+            chipset.port_io(port, acc, value);
+        }
+        (m, wire)
+    }
+
+    fn wr(m: &mut Monitor, reg: u32, value: u32) {
+        assert!(m.mmio_store(E1000_MEM_BASE + u64::from(reg), 4, u64::from(value)));
+    }
+
+    /// The guest's driver programs the rings through the memory BAR, kicks the transmit tail, and receives a frame; the
+    /// interrupt it asked for reaches the platform as the slave's vector 0x2b.
+    #[test]
+    fn a_guest_sends_and_receives_through_the_bar_and_gets_its_interrupt() {
+        let (mut m, wire) = setup();
+        let hv = Fake::new(1);
+        // Transmit: one descriptor at 0x1000 for a frame at 0x10000.
+        let f = frame(1);
+        assert!(m.memory.write(0x1_0000, &f));
+        let mut d = [0u8; 16];
+        d[..8].copy_from_slice(&0x1_0000u64.to_le_bytes());
+        d[8..10].copy_from_slice(&u16::try_from(f.len()).unwrap().to_le_bytes());
+        d[11] = e::CMD_EOP | e::CMD_IFCS | e::CMD_RS;
+        assert!(m.memory.write(0x1000, &d));
+        wr(&mut m, e::TDBAL, 0x1000);
+        wr(&mut m, e::TDLEN, 8 * 16);
+        wr(&mut m, e::TCTL, e::TCTL_EN);
+        wr(&mut m, e::TDT, 1);
+        // Receive ring: eight buffers from 0x20000, seven posted.
+        for slot in 0..8u64 {
+            let mut r = [0u8; 16];
+            r[..8].copy_from_slice(&(0x2_0000 + slot * 0x800).to_le_bytes());
+            assert!(
+                m.memory
+                    .write(0x2000 + usize::try_from(slot).unwrap() * 16, &r)
+            );
+        }
+        wr(&mut m, e::RDBAL, 0x2000);
+        wr(&mut m, e::RDLEN, 8 * 16);
+        wr(&mut m, e::RCTL, e::RCTL_EN | e::RCTL_BAM);
+        wr(&mut m, e::RDT, 7);
+        wr(&mut m, e::IMS, e::INT_RXT0);
+        wire.lock().unwrap().inbox.push_back(frame(2));
+        m.deliver_chipset(&hv);
+        assert_eq!(wire.lock().unwrap().sent, vec![f]);
+        let vectors: Vec<u32> = hv
+            .interrupts
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.vector)
+            .collect();
+        assert_eq!(vectors, [0x2b], "RXT0 became IRQ 11 on the slave");
+        let mut got = [0u8; 60];
+        assert!(
+            m.memory
+                .read(0x2_0000, 60)
+                .map(|b| got.copy_from_slice(&b))
+                .is_some()
+        );
+        assert_eq!(got.to_vec(), frame(2));
+        // The handler reads ICR (clearing the cause) and the line falls: no second interrupt after the EOI.
+        assert_ne!(
+            m.mmio_load(E1000_MEM_BASE + u64::from(e::ICR), 4).unwrap() & u64::from(e::INT_RXT0),
+            0
+        );
+        let chipset = m.chipset.as_mut().unwrap();
+        chipset.port_io(
+            0xa0,
+            IoAccess {
+                write: true,
+                size: 1,
+            },
+            0x20,
+        );
+        chipset.port_io(
+            0x20,
+            IoAccess {
+                write: true,
+                size: 1,
+            },
+            0x20,
+        );
+        m.deliver_chipset(&hv);
+        assert_eq!(hv.interrupts.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_memory_access_the_card_does_not_decode_is_still_refused() {
+        let (mut m, _) = setup();
+        assert_eq!(m.mmio_load(0xD000_0000, 4), None);
+        assert!(!m.mmio_store(0xD000_0000, 4, 0));
+    }
+}
