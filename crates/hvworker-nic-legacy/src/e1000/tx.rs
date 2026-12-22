@@ -1,0 +1,175 @@
+//! The transmit side: walk TDH to TDT, gather each frame, write status back, queue the frame for the host.
+//!
+//! `netdde 0x0808f100` fills 16-byte descriptors (buffer address, `length | cmd << 24`, status dword at offset 12
+//! set to zero), data descriptors carry `IFCS`, the last one `EOP|IFCS|RS`, then TDT is written. Unconfirmed
+//! (from memory), tested by the driver's clean path (not decompiled): the write-back is the status byte at offset
+//! 12 with DD (bit 0), done only for descriptors with RS; the extended context descriptor (`DEXT` with type 0) is
+//! skipped and an extended data descriptor (type 1) carries a 20-bit length; TXQE is raised when the ring runs
+//! empty; short frames are padded to 60 bytes when TCTL.PSP is set.
+
+use super::{
+    CMD_DEXT, CMD_EOP, CMD_RS, Counters, E1000, GuestMemory, INT_TXDW, INT_TXQE, MAX_RING_BYTES,
+    MAX_TX_CHAIN_DESCRIPTORS, MAX_TX_DESCRIPTORS_PER_KICK, MAX_TX_FRAME, MAX_TX_QUEUE, STAT_DD,
+    TCTL_EN, TCTL_PSP, bump,
+};
+
+/// Smallest frame the transmitter emits when padding (an Ethernet frame without FCS). Unconfirmed (from memory).
+const MIN_FRAME: usize = 60;
+
+impl E1000 {
+    /// The transmit ring as (base, descriptor count), if its registers describe one the model accepts.
+    pub(super) fn tx_ring(&self) -> Option<(u64, u32)> {
+        ring(self.tdbah, self.tdbal, self.tdlen)
+    }
+
+    /// Drain the transmit ring through `mem`, at most [`MAX_TX_DESCRIPTORS_PER_KICK`] descriptors.
+    pub(super) fn process_tx<M: GuestMemory + ?Sized>(&mut self, mem: &mut M) {
+        if self.tdh == self.tdt {
+            return;
+        }
+        if self.tctl & TCTL_EN == 0 {
+            bump(&mut self.counters.tx_disabled_kicks);
+            return;
+        }
+        let Some((base, n)) = self.tx_ring() else {
+            bump(&mut self.counters.tx_bad_ring);
+            return;
+        };
+        if self.tdh >= n || self.tdt >= n {
+            bump(&mut self.counters.tx_bad_index);
+            return;
+        }
+        let mut budget = MAX_TX_DESCRIPTORS_PER_KICK;
+        let mut progressed = false;
+        let mut txdw = false;
+        while self.tdh != self.tdt {
+            if budget == 0 {
+                bump(&mut self.counters.tx_kick_limited);
+                break;
+            }
+            if self.tx_out.len() >= MAX_TX_QUEUE {
+                bump(&mut self.counters.tx_backpressure);
+                break;
+            }
+            budget -= 1;
+            // base + 16 * n does not wrap (checked in `ring`), so this cannot overflow
+            let at = base + 16 * u64::from(self.tdh);
+            let mut d = [0u8; 16];
+            if !mem.read(at, &mut d) {
+                bump(&mut self.counters.memory_faults);
+                break;
+            }
+            let addr = u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]);
+            let dw2 = u32::from_le_bytes([d[8], d[9], d[10], d[11]]);
+            let cmd = d[11];
+            let (len, data) = if cmd & CMD_DEXT == 0 {
+                (u64::from(dw2 & 0xffff), true)
+            } else {
+                match (dw2 >> 20) & 0xf {
+                    0 => {
+                        bump(&mut self.counters.tx_context_descriptors);
+                        (0, false)
+                    }
+                    1 => (u64::from(dw2 & 0xf_ffff), true),
+                    _ => {
+                        bump(&mut self.counters.tx_bad_descriptor);
+                        self.tx_discard = true;
+                        (0, false)
+                    }
+                }
+            };
+            if data {
+                self.gather(mem, addr, len);
+            }
+            if cmd & CMD_EOP != 0 && data {
+                self.finish_frame();
+            }
+            if cmd & CMD_RS != 0 {
+                if mem.write(at + 12, &[STAT_DD]) {
+                    txdw = true;
+                } else {
+                    bump(&mut self.counters.memory_faults);
+                }
+            }
+            bump(&mut self.counters.tx_descriptors);
+            progressed = true;
+            self.tdh = if self.tdh + 1 == n { 0 } else { self.tdh + 1 };
+        }
+        if txdw {
+            self.icr |= INT_TXDW;
+        }
+        if progressed && self.tdh == self.tdt {
+            self.icr |= INT_TXQE;
+        }
+    }
+
+    /// Append `len` bytes at `addr` to the frame being gathered, or mark it for discard.
+    fn gather<M: GuestMemory + ?Sized>(&mut self, mem: &mut M, addr: u64, len: u64) {
+        if self.tx_discard {
+            return;
+        }
+        if self.tx_chain_descs >= MAX_TX_CHAIN_DESCRIPTORS {
+            bump(&mut self.counters.tx_chain_too_long);
+            self.discard_chain();
+            return;
+        }
+        self.tx_chain_descs += 1;
+        if len == 0 {
+            return;
+        }
+        let total = (self.tx_partial.len() as u64).saturating_add(len);
+        if total > MAX_TX_FRAME as u64 {
+            bump(&mut self.counters.tx_oversize);
+            self.discard_chain();
+            return;
+        }
+        if addr.checked_add(len).is_none() {
+            bump(&mut self.counters.tx_bad_descriptor);
+            self.discard_chain();
+            return;
+        }
+        let start = self.tx_partial.len();
+        // total <= MAX_TX_FRAME, so the cast is exact
+        self.tx_partial.resize(total as usize, 0);
+        if !mem.read(addr, &mut self.tx_partial[start..]) {
+            bump(&mut self.counters.memory_faults);
+            self.discard_chain();
+        }
+    }
+
+    fn discard_chain(&mut self) {
+        self.tx_discard = true;
+        self.tx_partial.clear();
+    }
+
+    /// End of packet: queue the frame or count the drop, and start a new chain.
+    fn finish_frame(&mut self) {
+        let c: &mut Counters = &mut self.counters;
+        if self.tx_discard {
+            bump(&mut c.tx_frames_dropped);
+        } else if self.tx_partial.is_empty() {
+            bump(&mut c.tx_empty_frames);
+        } else {
+            let mut frame = std::mem::take(&mut self.tx_partial);
+            if self.tctl & TCTL_PSP != 0 && frame.len() < MIN_FRAME {
+                frame.resize(MIN_FRAME, 0);
+            }
+            bump(&mut c.tx_frames);
+            self.tx_out.push_back(frame);
+        }
+        self.tx_partial.clear();
+        self.tx_chain_descs = 0;
+        self.tx_discard = false;
+    }
+}
+
+/// A descriptor ring from its registers: the length must be non-zero, a multiple of 128 and at most
+/// [`MAX_RING_BYTES`], and `base + length` must not wrap. The base ignores its low four bits.
+pub(super) fn ring(bah: u32, bal: u32, len: u32) -> Option<(u64, u32)> {
+    if len == 0 || len % 128 != 0 || len > MAX_RING_BYTES {
+        return None;
+    }
+    let base = ((u64::from(bah) << 32) | u64::from(bal)) & !0xf;
+    base.checked_add(u64::from(len))?;
+    Some((base, len / 16))
+}
