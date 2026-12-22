@@ -59,6 +59,7 @@ impl Monitor {
 
     /// Hands the follow sink, if any, the serial and console bytes written since the last call.
     pub(super) fn pump_follow(&mut self) {
+        self.pump_tap();
         if let Some(follow) = self.follow.as_mut() {
             let uart = self.bus.uart();
             let console = self.pci.as_ref().map_or(&[][..], PciHost::output);
@@ -118,6 +119,9 @@ impl Monitor {
                 EXTINT_RETRY
             };
             consider(self.last_service + every, WakeReason::Poll);
+        }
+        if let Some(at) = self.control_due() {
+            consider(at, WakeReason::Timer);
         }
         if !self.probes_open.is_empty() {
             // A probe channel never says when the guest will write; look again unless an exit comes first.

@@ -348,7 +348,7 @@ oracle pass unedited.
 
 ### 7.1 The `Control` seam (the sixth seam, L0)
 
-(Status checked 2026-12-21: no such trait exists; see 7.2.)
+(Status checked 2026-12-21: no such trait exists; see 7.2.) **Built 2026-12-22 as stage H4 on branch `claude/h4-control-seam-400149`** (`hvmkit-vm/src/vm/seam.rs`, `ROADMAP.md` row `hypervkit.h4.control-seam`): `Vm::control` returns a `ControlHandle`; commands are `Stop{Graceful|Force}`, `Pause`, `Resume`, `ConsoleInput`, `BalloonTarget` and `QueryStats` (`QueryKvp` and `QueryProbe` are not built); events are pulled with `drain`, there is no sink trait object. Departure from 9: the seam's counters are in `ControlStats`, not `RunReport`, because a `RunReport` field would edit `linux_golden.rs`. Pause is unconfirmed against WHP.
 
 A trait defined at L0 (a cold seam: trait objects allowed, D4), implemented by the embedder, never knowing the transport:
 

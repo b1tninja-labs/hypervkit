@@ -5,7 +5,8 @@ use super::config::check_ram;
 use super::monitor::Monitor;
 use super::multiboot_boot::{self, MultibootReport};
 use super::platform::{chipset_tables, features_buffer, power_management, wall_seconds};
-use super::run_loop::run_vps;
+use super::run_loop::run_vps_limited;
+use super::seam::{ControlConfig, ControlHandle};
 use super::{
     BalloonControl, ConsoleInput, DisplayInput, EXITS, EXTENDED_VM_EXITS, Ending,
     LOCAL_APIC_EMULATION_MODE, MAX_CPUS, RunReport, S5_SLP_TYP, SLEEP_CONTROL_PORT,
@@ -565,8 +566,28 @@ impl Vm {
     /// processor. A halt, an unhandled exit or a failure on any processor ends the run for all of them.
     /// [`RunReport::wake_counts`] says what woke it.
     pub fn run(&mut self, deadline: Duration) -> RunReport {
+        self.run_limited(Some(deadline))
+    }
+
+    /// As [`Vm::run`] with no deadline of its own: the run ends when the guest halts or powers off, an exit cannot be handled,
+    /// a call fails, or a stop arrives ([`Vm::control`], [`Vm::serial_input`]). Nothing ends it otherwise, so take a handle
+    /// that can stop it first.
+    pub fn run_unbounded(&mut self) -> RunReport {
+        self.run_limited(None)
+    }
+
+    fn run_limited(&mut self, deadline: Option<Duration>) -> RunReport {
         let started = Instant::now();
-        let ending = run_vps(&self.partition, &mut self.monitor, started, deadline);
-        self.report(ending, started.elapsed())
+        let ending = run_vps_limited(&self.partition, &mut self.monitor, started, deadline);
+        let elapsed = started.elapsed();
+        self.monitor.finish_control(&ending, elapsed);
+        self.report(ending, elapsed)
+    }
+
+    /// Attaches the `Control` seam (see [`ControlHandle`]) and returns its handle. Take it before the run; a VM without one
+    /// runs exactly as before. A second call replaces the first seam.
+    #[must_use]
+    pub fn control(&mut self, config: ControlConfig) -> ControlHandle {
+        self.monitor.attach_control(config)
     }
 }

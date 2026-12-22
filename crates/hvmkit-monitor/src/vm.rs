@@ -31,6 +31,7 @@ mod platform;
 mod run_loop;
 mod run_report;
 mod schedule;
+mod seam;
 mod stop_state;
 pub mod string_io;
 mod synthdev_wiring;
@@ -58,6 +59,10 @@ pub use run_report::{
     MAX_ENGINE_LOG_LINES, RunReport, WakeCounts, WindowsDiskReport, display_report_text,
     engine_report_text, probe_report_text, windows_clock_text, windows_report_text,
     windows_tsc_hz_text,
+};
+pub use seam::{
+    Command, ConsoleCursor, ControlConfig, ControlHandle, ControlStats, DEFAULT_RING_BYTES,
+    EndSummary, Event, MAX_PENDING_EVENTS, MAX_RING_BYTES, RunState, StatsSnapshot, StopMode,
 };
 pub use synthdev_wiring::{
     DisplayInput, HID_CLASS, KEYBOARD_CLASS, MAX_EVENTS_PER_POLL, MAX_QUEUED_EVENTS, VIDEO_CLASS,
