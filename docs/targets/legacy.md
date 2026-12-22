@@ -1477,3 +1477,14 @@ The flag, the configuration field and the link to the in-process switch exist; *
 - **Gates (2026-12-21, `git archive HEAD` plus the changed files, own target directory):** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps` and `cargo +1.85 check --workspace --all-targets` exit 0; `cargo test --workspace --no-fail-fast`: 3011 passed, 0 failed, 106 ignored (clippy's `too_many_lines` then asked for `build_sim` to be split out of `run`; after it fmt and clippy were re-run and the `hvworker` package re-tested, the full workspace test was not repeated).
 
 **Not done:** step 8, one partition run of the installer with `--legacy-nic ne2000` and then `e1000` (needs the owner's word). **Open** as in 16.34, plus: the MAC, the IRQ and whether two cards may coexist are the owner's.
+
+### 16.36 First run with `--legacy-nic ne2000` (2026-12-21)
+
+One partition run with the owner's word ("Run ne2000"), release build of 58d225f (`CARGO_TARGET_DIR` outside the tree), the argument list of the previous installer run plus `--legacy-nic ne2000 --net-switch --net-peer 10.0.2.2`, 1024 MiB, one processor, 420 s deadline, three Enters sent by the driver (`r16_run.py`, scratch). Ended at the deadline, exit 0, 214,454 exits.
+
+- **What happened:** the installer booted as before and reached `netcfg` ("Starting netcfg v.1.202"); `ps` showed `pfinet`, `devnode -M /dev/net eth0` and `/hurd/netdde` running. The run went no further than the run without a card: no `eth0` configuration, no dialog past netcfg.
+- **The switch and the peer saw nothing:** switch frames in 0 out 0, the guest port sent 0 and received 0, the peer 0 frames. So the guest never transmitted a frame through the card.
+- **What the report cannot say:** it does not print the `LegacyPciCounters` (`mmio_accesses`, `tx_frames`, pump counts), so this run does not show whether `netdde` reached the card's registers at all. The port table has 256 accesses at each of `0xC000`, `0xC100` ... `0xCF00` (the card's I/O BAR is `0xC000`), which is a scan of every `0xC000`-page offset, not a pattern of the NE2000's registers, and there are 25,188 accesses at `0xCF8`, 4096 at `0xCFA` and 8,559 at `0xCFC`; I read that as configuration scanning and do not take it as evidence for or against the card. **Unconfirmed.**
+- **Not shown:** whether `pci-arbiter`/`netdde` found the function, took the pre-placed BAR and IRQ 11, or what stopped it. The e1000 was not run.
+
+**Next, no run needed:** print the `LegacyPciCounters` and the config-space accesses to the card's slot in the run report (a counter, off the default report as the other opt-in lines are), so that one more run answers the question; that run needs the owner's word.
