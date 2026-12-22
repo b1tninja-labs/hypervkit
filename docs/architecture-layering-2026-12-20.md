@@ -237,13 +237,15 @@ Notes on the draw.
 - **Adapters** (`hvworker-netport`, `hvworker-netpeer`): `hvworker-netport` depends on `hvworker-netswitch`, `hvworker-virtio` and
   `hvworker-netvsc` (the last two are L2 siblings), and `hvworker-netpeer`'s only normal dependency is `hvworker-netport` (both
   manifests read 2026-12-20; `-virtio` is a dev-dependency of `-netpeer`). `-netport` is the adapter that uses the allowed sideways
-  pattern: an adapter may depend on two L2 crates; nothing depends on an adapter except L3 (and `-netpeer`, itself an adapter, on
-  `-netport`). Two other edges need a place on M1's allow-list: `hvworker-guestlink` depends on `hvworker-virtio` and
+  pattern: an adapter may depend on two L2 crates; nothing depends on an adapter except the assembly (the `hvworker` program, L4, has
+  normal dependencies on both) and `-netpeer`, itself an adapter, on `-netport`. `hvworker-vm` does not depend on either. Two other edges need a place on M1's allow-list: `hvworker-guestlink` depends on `hvworker-virtio` and
   `hvworker-vmbus`, and `hvworker-virtio` on `hvworker-pci` (an L2 crate on an L1 one, against rule 2). `windows.md` 7.2 placed the
   adapters in L0; this note places them as L2 adapters because of their dependencies (section 8).
 - **`hvworker-vm` is split by module, not by crate** (D2): its monitor part is L0, `platform/*` is L1, `guest_interface/*` is L2,
-  `machine` is L3. Until M5 the files are where they are today; the table of section 4 assigns each existing module to a layer so the
-  check can run before any file moves.
+  `machine` is L3. **The `platform/` and `guest_interface/` directories do not exist yet**: `hvworker-vm/src` is flat today (checked
+  2026-12-21) and they are the layout M5 aims at. Until M5 the files are where they are today; the module-to-layer table is data in
+  `crates/hvworker-vm/tests/layer_check.rs` (M1 landed as 07442b3), not a table in this note. Note that the monitor part (`vm.rs`,
+  `vm/monitor.rs`) names `GuestDialect`, which rule 3 allows only through the dialect allow-list.
 - **The Hyper-V surface is L2 and optional** (D1): `HyperV{dialect, ...}` or `None`. Declaring `None` for the Hurd is a record of intent
   until a behaviour change (with its own default-off field and a test that fails first) makes the monitor honour it
   (`legacy.md` 12.9 note).
@@ -258,8 +260,10 @@ Notes on the draw.
 3. **No layer below L3 names a target.** L0, L1 and L2 public types do not mention `Windows`, `Linux`, `Hurd` or `Multiboot`. The two
    existing exceptions stay and are listed in the allow-list: profile enums named for a wire shape (`WindowsShaped`, `LinuxObserved`) are
    statements about bytes, and `GuestDialect` itself until M4 moves its decision into the profile.
-4. **L3 is pure.** The profile, `validate` and the desugaring have no I/O, no WHP, no clock read, no `unsafe` and no dependency. A
-   profile can be built and validated on any machine; its unit tests need no partition.
+4. **L3 is pure.** The profile, `validate` and the desugaring have no I/O, no WHP, no clock read, no `unsafe` and no dependency
+   beyond the spec types of L0 to L2 that it names (`machine.rs` imports `fb`, `hypercall`, `msr`, `pci_host`, `services`,
+   `AtaCompat`, `GuestDialect`, `OfferProfile` and `hvworker_hv::ic::engine::EngineConfig`, as of 2026-12-21). A profile can be built
+   and validated on any machine; its unit tests need no partition. `validate` does not exist yet (M2).
 5. **Enums that write bytes stay with the wire format** (`IcProfile` in `hvworker-hv`, `NetProfile` in `hvworker-netvsc`, `AtaCompat` in
    `hvworker-virtio`, `StorProfile`, `HypercallProfile`, `OfferProfile` in `hvworker-vm`). L3 selects a variant; it does not own it.
 6. **A seam's default is the old code.** A trait or module boundary extracted from a hard-coded call keeps that call as its default and
@@ -272,7 +276,10 @@ Notes on the draw.
 
 ## 4. The layer-check test (D2)
 
-Lands with M1. **Unconfirmed in detail (a design, not a compiled test).**
+Landed with M1 (07442b3, `crates/hvworker-vm/tests/layer_check.rs`; its `CRATE_ALLOW` and `MODULE_ALLOW` lists are the allow-lists
+and win over any list in this note). The text below is the design; it was **not re-checked against the test file** line by line.
+Edges seen in manifests on 2026-12-21 that this section did not name: `hvworker-nic-legacy` to `hvworker-pci` (the same kind of edge as
+`-virtio` to `-pci`), and `hvworker-proto`, `hvworker-viewer` and `hvworker-testkit`, which have no layer here.
 
 - **Crate edges.** A test reads `cargo metadata --no-deps` and fails on a normal-dependency edge that the layer table forbids. Edges that
   exist today and break a rule are listed in a **dated allow-list that only shrinks**. Dev-dependencies are checked separately and
@@ -302,15 +309,15 @@ naming.)
 | Slot | Holds | Today's field or evidence |
 |---|---|---|
 | name | one of the built-in names, for the report and for `--machine` | none (new) |
-| boot | `LinuxDirect` / `MultibootDirect` / `Firmware` (a legal value `validate` refuses with a blocker until the loader exists) | `guest.linux`; `multiboot: Option<_>` |
-| platform | memory shape, CPUs, tables (ACPI variant, MP tables), interrupts (xApic, PIC injection, I/O APIC), timers, RTC and CMOS, PCI topology, reset policy | `legacy_irq`, `legacy_pc`, `multiboot_smp_tables`, `chipset`, `ram_limit` |
+| boot | `LinuxDirect` / `MultibootDirect` / `Firmware` (a legal value `validate` refuses with a blocker until the loader exists) | none for Linux (the default); `multiboot: Option<_>` is the only discriminator today |
+| platform | memory shape, CPUs, tables (ACPI variant, MP tables), interrupts (xApic, PIC injection, I/O APIC), timers, RTC and CMOS, PCI topology, reset policy | `legacy_irq`, `legacy_pc`, `multiboot_smp_tables`, `chipset`, the function `ram_limit` |
 | interface (the dialect slot, D1) | `HyperV{dialect, wire-format profiles, IC engine, host policy, clock opt-ins}` or `None` | `GuestDialect`, `ic_engine`, `windows_*`, `offer_rdv`, `tsc_hz` |
 | devices | console, virtio set, IDE disk and compatibility, storvsc and netvsc disks and NICs, framebuffer, display | `console`, `net`, `ide`, `windows_disk`, `windows_display`, ... |
-| limits | RAM, CPUs, timeout, unknown-MSR policy | CLI defaults, `ram_limit` |
+| limits | RAM, CPUs, timeout, unknown-MSR policy | CLI defaults, the function `ram_limit` |
 
 What the profile does **not** hold: file paths, secrets, host addresses, per-run state (those are run inputs, as `--kernel` is).
 
-## 6. Migration order: M0 (done) to M7
+## 6. Migration order: M0 and M1 (done) to M7
 
 Each step is its own commit (a rename or move is never mixed with a behaviour change; the moves of M5 are one per commit). Every step
 must pass the four gates of `AGENTS.md` and `cargo +1.85 check` (on a `git archive` copy with a fresh target directory) and the pins
@@ -331,14 +338,17 @@ below. **No step starts a partition.** Any partition run needs the owner's word 
 
 | Step | Change | Changes a call path? | Goldens allowed to change | Gate beyond the common pins |
 |---|---|---|---|---|
-| **M0** (done: 2f0bc51 and f238694) | the resolved-configuration oracle: 134 command lines and 512 device subsets, rendered as text goldens; one `legacy_pc:` line per block landed in f238694 | no | n/a | the oracle passes on today's code |
-| **M1** | the profile as pure data (`hvworker-vm::machine`), the four built-ins of D5, conversions to and from `VmConfig`, the layer-check test of section 4 with its first allow-list | no (nothing calls the new module; it does edit `lib.rs` and adds a directory) | none | round trip: `VmConfig::default()` equals the `linux` profile converted; every M0 case equals the conversion of its desugared profile; a mutation check on one default (break it, watch the test fail) |
+| **M0** (done: 2f0bc51 and f238694) | the resolved-configuration oracle: 134 command lines and 512 device subsets, rendered as text goldens; a `legacy_pc:` line per accepted case (62 `config:` blocks, 72 refused cases) landed in f238694 | no | n/a | the oracle passes on today's code |
+| **M1** (done: 07442b3, 2026-12-21; it also added `tests/resolved_config/conversion.rs` and three lines to `resolved_config_snapshot.rs`) | the profile as pure data (`hvworker-vm::machine`), the four built-ins of D5, conversions to and from `VmConfig`, the layer-check test of section 4 with its first allow-list | no (nothing calls the new module; it does edit `lib.rs` and adds a directory) | none | round trip: `VmConfig::default()` equals the `linux` profile converted; every M0 case equals the conversion of its desugared profile; a mutation check on one default (break it, watch the test fail) |
 | **M2** | one validator behind `check_multiboot`, `check_multiboot_smp`, `check_legacy`, `check_windows` and the `effective_*` methods, which delegate to it | **yes** (rule checks and derived answers) | none: every `checks:` and `derived:` line and every `message:` line byte for byte | each rule appears once in a table test; a reworded refusal is a decision for the owner, not a side effect |
 | **M3** | `--machine <name>` and the old flags as aliases that edit the profile; the profile printed in the report only for a non-`linux` profile | **yes** (the front end builds a profile) | old lines unchanged; new cases appear as **new blocks only** | alias test: each old flag set equals the named profile's resolved configuration; moving `vm_config` and the file-opening assignments out of `main.rs` into the library so the oracle calls the real code (the M0 note's gap); owner sees the new flag before it lands (it adds a public flag) |
 | **M4** | boot from the profile: `VmConfig` becomes the resolved low-level form that the monitor consumes; then the `GuestInterface` seam, then the `Platform` seam, one per commit | **yes** (the largest surface; the hot path possibly) | the `config:` block of every case still what boot is built from; a new field appears as one line per block | **before touching the exit loop: the cost measurement of D4 is recorded**; a recording-double test per seam that the default receives exactly the calls the old code made, in the same order; the existing mutation-audit survivor tests still pass |
 | **M5** | module namespaces (`platform`, `guest_interface`, the `::pc` and `::apic` split of the chipset crate, `::multiboot` and `::linux` in the boot crate) with `pub use` shims at the old paths; the ATA model out of `hvworker-virtio` into a neutral storage crate **only if** a second consumer exists (decided by the check, D2) | **yes** (paths only) | none | number of passed tests unchanged; docs citing old paths still resolve through the shims; one move per commit |
 | **M6** | new members as profile values: `multiboot-pc` named, `windows-hyperv` and `windows-pc` accepted by the data model and refused by `validate` with their blockers; each new profile has its own golden | no for the default; **yes** for the new paths | new blocks only | Linux untouched by construction: it never selects them |
 | **M7** | tighten the checks (an allow-list that only shrinks, the `hvworker-sys` edge question closed); optionally one Linux partition run recorded as a new baseline, **only with the owner's word** | no | none | the allow-list diff is read in review |
+
+**Section 6 was not updated for the D7 and D8 reversals** (a low crate extracted at M4, the `Control` seam, a bounded profile text form,
+the protocol and supervisor order): read D7 and its amendment for those; where they differ from the rows above, the amendments win.
 
 **Which steps need a quiet tree.** M0 only added files. **M1 and every later step touch files other agents edit** (`vm/config.rs`,
 `cli.rs`, `lib.rs`, `handle.rs`, `multiboot_boot.rs`, the chipset and boot crates, and a working-tree change in
@@ -369,14 +379,14 @@ none is fixed by a refactor.
 
 | Subject | Target documents | This note | Effect |
 |---|---|---|---|
-| Home of the profile and the L0 traits | `windows.md` 7.10 item 1 leans to a new `hvworker-machine` crate; `windows.md` 7.6 proposes a `hvworker-fw` and a `hvworker-storage` crate; `linux.md` 7.5 and `legacy.md` 12.8 a module of `hvworker-vm` | a module of `hvworker-vm`; no new crate (D2) | `windows.md` 7.6 rows marked "new crate" become "later, when forced" |
-| Dialect as a field of the profile | `windows.md` 7.4: `interface.hv_surface.dialect`; `legacy.md` 12.8: `hyperv: Option<HypervProfile>` inside the interface set | a separate slot beside boot and platform (D1) | **possible conflict, see the reading below** |
+| Home of the profile and the L0 traits | `windows.md` 7.10 item 1 leans to a new `hvworker-machine` crate; `windows.md` 7.6 proposes a `hvworker-fw` and a `hvworker-storage` crate; `linux.md` 7.5 and `legacy.md` 12.8 a module of `hvworker-vm` | a module of `hvworker-vm`; no new crate for M1 to M3 (D2); the D7 amendment extracts one low crate at M4, as `windows.md` 7.14 proposes | `windows.md` 7.6 rows marked "new crate" become "later, when forced" |
+| Dialect as a field of the profile | `windows.md` 7.4: `interface.hv_surface.dialect`; `legacy.md` 12.8: `hyperv: Option<HypervProfile>` inside the interface set | a separate slot beside boot and platform (D1) | `windows.md` 7.4 already puts `hv_surface` in a slot beside boot and platform, so only `legacy.md` 12.8 nests it; see the reading below |
 | Serialised profile | `windows.md` 7.12 item 1: a text form is required once there is a supervisor | deferred with the supervisor (D3, D7) | consistent: this note adds no supervisor |
-| The `Control` seam (a sixth seam) | `windows.md` 7.12 item 2 adds it | not added (D7) | the L5 slot stays empty |
-| Layer check timing | `windows.md` 7.7 rule 7: with M1; `legacy.md` 12.10: M7 | with M1, an allow-list that only shrinks | follows `windows.md`; M7 tightens |
-| Step order | `windows.md` 7.8 has M4 extracting seams before module moves; `legacy.md` 12.10 has M4 booting from the profile first and M5 moving modules; `linux.md` 7.7 moves modules after the resolver | boot-from-profile, then the two seams, then module moves (M4 then M5) | M4 is split in three commits |
-| `hvworker-netport` and `-netpeer` layer | `windows.md` 7.2: L0 | L2 adapters: `-netport` depends on two L2 crates, `-netpeer` on `-netport` | not a code move |
-| `hvworker-sys` edges | `legacy.md` 12.6: depends on `-boot`, `-hv`, `-vmbus` | dev-dependencies only, per the manifest read on 2026-12-20 | open check in section 4 |
+| The `Control` seam (a sixth seam) | `windows.md` 7.12 item 2 adds it | not added when written (D7); **reversed by the D7 amendment** (a hyperward replacement is in scope), so `windows.md` 7.12 item 2 and 7.14 stand | follow the amendment |
+| Layer check timing | `windows.md` 7.7 rule 7: with M1; `legacy.md` 12.10 said M7, but `legacy.md` now says M1 (its 16.3) | with M1, an allow-list that only shrinks | agreed; M7 tightens |
+| Step order | `windows.md` 7.8 has M4 extracting seams before module moves; `legacy.md` 12.10 is now superseded and adopts this order; `linux.md` 7.7 is now a pointer to this note | boot-from-profile, then the two seams, then module moves (M4 then M5) | M4 is split in three commits |
+| `hvworker-netport` and `-netpeer` layer | `windows.md` 7.2 lists `-netpeer` (and `-netswitch`) in L0; `-netport` is not in 7.2, and `windows.md` 7.13 says 7.2 was wrong there | L2 adapters: `-netport` depends on two L2 crates, `-netpeer` on `-netport` | not a code move |
+| `hvworker-sys` edges | `legacy.md` 12.6: depends on `-boot`, `-hv`, `-vmbus` (`legacy.md` now marks that wrong, dev-dependencies only, its 16.2) | dev-dependencies only, per the manifest read on 2026-12-20 | agreed; the remaining open check is in section 4 |
 | Repository | `windows.md` 7.12 recommends K1 | deferred (D9) | no relocation |
 | Guest agent | `windows.md` 7.12 item 4 names a Rust agent as one answer | none when written (D10); reversed, Rust agents (see D10) | none |
 
@@ -391,7 +401,8 @@ author judged the first reading the one that keeps one name per machine; **flagg
 
 - It does not change code, a flag, a test or a golden.
 - It does not answer O1 to O10, the `W11` to `W15` and `B-Q1` to `B-Q11` questions, or any other open owner question of `AGENTS.md`.
-- It does not claim any size, count or timing; the three documents' figures carry their own dates.
+- It claims few sizes, counts or timings (section 6 states 134 command lines and 512 subsets, from the M0 note); the three documents'
+  figures carry their own dates.
 - No partition, VM or Hyper-V script was started; nothing was downloaded; nothing under `D:\hurd` was opened.
 - Unconfirmed in this note (from memory or inference): the details of the layer-check test (section 4); that M1 needs the quiet tree
   only because of `lib.rs` and the module table; that the margin for the exit-loop measurement can be set when its baseline is recorded;
