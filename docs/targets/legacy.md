@@ -27,14 +27,14 @@ tool; `docs/hurd-plan.md` section 0 records the same for the PC/AT, ATA, 8259, 8
 `multiboot-refs.md` in the shared notes folder, says another session read the Multiboot 0.6.96 text from an unmerged `primarysource`
 branch (GRUB `multiboot` branch commit 45f169e, `doc/multiboot.texi`) and gives section refs: header `multiboot§3.1.1` to `§3.1.4`, machine
 state `§3.2`, information structure `§3.3`. That is **sibling** evidence: until the collection is served here (the owner restarts
-`primarysource`; `ROADMAP.md` row `hurd.sources.multiboot` is `[open]` and is not a step hvworker can take) the Multiboot constants in
-`hvworker-boot` stay **unconfirmed against the text** in this repository's own records. Multiboot **2** is not in that note and is not
+`primarysource`; `ROADMAP.md` row `hurd.sources.multiboot` is `[open]` and is not a step hvmkit can take) the Multiboot constants in
+`hvmkit-boot` stay **unconfirmed against the text** in this repository's own records. Multiboot **2** is not in that note and is not
 covered anywhere in this repository (section 2.2).
 
 ## 1. The class and what a member needs
 
 "Legacy" here means a guest that expects a PC/AT-style machine and **no Hyper-V enlightenments**: it will not use VMBus, SynIC or
-hypercalls (the Hyper-V CPUID leaves hvworker shows to every guest are, for such a guest, noise; whether they hurt gnumach is
+hypercalls (the Hyper-V CPUID leaves hvmkit shows to every guest are, for such a guest, noise; whether they hurt gnumach is
 **unconfirmed**, and the `[reported]` Hyper-V Generation 1 boot of the image shows the same leaves, `docs/hurd-plan.md` section 1.1).
 Its devices are the ones the chipset crate models, its disk is IDE, and its clock tick is the 8254.
 
@@ -56,19 +56,19 @@ The boundary: **a legacy guest asks the monitor to be a PC, not to be Hyper-V.**
 
 | Need | Where it lives today | State |
 |---|---|---|
-| Multiboot 1 header search, ELF32 `PT_LOAD` loader, module placement, info structure, memory map | `hvworker-boot`: `multiboot.rs`, `elf.rs`, `loader`, `bootinfo` (pure; d14979a) | **code**; constants **unconfirmed against the text** |
-| 32-bit protected-mode entry (EAX magic, EBX info, flat segments, paging off, IF clear), GDT placement | `hvworker-vm::multiboot_entry`, `vm::multiboot_boot`, `Vm::boot_multiboot_with_config`, `hvworker-sys` `Entry32` | **run** (`docs/multiboot-real-run-2026-12-20.md`: CR0 0x11, EFLAGS 0x46, EAX 0x2BADB002, a readable info block, a module and a command line read back) |
+| Multiboot 1 header search, ELF32 `PT_LOAD` loader, module placement, info structure, memory map | `hvmkit-boot`: `multiboot.rs`, `elf.rs`, `loader`, `bootinfo` (pure; d14979a) | **code**; constants **unconfirmed against the text** |
+| 32-bit protected-mode entry (EAX magic, EBX info, flat segments, paging off, IF clear), GDT placement | `hvmkit-vm::multiboot_entry`, `vm::multiboot_boot`, `Vm::boot_multiboot_with_config`, `hvmkit-sys` `Entry32` | **run** (`docs/multiboot-real-run-2026-12-20.md`: CR0 0x11, EFLAGS 0x46, EAX 0x2BADB002, a readable info block, a module and a command line read back) |
 | Real-mode entry for a boot sector or a BIOS-less real-mode image | WHP's reset state is real mode (`spike.run`); **no real-mode boot path exists** | not built |
 | BIOS `INT 10h/13h/15h/16h/1Ah` | nothing | not built (`hurd.bios`, `[open]`) |
 | A20 | state only: 8042 command and port 0x92 bit, "starts enabled", never aliases memory (a partition cannot mask line 20) | **run**, `docs/legacy-devices-real-run-2026-12-20.md`; every register fact **unconfirmed** |
-| 8259 pair, 8254 channel 0 and 2, tick delivery | `hvworker-chipset` `pic`, `pit`; `vm::extint` queues PIC vectors and writes a pending interruption into processor 0 | **run**: three ticks counted while halted, running, and after `sti` (`dev.pit.delivery`, `hurd.pit-delivery`, both `[ok]`); a guest that enables its local APIC, an interrupt shadow, a second processor and gnumach's own clock are **not** shown |
-| CMOS (memory size map, equipment, checksum), 8042 + keyboard replies, port 0x92, 8237 DMA registers and page registers, VGA register stubs, floppy/COM2/LPT absent | `hvworker-chipset` `cmos_map`, `i8042`, `dma`, `vga`, `pcmisc`; `ChipsetHost::with_legacy_pc` | **run** (read-back of the designed values), all **unconfirmed** facts (`docs/legacy-pc-devices-2026-12-20.md`) |
+| 8259 pair, 8254 channel 0 and 2, tick delivery | `hvmkit-chipset` `pic`, `pit`; `vm::extint` queues PIC vectors and writes a pending interruption into processor 0 | **run**: three ticks counted while halted, running, and after `sti` (`dev.pit.delivery`, `hurd.pit-delivery`, both `[ok]`); a guest that enables its local APIC, an interrupt shadow, a second processor and gnumach's own clock are **not** shown |
+| CMOS (memory size map, equipment, checksum), 8042 + keyboard replies, port 0x92, 8237 DMA registers and page registers, VGA register stubs, floppy/COM2/LPT absent | `hvmkit-chipset` `cmos_map`, `i8042`, `dma`, `vga`, `pcmisc`; `ChipsetHost::with_legacy_pc` | **run** (read-back of the designed values), all **unconfirmed** facts (`docs/legacy-pc-devices-2026-12-20.md`) |
 | Guest reset (8042 `0xFE`, port 0x92 bit 0) | ends the run as `Ending::GuestReset`, exit code 0; no restart | **run** (`docs/guest-reset-real-run-2026-12-20.md`) |
-| 16550 COM1 with receive and IRQ4 | `hvworker-chipset::uart::Uart16550Rx`; input capped at 4096 bytes, overflow counted | model + wiring; **IRQ4 delivery to a guest not shown**; the stubs poll |
-| IDE PIO disk (0x1F0 to 0x1F7, 0x3F6, IRQ14), read-only, `--ide-compat strict|legacy` | `hvworker-virtio::ata::AtaDisk` over `BlockBackend`, attached by the chipset host behind `--legacy-irq` and `--ide-disk` | **run** for IDENTIFY and READ SECTORS by polling with `rep insw` (`docs/multiboot-cli-real-run-2026-12-20.md`); **IRQ14 shown with a stub guest (section 16.1; was "in progress" when written)**; the model's command semantics are **unconfirmed** (`docs/ata-libata-crosscheck-2026-12-20.md`: neither libata source nor the ATA specification was readable) |
+| 16550 COM1 with receive and IRQ4 | `hvmkit-chipset::uart::Uart16550Rx`; input capped at 4096 bytes, overflow counted | model + wiring; **IRQ4 delivery to a guest not shown**; the stubs poll |
+| IDE PIO disk (0x1F0 to 0x1F7, 0x3F6, IRQ14), read-only, `--ide-compat strict|legacy` | `hvmkit-virtio::ata::AtaDisk` over `BlockBackend`, attached by the chipset host behind `--legacy-irq` and `--ide-disk` | **run** for IDENTIFY and READ SECTORS by polling with `rep insw` (`docs/multiboot-cli-real-run-2026-12-20.md`); **IRQ14 shown with a stub guest (section 16.1; was "in progress" when written)**; the model's command semantics are **unconfirmed** (`docs/ata-libata-crosscheck-2026-12-20.md`: neither libata source nor the ATA specification was readable) |
 | String port I/O (`rep insw`) and string MMIO (`movs`, `stos`) | `vm::string_io`, `vm::mmio_string` | **run** for 16- and 32-bit code with paging off (`docs/string-mmio-real-run-2026-12-20.md`); 64-bit and paging-on code are refused by design and counted |
-| Wide MMIO decoder, a refusal ends the run and is counted by name | `hvworker-sys::mmio_decode`, `vm::mmio_bridge` | **code** |
-| SMP: MP floating pointer and `PCMP` table, ACPI RSDP/RSDT/XSDT/MADT at 0xE0000 to 0xFFFFF | `hvworker-boot::smp_tables`, placed by `--multiboot-smp-tables` (needs `--cpus` of 2 or more) | **run**: a stub found every table with checksum 0 at 2 and 4 CPUs (`docs/multiboot-smp-tables-real-run-2026-12-20.md`); the MP layout is **unconfirmed (from memory)**, the ACPI half was read from the specification |
+| Wide MMIO decoder, a refusal ends the run and is counted by name | `hvmkit-sys::mmio_decode`, `vm::mmio_bridge` | **code** |
+| SMP: MP floating pointer and `PCMP` table, ACPI RSDP/RSDT/XSDT/MADT at 0xE0000 to 0xFFFFF | `hvmkit-boot::smp_tables`, placed by `--multiboot-smp-tables` (needs `--cpus` of 2 or more) | **run**: a stub found every table with checksum 0 at 2 and 4 CPUs (`docs/multiboot-smp-tables-real-run-2026-12-20.md`); the MP layout is **unconfirmed (from memory)**, the ACPI half was read from the specification |
 | SMP: starting an application processor | the hypervisor owns INIT and SIPI under xApic emulation; a freshly created processor other than 0 is suspended until a start event | **run**: a stub started 1, 3 and 4 APs through the memory-mapped local APIC with no monitor change (`docs/smp-startup-2026-12-20.md`, `docs/ap-start-real-run-2026-12-20.md`) |
 | Legacy NIC | none | not built (`hurd.nic`, `[open]`); candidate datasheets are in the sibling note `nic-datasheets.md` (not read in detail here) |
 | VGA text, PS/2 keyboard device producing keys | VGA register stubs only; the 8042 never produces a key | not built; the Hurd plan chooses a serial console (owner question Q9) |
@@ -92,7 +92,7 @@ field, a video block (gnumach may want none), any kernel using the a.out kludge 
 
 Different magic and header, tag-based information, and an architecture field; the tags a GRUB-targeted kernel expects include a
 memory map, a module list, a command line, a framebuffer and, for 64-bit kernels, an EFI system table pointer. **Nothing exists.** The
-design question is whether it is a second parser in `hvworker-boot` beside `multiboot.rs` (recommended if wanted at all: same loader,
+design question is whether it is a second parser in `hvmkit-boot` beside `multiboot.rs` (recommended if wanted at all: same loader,
 a second info builder) and which of the tags may be left out. Gate: a Multiboot 2 kernel the owner wants run. Owner question L3.
 
 ### 2.3 BIOS services: the "minimal BIOS or never" decision
@@ -108,7 +108,7 @@ This is the one boundary decision that costs the most and decides whether "GRUB 
 Recommendation for the design (not a decision): **A first, B only as the last rung and only if the owner wants a guest that cannot be
 direct-loaded**; C is out unless the owner changes the download rule. The plan's own verdict is the same (`docs/hurd-plan.md` section
 3.1: "last"). What B would additionally need, listed so it is not underestimated: a real-mode entry (reset state is real mode; the
-register set in `hvworker-sys::reg` (section 16.2: the general registers exist; what is missing is real-mode entry) needs flags handling for carry-flag errors), an INT
+register set in `hvmkit-sys::reg` (section 16.2: the general registers exist; what is missing is real-mode entry) needs flags handling for carry-flag errors), an INT
 dispatch that does not confuse the exit decoder, a BIOS data area (memory size at 0x413, tick count at 0x46C), and the PIT, PIC and A20
 that real-mode code uses (all of which exist now behind `--legacy-irq`).
 
@@ -146,7 +146,7 @@ Design choices the class has to hold, each with the owner or evidence gate:
 
 ## 5. What the hand-assembled rehearsals prove, and what a real gnumach still has to
 
-The stubs are 2 KiB kernels assembled in Rust (`crates/hvworker/tests/common/mod.rs`, `stub_asm/mod.rs`); no binary is in the
+The stubs are 2 KiB kernels assembled in Rust (`crates/hvmkit/tests/common/mod.rs`, `stub_asm/mod.rs`); no binary is in the
 repository. They are **not drivers** and some poll where a kernel would wait; the IRQ14, serial and rehearsal stubs take interrupts.
 
 **Proved (one real partition each, 2026-12-20, owner-approved partition runs):**
@@ -179,7 +179,7 @@ runs of the ignored tests (and the widening of the envelope as needed), but neit
 
 | Rung | What | Status at 76797ae | Gate |
 |---|---|---|---|
-| **R0** | Obtain and cite the Multiboot spec, and optionally the ATA, 8259, 8254, PCI, NIC references | **`[open]`.** Multiboot text exists in a sibling session's fetched copy but is not served here; nothing else exists in any catalogue (`hurd.sources`, `hurd.sources.multiboot`) | owner restarts `primarysource` (not hvworker's step); Q2 for anything fetched |
+| **R0** | Obtain and cite the Multiboot spec, and optionally the ATA, 8259, 8254, PCI, NIC references | **`[open]`.** Multiboot text exists in a sibling session's fetched copy but is not served here; nothing else exists in any catalogue (`hurd.sources`, `hurd.sources.multiboot`) | owner restarts `primarysource` (not hvmkit's step); Q2 for anything fetched |
 | **R1** | Multiboot header, ELF32 loader, modules, info structure, memory map | **built, run** (stubs only); layouts unconfirmed against the text | none further; verify against the text when served |
 | **R2** | 32-bit entry (`Entry32`, registers, decoder mode) | **built, run**; some registers not read back | none |
 | **R2b** | real run of the entry | **done** (`docs/multiboot-real-run-2026-12-20.md`) | superseded |
@@ -198,13 +198,13 @@ runs of the ignored tests (and the widening of the envelope as needed), but neit
 **The next five rungs, in order** (what to do next, not a schedule; each is independently verifiable and none starts a partition without
 the owner's word where the plan says so):
 
-1. **R0 for Multiboot:** verify the constants in `hvworker-boot` and every statement in `docs/hurd-plan.md` section 3.2 against the
+1. **R0 for Multiboot:** verify the constants in `hvmkit-boot` and every statement in `docs/hurd-plan.md` section 3.2 against the
    text once `primarysource` serves it, and cite refs (documents only; a pass of an hour). Until then every Multiboot fact is
    unconfirmed here. Gate: the owner's restart.
 2. **[done, see section 16]** **R5c, IDE IRQ14 delivery** with the stub kernel (read `docs/ide-irq-real-run-*.md` when it lands). Gate: a partition run, within the already approved envelope.
 3. **The mini-gnumach rehearsal** (read `docs/hurd-rehearsal-*.md` when it lands): a stub that behaves like a kernel (turns paging on, programs the APIC, reads back every register, uses PIC and PIT and IDE interrupts together). Its job is to move items 2, 3, 4 and the register read-back of section 5 from "unknown" to "measured" **before** a real kernel is tried. Gate: partition runs.
-4. **Paging-on string I/O and string MMIO**, if the rehearsal or a real kernel shows the refusal is hit: a decision, not an assumption (the refusal is deliberate; lifting it needs a translation story: `WHvTranslateGva` exists in `hvworker-sys`, **code**). Gate: evidence from item 3, then a failing test first.
-5. **[done, see section 16; the five rungs are restated in 16.5]** **R6, the gnumach banner on serial, no disk.** Gate: Q1, Q4 (the owner places the kernel and the two server files outside `D:\hurd`; hvworker reads them in place, as it reads the WSL kernel), Q12. This is the measuring milestone: it replaces the unconfirmed list with observations. R7 (read-only root) follows with Q3.
+4. **Paging-on string I/O and string MMIO**, if the rehearsal or a real kernel shows the refusal is hit: a decision, not an assumption (the refusal is deliberate; lifting it needs a translation story: `WHvTranslateGva` exists in `hvmkit-sys`, **code**). Gate: evidence from item 3, then a failing test first.
+5. **[done, see section 16; the five rungs are restated in 16.5]** **R6, the gnumach banner on serial, no disk.** Gate: Q1, Q4 (the owner places the kernel and the two server files outside `D:\hurd`; hvmkit reads them in place, as it reads the WSL kernel), Q12. This is the measuring milestone: it replaces the unconfirmed list with observations. R7 (read-only root) follows with Q3.
 
 ## 7. Legacy-only versus shared core
 
@@ -212,22 +212,22 @@ Derived from `docs/layout.md` and the module tree (**code**); the target a crate
 
 | Piece | Where today | Class |
 |---|---|---|
-| `hvworker-sys` (WHP bindings, run loop, registers, interrupts, decoders, `Entry32`) | one crate | **shared** (the only `unsafe`); the wide decoder, `Entry32`, string I/O context and `final_path` serve legacy but are generic |
-| `hvworker-boot`: bzImage, framebuffer | | **Linux-shaped** (ACPI and `smp_tables` stay shared at the top of the crate: section 16.3) |
-| `hvworker-boot`: `multiboot`, `elf`, `loader`, `bootinfo`, `smp_tables` | same crate | **legacy-only** by content; sits in a crate named "boot" with Linux code |
-| `hvworker-chipset`: `pic`, `pit`, `uart`, `cmos_map`, `i8042`, `dma`, `vga`, `pcmisc` | one crate | **legacy-only** |
-| `hvworker-chipset`: `ioapic`, `hpet`, `rtc` | same crate | **shared** (Windows plans use them; the legacy path uses the RTC) |
-| `hvworker-virtio`: `ata` | beside virtio devices | **legacy-only**, in a crate whose name says otherwise (the model depends only on `BlockBackend`) |
-| `hvworker-vm`: `multiboot_entry`, `vm::multiboot_boot`, `vm::extint`, `vm::mmio_string`, `vm::string_io`, `chipset_host` (legacy parts) | one crate | **legacy-only** modules inside the monitor |
-| `hvworker-vm`: hypercall, SynIC, VMBus wiring, IC, storvsc, netvsc | | **Hyper-V guests** (Linux and Windows) |
-| `hvworker-pci`, `hvworker-netswitch`, `-netport`, `-netpeer` | | **shared**; a legacy NIC would add a model beside them |
-| CLI flags `--multiboot-*`, `--legacy-irq`, `--ide-*` | `hvworker/src/cli.rs` | **legacy-only** |
+| `hvmkit-sys` (WHP bindings, run loop, registers, interrupts, decoders, `Entry32`) | one crate | **shared** (the only `unsafe`); the wide decoder, `Entry32`, string I/O context and `final_path` serve legacy but are generic |
+| `hvmkit-boot`: bzImage, framebuffer | | **Linux-shaped** (ACPI and `smp_tables` stay shared at the top of the crate: section 16.3) |
+| `hvmkit-boot`: `multiboot`, `elf`, `loader`, `bootinfo`, `smp_tables` | same crate | **legacy-only** by content; sits in a crate named "boot" with Linux code |
+| `hvmkit-chipset`: `pic`, `pit`, `uart`, `cmos_map`, `i8042`, `dma`, `vga`, `pcmisc` | one crate | **legacy-only** |
+| `hvmkit-chipset`: `ioapic`, `hpet`, `rtc` | same crate | **shared** (Windows plans use them; the legacy path uses the RTC) |
+| `hvmkit-virtio`: `ata` | beside virtio devices | **legacy-only**, in a crate whose name says otherwise (the model depends only on `BlockBackend`) |
+| `hvmkit-vm`: `multiboot_entry`, `vm::multiboot_boot`, `vm::extint`, `vm::mmio_string`, `vm::string_io`, `chipset_host` (legacy parts) | one crate | **legacy-only** modules inside the monitor |
+| `hvmkit-vm`: hypercall, SynIC, VMBus wiring, IC, storvsc, netvsc | | **Hyper-V guests** (Linux and Windows) |
+| `hvmkit-pci`, `hvmkit-netswitch`, `-netport`, `-netpeer` | | **shared**; a legacy NIC would add a model beside them |
+| CLI flags `--multiboot-*`, `--legacy-irq`, `--ide-*` | `hvmkit/src/cli.rs` | **legacy-only** |
 
 ## 8. Cross-target boundary
 
 **What legacy must not push into Linux or Windows paths** (each is a rule, and most are already enforced by a pinned test):
 
-1. No default change. `VmConfig::multiboot` is `None`, `legacy_irq` false, `ide` `None`, `multiboot_smp_tables` false; a Linux run is byte-identical, pinned by `crates/hvworker-vm/tests/linux_golden.rs` and `crates/hvworker/tests/linux_golden_cli.rs`. Any new legacy field is off by default and needs the same pin.
+1. No default change. `VmConfig::multiboot` is `None`, `legacy_irq` false, `ide` `None`, `multiboot_smp_tables` false; a Linux run is byte-identical, pinned by `crates/hvmkit-vm/tests/linux_golden.rs` and `crates/hvmkit/tests/linux_golden_cli.rs`. Any new legacy field is off by default and needs the same pin.
 2. No legacy flag changes the Windows profile and no Windows flag changes a legacy run (the combination rules are usage errors: `--ide-disk` needs `--legacy-irq`, `--legacy-irq` and `--multiboot-smp-tables` need `--multiboot-kernel`, `--multiboot-kernel` refuses every Linux, PCI, framebuffer, VMBus and Windows option).
 3. No new unclaimed-port policy for Linux: the "unclaimed reads all ones" policy is global; the 8042, port 0x92, DMA and VGA answers exist **only** under `with_legacy_pc`. A change to the global policy (for example answering 0 for CMOS) would change Linux transcripts.
 4. The memory-access exit has one decoder (`mmio_bridge::emulate`); string MMIO is reached only for an exit the bridge refused as a string operation. Legacy work extends the decoder behind that rule and does not add a parallel path.
@@ -236,7 +236,7 @@ Derived from `docs/layout.md` and the module tree (**code**); the target a crate
 7. `GuestReset` ends a run only when a legacy PC device records the request; the Linux path never records one.
 8. Linux's `Vm` offers the Hyper-V interface to every guest; the legacy target accepts that (it does not ask for a different CPUID). If gnumach misbehaves on it, the fix is a legacy-only CPUID profile behind a flag, not a change to the default.
 
-**What legacy takes from the shared core and must keep stable:** `hvworker-sys`'s run loop and exit decode, the `Hypervisor` trait, `GuestMemory`, the chipset `Clock`/`TimeSource` traits, `BlockBackend`, `PortBus`, `RunReport` and the monitor loop.
+**What legacy takes from the shared core and must keep stable:** `hvmkit-sys`'s run loop and exit decode, the `Hypervisor` trait, `GuestMemory`, the chipset `Clock`/`TimeSource` traits, `BlockBackend`, `PortBus`, `RunReport` and the monitor loop.
 
 ## 9. Invariants of this target
 
@@ -261,7 +261,7 @@ Derived from `docs/layout.md` and the module tree (**code**); the target a crate
 | 5 | The IDE model's behaviour for an old driver (`legacy` command set) is a guess | `docs/ata-libata-crosscheck-2026-12-20.md` | rehearsal and R7 |
 | 6 | Time and RAM: the envelope's 60 s and 256 MiB may be too small for a Hurd boot | plan section 7 | Q6 |
 | 7 | Image safety: two Hyper-V VMs use the Hurd disks | `docs/hurd-plan.md` sections 1.1 and 6.2 | the copy rule; never open `D:\hurd` |
-| 8 | `hvworker-boot` and `hvworker-virtio` hold legacy code under Linux-shaped names, so a Linux reviewer may touch legacy files | section 7 | the RFC below |
+| 8 | `hvmkit-boot` and `hvmkit-virtio` hold legacy code under Linux-shaped names, so a Linux reviewer may touch legacy files | section 7 | the RFC below |
 | 9 | The boot-protocol surface is Multiboot 1 only; the class advertises more | section 1 | owner question L3 |
 | 10 | A reset ends the run; a kernel that expects a reboot (some installers) stops | `docs/guest-reset-real-run-2026-12-20.md` | a restart design is an owner question, not built |
 | 11 | A new parser of an untrusted disk (an ext2 reader, route (ii) of the plan) | plan risk 8 | bounded and fuzzed if ever built; Q4 prefers owner-extracted files |
@@ -273,7 +273,7 @@ Derived from `docs/layout.md` and the module tree (**code**); the target a crate
 
 Another pass is working an **IDE IRQ14** run and another a **mini-gnumach rehearsal**; neither had a document at this writing
 (`docs/ide-irq-real-run-*.md` and `docs/hurd-rehearsal-*.md` did not exist at 76797ae, and the working tree had uncommitted edits to
-`crates/hvworker-vm/src/vm/{config,handle}.rs`, `multiboot_boot.rs`, `crates/hvworker/src/cli.rs` and three `survivors6_*` test files
+`crates/hvmkit-vm/src/vm/{config,handle}.rs`, `multiboot_boot.rs`, `crates/hvmkit/src/cli.rs` and three `survivors6_*` test files
 that this pass did not read). When those documents appear, update section 1.1 (IRQ14, serial IRQ4, register read-back), section 5 and
 the status column of section 6. Nothing here assumes their outcome.
 
@@ -299,18 +299,18 @@ rule is one place to pin.
 
 ### 12.2 Proposal L-B: module layout, no new crates yet
 
-Keep crates; add namespaces that say the target: `hvworker-chipset::pc` (legacy devices, re-exporting `pic`, `pit`, `cmos_map`, `i8042`,
-`dma`, `vga`, `pcmisc`, `uart`) beside `hvworker-chipset::apic` (`ioapic`, `hpet`, `rtc`); `hvworker-boot::multiboot` (header, loader,
-bootinfo, smp_tables) beside `hvworker-boot::linux` (bzImage, acpi build for Linux); `hvworker-vm::legacy` for `multiboot_entry`,
+Keep crates; add namespaces that say the target: `hvmkit-chipset::pc` (legacy devices, re-exporting `pic`, `pit`, `cmos_map`, `i8042`,
+`dma`, `vga`, `pcmisc`, `uart`) beside `hvmkit-chipset::apic` (`ioapic`, `hpet`, `rtc`); `hvmkit-boot::multiboot` (header, loader,
+bootinfo, smp_tables) beside `hvmkit-boot::linux` (bzImage, acpi build for Linux); `hvmkit-vm::legacy` for `multiboot_entry`,
 `multiboot_boot`, `extint`, `mmio_string`, `string_io`. These are renames of module paths with `pub use` shims at the old paths so no test
 or documentation reference breaks in one step. Benefit: grep-by-target, review ownership; cost: churn in `docs/` that cite module paths
 (the docs cite them heavily).
 
 ### 12.3 Proposal L-C: a crate per target, only when a second member forces it
 
-Do **not** split now. Create `hvworker-legacy` (or `hvworker-pcat`) only if (a) a second legacy-class member needs code the first does
-not, or (b) the dependency direction needs it: `hvworker-virtio::ata` is the existing case where a legacy-only model sits in the virtio
-crate; moving it to a `hvworker-ata` crate (the plan's R4 name) is a clean first step, because the model depends only on `BlockBackend`.
+Do **not** split now. Create `hvmkit-legacy` (or `hvmkit-pcat`) only if (a) a second legacy-class member needs code the first does
+not, or (b) the dependency direction needs it: `hvmkit-virtio::ata` is the existing case where a legacy-only model sits in the virtio
+crate; moving it to a `hvmkit-ata` crate (the plan's R4 name) is a clean first step, because the model depends only on `BlockBackend`.
 Nothing else moves until a second member exists.
 
 ### 12.4 Feature flags: recommend **not** now
@@ -327,8 +327,8 @@ See section 13.
 
 The owner's direction (relayed 2026-12-20) is to make the per-target structure the main deliverable: layers, a first-class machine
 profile, dependency rules and a migration path. Everything here is a **design**; no code moved. Facts it starts from (**code**, read
-from `Cargo.toml` files and the module tree at 76797ae): `hvworker-vm` depends on `-sys`, `-boot`, `-hv`, `-vmbus`, `-netvsc`,
-`-pci`, `-chipset` and `-virtio`; `hvworker-sys` (the only `unsafe`) depends on `-boot`, `-hv` and `-vmbus` (**wrong: dev-dependencies only, section 16.2**; the reason was **not
+from `Cargo.toml` files and the module tree at 76797ae): `hvmkit-vm` depends on `-sys`, `-boot`, `-hv`, `-vmbus`, `-netvsc`,
+`-pci`, `-chipset` and `-virtio`; `hvmkit-sys` (the only `unsafe`) depends on `-boot`, `-hv` and `-vmbus` (**wrong: dev-dependencies only, section 16.2**; the reason was **not
 checked** here; a layering rule in 12.7 would forbid it); the target is chosen at run time by `VmConfig` fields (`dialect`,
 `multiboot`, `legacy_irq`, `legacy_pc`, `ide`, `ide_compat`, `com1_input`, `multiboot_smp_tables`, a dozen `windows_*` fields) whose
 legality is spread over `check_multiboot`, `check_multiboot_smp`, `check_legacy` and `check_windows` in `vm/config.rs`, and over the
@@ -336,18 +336,18 @@ CLI parser, which holds the same rules a second time.
 
 | Layer | Question it answers | Contains (today's location in brackets) |
 |---|---|---|
-| **L0 core** | how a guest runs on WHP at all | WHP bindings and exit decode (`hvworker-sys`); guest memory; the `Hypervisor` trait and run loop, exit dispatch, scheduling and the monitor (`vm/{hypervisor,run_loop,schedule,monitor,exits}`); the port and MMIO **bus mechanism** (`bus`, `mmio_bridge`, `string_io`, `mmio_string`); `RunReport` and its counters; the backend **traits** (`BlockBackend`, the net `FrameSink`/`SwitchPort`, the console sink); the serial text pipe |
-| **L1 platform** | what machine the guest believes it is on | boot path: `LinuxDirect` (`hvworker-boot::boot`, `setup`), `MultibootDirect` (`multiboot`, `elf`, `loader`, `bootinfo`, `vm::multiboot_*`), later `BiosTrap` or firmware; tables (`acpi`, `smp_tables`); memory-map policy (`ram_limit`, reserved windows, A20 policy); CPU policy (`clock_mask`, `msr`, `--unknown-msr`, whether Hyper-V CPUID leaves are shown); interrupt controller (local APIC emulation mode, 8259 injection `vm::extint`, I/O APIC); timers (PIT, HPET, RTC, reference TSC); PCI topology (`pci_host` empty bus, host bridge, MCFG); chipset glue (CMOS map, 8042, port 0x92, DMA, VGA stubs: `hvworker-chipset`) |
-| **L2 guest interface** | what the guest's drivers talk to | **hyperv**: `hvworker-hv` (constants, IC codecs and engine), `hvworker-vmbus`, `-netvsc`, hypercall table, SynIC, `storvsc`, `synthdev`, offers; **virtio**: `hvworker-virtio` transports and devices, `-testkit` (dev only); **legacy PC**: 16550 with receive, IDE PIO (`ata`), the future legacy NIC; network backends `-netswitch`, `-netport`, `-netpeer`; `-guestlink` |
+| **L0 core** | how a guest runs on WHP at all | WHP bindings and exit decode (`hvmkit-sys`); guest memory; the `Hypervisor` trait and run loop, exit dispatch, scheduling and the monitor (`vm/{hypervisor,run_loop,schedule,monitor,exits}`); the port and MMIO **bus mechanism** (`bus`, `mmio_bridge`, `string_io`, `mmio_string`); `RunReport` and its counters; the backend **traits** (`BlockBackend`, the net `FrameSink`/`SwitchPort`, the console sink); the serial text pipe |
+| **L1 platform** | what machine the guest believes it is on | boot path: `LinuxDirect` (`hvmkit-boot::boot`, `setup`), `MultibootDirect` (`multiboot`, `elf`, `loader`, `bootinfo`, `vm::multiboot_*`), later `BiosTrap` or firmware; tables (`acpi`, `smp_tables`); memory-map policy (`ram_limit`, reserved windows, A20 policy); CPU policy (`clock_mask`, `msr`, `--unknown-msr`, whether Hyper-V CPUID leaves are shown); interrupt controller (local APIC emulation mode, 8259 injection `vm::extint`, I/O APIC); timers (PIT, HPET, RTC, reference TSC); PCI topology (`pci_host` empty bus, host bridge, MCFG); chipset glue (CMOS map, 8042, port 0x92, DMA, VGA stubs: `hvmkit-chipset`) |
+| **L2 guest interface** | what the guest's drivers talk to | **hyperv**: `hvmkit-hv` (constants, IC codecs and engine), `hvmkit-vmbus`, `-netvsc`, hypercall table, SynIC, `storvsc`, `synthdev`, offers; **virtio**: `hvmkit-virtio` transports and devices, `-testkit` (dev only); **legacy PC**: 16550 with receive, IDE PIO (`ata`), the future legacy NIC; network backends `-netswitch`, `-netport`, `-netpeer`; `-guestlink` |
 | **L3 machine** | which combination, declared once | the new `MachineProfile` (12.8): data only; presets; one validator; the assembler that builds a `Vm` from a profile and backends |
-| **L4 front end** | how a person or test names it | `hvworker` CLI (`cli.rs`): flags become a profile name plus overrides |
+| **L4 front end** | how a person or test names it | `hvmkit` CLI (`cli.rs`): flags become a profile name plus overrides |
 
 A layer is a **dependency level, not a crate**. The split into crates stays as it is until 12.7's rules find a violation worth a move.
 
 ### 12.7 Dependency direction rules
 
-1. **Downward only**: L4 → L3 → L2 → L1 → L0. A lower layer never names a higher one. `hvworker-sys` (L0) must not depend on `hvworker-hv`, `hvworker-vmbus` or `hvworker-boot`; if it needs a constant from them, the constant moves down or is passed in (to be checked in phase 2: why the dependency exists is unread).
-2. **Siblings talk through L0 traits.** An L2 family (hyperv, virtio, legacy PC) does not import another family. A device gets its interrupt line through an `IrqLine`-style trait the platform supplies (the `chipset_host` already routes IRQ 4 and 14 this way for the legacy devices); it gets its memory through the guest-memory trait; its disk through `BlockBackend`. The `ata` model, which today sits in `hvworker-virtio` and only needs `BlockBackend`, is the one existing sibling-in-the-wrong-home (12.3).
+1. **Downward only**: L4 → L3 → L2 → L1 → L0. A lower layer never names a higher one. `hvmkit-sys` (L0) must not depend on `hvmkit-hv`, `hvmkit-vmbus` or `hvmkit-boot`; if it needs a constant from them, the constant moves down or is passed in (to be checked in phase 2: why the dependency exists is unread).
+2. **Siblings talk through L0 traits.** An L2 family (hyperv, virtio, legacy PC) does not import another family. A device gets its interrupt line through an `IrqLine`-style trait the platform supplies (the `chipset_host` already routes IRQ 4 and 14 this way for the legacy devices); it gets its memory through the guest-memory trait; its disk through `BlockBackend`. The `ata` model, which today sits in `hvmkit-virtio` and only needs `BlockBackend`, is the one existing sibling-in-the-wrong-home (12.3).
 3. **L1 never imports L2.** A platform component (a PIC, a table builder) must not know a Hurd or a VMBus. Platform code that must host an L2 device (PCI host, port bus) holds it behind a trait object.
 4. **A profile is data.** L3's `MachineProfile` has no behaviour, no `unsafe`, no clock reads and no third-party dependency (the workspace has none; serde is not proposed). "Declarative" here means Rust values and a single `match`-free assembler, not a file format (owner question L8).
 5. **Behaviour switches live in the layer they change.** A flag that alters bytes of a wire format is an enum in the crate that writes the bytes (`IcProfile`, `StorProfile`, as the Windows document's 7.2 says), and L3 only selects the variant. A flag that is really a platform choice (the legacy chipset) is not a field of an L2 type.
@@ -422,19 +422,19 @@ Until then the profile records the intent and the assembler does not act on it.
 
 ### 12.10 Migration path (each step a separate commit; `linux_golden` byte-identical at every step)
 
-Pins that already exist and gate every step: `crates/hvworker-vm/tests/linux_golden.rs`, `crates/hvworker/tests/linux_golden_cli.rs`,
+Pins that already exist and gate every step: `crates/hvmkit-vm/tests/linux_golden.rs`, `crates/hvmkit/tests/linux_golden_cli.rs`,
 the Windows "changes nothing but its own fields" tests, the four gates, and `cargo +1.85 check`. No step starts a partition. No step
 mixes a rename with a behaviour change.
 
 | Step | Change | Proves | Risk |
 |---|---|---|---|
 | **M0** | pin before moving: a test that `VmConfig::default()` plus today's CLI defaults equals the `linux-direct` value the profile will have (a table of fields and expected values), and one test per existing opt-in combination that records the `check_*` result (an allow/deny matrix of the current rules) | the rules are written down in a test before anything moves | none; tests only |
-| **M1** | add `MachineProfile`, the enums and `into_config(&self) -> VmConfig` as **data and a conversion only**, in a new module of `hvworker-vm` (not a crate); nothing calls it | `profile.into_config()` equals the hand-written `VmConfig` for each preset, field by field | a second copy of the truth for a while; mitigated by the equality tests |
+| **M1** | add `MachineProfile`, the enums and `into_config(&self) -> VmConfig` as **data and a conversion only**, in a new module of `hvmkit-vm` (not a crate); nothing calls it | `profile.into_config()` equals the hand-written `VmConfig` for each preset, field by field | a second copy of the truth for a while; mitigated by the equality tests |
 | **M2** | `MachineProfile::validate` ported from `check_multiboot`, `check_legacy`, `check_windows`, with the M0 matrix as its test; the old `check_*` functions call it and stay | one source for the rules, old entry points unchanged | message text may differ; keep the strings that tests and the CLI print |
 | **M3** | the CLI builds a profile: `--machine <name>` (default `linux-direct`, implicit), with every present flag kept as an alias and parsed to the same `VmConfig` as before; `device_combinations.rs`-style tests assert alias equivalence (`--legacy-irq` + Multiboot flags ≡ `--machine legacy-pc`) | the new front end is a pure re-spelling | help text, usage-error wording |
 | **M4** | `Vm` boots from `profile.into_config()`; `VmConfig` remains the internal form and public for tests | the assembler path is exercised by the golden tests | the largest behavioural surface; the golden tests are the guard |
 | **M5** | module namespaces of 12.2 with `pub use` shims at the old paths | greppable layers | doc churn (docs cite module paths) |
-| **M6** | extractions of 12.3: `ata` out of `hvworker-virtio`; cut `hvworker-sys`'s edges to higher layers if rule 1's check finds them removable | rule 1 and 2 hold | cross-crate moves; one per commit |
+| **M6** | extractions of 12.3: `ata` out of `hvmkit-virtio`; cut `hvmkit-sys`'s edges to higher layers if rule 1's check finds them removable | rule 1 and 2 hold | cross-crate moves; one per commit |
 | **M7** | the layer check of rule 7 as a test, allow-list dated | the rules cannot rot silently | an over-strict test blocks unrelated work: allow-list first |
 
 Rollback is a revert of one commit. M0 to M3 add code only; M4 is the first step that changes a call path, and by then M0, M2 and M3
@@ -445,7 +445,7 @@ depends on a conversion that M1's tests have already shown to be the identity fo
 
 (`docs/targets/windows.md` section 7, read 2026-12-20; the Linux document did not exist.)
 
-- **Agree:** no Cargo features for behaviour (their 7.3, my 12.4); profile enums stay with their wire format (7.2, my rule 5); one table selects them (7.2's `dialect.rs` is the `hyperv` member of the profile); a pin per target (7.6, my 12.10); device crates named for the device (7.4, the `hvworker-ata` suggestion).
+- **Agree:** no Cargo features for behaviour (their 7.3, my 12.4); profile enums stay with their wire format (7.2, my rule 5); one table selects them (7.2's `dialect.rs` is the `hyperv` member of the profile); a pin per target (7.6, my 12.10); device crates named for the device (7.4, the `hvmkit-ata` suggestion).
 - **Extend:** their two axes (boot method and dialect) become members of one profile (`boot`, `hyperv`), plus the platform set the third axis they call "opt-in devices". Their `hypervisor_surface: {Hyper-V, None}` is my `hyperv: Option<_>`, and I suggest it is added with the profile, not "only when Path P is built", because the legacy profile needs to *say* `None` even before the monitor acts on it.
 - **Differ:** their recommendation is L1 (status quo) for wire formats and L2 (`vm/target/{windows,legacy}/`) for monitor glue when a target's glue exceeds a few hundred lines. I propose layer namespaces (12.2, step M5) instead of per-target directories, because the legacy platform is shared with Windows' Path P: a `target/legacy/` directory would make Windows import from it. Per-layer paths avoid that. If the Windows session prefers per-target glue, the two can coexist as long as rule 3 (L1 never imports L2) holds.
 - **Open between us:** whether the profile validator replaces or sits beside their `ProfileSet` test ("the Linux `ProfileSet` equals the all-`Default` set"); proposed: the same test, placed in M0.
@@ -460,7 +460,7 @@ conflicts found. Re-read both and replace this section's status when they land.
 3. **Shared chipset models.** The Windows target uses the chipset crate's I/O APIC, HPET and RTC. If the module split (12.2) happens, who owns `rtc`? Proposed: `apic` namespace, shared.
 4. **The Hyper-V CPUID leaves for a non-Hyper-V guest.** Would Linux or Windows object to a legacy-only CPUID profile that hides the 0x40000000 leaves? Needed only if gnumach misbehaves on them (unconfirmed).
 5. **Decoder and string I/O.** The legacy target needs paging-on string I/O if a real kernel hits the refusal. Windows (64-bit) will also hit string MMIO. Should that be one design owned by the Windows document or by this one?
-6. **Disk model naming.** If `ata` leaves `hvworker-virtio` (12.3), does the Windows document's storage plan (AHCI, ATA/ATAPI, SCSI) want a shared `hvworker-storage` crate instead of a legacy-only `hvworker-ata`?
+6. **Disk model naming.** If `ata` leaves `hvmkit-virtio` (12.3), does the Windows document's storage plan (AHCI, ATA/ATAPI, SCSI) want a shared `hvmkit-storage` crate instead of a legacy-only `hvmkit-ata`?
 7. **Partitions per process** (two guests need two processes, `AR2`): a legacy guest plus another is a common test; the legacy target has no opinion beyond "one at a time".
 
 ## 14. Open owner questions
@@ -471,8 +471,8 @@ conflicts found. Re-read both and replace this section's status when they land.
 |---|---|---|
 | Q1 | Go ahead with the Hurd target at all? (the order "Windows first, Hurd second" is recorded, not read as the answer) | no |
 | Q2 | May the Multiboot spec (and optionally ATA, 8259, 8254, PCI, a NIC datasheet) be fetched; which source, filename, size? | no download; rows stay unconfirmed |
-| Q3 | May a disk device exist for this guest: location of the **copy** outside `D:\hurd`, who makes it, a size cap, the write policy (P1 read-only, P2 bounded RAM overlay, P3 never), may hvworker read the copy outside a run | no disk |
-| Q4 | Where do the kernel, `ext2fs.static` and `exec.static` come from: owner-extracted files read in place, an ext2 reader in hvworker, or a download | none (**in effect answered**: the owner approved fetching the three Debian ports files, recorded in the R6 document, section 16) |
+| Q3 | May a disk device exist for this guest: location of the **copy** outside `D:\hurd`, who makes it, a size cap, the write policy (P1 read-only, P2 bounded RAM overlay, P3 never), may hvmkit read the copy outside a run | no disk |
+| Q4 | Where do the kernel, `ext2fs.static` and `exec.static` come from: owner-extracted files read in place, an ext2 reader in hvmkit, or a download | none (**in effect answered**: the owner approved fetching the three Debian ports files, recorded in the R6 document, section 16) |
 | Q5 | May a gzip inflate exist (hand-written or a dependency) | no; uncompressed only |
 | Q6 | Envelope for this guest: RAM above 256 MiB, a run over 60 s, more than one vCPU | 256 MiB, 60 s, 1 vCPU |
 | Q7 | Is a BIOS by trap-and-emulate for GRUB wanted later; is a firmware blob ever acceptable | no, no |
@@ -490,7 +490,7 @@ conflicts found. Re-read both and replace this section's status when they land.
 | L2 | BIOS option: **A never**, **B minimal trap-and-emulate**, or **C a firmware image** (section 2.3) | A |
 | L3 | Is Multiboot 2 wanted, and for which kernel? | no |
 | L4 | Should a guest reset restart the guest (today it ends the run)? | no; ends |
-| L5 | Is the module-path split of 12.2 and/or the `hvworker-ata` extraction of 12.3 wanted now, or after R6? | after R6 |
+| L5 | Is the module-path split of 12.2 and/or the `hvmkit-ata` extraction of 12.3 wanted now, or after R6? | after R6 |
 | L6 | Should the legacy RTC read host time by default under `--legacy-irq` (today it does) or be set like `guest_clock`? | unchanged |
 | L7 | May the legacy run cap be raised for a Hurd boot, and to what? (part of Q6) | 60 s |
 | L8 | Is a machine profile Rust data only (recommended: no dependency), or a text file the program reads (a parser of owner-edited input, and a dependency or a hand parser)? | Rust data |
@@ -504,10 +504,10 @@ Documents: `AGENTS.md`; `README.md`; `ROADMAP.md` (rows named in this document, 
 `multiboot-smp-tables-real-run` (each 2026-12-20, opening and results); `docs/legacy-pc-devices-2026-12-20.md`; `docs/smp-startup-2026-12-20.md`
 (first 60 lines); `docs/smp-tables-2026-12-20.md` (headings); `docs/ata-libata-crosscheck-2026-12-20.md` (section 1 and headings);
 `docs/layout.md`; the sibling note `multiboot-refs.md` and the opening of `cpu-arch-sources-research.md` in the shared notes folder.
-Code: the module tree of `crates/hvworker-boot`, `-chipset` and `-vm`, the `VmConfig` field list, the flag table in `cli.rs`, and the
+Code: the module tree of `crates/hvmkit-boot`, `-chipset` and `-vm`, the `VmConfig` field list, the flag table in `cli.rs`, and the
 absence of `[features]` tables. Not read: `smp-plan.md` beyond its existence, `docs/pit` documents (none exists under that name; the PIT/ExtINT
 material is in `docs/multiboot-cli-real-run-2026-12-20.md`, `hurd-plan.md` notes 15 and 16 and the `dev.pit.delivery` row), the source of
-`hvworker-boot`'s Multiboot code, and the uncommitted working-tree edits. No `multiboot_*` tool was available. Nothing under `D:\hurd` was
+`hvmkit-boot`'s Multiboot code, and the uncommitted working-tree edits. No `multiboot_*` tool was available. Nothing under `D:\hurd` was
 touched. No source file was edited.
 
 ## 16. Status update, 2026-12-20 (HEAD 6db610f), and reconciliation with the merged architecture note
@@ -522,15 +522,15 @@ this pass re-ran nothing.
 ### 16.1 Evidence that supersedes sections 1.1, 5, 6 and 10
 
 - **A real gnumach reached its banner (R6).** Debian ports `gnumach` (inflated, 1,247,192 bytes), `ext2fs.static` and `exec.static`, read in
-  place from `D:\temp\hvworker-hurd-files` (nothing under `D:\hurd`), with `--multiboot-kernel`, two `--multiboot-module`, `--multiboot-cmdline
+  place from `D:\temp\hvmkit-hurd-files` (nothing under `D:\hurd`), with `--multiboot-kernel`, two `--multiboot-module`, `--multiboot-cmdline
   "root=device:hd0s1 console=com0"`, `--legacy-irq`, 256 and 512 MiB, one CPU, no disk, no network, a 120 s deadline. Serial showed `GNU Mach
   1.8+git20260224-up-486`, the biosmem map, a PCI mechanism 1 probe, floppy and SCSI probes, `RTC time is 2026-12-20 ...` and `2 multiboot
   modules`; then COM1 stayed silent for the rest of the run with the clock ticking. No panic, no `#GP`. The module strings and `root=` were guesses
   (no `grub.cfg`), and without `console=com0` the console is VGA, which is not modelled. What the two Hurd servers did is not visible (their
   output does not reach COM1: gap G4 of that document). The Multiboot specification text is still unread by that run (gap G3).
 - **Bugs that real runs found:** gnumach's `e_entry` is virtual while `p_paddr` is 0x01000000, so the first run took an instruction-fetch fault at
-  0xC1000000; fixed in `hvworker-boot/src/elf.rs` (entry shifted by `p_paddr - p_vaddr`). The PIT tick arrived at 65 to 70 Hz for a 100 Hz
-  programme because the window request was never cleared; fixed in `chipset_host.rs` and `hvworker-sys::TimerResolution` (a 1 ms timer period is
+  0xC1000000; fixed in `hvmkit-boot/src/elf.rs` (entry shifted by `p_paddr - p_vaddr`). The PIT tick arrived at 65 to 70 Hz for a 100 Hz
+  programme because the window request was never cleared; fixed in `chipset_host.rs` and `hvmkit-sys::TimerResolution` (a 1 ms timer period is
   held only when the chipset has the legacy devices), about 95 to 99 Hz afterwards, the remaining few per cent unexplained. A mini-gnumach rehearsal
   (23 steps, 1 and 2 CPUs with `--multiboot-smp-tables`) found `mem_lower` 636 vs 640 KiB and that a PCI bus with only the host bridge
   `1B36:0008` is what it sees.
@@ -552,18 +552,18 @@ this pass re-ran nothing.
 
 ### 16.2 Corrections to claims of this document
 
-- **`hvworker-sys` dependencies (section 12.6 and rule 1 of 12.7) are wrong as written.** `hvworker-boot`, `hvworker-hv` and `hvworker-vmbus` are
-  `[dev-dependencies]` of `hvworker-sys` only, used by tests (`regs/tests.rs`, `tests/apic.rs`, `tests/linux.rs`); the non-test mentions are
+- **`hvmkit-sys` dependencies (section 12.6 and rule 1 of 12.7) are wrong as written.** `hvmkit-boot`, `hvmkit-hv` and `hvmkit-vmbus` are
+  `[dev-dependencies]` of `hvmkit-sys` only, used by tests (`regs/tests.rs`, `tests/apic.rs`, `tests/linux.rs`); the non-test mentions are
   doc comments. There is no layering violation to cut; M6's "cut sys's edges" has nothing to do. The architecture note found the same.
 - **The legacy RTC reading host time (sections 4 and 13, L6)** is not specific to `--legacy-irq`: `wall_seconds()` seeds the RTC for any run with
   `config.chipset` (`vm/handle.rs`, `vm/platform.rs`), and the calendar then advances with the monitor clock; it is not re-read from the host.
 - **`--ide-disk` and `D:\hurd` (section 6, R4):** the path policy refuses network and device paths (and a colon beyond the drive letter and reserved
   device names), **not** a path under `D:\hurd` by name. A `D:\hurd` path would be accepted; the plan's defence in depth (refuse by name) was not built.
   Whether to build it is an owner-visible hardening question, not assumed.
-- **Section 2.3 and the register set:** `hvworker-sys` has 34 register names including `Rbx`, `Rcx`, `Rdi`, `Fs`, `Gs`, `Idtr`. What a real-mode boot
+- **Section 2.3 and the register set:** `hvmkit-sys` has 34 register names including `Rbx`, `Rcx`, `Rdi`, `Fs`, `Gs`, `Idtr`. What a real-mode boot
   path lacks is a real-mode entry and flags (carry) logic, not general registers (also noted in `legacy-bios.md`).
 - **Multiboot flag bit 16** (the a.out address fields): parsed, **ignored** by the loader, which uses ELF `PT_LOAD` and the ELF entry
-  (`hvworker-boot/src/loader.rs`); the precedence is documented there as not implemented.
+  (`hvmkit-boot/src/loader.rs`); the precedence is documented there as not implemented.
 - **The "Siblings" preamble near the top and 12.11's "Linux document did not exist" are stale:** all three target documents and `legacy-bios.md` exist.
 
 ### 16.3 Reconciliation with the architecture note (its decisions D1 to D10 are decided under the owner's delegation, so they win)
@@ -577,11 +577,11 @@ this pass re-ran nothing.
 | Layer check | deferred to phase 2 (L10 default "no") | lands with M1, allow-list only shrinks | adopt; L10 is answered by the note |
 | `--machine` | proposed, default "no new flag" (L9) | D3: `--machine` is additive, flags desugar into overrides, old command lines resolve to unchanged goldens | adopt; the note's M3 row says the owner sees the flag before it lands |
 | Data vs file (L8) | Rust data | D3: the same; serialisation deferred until a supervisor exists | answered |
-| Crates | `hvworker-ata` (12.3) and a possible per-target crate | D2: no new crate; the ATA extraction happens at M5 only if a second consumer exists | adopt; this also withdraws the `hvworker-bios` crate idea of `legacy-bios.md` for now |
+| Crates | `hvmkit-ata` (12.3) and a possible per-target crate | D2: no new crate; the ATA extraction happens at M5 only if a second consumer exists | adopt; this also withdraws the `hvmkit-bios` crate idea of `legacy-bios.md` for now |
 | Auto `MpAndAcpi` at cpus ≥ 2 | proposed (12.9) | D3 forbids a flag changing a default silently | **withdraw**: the tables stay an explicit override (`--multiboot-smp-tables`) |
 | Migration order | M0 matrix, M1 data, M2 validate, M3 flags, M4 boot, M5 namespaces, M6 extractions, M7 layer check | M0 done as an oracle (2f0bc51, f238694); M1 data plus layer check; M2 validate and `effective_*`; M3 `main.rs` logic into the library plus `--machine`; M4 in three commits after an exit-cost measurement; M5 module moves; M6 new profile values refused with blockers; M7 closes the allow-list | adopt the note's order; my section 12.10 is superseded |
 | Boot variants | `BiosTrap` to `BiosBootSector` | `LinuxDirect`, `MultibootDirect`, `Firmware` | the legacy-bios rename `BiosBootSector` is a **future** variant the note does not list; add when that path is wanted |
-| Module namespaces | `pc`, `apic`, `multiboot`, `legacy` (12.2) | per layer; Windows 7.9 chose layer namespaces too; Linux 7.8 keeps ACPI and `smp_tables` shared at the top of `hvworker-boot` | adopt layer namespaces; **12.2's "Linux owns ACPI" is withdrawn** (ACPI and `smp_tables` stay shared) |
+| Module namespaces | `pc`, `apic`, `multiboot`, `legacy` (12.2) | per layer; Windows 7.9 chose layer namespaces too; Linux 7.8 keeps ACPI and `smp_tables` shared at the top of `hvmkit-boot` | adopt layer namespaces; **12.2's "Linux owns ACPI" is withdrawn** (ACPI and `smp_tables` stay shared) |
 
 M0's findings the owner must rule on and this document did not mention: the RAM limit (4076 vs 4095 MiB) and the `--ic-host-shaped` CLI versus library disagreement
 (`docs/targets/migration-m0-2026-12-20.md`). Neither changes the legacy path; the 256 MiB figure of 12.9 stands.
@@ -592,7 +592,7 @@ M0's findings the owner must rule on and this document did not mention: the RAM 
 |---|---|---|
 | windows.md 8 Q1 | Firmware ownership and a shared `fw.*` rung | legacy owns nothing here: its BIOS path is `legacy-bios.md`; a UEFI firmware rung is Windows' and Linux-visible; share only the "load a blob" owner decision |
 | windows.md 8 Q2 | Can legacy own the I/O APIC, HPET and EOI proof and Windows consume it? | yes for the I/O APIC route **if** the owner wants an APIC-build Hurd; today legacy uses the 8259 only, so the proof would be built for Windows first; legacy would reuse it |
-| windows.md 8 Q3 | One ACPI, FADT and HPET builder variant for both | yes; the tables stay shared at the top of `hvworker-boot` (Linux 7.8, this section) |
+| windows.md 8 Q3 | One ACPI, FADT and HPET builder variant for both | yes; the tables stay shared at the top of `hvmkit-boot` (Linux 7.8, this section) |
 | windows.md 8 Q4 | AHCI or ATA PIO | legacy needs ATA PIO (gnumach's own driver is unconfirmed); AHCI is Windows' and has no legacy consumer yet |
 | windows.md 8 Q5 | A `GuestDialect::Legacy` | no: legacy is a profile (`multiboot-pc`) with `hyperv: None`, not a dialect |
 | windows.md 8 Q7 | Unknown-MSR policy | legacy keeps the default `Fault` (a counted `#GP`); the R6 run saw none |
@@ -620,7 +620,7 @@ Multiboot stub took IRQ4 through the 8259; a Linux guest took it through the I/O
 attached on that path (`vm/handle.rs`). gnumach was sent input at 12 s and gave no sign of reading any of it; that run does
 not say whether it reads the console when it prompts.
 
-**R6b leads.** Read from the strings of `gnumach` and `ext2fs.static` in `D:\temp\hvworker-hurd-files`, in place. A string shows
+**R6b leads.** Read from the strings of `gnumach` and `ext2fs.static` in `D:\temp\hvmkit-hurd-files`, in place. A string shows
 that a message or word exists, not when it is used.
 
 - `gnumach` holds the boot-script word `prompt-task-resume` beside `task-create`.
@@ -636,7 +636,7 @@ point at script execution. It needs one partition run and no code. After it, in 
 distinguishes none of the explanations for the silence today.
 
 **Refusing a path under `D:\hurd`** (outline only, not built, the owner's call). `path_policy` and `open_judged` in
-`hvworker-vm/src/vm/config.rs` judge the given text before any file access and the open handle's final path after it. A rule
+`hvmkit-vm/src/vm/config.rs` judge the given text before any file access and the open handle's final path after it. A rule
 would apply at both points, ignore case, normalise `/` and `\\?\`, and compare whole components (`D:\hurdle` passes). Placed
 there it covers every input file; an IDE-only rule needs its own wrapper around the disk open. It needs an error variant that
 does not print the path, and tests that touch nothing under `D:\hurd`. It would not catch a hard link or a copy elsewhere, and
@@ -653,7 +653,7 @@ architecture note (16.3). Q1 is still not recorded.
 
 The R6 command line with `$(task-resume)` replaced by `$(prompt-task-resume)` in the `ext2fs.static` module string, plus
 `--serial-stdin`, on a release build of a `git archive` copy of d0e8639 outside the repository: 256 MiB, one CPU, no disk, no
-network, `--timeout-secs 60`. The three files were read in place from `D:\temp\hvworker-hurd-files`. One carriage return was
+network, `--timeout-secs 60`. The three files were read in place from `D:\temp\hvmkit-hurd-files`. One carriage return was
 written to stdin at 20 s.
 
 **Observed.** The kernel printed both module lines, the first showing the new word, then `2 multiboot modules`, and nothing
@@ -793,7 +793,7 @@ disk goes through it. `intnull(14)` is the kernel's text for an interrupt 14 not
 raised during the probe (**unconfirmed**). Whether `strict` is enough for the rest of the driver is not yet known.
 
 **Next.** Translate the guest's linear address for string port I/O when `CR0.PG` is set (`WHvTranslateGva` is already bound in
-`hvworker-sys`), page by page, ending the run as now when a page does not translate; a failing test first. String MMIO with
+`hvmkit-sys`), page by page, ending the run as now when a page does not translate; a failing test first. String MMIO with
 paging on stays refused until something hits it.
 
 ### 16.13 With paging-on string I/O, `ext2fs` reads the disk (2026-12-21, one partition, owner's word in chat)
@@ -804,7 +804,7 @@ new 64 MiB image of zeros, `--ide-compat` `strict`. Four gates, and `cargo +1.85
 
 **Observed** on COM1:
 
-    hd0: hvworker ATA disk, 8063MB w/0kB Cache, CHS=16383/16/63
+    hd0: hvmkit ATA disk, 8063MB w/0kB Cache, CHS=16383/16/63
     Partition check (DOS partitions):
      hd0:hd0: recal_intr: status=0x51 { DriveReady SeekComplete Error }
     hd0: recal_intr: error=0x04 { DriveStatusError }
@@ -871,7 +871,7 @@ copy made by the owner outside `D:\hurd`, with its size and write policy, and th
 ### 16.16 Direct boot of the installer: what `mini.iso` asks for (2026-12-21, download approved in chat, nothing run)
 
 Downloaded with the owner's word from `cdimage.debian.org/cdimage/ports/latest/hurd-i386/20260314/mini.iso` to
-`D:\temp\hvworker-hurd-files\mini-20260314\` (outside the tree): 43,059,200 bytes, SHA-256
+`D:\temp\hvmkit-hurd-files\mini-20260314\` (outside the tree): 43,059,200 bytes, SHA-256
 `e8400fa60f333854701eee82654be76b35651265fb9a18ca9e1b75977ad45767`. Debian's checksum files in those directories list the
 netinst image but not this one, so **no published checksum was compared**.
 
@@ -1046,13 +1046,13 @@ kernel still prints nothing after `kern.module.path` for the rest of the run. So
 free pages. Which thing is **not known**; the rump kernel's next step after the module path would be probing its buses, and
 whether it reaches a PCI configuration read or an interrupt we do not deliver was not looked at. No network card is emulated.
 
-**Next.** Reading the rump start-up path of `netdde` (static, in `D:\temp\hvworker-hurd-files`, no run) to see what follows
+**Next.** Reading the rump start-up path of `netdde` (static, in `D:\temp\hvmkit-hurd-files`, no run) to see what follows
 `kern.module.path`; or give the guest a card its drivers know (new code, the owner's decision).
 
 ### 16.25 What `netdde` is, and a correction to 16.22 and 16.24 (2026-12-21, static reading, no run)
 
 Read: `hurd/netdde` (2,204,596 bytes) extracted with 7-Zip from the raw ext2 of `initrd.gz` of `mini.iso` into
-`D:\temp\hvworker-hurd-files\nd\` (outside every repository); the 122 MB raw image was deleted after the extraction. Only the
+`D:\temp\hvmkit-hurd-files\nd\` (outside every repository); the 122 MB raw image was deleted after the extraction. Only the
 strings were read, no decompilation.
 
 **Correction.** 16.22 and 16.24 say that `ls /dev` started the NetBSD rump kernel through `netdde`. The strings say
@@ -1085,9 +1085,9 @@ for. The cheapest candidates from the list are an NE2000 PCI (`ne2k-pci`, progra
 The owner chose NE2000 (Q8 of `docs/hurd-plan.md`, section 8; ROADMAP row `hurd.nic`). This section fits that row to what 16.25
 found and to what the tree has; it does not replace `docs/hurd-plan.md` section 8 or `docs/ethernet-nic-plan.md`.
 
-**What the tree already has.** The frame side: `hvworker-netport::SwitchPort`, the in-process switch (`hvworker-netswitch`) and
-the protocol peer (`hvworker-netpeer`: ARP, ICMP echo, DHCP), used by virtio-net today with no host network.
-A pure PCI model (`hvworker-pci`: `PciBus`, `Function`/`FunctionBuilder`, BARs, `BarHandler`) and `PciHost`, which answers the
+**What the tree already has.** The frame side: `hvmkit-netport::SwitchPort`, the in-process switch (`hvmkit-netswitch`) and
+the protocol peer (`hvmkit-netpeer`: ARP, ICMP echo, DHCP), used by virtio-net today with no host network.
+A pure PCI model (`hvmkit-pci`: `PciBus`, `Function`/`FunctionBuilder`, BARs, `BarHandler`) and `PciHost`, which answers the
 configuration ports and BAR memory for virtio functions. What it lacks, as ROADMAP `hurd.nic` already says, is **I/O BAR
 routing** (only the configuration ports are routed), and `--multiboot-kernel` refuses every PCI option
 (`cli.rs`, the combination check), so a Multiboot guest today sees an empty bus or no bus (which of the two the legacy path
@@ -1107,12 +1107,12 @@ then every register, the PCI id (`10ec:8029` is from memory) and the 16 KiB on-c
 1. *Source the card.* Read `ne2k-pci` and the 8390 core in `netdde` (strings are in 16.25; decompilation would be new) to list
    the PCI ids it probes, the registers it touches in order, the remote-DMA protocol and the receive-ring page arithmetic;
    record each with its address in the binary and mark what was only inferred.
-2. *The model, pure.* A new crate (name for the owner: `hvworker-nic-ne2k`, no `unsafe`, no dependency but `hvworker-pci` for
+2. *The model, pure.* A new crate (name for the owner: `hvmkit-nic-ne2k`, no `unsafe`, no dependency but `hvmkit-pci` for
    the function builder): the 8390 register pages 0 to 2, the 16 KiB buffer, remote DMA through the data port, the receive
    ring, transmit to a bounded frame queue, a PROM with the MAC. Every length a guest gives (transmit byte count, remote DMA
    count, ring boundary pages) is checked against the buffer before any copy, with a counter for each refusal (AGENTS.md: a
    new cap needs a counter and a test that fails first). Tests: reset and PROM read, a frame out, a frame in, a
-   wrap-around, and a hostile-guest file in the style of `hvworker-virtio/tests/fuzz_ata.rs`.
+   wrap-around, and a hostile-guest file in the style of `hvmkit-virtio/tests/fuzz_ata.rs`.
 3. *PCI wiring.* The function with BAR 0 as an I/O range, I/O BAR routing in `PciHost` (the part ROADMAP names), and the
    interrupt line and pin set so the guest's `pci_dev->irq` is a pin the 8259 pair already delivers (the PIC path of
    `vm::extint` exists; which line a Hurd driver reads from configuration space, and who would write it with no firmware, is
@@ -1252,7 +1252,7 @@ with the NE2000); link status reporting (`STATUS`, `0x8`). These decide the size
 **Comparison with the NE2000 of 16.28.** The e1000 needs a 128 KiB memory BAR of registers plus an I/O BAR for this id, a
 bit-banged EEPROM that the probe checksum-validates, a PHY, and descriptor rings in guest memory. Everything it does to the
 guest's memory is DMA, so an e1000 model needs guest-memory access and the bounds and counter discipline of
-`hvworker-virtio`; the NE2000 needs none. In return one model (the `1000..10b5` ids) would serve Linux, the Hurd and, if the
+`hvmkit-virtio`; the NE2000 needs none. In return one model (the `1000..10b5` ids) would serve Linux, the Hurd and, if the
 owner's remark that Windows supports it holds, Windows. The choice stays the owner's (`docs/hurd-plan.md` Q8).
 
 ### 16.30 The e1000 driver in `netdde`, second pass: EEPROM bits, PHY, rings, interrupts (2026-12-21, static Ghidra reading, no run)
@@ -1325,11 +1325,11 @@ fields are more than a code path shows. The choice is still the owner's (Q8).
 
 ### 16.31 The two card models, built and merged (2026-12-21, no partition run)
 
-The owner asked for both cards to be implemented. Two subagents each wrote one module of a new crate, `hvworker-nic-legacy`
+The owner asked for both cards to be implemented. Two subagents each wrote one module of a new crate, `hvmkit-nic-legacy`
 (scaffold `9111d56`), in isolated worktrees on disjoint files: the NE2000 (`d200f9e`) and the e1000 (`e288ef3`), merged into
 `main` as `f34eb99`. Their reports are their own words; what this session checked is the gate on a clean `git archive HEAD` copy of
-`f34eb99` with its own target directory: `cargo fmt -p hvworker-nic-legacy --check`, `cargo clippy -p hvworker-nic-legacy
---all-targets -- -D warnings`, `cargo test -p hvworker-nic-legacy` (13 unit, 6 + 8 + 8 + 7 + 2 for the NE2000 tests files, 22 + 29 + 2 for the
+`f34eb99` with its own target directory: `cargo fmt -p hvmkit-nic-legacy --check`, `cargo clippy -p hvmkit-nic-legacy
+--all-targets -- -D warnings`, `cargo test -p hvmkit-nic-legacy` (13 unit, 6 + 8 + 8 + 7 + 2 for the NE2000 tests files, 22 + 29 + 2 for the
 e1000 files: 97 passed, 0 failed), `cargo doc --no-deps` and `cargo +1.85 check --all-targets` all exit 0. The workspace-wide gates
 were **not** run, so the other crates are not re-checked here. Neither model is wired anywhere: no `PciHost` routing of I/O BARs, no flag, no run.
 
@@ -1359,7 +1359,7 @@ give today, an opt-in flag, goldens) and the owner's word for the run. The level
 ### 16.32 Plan: wiring the two cards into a legacy run (2026-12-21, a plan only: no code, no run)
 
 The models of 16.31 are not reachable by a guest. This section lists what stands between them and a Hurd `netdde`, from reading the tree
-(`vm/exits.rs`, `bus.rs`, `pci_host.rs`, `vm/config.rs`, `vm/monitor.rs`, `chipset_host.rs`, `hvworker-chipset/src/pic.rs`, `cli.rs`).
+(`vm/exits.rs`, `bus.rs`, `pci_host.rs`, `vm/config.rs`, `vm/monitor.rs`, `chipset_host.rs`, `hvmkit-chipset/src/pic.rs`, `cli.rs`).
 
 **What a legacy run has today.** With no `PciHost` the monitor installs `EmptyPci` (`vm/monitor.rs`, `set_pci`): the configuration
 ports answer an empty bus with only a host bridge at slot 0, so `pci-arbiter` and `netdde` already enumerate something, and find no NIC.
@@ -1368,7 +1368,7 @@ Port I/O goes through `vm/exits.rs`: a chipset claim first, then `PciHost::claim
 tables to find them"). The 8259 pair has an ELCR (`0x4D0`, `0x4D1`, level inputs; IRQ 11 is software-writable) and `ChipsetHost::sync`
 already drives IRQ 4 and IRQ 14 to **line levels**, so a level device has a pattern to copy.
 
-**Design choice.** Do not grow the virtio `PciHost`. Add a small `LegacyPci` in `hvworker-vm` (beside `empty_pci.rs`) that *replaces*
+**Design choice.** Do not grow the virtio `PciHost`. Add a small `LegacyPci` in `hvmkit-vm` (beside `empty_pci.rs`) that *replaces*
 `EmptyPci` when a card is configured: a `PciBus` with the host bridge at slot 0 and the card at slot 1, answering the same
 configuration ports. The virtio paths, `check_multiboot`'s PCI refusal and every existing golden stay as they are.
 
@@ -1386,27 +1386,27 @@ configuration ports. The virtio paths, `check_multiboot`'s PCI refusal and every
    moves its data with dword string transfers). Tests: a write to the BAR moves the claim; `in`/`out`/`rep ins`/`rep outs` reach the model; a port outside the BAR
    still reads as the bus reads it.
 3. *Memory routing (e1000).* BAR 0 accesses reach `mmio_read`/`mmio_write` through the existing MMIO bridge, with a `GuestMemory` adapter over
-   `hvworker_sys::GuestMemory` (the `VirtioMem` pattern) so a TDT or TCTL write can read the ring. Tests: a descriptor ring in a test memory is drained
+   `hvmkit_sys::GuestMemory` (the `VirtioMem` pattern) so a TDT or TCTL write can read the ring. Tests: a descriptor ring in a test memory is drained
    through the bridge; a write outside the BAR is not claimed.
 4. *Interrupt.* `ChipsetHost::sync` drives the card's IRQ to `irq_asserted()` (level), with the ELCR bit for that IRQ forced to level or at
    least set by the host (the guest may never write it; **not known**). Tests with the PIC model: assert, mask, EOI, deassert, re-assert; a
    masked line is not lost; the e1000 handler sequence (read ICR, write IMC, later IMS) produces one vector per event. This is the open question of 16.30.
 5. *Frames.* A pump on the same cadence as the virtio pump moves frames both ways between the model and a host link: `take_tx` to the link,
    link frames to `receive`, with a per-pump budget and counters (`RunReport` lines printed only when non-zero so the default report is byte-identical).
-   The link is the existing `hvworker-netport::SwitchPort` (and `hvworker-netpeer` for ARP, ICMP and DHCP) behind a tiny adapter trait, as virtio-net does
+   The link is the existing `hvmkit-netport::SwitchPort` (and `hvmkit-netpeer` for ARP, ICMP and DHCP) behind a tiny adapter trait, as virtio-net does
    through `NetBackend`. Tests: ARP request out, peer reply in, through the model, with no guest.
 6. *Config and flags, all opt-in.* A `VmConfig` field (`legacy_nic: Option<LegacyNic>`, default `None`) with a `check_legacy_nic` that needs
    `legacy_pc` (so `--legacy-irq` and `--multiboot-kernel`), and one flag, `--legacy-nic <ne2000|e1000>`, a usage error otherwise. The existing
    `--net-switch`, `--net-peer` and `--net-dhcp` flags are refused with Multiboot today (a PCI/virtio option); they would be allowed only together with
-   `--legacy-nic`. **Every golden in `crates/hvworker/tests/golden/resolved_config/` changes with a new `VmConfig` field** (`resolved_config_snapshot`): regenerate them in the same
+   `--legacy-nic`. **Every golden in `crates/hvmkit/tests/golden/resolved_config/` changes with a new `VmConfig` field** (`resolved_config_snapshot`): regenerate them in the same
    commit and read the diff; `linux_golden.rs` and `linux_golden_cli.rs` must stay byte-identical.
 7. *Gates.* The four gates and `cargo +1.85 check --workspace --all-targets` on a clean `git archive` copy, with the tree's other agents' edits out of it.
 8. *One run, the owner's word first.* The 16.20 boot (512 MiB, one CPU, 300 s) with `--legacy-nic ne2000` first (the smaller surface), then `e1000`. What to look for
    is already printed by the drivers: `netdde`'s NE2000 path prints `RealTek RTL-8029 found at <io>, IRQ <n>, <mac>` (16.28), the e1000 prints
    `(PCI:33MHz:32-bit) <mac>` and `Intel(R) PRO/1000 Network Connection` (16.29); then whether `netcfg` shows its interface or DHCP dialog.
 
-**Files touched** (so that a writer knows who else is in them): new `hvworker-vm/src/legacy_pci.rs` (+ `tests.rs`), `vm/exits.rs` (two arms), `vm/monitor.rs`
-(`set_pci`), `chipset_host.rs` (one more level line), `vm/config.rs` (field and check), `vm/run_report.rs`/`report.rs` (non-zero counters), `hvworker/src/cli.rs`
+**Files touched** (so that a writer knows who else is in them): new `hvmkit-vm/src/legacy_pci.rs` (+ `tests.rs`), `vm/exits.rs` (two arms), `vm/monitor.rs`
+(`set_pci`), `chipset_host.rs` (one more level line), `vm/config.rs` (field and check), `vm/run_report.rs`/`report.rs` (non-zero counters), `hvmkit/src/cli.rs`
 and `main.rs` (flag, link construction), the golden files and `docs/layout.md`. Other agents edit `cli.rs`, `main.rs`, `vm/` and the goldens; at the time of this plan the tree was clean, but
 stage named files and read `git diff --cached`.
 
@@ -1419,11 +1419,11 @@ allowed.
 
 ### 16.33 Wiring steps 1 and 2 of 16.32: a PCI bus with the card, BARs placed, ports routed (2026-12-21, no partition run)
 
-**What exists.** `hvworker_vm::legacy_pci::LegacyPci` (`crates/hvworker-vm/src/legacy_pci.rs`, tests in `legacy_pci/tests.rs`): a `PciBus` with the host bridge at slot 0
+**What exists.** `hvmkit_vm::legacy_pci::LegacyPci` (`crates/hvmkit-vm/src/legacy_pci.rs`, tests in `legacy_pci/tests.rs`): a `PciBus` with the host bridge at slot 0
 and one card at slot 3 (`CARD_SLOT`, the virtio host's first device slot). `PortBus::set_legacy_pci` installs it and removes the empty bus; the port bus asks it
 first, so the configuration ports, a plain `in`/`out` and the string-I/O path (which already goes through `PortBus::handle`) all reach it with no change to `vm/exits.rs`.
-Nothing constructs it yet: no `VmConfig` field, no flag, no monitor call (16.32 step 6), so every existing run is byte-identical. New dependency `hvworker-vm` on
-`hvworker-nic-legacy` (the models of 16.31); `layer_check.rs` lists the crate and the module as Platform and one dated module edge, `bus` to `legacy_pci`.
+Nothing constructs it yet: no `VmConfig` field, no flag, no monitor call (16.32 step 6), so every existing run is byte-identical. New dependency `hvmkit-vm` on
+`hvmkit-nic-legacy` (the models of 16.31); `layer_check.rs` lists the crate and the module as Platform and one dated module edge, `bus` to `legacy_pci`.
 
 **What it does.** At construction it does what a BIOS would: writes the BAR (NE2000: I/O `0xC000`; e1000: BAR 0 memory `0xC000_0000` and BAR 2 I/O `0xC100`), sets
 command to 7 (I/O, memory, bus master) and the interrupt line to IRQ 11, all through the bus's own configuration writes. It claims the card's ports **where the BAR is
@@ -1438,7 +1438,7 @@ dwords); BAR move; I/O enable clear; the legacy-port guard; the e1000's two BARs
 
 **Gates (2026-12-21, `git archive HEAD` copy plus the named files, own target directory):** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps`,
 `cargo +1.85 check --workspace --all-targets` exit 0; `cargo test --workspace --no-fail-fast` passed everything except `layer_check` (two tests, which needed the table entries above); after adding them
-`layer_check` passes 6 of 6 and clippy on `hvworker-vm` is clean. The whole workspace test run was not repeated after that one change.
+`layer_check` passes 6 of 6 and clippy on `hvmkit-vm` is clean. The whole workspace test run was not repeated after that one change.
 
 **Still inferred, not read.** That `pci-arbiter` and `netdde` take BARs a host has already placed (no firmware ran), that IRQ 11 is a line the guest will accept, and the I/O window semantics of the e1000.
 Not done: steps 3 to 6 and 8 of 16.32.
@@ -1449,13 +1449,13 @@ Not done: steps 3 to 6 and 8 of 16.32.
 (`LegacyMem`, the partition's block as the models' `GuestMemory`) so that a tail-pointer write reads its descriptors. The monitor's `mmio_load` and `mmio_store` ask it after the chipset and before the virtio PCI host; the memory-exit
 early refusal ("no PCI host") now also lets a legacy card through. An address the card does not decode is still refused as before. The NE2000 has no memory BAR.
 
-**Step 4, the interrupt line.** `Pic8259::set_level_triggered` (new, `hvworker-chipset`) forces an input to level whatever the ELCR holds, and `ChipsetHost::with_nic_irq(irq)` / `set_nic_line(level)` drive that input from `sync_legacy`, the way the IDE line is driven.
+**Step 4, the interrupt line.** `Pic8259::set_level_triggered` (new, `hvmkit-chipset`) forces an input to level whatever the ELCR holds, and `ChipsetHost::with_nic_irq(irq)` / `set_nic_line(level)` drive that input from `sync_legacy`, the way the IDE line is driven.
 This answers the open question of 16.30 *for the model*: a level source on an 8259 pin is delivered once per assertion and again after each EOI while it stays high, a masked line is not lost, and a line that falls before it is taken leaves no latch (`chipset_host/nic_tests.rs`, 4 tests).
 Whether the Hurd's e1000 handler is content with that on a real partition is not shown. The rising edges of the line are counted (`nic_irqs`, not in the report, so no golden changes).
 
 **Step 5, the frame pump.** `LegacyLink` (a small `Send` trait: `send`, `take`) is the other end of the card; `LegacyPci::pump` resumes the e1000's stopped transmit ring, hands up to `MAX_PUMP_FRAMES` = 64 transmitted frames to the link (a frame with no link, or one the link refuses, is dropped and counted),
 then gives the card up to 64 frames the link has (refused ones are counted). The host's choice, not an observed value; both directions have counters in `LegacyPciCounters` (`tx_frames`, `tx_dropped`, `rx_frames`, `rx_dropped`, `pump_budget_hits`, `mmio_accesses`). The monitor calls the pump in `deliver_chipset`, before it reads the line,
-so the pump runs on every exit and every scheduling pass the chipset already runs on. No adapter for `hvworker-netport::SwitchPort` exists yet (it belongs with the command line, step 6).
+so the pump runs on every exit and every scheduling pass the chipset already runs on. No adapter for `hvmkit-netport::SwitchPort` exists yet (it belongs with the command line, step 6).
 
 **Tests.** 17 in `legacy_pci/tests.rs` (7 new: BAR decode and its limits, tail write to a sent frame with write-back in guest memory, a received frame in the ring with the line raised and cleared by an ICR read, refusing and absent links, the pump budget, the NE2000 through the pump after the `ei_init` sequence of 16.28), 4 in `chipset_host/nic_tests.rs`, and 2 in `vm/monitor_tests.rs`
 (`legacy_nic`): a monitor with a chipset and an e1000, a guest programming both rings through the BAR, a frame out on the wire, a frame in the buffer, vector `0x2b` requested of the platform once, and no second interrupt after the EOI and the ICR read. Two mutations each made tests fail and were reverted: the level forcing removed (2 tests), the pump budget removed (1).
@@ -1474,7 +1474,7 @@ The flag, the configuration field and the link to the in-process switch exist; *
 - **Flag** `--legacy-nic <ne2000|e1000>` (`cli.rs`): needs `--multiboot-kernel` and `--legacy-irq` (usage errors otherwise), a bad value or a second occurrence is refused. **Only with it** are `--net-switch`, `--net-peer` and `--net-dhcp` accepted beside a Multiboot kernel; they then connect the card and `device_config` sets no virtio `net`. `--net` and every other refused flag stay refused. The card's MAC is the fixed `CARD_MAC` 02:00:00:00:00:01 (the host's choice, the owner's to change); with a peer the guest MAC passed to the switch is that one.
 - **Link** (`netsim.rs`): `NetSim::legacy_link()` makes a `LegacyLink` over a clone of the guest's `SwitchPort`; the existing `net_pump` hook runs the switch and the peer, and the monitor's `deliver_chipset` pass drains the port into the card.
 - **Tests:** 4 in `legacy_pci/tests.rs` (`config`: default unchanged, needs the legacy PC devices, RAM limit, built with a link), 5 in `cli/tests.rs` (default, both cards with fixed MAC and no virtio device, refusals, switch flags only with a card, help), 2 in `netsim.rs` (an ARP request from the card's link answered by the peer through the pump; the peer refuses its own MAC), the flag table of `device_combinations.rs`, four new cases in `resolved_config_snapshot.rs` and regenerated goldens (the diff is the `legacy_nic: None` line in every case plus the four new cases; no existing line changed), and `machine/` carries the field in its field-by-field conversion. Mutation: the `legacy_nic needs legacy_pc` check disabled made the check test fail; reverted.
-- **Gates (2026-12-21, `git archive HEAD` plus the changed files, own target directory):** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps` and `cargo +1.85 check --workspace --all-targets` exit 0; `cargo test --workspace --no-fail-fast`: 3011 passed, 0 failed, 106 ignored (clippy's `too_many_lines` then asked for `build_sim` to be split out of `run`; after it fmt and clippy were re-run and the `hvworker` package re-tested, the full workspace test was not repeated).
+- **Gates (2026-12-21, `git archive HEAD` plus the changed files, own target directory):** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps` and `cargo +1.85 check --workspace --all-targets` exit 0; `cargo test --workspace --no-fail-fast`: 3011 passed, 0 failed, 106 ignored (clippy's `too_many_lines` then asked for `build_sim` to be split out of `run`; after it fmt and clippy were re-run and the `hvmkit` package re-tested, the full workspace test was not repeated).
 
 **Not done:** step 8, one partition run of the installer with `--legacy-nic ne2000` and then `e1000` (needs the owner's word). **Open** as in 16.34, plus: the MAC, the IRQ and whether two cards may coexist are the owner's.
 
@@ -1491,7 +1491,7 @@ One partition run with the owner's word ("Run ne2000"), release build of 58d225f
 
 ### 16.37 The card's counters in the run report (2026-12-21)
 
-The report now carries one `chipset: legacy nic: ...` line **only when `--legacy-nic` is given** (the default report is unchanged): configuration reads, writes (of those, to a BAR and to the command register) addressed to the card's slot, accesses to its I/O window and memory BAR, refused claims, frames out and in with their drops, pump budget hits, and whether the interrupt line is asserted at the end. `LegacyPci` tracks the guest's last write to port `0xCF8` to tell a data access to the card's slot from one to another function. Tests: 2 in `legacy_pci/tests.rs` (`card_counters`) and 1 in `monitor_tests.rs` (the line exists with a card and not without); dropping the slot check from the address test made the first fail, reverted. Gates on a `git archive HEAD` copy plus the changed files: fmt, clippy `-D warnings` exit 0; `hvworker-vm` tests 871 passed, 0 failed (the earlier workspace run of this change before a clippy-driven split of `Monitor::report`: 3014 passed, 0 failed, 106 ignored). One more run with the owner's word would now show whether `netdde` found and programmed the card; the line reads `config reads 0` if it never addressed the slot.
+The report now carries one `chipset: legacy nic: ...` line **only when `--legacy-nic` is given** (the default report is unchanged): configuration reads, writes (of those, to a BAR and to the command register) addressed to the card's slot, accesses to its I/O window and memory BAR, refused claims, frames out and in with their drops, pump budget hits, and whether the interrupt line is asserted at the end. `LegacyPci` tracks the guest's last write to port `0xCF8` to tell a data access to the card's slot from one to another function. Tests: 2 in `legacy_pci/tests.rs` (`card_counters`) and 1 in `monitor_tests.rs` (the line exists with a card and not without); dropping the slot check from the address test made the first fail, reverted. Gates on a `git archive HEAD` copy plus the changed files: fmt, clippy `-D warnings` exit 0; `hvmkit-vm` tests 871 passed, 0 failed (the earlier workspace run of this change before a clippy-driven split of `Monitor::report`: 3014 passed, 0 failed, 106 ignored). One more run with the owner's word would now show whether `netdde` found and programmed the card; the line reads `config reads 0` if it never addressed the slot.
 
 ### 16.38 Second run with `--legacy-nic ne2000`, with the card's counters (2026-12-21)
 
@@ -1505,8 +1505,23 @@ The report line: `legacy nic: config reads 11 writes 2 (bar 0 command 2) io 256 
 
 ### 16.39 The card line shows the command register (2026-12-21)
 
-The `legacy nic:` line now starts with the card's command register as it stands at the end of the run (`command 0x0007`: I/O, memory and bus-master enabled, as the host sets it at boot), so a run shows whether the guest left the card enabled or disabled it. The existing test pins the prefix; gates on a `git archive HEAD` copy plus the two changed files: fmt and clippy `-D warnings` exit 0, `hvworker-vm` 871 passed, 0 failed. No run was made with it; 16.38's two command writes are still unexplained until one is.
+The `legacy nic:` line now starts with the card's command register as it stands at the end of the run (`command 0x0007`: I/O, memory and bus-master enabled, as the host sets it at boot), so a run shows whether the guest left the card enabled or disabled it. The existing test pins the prefix; gates on a `git archive HEAD` copy plus the two changed files: fmt and clippy `-D warnings` exit 0, `hvmkit-vm` 871 passed, 0 failed. No run was made with it; 16.38's two command writes are still unexplained until one is.
 
 ### 16.40 Third run with `--legacy-nic ne2000`, with the command register (2026-12-21)
 
 One partition run with the owner's word ("Run ne2000", in chat), release build of d7f872f, the arguments of 16.36 (1024 MiB, one processor, 420 s, three Enters). Deadline, exit 0, 215,021 exits, the installer at `netcfg` as before. The card line: `command 0x0007, config reads 11 writes 2 (bar 0 command 2) io 256 mmio 0 refused claims 0 tx 0 rx 0 irq low`, the switch 0 frames. **Identical counters to 16.38**, so that run is repeatable, and the command register ends as the host set it: the two guest command writes left I/O, memory and bus master enabled (the probe that wrote them restored the value, or wrote 0x0007). The card is enumerated and enabled, never driven; why `netdde` does not bind is still not shown. The e1000 was not run.
+
+### 16.41 The e1000 run, side by side with the ne2000 (2026-12-21)
+
+One partition run with the owner's word ("Run e1000", in chat), release build of d7f872f, the arguments of 16.40 with `--legacy-nic e1000` in place of `ne2000` (the driver script differs by that one word), 1024 MiB, one processor, 420 s, three Enters. Deadline, exit 0, 201,251 exits, the installer at `netcfg` as before.
+
+| | ne2000 (16.38, 16.40) | e1000 (this run) |
+|---|---|---|
+| command register at the end | 0x0007 | 0x0007 |
+| configuration reads / writes to the card's slot | 11 / 2 (2 command, 0 BAR) | 11 / 2 (2 command, 0 BAR) |
+| I/O window accesses | 256 | 256 |
+| memory BAR accesses | n/a | 0 |
+| frames out / in, switch, peer | 0 / 0 | 0 / 0 |
+| interrupt line at the end | low | low |
+
+**Reading.** The two cards produce the same counters to the digit. The 11 reads and 2 writes are therefore not the work of a driver that found a card it knows: they are the same whichever card is there, so they look like a generic enumeration of the bus (`pci-arbiter`, unconfirmed) plus the mechanism #2 probe of 256 I/O accesses seen before. Neither card's registers were touched (the e1000's memory BAR got 0 accesses, the ne2000's I/O registers only the probe), so **`netdde` did not drive either card**. Why `netdde` does not bind is not shown by any of the four runs; it may be that it never looks (it is started by `devnode` and waits for something), that it needs an interface the host does not give, or that its PCI scan rejects both. The next evidence would come from inside the guest (the Hurd's own messages for `netdde`, which these runs do not capture), not from more counters on the host side.
