@@ -1028,3 +1028,23 @@ came at 140 s, against 38 s at 512 MiB.
 **Next.** The same run with the driver changed to expect three dialogs (not four) before opening window 2, and a longer
 deadline (it would be beyond the 300 s the owner approved, so the owner's word first); or accept 512 MiB and test `netdde`
 alone from window 2 with `ps` and the syslog.
+
+### 16.24 With 1 GiB `netdde` still stops after the rump kernel's first lines; memory is not the cause (2026-12-21, one partition, owner's word in chat)
+
+The 16.23 boot (`--mem-mib 1024`, no disk, no network) for 420 s (the owner's word in chat), three CRs (language, country,
+keyboard, at 18, 82 and 166 s), then window 2 at 274 s with `ps`, `tail -n 8 /var/log/syslog` and `ls /dev`.
+
+**Observed.** `ps` shows the same set as 16.22: `udpkg --configure --force-configure netcfg`, `netcfg`,
+`/hurd/pfinet -6 /servers/socket/26`, `/hurd/devnode -M /dev/net eth0` and `/hurd/netdde`, all state S. The syslog ends with
+`main-menu: Menu item 'ethdetect' selected` and `'netcfg' selected` at 04:17:04 and `netcfg[3605]: INFO: Starting netcfg
+v.1.202`, with nothing later (the screen was read at 04:18, so at least 56 s). `ls /dev` printed the same NetBSD rump
+banner as 16.22 and stopped at `kern.module.path=/stand/i3...`; the screen was captured before the line ended, the shell did
+not return, and no `vm_page warning` appears anywhere in this run's console stream (0 matches).
+
+**Reading.** The 16.22 guess is **refuted for the warning, not for the stall**: with 1 GiB the warning is gone and the rump
+kernel still prints nothing after `kern.module.path` for the rest of the run. So `netdde` waits for something other than
+free pages. Which thing is **not known**; the rump kernel's next step after the module path would be probing its buses, and
+whether it reaches a PCI configuration read or an interrupt we do not deliver was not looked at. No network card is emulated.
+
+**Next.** Reading the rump start-up path of `netdde` (static, in `D:\temp\hvworker-hurd-files`, no run) to see what follows
+`kern.module.path`; or give the guest a card its drivers know (new code, the owner's decision).
