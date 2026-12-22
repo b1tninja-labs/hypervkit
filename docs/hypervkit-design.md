@@ -13,7 +13,7 @@ Hyper-V host service layer.
 **Decided by the owner in chat, 2026-12-20** (recorded in `docs/targets/windows.md` 7.14 and 7.15 and in the amendments to D7, D8
 and D10 of `docs/architecture-layering-2026-12-20.md`): a hyperward replacement is in scope; it is **all Rust** (no C# front ends,
 no C# or C guest agents). **Decided 2026-12-20 to 2026-12-21** (`docs/control-plane-design.md` section 13): O1 to O7, "accept all
-seven defaults". **Decided 2026-12-21 (owner in chat, "answer O8 to O10 with the defaults", then "Answer Q1 to Q14 with the defaults"):** O8 to O10 take the defaults of 12.1 (one Rust service that is also the broker; hypervkit owns the protocol; a `console` tier before any console stream is exposed). Q1 to Q14 take their defaults (12.2): K1 with the repository **not created** until the owner says so, hyperward left alone, the hand-written bounded parser with blocking threads, no GUI toolkit chosen (T0), the relay as a P2 channel. Each default is a deferral, so the repository, the profile form's final shape and the toolkit are still to be built or measured. Nothing here authorises a partition run.
+seven defaults". **Decided 2026-12-21 (owner in chat, "answer O8 to O10 with the defaults", then "Answer Q1 to Q14 with the defaults"):** O8 to O10 take the defaults of 12.1 (one Rust service that is also the broker; hypervkit owns the protocol; a `console` tier before any console stream is exposed). Q1 to Q14 take their defaults (12.2): K1 as the owner's default (**the repository is not created**; creating it is still the owner's act), hyperward left alone, the hand-written bounded parser with blocking threads, no GUI toolkit chosen (T0), the relay as a P2 channel. Each default is a deferral, so the repository, the profile form's final shape and the toolkit are still to be built or measured. **Stale elsewhere (2026-12-21):** the `AGENTS.md` sentence that O1 to O10 are open, section 13 of `docs/control-plane-design.md` (O8 to O10 are listed open), D7 of `docs/architecture-layering-2026-12-20.md` ("answers none of O1 to O10") and `docs/targets/windows.md` 7.14 ("does not answer O1 to O10") predate these answers and say otherwise; this document did not edit them. The owner confirmed in chat that they gave the O8 to O10 and Q1 to Q14 answers, so they are recorded here as decided, not pending. Nothing here authorises a partition run.
 
 | Tag | Meaning |
 |---|---|
@@ -29,8 +29,7 @@ counter" (`AGENTS.md`), a proposal and not an observed value.
 
 It specifies: the parity list against hyperward's operations (2), the components (3), the process model (4), the control protocols
 and the serialised machine profile (5), the repository options (6), what must change in hvworker (7), policy, audit and approval
-(8), a staged plan with tests (9), the guest agents (10), the GUI and viewer options (11), the owner questions (12) and the
-unconfirmed list (13).
+(8), a staged plan with tests (9), the guest agents (10), the GUI and viewer options (11), the owner questions (12), the unconfirmed list (13), risks (14) and what was not done (15).
 
 It does **not** change D6 (one worker process per VM), the layer rules (downward only; L0 to L2 never depend on L5), the
 invariants of `AGENTS.md` (no partition without the owner's word, loopback-only relay with an empty allow-list, no guest binary in
@@ -138,7 +137,7 @@ Everything left of the worker is new. The worker is hvworker's VMM with a new ad
 
 - **`hvkit-client`:** an async-free or minimal-runtime client of the broker protocol (5.3); typed requests and replies, reconnect
   rules, event stream, text cleaning. A runtime dependency decision (a tokio-like runtime or blocking threads) is Q5; hyperward-rs
-  used tokio (**read**, its `PLAN.md`; **checked**: the crate set is tokio, serde, serde_json, clap and unicode-general-category, about 2.1k lines, edition 2024, written for hyperward's C# broker protocol v1). **Reusing `hyperward-rs` as it stands would overturn the Q5 default** (blocking `std` I/O, the bounded hand-written parser F1, no dependency): its serde parsing is unbounded in depth, member count and duplicate keys, and its `request.rs` (350 lines) is hand-written per command because it deliberately has no argument schemas (its D4, row `conf.argschema`), so it is a pattern, not reusable code.
+  used tokio (**read**, its `PLAN.md`; **checked**: the crate set is tokio, serde, serde_json, clap and unicode-general-category, about 2.1k lines, edition 2024, written for hyperward's C# broker protocol v1). **Reusing `hyperward-rs` as it stands would overturn the Q5 default** (blocking `std` I/O, the bounded hand-written parser J1, no dependency): its serde parsing is unbounded in depth, member count and duplicate keys, and its `request.rs` (350 lines) is hand-written per command because it deliberately has no argument schemas (its D4, row `conf.argschema`), so it is a pattern, not reusable code.
   **Reusable regardless (checked):** the untrusted-text cleaner `text.rs`; the line reader's cancel-safe newline search and the pipe-open retry in `wire.rs`; the conformance-test pattern (every operation is a command or call-only); the exit-code mapping; and `protocol.rs`'s `OpInfo` (`op`, `tier`, `names_vm`, `status`, `unimplemented`, `expect_state`, `streams`), which is the compatibility option of 5.3. The argument-schema half of the `OPS` table is new work. The default here is blocking `std` I/O with one reader thread per connection, because the
   client has few connections and the repository's habit is few dependencies; the cost is no `async` for embedders.
 - **`hvkit-cli`, binary `hvkit`:** commands for the first set (`list`, `define`, `show`, `start`, `stop`, `kill`, `status`,
@@ -151,8 +150,8 @@ Everything left of the worker is new. The worker is hvworker's VMM with a new ad
 ### 3.3 Win32 confinement: `hvkit-sys`
 
 The supervisor needs Win32 that safe Rust and `std` do not offer: a named-pipe server with an explicit DACL, identifying the caller
-(impersonation or the pipe's client token), job objects (kill-on-close), restricted tokens and creating a child under one (O2),
-and later a service-control handler. **O7 (decided):** no new `unsafe` in `hvworker-sys`; the client-facing pipe belongs to the
+(impersonation or the pipe's client token), job objects (kill-on-close), restricted tokens and creating a child under one (O2; **unconfirmed**: that these suffice for WHP is the H7 question),
+and later a service-control handler. **O7 (decided, `control-plane-design.md` section 13; read there, the rule's wording in `AGENTS.md` is that only `hvworker-sys` may hold `unsafe`):** no new `unsafe` in `hvworker-sys`; the client-facing pipe belongs to the
 supervisor side. So hypervkit gets its own crate `hvkit-sys`, with the same discipline as `hvworker-sys`: the **only** crate that
 may hold `unsafe`, a workspace lint forbidding it elsewhere, a narrow safe API, and tests that need no partition (a dummy child
 process, not a VM). Dependency cost: a bindings crate (`windows-sys` or `windows`, **unconfirmed** which is smaller to build) or
@@ -163,13 +162,13 @@ hand-written `extern` declarations (more `unsafe`, no dependency). Whether hyper
 D6, restated for the supervisor: one `hvkit-worker` process owns one WHP partition. The standing 0xc0370008 failure of two
 partitions in one process (`AGENTS.md`) is thereby not a problem the supervisor has.
 
-- **Spawn:** the supervisor creates the child inside a job object with kill-on-close, under the restricted token of O2, with stdin
+- **Spawn:** the supervisor creates the child inside a job object with kill-on-close, under the restricted token of O2 (both assumed to be enough: **unconfirmed**, as O2 itself says), with stdin
   and stdout as anonymous pipes (O6), stderr to a bounded capture that becomes a log record. Command line carries only the instance
   id; the definition and the per-instance token arrive as the first frames on stdin (never argv, never environment, never a file,
   per `control-plane-design.md` 5.3).
 - **Which rights WHP needs is unconfirmed** (O2 says so); stage H7 must find out with the owner present, and the answer may
   change which token the worker gets.
-- **Stop paths, in order:** (1) graceful: the shutdown IC request (`ShutdownControl::request` exists), wait for the caller's bound
+- **Stop paths, in order:** (1) graceful: the shutdown IC request (`ShutdownControl::request`; **checked** at `controls.rs:13` on 2026-12-21), wait for the caller's bound
   (default 30 s, O5); (2) `Stop{Force}` through the new stop handle (7.2), which ends the run as a named ending and releases the
   partition through `Drop`; (3) the supervisor terminates the process (job close). **Whether Windows reclaims a partition from a
   terminated process is unconfirmed** (`control-plane-design.md` section 7): a leak test belongs to H7.
@@ -190,7 +189,7 @@ There are **three** protocols. Keeping them apart is the main design decision of
 | # | Between | Transport | Format | Owner of the definition |
 |---|---|---|---|---|
 | P1 | client and broker | named pipe, owned by the supervisor (O7) | JSON lines | `hvkit-proto` (hypervkit) |
-| P2 | supervisor and worker | the worker's stdin and stdout (O6) | length-framed channels (5.2) | `hvkit-proto`, with the `Command` and `Event` types at L0 in hvworker (7.1) |
+| P2 | supervisor and worker | the worker's stdin and stdout (O6) | length-framed channels (5.2) | `hvkit-proto` on top of `hvworker-proto` (5.2); the wire messages are defined at H1, the L0 `Command` and `Event` types of 7.1 are created with the `Control` seam at H4 and an adapter maps the two |
 | P3 | host and guest agent | virtio-vsock or hvsock, through `hvworker-guestlink` | the existing frame protocol, version 1 or 2 | `hvworker_guestlink::frame` today (10.2) |
 
 ### 5.1 The serialised machine profile
@@ -216,9 +215,9 @@ the note's section 5 says live outside `VmConfig`).
 
 | Option | Cost | Note |
 |---|---|---|
-| F1. A small hand-written parser for a JSON subset, bounded (depth, length, member count, string length, duplicate keys refused, unknown members refused) | no dependency; a parser to write, fuzz and own; about the size of the codecs the repository already hand-writes | the repository's habit; **recommended default** |
-| F2. The sibling bounded strict JSON project (`jsonkit`, a session of the linked family) | a path or git dependency on an unreviewed sibling | **not checked here**; would make F1 unnecessary if its bounds fit; the `AGENTS.md` rule is "do not add a dependency without saying why" |
-| F3. `serde` and `serde_json` (or a TOML crate) | the largest, best-tested option; a macro dependency tree; default behaviour is not bounded, so bounds are a wrapper reader | the usual choice; **unconfirmed** transitive size, measure with `cargo tree` in a scratch workspace |
+| J1. A small hand-written parser for a JSON subset, bounded (depth, length, member count, string length, duplicate keys refused, unknown members refused) | no dependency; a parser to write, fuzz and own; about the size of the codecs the repository already hand-writes | the repository's habit; **recommended default** |
+| J2. The sibling bounded strict JSON project (`jsonkit`, a session of the linked family) | a path or git dependency on an unreviewed sibling | **not checked here**; would make J1 unnecessary if its bounds fit; the `AGENTS.md` rule is "do not add a dependency without saying why" |
+| J3. `serde` and `serde_json` (or a TOML crate) | the largest, best-tested option; a macro dependency tree; default behaviour is not bounded, so bounds are a wrapper reader | the usual choice; **unconfirmed** transitive size, measure with `cargo tree` in a scratch workspace |
 
   The same parser serves P1 and P2's control payload, so the choice is made once (Q5). JSON is used because both hyperward's
   protocol and the existing notes are JSON; a custom binary form is not proposed.
@@ -233,6 +232,10 @@ that console data not delay control replies. Rust's `std` offers no portable, sa
 (**unconfirmed**: the Windows extension for explicit handle inheritance is, to my knowledge, unstable or `unsafe`), so a second pipe
 pair would mean `unsafe` in `hvkit-sys` and a handle-passing convention. The proposal keeps O6 and meets the requirement another
 way: **frames with a channel id on the one pipe pair**, like the guest frame protocol.
+
+**Two deliberate departures, flagged (the owner decided "stdin and stdout" in O6, not multiplexing, and has not specifically answered either):** (1) channel multiplexing on the one pair is a **new choice inside O6**, not what O6 said; (2) `control-plane-design.md` 9.1 sketched P2 as NDJSON with the console as a separate stream, and its section 5.2 wanted a separate pipe pair or a second stdio pair; framed channels replace both. The reason is the head-of-line rule and the lack of a safe handle-passing facility in `std` (unconfirmed, above). If the owner prefers the control-plane note's shape, the alternative is NDJSON on stdio plus a second inherited pipe pair, which costs `unsafe` in `hvkit-sys`.
+
+**`hvworker-proto` already exists** (per the layering note and a 2026-12-21 check: bounded NDJSON, a worker state machine with `State` and `Ending`, a fake worker, `Op::Stop(StopMode)` in `message.rs`; **I did not read it**). Default: `hvkit-proto` **reuses and extends** it (depends on it by path, adds the P1 operation table, the P2 channel framing and the policy types) and does not replace it, **unless** reading it at the start of H1 shows its bounds or message set do not fit; the decision is made then and recorded. This sits beside O9, which gave hypervkit the protocol: `hvworker-proto` is the worker-side message crate that stays in hvworker, and what hypervkit owns is the supervisor-facing definition built on it. That reconciliation is mine and the owner has not answered it.
 
 ```
 frame:  u32 length (of everything after it, little-endian)  |  u8 channel  |  payload      length cap = the control-line cap (64 KiB)
@@ -381,8 +384,7 @@ A trait defined at L0 (a cold seam: trait objects allowed, D4), implemented by t
 
 For 5.1 and for the trait cycle of `windows.md` 7.13: one low crate holding the profile type, `validate`, the desugaring, the text
 form and the L0 traits. **hypervkit depends on it; so does `hvworker-vm`.** `hvworker-vm` keeps its modules for the platform and
-the interface. This is the one structural change K1 needs, and it is D2's own reversal clause, so it is not a new decision, only a
-trigger that has now fired.
+the interface. This is the one structural change K1 needs. D2's reversal clause says to extract a crate when a second assembly point appears, so the *trigger* has fired; **but the extraction is not settled by the layering note**: it leaves the low crate unresolved against its own rule 4 (L3 is pure, no dependency) and rule 5 (enums that write bytes stay with the wire format, so the profile cannot own `IcProfile`, `NetProfile` and the others and must name them). A low crate that holds the profile and names those enums needs either to depend on the crates that own them or to hold their spec types; which, is **not decided by this document or by the layering note**.
 
 ### 7.4 Pause, resume, streaming console, stats snapshot
 
@@ -444,7 +446,7 @@ VM-count limits applied; forced kill of a worker is `destructive`; a worker runs
   agent session is reachable only through a broker `guest_*` operation: the relay port is an in-process detail of the worker, not a
   network service. Whether the relay is even needed once the supervisor owns the carrier (a `GuestLink` trait served over P2 as a
   fourth channel, instead of a loopback TCP port) is a design option that removes F2 for this use: **recommended**, because it
-  keeps the guest-facing bytes inside two pipes with ACLs; it adds a `guest` channel (id 5) to P2. Q8.
+  keeps the guest-facing bytes inside two pipes with ACLs; it adds a `guest` channel (id 5) to P2. Q7.
 
 ## 9. Staged plan with tests
 
@@ -464,11 +466,37 @@ stage says so **and** the owner's word is given in chat in that session. A new t
 | H4 | hvworker | the `Control` seam, the stop handle, the console tap with ring and counters, the stats snapshot, pause as designed, all against a **fake `Hypervisor`** (the `dispatch_tests` harness) | the default run receives exactly the calls it did (recording double); ring overflow counted; `dropped_before` right; a stop returns `Ending::Stopped` with the partition released through `Drop` (a counting fake); `linux_golden*` unedited; the report prints nothing new for a run that never uses them | no partition started |
 | H5 | hypervkit | `hvkit-sys`: job object, restricted child, pipe server with DACL, caller identification | tests with a **dummy child process, not a VM**: kill-on-close works; the pipe refuses a second instance; a caller outside the ACL cannot connect (needs a second account: may be unprovable on the dev host, then labelled so); a leak test with no partition | `unsafe` is only in `hvkit-sys` (a lint and a text-level test) |
 | H6 | hypervkit | `hvkit-service`, `hvkit-cli`, `hvkit-client` end to end over real pipes with a **fake worker binary** that speaks P2 | start, status, events, console attach with a slow reader, stop, kill, supervisor exit stops the worker (EOF rule), worker crash marks `Failed` | no partition; the CLI covers every "first" row except `guest_*` |
-| H7 | both | **one real partition**, `hvkit-worker` on the Linux direct-boot guest, within the approved envelope; the first run of any of this | recorded in a dated run document in the style of `docs/partition-run-2026-12-20.md`: start, console stream, graceful stop, forced stop, stats, supervisor death, no leaked partition afterwards, which WHP rights the restricted token needed | **owner present and word given in chat**; the rows become `verified` only here |
+| H7 | both | **one real partition**, `hvkit-worker` on the Linux direct-boot guest, within the approved envelope; the first run of any of this | recorded in a dated run document in the style of `docs/partition-run-2026-12-20.md`: start, console stream, graceful stop, forced stop, stats, supervisor death, no leaked partition afterwards, which WHP rights the restricted token needed | **the owner's word in chat is required for this one partition, in that session, and the owner present**; the rows become `verified` only here. Out of scope (an owner remark relayed by another session, not verified by me): virtual TPM, host-service-crash handling and secure-boot needs |
 | H8 | hypervkit | Linux agent (10) and the host side of `guest_*` over `hvworker-guestlink` | the host side against a fake carrier and the agent's logic against an in-process fake (frames, ownership, caps, stall rule, as `vsock-hyperward.md` 2.5 requires); a conformance test of the frame codec against `hvworker_guestlink::frame` vectors | green with no guest |
 | H9 | both | the Linux agent in a real guest over virtio-vsock (first run of `vsock-hyperward.md`'s design) | `guest_open`, `guest_start`, `guest_read`, `guest_kill` on a real partition | owner's word; recorded |
 | H10 | hypervkit | viewer (console first) and then the display channel; GUI | section 11 | later |
 | H11 | hypervkit | Windows agent | cannot run | blocked on a Windows guest (W11 and the Windows boot path) |
+
+### 9.1 How these stages map onto the other notes, and where this order departs from them
+
+My reading (the labels C1 to C4 were not in the text I read; I take them to be the layering note's order of 7.14: C1 a pure protocol crate against a fake worker, C2 `serve` against a fake VM, C3 one real partition, C4 the supervisor and command line):
+
+| This document | Layering note | `control-plane-design.md` stages (section 10) |
+|---|---|---|
+| H0 | decisions D7 to D10 amended | stage 0 |
+| M1 to M3 (hvworker's own) | M1 to M3 | (precede stage 2) |
+| M4a (low crate, D4 measurement) | the profile and trait part of M4 | none |
+| H1 | C1 | stage 1 |
+| H2 | **M3b** (bounded text form), placed after M3 and before M4 there | none |
+| H3 | part of C4 (supervisor core against a fake), pulled forward | stage 4 (supervisor against the fake) |
+| H4 | C2 (needs the `Control` seam) | stage 2 |
+| H5, H6 | C4, pulled **before** C3 | stage 4 and part of 5, pulled before stage 3 |
+| H7 | C3 (and the real run of stages 3 and 5) | stages 3 and 6 |
+| H8, H9 | replaces the hyperward-side stages with the Rust agent | none |
+| H10, H11 | later | stage 7 |
+
+**Departures from the other notes (deliberate; the owner has not specifically answered any of them):**
+
+1. **Supervisor and CLI (H5, H6) before the first real partition (H7).** The layering note (C3 before C4) and the control-plane stages 1 to 4 put the real partition first. Reason for the reversal: a real partition run needs the owner's word each time; running `serve` alone and later the supervisor costs two runs and the first proves less. With H1 to H6 green against a fake worker, one run exercises worker, supervisor and CLI together. Cost: a fault at H7 may be in any of three components. **Alternative for the owner:** insert an H7a (`hvkit-worker` driven by a minimal harness, one run) before H5 and H6, which realigns with the layering note and costs one more word. Default: the order in the table.
+2. **The worker binary lives in hypervkit (`hvkit-worker`), not as `serve` in hvworker** (6). The control-plane note and the layering note put `serve` in hvworker. Reason: L0 to L2 never depend on L5 holds as a repository fact. Cost: `hvworker`'s CLI parsing and file-opening steps must be library calls first (M3).
+3. **M3b is merged with H2, after M4a.** The layering note puts the text form after M3 and before M4 (as a profile inside `hvworker-vm`). Here it sits in the low crate, so the parser is written once. If the layering note's order is kept, the parser is written in `hvworker-vm::machine` and moves with the module at M4 as a mechanical move.
+4. **M4's other steps are not scheduled here:** boot-from-the-profile, the `GuestInterface` seam and the `Platform` seam (three commits), and M5 to M7, are hvworker's own schedule. H4 needs only the `Control` seam (7.1), not those seams; H7 needs M1 to M3 and M4a only.
+5. **The L0 `Command` and `Event` types arrive with the seam (H4), not at H1.** H1 defines wire messages in `hvkit-proto`; the layering note's C2 needs M4's seam, and so does this document, at H4.
 
 **Ordering rule:** nothing in H7 or later starts before H1 to H6 are green, because every protocol and policy fault found against a
 real partition costs a partition run, and the approval for those is the scarce resource.
@@ -481,10 +509,10 @@ initrd, a read-only second disk, or the agent itself carried over the channel; a
 
 ### 10.1 Linux agent (`hvkit-agent-linux`)
 
-- Replaces hyperward's C agent (893 lines, **read** in `vsock-hyperward.md`). Same behaviour: listen on a vsock port with
+- Replaces hyperward's C agent (893 lines, per `vsock-hyperward.md`; **a document, the C source was not opened by me**). Same behaviour: listen on a vsock port with
   `VMADDR_CID_ANY`, accept only the host CID (and an extra allowed CID by option), say `Hello` first, serve `guest_*` sessions with
   argv start (frame protocol version 2), the lossless output rule with a soft cap and a stall timeout that closes and kills
-  children (hyperward's values: 1 MiB and 30 s, **read**; hypervkit may keep them, they are the agent's choices).
+  children (hyperward's values: 1 MiB and 30 s, per `vsock-hyperward.md` 2.5, **not the C source**; hypervkit may keep them, they are the agent's choices).
 - It needs `socket(AF_VSOCK)`, `fork` or `posix_spawn`, pipes and a pty: that is **`unsafe` or a crate** in the agent
   (`libc`, `rustix` or a vsock crate; **unconfirmed** which fits, none read). Whether the agent workspace may hold `unsafe`
   confined to one module is Q4.
@@ -504,7 +532,7 @@ duplicate); (c) vendoring. Q11.
 ### 10.3 Windows agent (`hvkit-agent-windows`) — cannot be tried
 
 hyperward's Windows agent is C# NativeAOT, runs as SYSTEM, listens on `AF_HYPERV` bound to `HV_GUID_PARENT` and runs processes
-under ConPTY (**read**). A Rust version needs Win32 for the socket (an `AF_HYPERV` raw socket and `SOCKADDR_HV`), ConPTY and a
+under ConPTY (per `vsock-hyperward.md` 1.1 and `architecture.md`, **documents only; the C# source was not opened by me**). A Rust version needs Win32 for the socket (an `AF_HYPERV` raw socket and `SOCKADDR_HV`), ConPTY and a
 service wrapper: all `unsafe` or a bindings crate. **Reaching it needs a hypervisor-socket offer from hvworker's VMBus**, which
 `docs/vmbus-observed.md` records as not provided (it offers IC channels, not hvsock service offers; `vsock-hyperward.md`,
 **read**), plus a booting Windows guest. So this agent is design only until both exist (H11). It is not a stage hypervkit can
@@ -557,9 +585,9 @@ Defaults are the safe ones: nothing is built, nothing starts, nothing is downloa
 | O3 | Tier of a forced kill | **decided**: `destructive` | `vm_kill` is `destructive` |
 | O4 | Worker survives supervisor and clients? | **decided**: stops when the supervisor stops; closing a client or viewer leaves it running | EOF on stdin stops it |
 | O5 | Bounds | **decided** (proposed values, not measured): 64 KiB per control line, 4 viewers per worker, 1 MiB console scrollback, 256 KiB queue per viewer, 100 events a second, 30 s graceful wait, no maximum lifetime | as decided |
-| O6 | Control transport | **decided**: the worker's stdin and stdout, held by the supervisor | framed channels on those two pipes (5.2); a second pipe pair is not used |
+| O6 | Control transport | **decided**: the worker's stdin and stdout, held by the supervisor | framed channels on those two pipes (5.2); **the multiplexing is a new choice inside O6, not decided by it** |
 | O7 | `unsafe` for named pipes in `hvworker-sys`? | **decided**: no; a client-facing pipe belongs to the supervisor side | `hvkit-sys` (Q4) |
-| O8 | Where does the supervisor live? | **decided 2026-12-21** (owner in chat: "answer O8 to O10 with the defaults") | **a separate Rust service that is also the broker** (one process, two crates). With hyperward's C# broker not in the picture, "inside hyperward-broker" has no meaning; a second service that the broker talks to adds a second privileged process and a second pipe for no gain |
+| O8 | Where does the supervisor live? | **decided 2026-12-21** (owner in chat: "answer O8 to O10 with the defaults") | **a separate Rust service that is also the broker** (one process, two crates). **This reinterprets the question:** it asked "inside `hyperward-broker` or a separate service the broker talks to"; with the broker replaced, I read it as "one service or two" and answered one. With hyperward's C# broker not in the picture, "inside hyperward-broker" has no meaning; a second service that the broker talks to adds a second privileged process and a second pipe for no gain |
 | O9 | Which repository holds the integration; who owns the protocol? | **decided 2026-12-21** (same answer) | **hypervkit (K1), owning P1 and P2**; hvworker owns only the L0 `Command` and `Event` types; P3 stays with `hvworker-guestlink::frame` |
 | O10 | A `console` tier before a console stream is exposed? | **decided 2026-12-21** (same answer) | **yes**: no console stream is exposed to any client until the tier exists; until then only the worker-to-supervisor stream exists, and clients see none |
 
@@ -573,7 +601,7 @@ Defaults are the safe ones: nothing is built, nothing starts, nothing is downloa
 | Q2 | Is hyperward retired for Hyper-V-hosted VMs, or left alone beside hypervkit? | left alone; hypervkit manages hvworker VMs only; no hyperward file is edited |
 | Q3 | Wire compatibility with hyperward's broker protocol for the shared operations? | compatible envelope and shared names, own `protocol_version`; revisit after reading its request shapes |
 | Q4 | May hypervkit hold `unsafe`, in a sys crate only (`hvkit-sys`), and may the agents hold it in one module each? | yes in a sys crate, confined and tested; **no** `unsafe` anywhere else; the agents are the second question, default no `unsafe` outside one named module per agent |
-| Q5 | JSON parser and client runtime: F1, F2 or F3; blocking threads or an async runtime | F1 (hand-written bounded parser), blocking threads, **no dependency chosen** until the owner decides; each dependency is justified in its commit message |
+| Q5 | JSON parser and client runtime: J1, J2 or J3; blocking threads or an async runtime | J1 (hand-written bounded parser), blocking threads, **no dependency chosen** until the owner decides; each dependency is justified in its commit message |
 | Q6 | GUI toolkit | T0 now; a measured spike decides T1, T3 or T4 later |
 | Q7 | Does the loopback relay stay a loopback TCP port, or become a `guest` channel on P2 (F2)? | the channel; the TCP relay stays library-only for tests |
 | Q8 | Is hvworker's `Control` seam named and shaped by this document, or by the layering note's owner? | the note's owner decides; this document only states the need |
