@@ -395,6 +395,17 @@ impl Monitor {
         }
     }
 
+    /// The chipset's report, with one more line for a legacy network card when there is one (so the default report is as it was).
+    fn chipset_report(&self) -> Option<crate::chipset_host::ChipsetReport> {
+        self.chipset.as_ref().map(|c| {
+            let mut report = c.report();
+            if let Some(card) = self.bus.legacy_pci() {
+                report.log.push(card.report_line());
+            }
+            report
+        })
+    }
+
     pub(super) fn report(&self, ending: Ending, elapsed: Duration) -> RunReport {
         let now = self.clock.now();
         RunReport {
@@ -457,7 +468,7 @@ impl Monitor {
                 .as_ref()
                 .map(PciHost::net_frames)
                 .unwrap_or_default(),
-            chipset: self.chipset.as_ref().map(ChipsetHost::report),
+            chipset: self.chipset_report(),
             probe_log: self.probe_log.records.clone(),
             probe_dropped: self.probe_log.dropped
                 + self

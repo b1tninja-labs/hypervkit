@@ -4981,4 +4981,25 @@ mod legacy_nic {
         assert_eq!(m.mmio_load(0xD000_0000, 4), None);
         assert!(!m.mmio_store(0xD000_0000, 4, 0));
     }
+
+    /// The run report carries one line for the card, and only when there is one.
+    #[test]
+    fn the_report_has_a_line_for_the_card_and_only_with_a_card() {
+        let (m, _) = setup();
+        let r = m.report(Ending::Deadline, Duration::ZERO);
+        let log = r.chipset.expect("a chipset").log;
+        assert_eq!(
+            log.iter().filter(|l| l.starts_with("legacy nic: ")).count(),
+            1,
+            "{log:?}"
+        );
+        let (mut bare, clock) = monitor(1);
+        bare.chipset = Some(ChipsetHost::new(clock, 1_800_000_000).with_legacy(None, &[]));
+        let log = bare
+            .report(Ending::Deadline, Duration::ZERO)
+            .chipset
+            .unwrap()
+            .log;
+        assert!(!log.iter().any(|l| l.starts_with("legacy nic")), "{log:?}");
+    }
 }

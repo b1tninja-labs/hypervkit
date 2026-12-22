@@ -583,3 +583,51 @@ mod config {
         assert_eq!(format!("{:?}", with.link.unwrap()), "LegacyLinkFactory");
     }
 }
+
+// ---- what the guest did to the card, for the report --------------------------------------------------------------------
+
+mod card_counters {
+    use super::*;
+
+    fn counters(bus: &mut PortBus) -> LegacyPciCounters {
+        bus.legacy_pci().unwrap().counters()
+    }
+
+    #[test]
+    fn only_accesses_addressed_to_the_cards_slot_count_as_the_cards() {
+        let mut bus = bus_with(LegacyNicKind::Ne2000);
+        // The host bridge (slot 0) and an empty slot: configuration accesses, none of them the card's.
+        cfg_read(&mut bus, 0, 0);
+        cfg_read(&mut bus, 7, 0);
+        cfg_write(&mut bus, 0, 4, 0);
+        let c = counters(&mut bus);
+        assert_eq!((c.card_config_reads, c.card_config_writes), (0, 0));
+        assert!(c.config_accesses >= 6);
+        // The card's: a vendor read, a command write, a BAR size probe and its restore.
+        cfg_read(&mut bus, u32::from(CARD_SLOT), 0);
+        cfg_write(&mut bus, u32::from(CARD_SLOT), 4, 0x0007);
+        cfg_write(&mut bus, u32::from(CARD_SLOT), 0x10, 0xffff_ffff);
+        cfg_write(
+            &mut bus,
+            u32::from(CARD_SLOT),
+            0x10,
+            u32::from(NE2K_IO_BASE) | 1,
+        );
+        let c = counters(&mut bus);
+        assert_eq!(c.card_config_reads, 1);
+        assert_eq!(c.card_config_writes, 3);
+        assert_eq!((c.card_bar_writes, c.card_command_writes), (2, 1));
+    }
+
+    #[test]
+    fn the_report_line_is_the_counters_and_names_the_line_level() {
+        let mut bus = bus_with(LegacyNicKind::Ne2000);
+        cfg_read(&mut bus, u32::from(CARD_SLOT), 0);
+        let line = bus.legacy_pci().unwrap().report_line();
+        assert!(
+            line.starts_with("legacy nic: config reads 1 writes 0 (bar 0 command 0) io 0 mmio 0 refused claims 0 tx 0"),
+            "{line}"
+        );
+        assert!(line.ends_with("irq low"), "{line}");
+    }
+}

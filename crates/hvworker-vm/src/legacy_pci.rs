@@ -148,6 +148,14 @@ pub struct LegacyPciCounters {
     pub refused_claims: u64,
     /// Accesses that reached the e1000's register BAR.
     pub mmio_accesses: u64,
+    /// Configuration reads (ports 0xCFC to 0xCFF) addressed to the card's slot ([`CARD_SLOT`], function 0, bus 0).
+    pub card_config_reads: u64,
+    /// Configuration writes addressed to the card's slot.
+    pub card_config_writes: u64,
+    /// Of those writes, the ones to a BAR (registers 0x10 to 0x24): a guest moving the card.
+    pub card_bar_writes: u64,
+    /// Of those writes, the ones to the command register (0x04).
+    pub card_command_writes: u64,
     /// Frames the card transmitted that went to the link.
     pub tx_frames: u64,
     /// Frames the card transmitted that had no link to go to, or that the link refused.
@@ -166,6 +174,8 @@ pub struct LegacyPci {
     nic: Nic,
     counters: LegacyPciCounters,
     link: Option<Box<dyn LegacyLink>>,
+    /// The guest's last write to the configuration address port, kept to tell which function a data access addresses.
+    cf8: u32,
 }
 
 impl LegacyPci {
@@ -199,6 +209,7 @@ impl LegacyPci {
             nic,
             counters: LegacyPciCounters::default(),
             link: None,
+            cf8: 0,
         };
         me.place_bars();
         Ok(me)
@@ -243,11 +254,54 @@ impl LegacyPci {
         true
     }
 
+    /// The configuration register a data-port access at `port` addresses, when the latched address selects the card.
+    fn card_data_register(&self, port: u16) -> Option<u16> {
+        if port < 0xCFC || self.cf8 & 0x8000_0000 == 0 {
+            return None;
+        }
+        let bus = (self.cf8 >> 16) & 0xff;
+        let dev = (self.cf8 >> 11) & 0x1f;
+        let function = (self.cf8 >> 8) & 0x7;
+        if bus != 0 || dev != u32::from(CARD_SLOT) || function != 0 {
+            return None;
+        }
+        Some(u16::try_from(self.cf8 & 0xfc).unwrap_or(0) + (port - 0xCFC))
+    }
+
+    /// One report line: what the guest did to the card. The monitor prints it only when a card is configured.
+    #[must_use]
+    pub fn report_line(&self) -> String {
+        let c = &self.counters;
+        format!(
+            "legacy nic: config reads {} writes {} (bar {} command {}) io {} mmio {} refused claims {} tx {} (dropped {}) rx {} (dropped {}) pump budget hits {} irq {}",
+            c.card_config_reads,
+            c.card_config_writes,
+            c.card_bar_writes,
+            c.card_command_writes,
+            c.card_io_accesses,
+            c.mmio_accesses,
+            c.refused_claims,
+            c.tx_frames,
+            c.tx_dropped,
+            c.rx_frames,
+            c.rx_dropped,
+            c.pump_budget_hits,
+            if self.irq_asserted() {
+                "asserted"
+            } else {
+                "low"
+            },
+        )
+    }
+
     /// An `in`: all ones of the width for a port the bus does not decode.
     pub fn read(&mut self, port: u16, access: IoAccess) -> u32 {
         let size = usize::from(access.size);
         if PciHost::claims_port(port) {
             self.counters.config_accesses = self.counters.config_accesses.saturating_add(1);
+            if self.card_data_register(port).is_some() {
+                self.counters.card_config_reads = self.counters.card_config_reads.saturating_add(1);
+            }
             return self.bus.io_read(port, size).unwrap_or(access.mask());
         }
         let Some(hit) = self
@@ -270,6 +324,27 @@ impl LegacyPci {
         let value = value & access.mask();
         if PciHost::claims_port(port) {
             self.counters.config_accesses = self.counters.config_accesses.saturating_add(1);
+            if port < 0xCFC {
+                // The address port: merge the written bytes as the bus does.
+                let lane = u32::from(port - 0xCF8);
+                if lane + u32::try_from(size).unwrap_or(4) <= 4 {
+                    let mask = if size >= 4 {
+                        u32::MAX
+                    } else {
+                        (1u32 << (8 * size)) - 1
+                    };
+                    let m = mask << (8 * lane);
+                    self.cf8 = (self.cf8 & !m) | ((value << (8 * lane)) & m);
+                }
+            } else if let Some(reg) = self.card_data_register(port) {
+                let c = &mut self.counters;
+                c.card_config_writes = c.card_config_writes.saturating_add(1);
+                match reg {
+                    0x10..=0x27 => c.card_bar_writes = c.card_bar_writes.saturating_add(1),
+                    0x04..=0x05 => c.card_command_writes = c.card_command_writes.saturating_add(1),
+                    _ => {}
+                }
+            }
             self.bus.io_write(port, size, value);
             return;
         }
