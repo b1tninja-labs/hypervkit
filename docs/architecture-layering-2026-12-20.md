@@ -2,14 +2,14 @@
 
 This note merges three overlapping proposals into one: `docs/targets/linux.md` section 7, `docs/targets/windows.md` sections 7 and 7.8 to
 7.12, and `docs/targets/legacy.md` sections 12.6 to 12.11. It also uses `docs/targets/migration-m0-2026-12-20.md` (the M0 oracle) and
-`docs/control-plane-design.md` (O1 to O10, still open). **Documents only: no source file, flag, crate or test was changed by this note.**
+`docs/control-plane-design.md` (O1 to O7 decided since, O8 to O10 still open). **Documents only: no source file, flag, crate or test was changed by this note.**
 
 ## 0. Status and how to read the claims
 
 - **Decided.** The owner delegated the decisions in this note to the author in chat on 2026-12-20 ("you have more information on the
   subject and can make a better decision"). Each decision in section 1 is recorded as decided, with its reason and what would reverse it.
   A reversal is the owner's to order; nothing here widens a permission, starts a partition or touches an owner question outside the ten
-  decisions (the control-plane questions O1 to O10 stay open, section 1, decision 7).
+  decisions (the control-plane questions O8 to O10 stay open; O1 to O7 were decided later, section 1, decision 7).
 - **Confirmed** means read from a file in this repository on 2026-12-20 (the three target documents, the M0 note, `AGENTS.md`, and
   `crates/hvmkit-sys/Cargo.toml`). **Unconfirmed** means from memory or inferred and not re-read in code; each such claim says so. No
   count or line figure of the three target documents was re-measured here; they carry their own dates (written at 76797ae, HEAD of the
@@ -120,7 +120,7 @@ failure other than a per-process limit is found.
 ### D7. The control plane is not part of this effort now
 
 **Decided.** hvmkit stays a library plus a command-line program. The layer L5 (supervisor, protocol, client library) is reserved in the
-diagram and **not built**; no `Control` seam is added. `docs/control-plane-design.md` O1 to O10 stay open and are not answered here.
+diagram and **not built**; no `Control` seam is added. `docs/control-plane-design.md` O1 to O10 stay open and are not answered here (as written; O1 to O7 were decided afterwards, see the amendment below).
 
 **Reason.** The control plane has ten open owner questions about who may start a partition, accounts, transports and where the
 supervisor lives (O1 to O10); building any of it would answer them by default. The profile, the validator and the layer rules are
@@ -131,7 +131,7 @@ to `hvmkit-vm`), design the serialised profile form (D3), and revisit D2 and D9.
 
 **Amended 2026-12-20: reversed by the owner.** A hyperward replacement is in scope (`windows.md` 7.14 records the question and the
 answer; the owner also told this note's author to record it). The control plane is therefore part of the effort. The reversal
-authorises design work and the order below, not a partition run, and it answers none of O1 to O10. Consequences:
+authorises design work and the order below, not a partition run, and it answers none of O1 to O10 itself (O1 to O7 were decided separately, below). Consequences:
 
 - **L5 is planned, not yet built,** and the `Control` seam is added at L0 (commands in, events out; `hvmkit-vm` never learns the
   transport). **O1 to O7 are decided** (`docs/control-plane-design.md` section 13: "accept all seven defaults", the worker's standard
