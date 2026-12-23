@@ -1,5 +1,6 @@
 use super::*;
-use hypervkit_hv::ic::timesync::{self, ClockSource, TimeSample};
+use crate::proto::timesync::{self, ClockSource, TimeSample};
+use crate::proto::{HEARTBEAT_CLASS, KVP_CLASS, SHUTDOWN_CLASS, TIMESYNC_CLASS};
 use hypervkit_vmbus_protocol::SparseMemory;
 
 /// A channel over two four-page rings in sparse memory.
@@ -1085,7 +1086,7 @@ fn a_renegotiating_channel_goes_back_to_the_negotiation_request() {
 }
 
 fn heartbeat_host(
-    policy: ic::engine::HostPolicy,
+    policy: crate::engine::HostPolicy,
 ) -> (EngineHost, IcChannel, SparseMemory, Ring, Ring) {
     let (channel, mut memory, send, recv) = channel(IcKind::Heartbeat);
     let mut channel = channel.with_profile(IcProfile::WindowsShaped).with_engine();
@@ -1128,9 +1129,9 @@ fn heartbeat_host(
 #[test]
 #[allow(clippy::too_many_lines)]
 fn a_bad_heartbeat_reply_makes_the_host_negotiate_again_and_a_wrong_sequence_does_not() {
-    let policy = ic::engine::HostPolicy {
+    let policy = crate::engine::HostPolicy {
         heartbeat_backoff: true,
-        ..ic::engine::HostPolicy::OFF
+        ..crate::engine::HostPolicy::OFF
     };
     let (mut host, channel, mut memory, send, recv) = heartbeat_host(policy);
     let mut chans = [channel];

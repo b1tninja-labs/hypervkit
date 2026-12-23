@@ -17,16 +17,17 @@ use std::collections::BTreeMap;
 
 use hypervkit_hv::cpuid::{self, CpuidResult2, RESULT2_SIZE};
 use hypervkit_hv::hypercall;
-use hypervkit_hv::ic::{
-    self, HEADER_SIZE, IcError, IcHeader, IcVersion, IcVersions, MAX_PACKET, MAX_PAYLOAD,
-    guest_service, heartbeat, kvp, negotiate, shutdown,
-};
 use hypervkit_hv::msr;
 use hypervkit_hv::synic::{
     self, DeliverError, Delivery, EVENT_FLAGS_BYTES_PER_SINT, EVENT_FLAGS_PAGE_SIZE,
     EventFlagsPage, MESSAGE_PAGE_SIZE, MESSAGE_PAYLOAD_MAX, MESSAGE_SLOT_SIZE, MessagePage,
     SINT_COUNT,
 };
+use hypervkit_ic::proto::{
+    self as ic, HEADER_SIZE, IcError, IcHeader, IcVersion, IcVersions, MAX_PACKET, MAX_PAYLOAD,
+    guest_service, heartbeat, kvp, negotiate, shutdown,
+};
+use hypervkit_ic::{KvpStore, MAX_ITEMS_PER_POOL};
 
 /// xorshift64*: small, fixed-seed, good enough to wander the input space.
 struct Rng(u64);
@@ -150,7 +151,7 @@ fn every_ic_payload_parser_accepts_exactly_its_sizes_for_lengths_0_to_4096() {
                     IcError::SizeMismatch
                 );
                 // A hostile length never makes the store panic and always yields a fixed-size reply.
-                let mut store = kvp::KvpStore::new();
+                let mut store = KvpStore::new();
                 let r = store.handle_request(&p);
                 assert_eq!(r.status, kvp::STATUS_INVALID);
                 assert_eq!(r.payload.len(), kvp::PAYLOAD_SIZE);
@@ -249,11 +250,7 @@ fn every_truncation_of_a_valid_packet_is_refused_and_never_panics() {
                 assert!(IcHeader::parse_prefix(&full[..cut]).is_ok());
             }
             // Handlers that take a packet refuse it too.
-            assert!(
-                kvp::KvpStore::new()
-                    .handle_packet(&full[..cut], None)
-                    .is_err()
-            );
+            assert!(KvpStore::new().handle_packet(&full[..cut], None).is_err());
             assert!(shutdown::ShutdownReply::from_packet(&full[..cut]).is_err());
             assert!(
                 shutdown::ShutdownReply::accepted()
@@ -474,7 +471,7 @@ fn kvp_set_accepts_exactly_the_documented_key_and_value_sizes() {
         );
         let want = (4..=0x200).contains(&key_size) && key_size % 2 == 0;
         assert_eq!(kvp::parse_set(&p).is_ok(), want, "key size {key_size:#x}");
-        let r = kvp::KvpStore::new().handle_request(&p);
+        let r = KvpStore::new().handle_request(&p);
         assert_eq!(
             r.status == kvp::STATUS_OK,
             want,
@@ -567,7 +564,7 @@ fn kvp_odd_length_and_unterminated_utf16_is_refused_by_the_validators() {
 
 #[test]
 fn kvp_enumerate_at_index_u32_max_and_around_the_end_of_a_pool() {
-    let mut store = kvp::KvpStore::new();
+    let mut store = KvpStore::new();
     for i in 0..10u32 {
         store
             .set(
@@ -610,7 +607,7 @@ fn kvp_enumerate_at_index_u32_max_and_around_the_end_of_a_pool() {
         }
     }
     // A full pool is walked with a u32::MAX index without growing.
-    for i in 0..kvp::MAX_ITEMS_PER_POOL {
+    for i in 0..MAX_ITEMS_PER_POOL {
         store
             .set(
                 0,
@@ -621,17 +618,13 @@ fn kvp_enumerate_at_index_u32_max_and_around_the_end_of_a_pool() {
             .unwrap();
     }
     assert!(store.enumerate(0, u32::MAX).is_none());
-    assert!(
-        store
-            .enumerate(0, kvp::MAX_ITEMS_PER_POOL as u32 - 1)
-            .is_some()
-    );
-    assert!(store.enumerate(0, kvp::MAX_ITEMS_PER_POOL as u32).is_none());
-    assert_eq!(store.len(0), kvp::MAX_ITEMS_PER_POOL);
+    assert!(store.enumerate(0, MAX_ITEMS_PER_POOL as u32 - 1).is_some());
+    assert!(store.enumerate(0, MAX_ITEMS_PER_POOL as u32).is_none());
+    assert_eq!(store.len(0), MAX_ITEMS_PER_POOL);
 }
 
 /// Everything a store holds, by walking `enumerate`: item count and the bytes of keys and values.
-fn store_footprint(store: &kvp::KvpStore) -> (usize, usize) {
+fn store_footprint(store: &KvpStore) -> (usize, usize) {
     let (mut items, mut bytes) = (0usize, 0usize);
     for pool in 0..kvp::POOL_COUNT {
         let mut i = 0u32;
@@ -654,17 +647,17 @@ fn with_pool(mut req: Vec<u8>, pool: u8) -> Vec<u8> {
 #[test]
 fn kvp_set_and_delete_floods_follow_a_model_and_stay_inside_the_caps() {
     // The most the store can ever hold: every pool full of maximum-size keys and values.
-    let max_items = usize::from(kvp::POOL_COUNT) * kvp::MAX_ITEMS_PER_POOL;
+    let max_items = usize::from(kvp::POOL_COUNT) * MAX_ITEMS_PER_POOL;
     let max_bytes = max_items * (kvp::KEY_BYTES + kvp::VALUE_BYTES);
     deterministic(|| {
         let mut rng = Rng::new(0xf100d);
-        let mut store = kvp::KvpStore::new();
+        let mut store = KvpStore::new();
         // The model: what each pool should hold, by key.
         let mut model: [BTreeMap<Vec<u8>, (u32, Vec<u8>)>; 4] = Default::default();
         let mut d = Digest::new();
         let mut refused_at_cap = 0u32;
         // More distinct keys than one pool may hold, so the cap is hit and passed.
-        let key_space = kvp::MAX_ITEMS_PER_POOL as u64 * 3;
+        let key_space = MAX_ITEMS_PER_POOL as u64 * 3;
         let big = kvp::utf16z(&"v".repeat(1023));
         for step in 0..24_000u32 {
             let pool = rng.below(4) as u8;
@@ -696,7 +689,7 @@ fn kvp_set_and_delete_floods_follow_a_model_and_stay_inside_the_caps() {
                 }
             } else {
                 let s = kvp::parse_set(&req).unwrap();
-                if m.len() >= kvp::MAX_ITEMS_PER_POOL && !m.contains_key(&s.key) {
+                if m.len() >= MAX_ITEMS_PER_POOL && !m.contains_key(&s.key) {
                     refused_at_cap += 1;
                     kvp::STATUS_INVALID
                 } else {
@@ -707,7 +700,7 @@ fn kvp_set_and_delete_floods_follow_a_model_and_stay_inside_the_caps() {
             assert_eq!(reply.status, expect, "step {step}");
             for p in 0..kvp::POOL_COUNT {
                 assert_eq!(store.len(p), model[usize::from(p)].len());
-                assert!(store.len(p) <= kvp::MAX_ITEMS_PER_POOL);
+                assert!(store.len(p) <= MAX_ITEMS_PER_POOL);
             }
             d.eat_u64(u64::from(reply.status));
         }
@@ -733,27 +726,23 @@ fn kvp_set_and_delete_floods_follow_a_model_and_stay_inside_the_caps() {
 
 #[test]
 fn kvp_store_set_api_flood_in_every_pool_holds_the_total_memory_bound() {
-    let mut store = kvp::KvpStore::new();
+    let mut store = KvpStore::new();
     let value = kvp::utf16z(&"v".repeat(0x3ff));
     assert_eq!(value.len(), kvp::VALUE_BYTES);
     for pool in 0..kvp::POOL_COUNT {
-        for i in 0..kvp::MAX_ITEMS_PER_POOL * 2 {
+        for i in 0..MAX_ITEMS_PER_POOL * 2 {
             let key = kvp::utf16z(&format!("{i:08}{}", "k".repeat(247)));
             assert_eq!(key.len(), kvp::KEY_BYTES);
             let r = store.set(pool, kvp::TYPE_STRING, &key, &value);
-            assert_eq!(
-                r.is_ok(),
-                i < kvp::MAX_ITEMS_PER_POOL,
-                "pool {pool} item {i}"
-            );
+            assert_eq!(r.is_ok(), i < MAX_ITEMS_PER_POOL, "pool {pool} item {i}");
         }
-        assert_eq!(store.len(pool), kvp::MAX_ITEMS_PER_POOL);
+        assert_eq!(store.len(pool), MAX_ITEMS_PER_POOL);
     }
     let (items, bytes) = store_footprint(&store);
-    assert_eq!(items, 4 * kvp::MAX_ITEMS_PER_POOL);
+    assert_eq!(items, 4 * MAX_ITEMS_PER_POOL);
     assert_eq!(
         bytes,
-        4 * kvp::MAX_ITEMS_PER_POOL * (kvp::KEY_BYTES + kvp::VALUE_BYTES)
+        4 * MAX_ITEMS_PER_POOL * (kvp::KEY_BYTES + kvp::VALUE_BYTES)
     );
     // Replacing at the cap does not grow anything.
     let first = store.enumerate(0, 0).unwrap().0.to_vec();
@@ -775,7 +764,7 @@ fn kvp_store_set_api_flood_in_every_pool_holds_the_total_memory_bound() {
 fn kvp_store_survives_random_requests_with_every_header_word_hostile() {
     deterministic(|| {
         let mut rng = Rng::new(0xbad_cafe);
-        let mut store = kvp::KvpStore::new();
+        let mut store = KvpStore::new();
         let mut d = Digest::new();
         for _ in 0..30_000 {
             let mut p = rng.bytes(kvp::PAYLOAD_SIZE);
@@ -791,7 +780,7 @@ fn kvp_store_survives_random_requests_with_every_header_word_hostile() {
             d.eat_u64(u64::from(r.status));
             d.eat(&r.payload);
             for pool in 0..kvp::POOL_COUNT {
-                assert!(store.len(pool) <= kvp::MAX_ITEMS_PER_POOL);
+                assert!(store.len(pool) <= MAX_ITEMS_PER_POOL);
             }
         }
         d.0

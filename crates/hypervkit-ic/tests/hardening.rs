@@ -8,14 +8,15 @@
 
 use hypervkit_hv::cpuid::{self, CpuidResult2, RESULT2_SIZE};
 use hypervkit_hv::hypercall;
-use hypervkit_hv::ic::{
-    self, HEADER_SIZE, IcError, IcHeader, IcVersion, IcVersions, MAX_PACKET, MAX_PAYLOAD,
-    guest_service, heartbeat, kvp, negotiate, shutdown,
-};
 use hypervkit_hv::msr;
 use hypervkit_hv::synic::{
     DeliverError, EVENT_FLAGS_PAGE_SIZE, EventFlagsPage, MESSAGE_PAGE_SIZE, MessagePage, SINT_COUNT,
 };
+use hypervkit_ic::proto::{
+    self as ic, HEADER_SIZE, IcError, IcHeader, IcVersion, IcVersions, MAX_PACKET, MAX_PAYLOAD,
+    guest_service, heartbeat, kvp, negotiate, shutdown,
+};
+use hypervkit_ic::{KvpStore, MAX_ITEMS_PER_POOL};
 
 /// xorshift64*: small, fixed-seed, good enough to wander the input space.
 struct Rng(u64);
@@ -284,7 +285,7 @@ fn kvp_validators_on_random_strings() {
 #[test]
 fn kvp_store_handles_every_request_without_panicking() {
     let mut rng = Rng::new(0x5702e);
-    let mut store = kvp::KvpStore::new();
+    let mut store = KvpStore::new();
     // Seed a few items so get, delete and enumerate have something to find.
     for i in 0..20u32 {
         store
@@ -305,7 +306,7 @@ fn kvp_store_handles_every_request_without_panicking() {
         let r = store.handle_request(&p);
         reply_is_well_formed(&r);
         for pool in 0..kvp::POOL_COUNT {
-            assert!(store.len(pool) <= kvp::MAX_ITEMS_PER_POOL);
+            assert!(store.len(pool) <= MAX_ITEMS_PER_POOL);
         }
     }
     // Whatever the guest did, the store still enumerates cleanly.
@@ -314,7 +315,7 @@ fn kvp_store_handles_every_request_without_panicking() {
         while let Some((k, t, v)) = store.enumerate(pool, i) {
             assert!(kvp::is_valid_key(k) && kvp::is_valid_value(t, v));
             i += 1;
-            assert!(i as usize <= kvp::MAX_ITEMS_PER_POOL);
+            assert!(i as usize <= MAX_ITEMS_PER_POOL);
         }
         let _ = store.enumerate(pool, u32::MAX);
         let _ = store.get(pool, &[0, 0]);
@@ -324,19 +325,19 @@ fn kvp_store_handles_every_request_without_panicking() {
 
 #[test]
 fn kvp_store_stays_bounded_when_a_guest_sets_distinct_keys_for_ever() {
-    let mut store = kvp::KvpStore::new();
+    let mut store = KvpStore::new();
     let value = kvp::utf16z(&"v".repeat(1000));
-    for i in 0..(kvp::MAX_ITEMS_PER_POOL * 4) {
+    for i in 0..(MAX_ITEMS_PER_POOL * 4) {
         let key = kvp::utf16z(&format!("k{i}"));
         let req = kvp::build_set(0, kvp::TYPE_STRING, &key, &value).unwrap();
         let r = store.handle_request(&req);
-        if i < kvp::MAX_ITEMS_PER_POOL {
+        if i < MAX_ITEMS_PER_POOL {
             assert_eq!(r.status, kvp::STATUS_OK);
         } else {
             assert_eq!(r.status, kvp::STATUS_INVALID, "item {i} is beyond the cap");
         }
     }
-    assert_eq!(store.len(0), kvp::MAX_ITEMS_PER_POOL);
+    assert_eq!(store.len(0), MAX_ITEMS_PER_POOL);
     // An existing key can still be replaced and deleted at the cap; deleting makes room.
     let key = kvp::utf16z("k5");
     let req = kvp::build_set(0, kvp::TYPE_DWORD, &key, &[1, 2, 3, 4]).unwrap();
@@ -354,7 +355,7 @@ fn kvp_store_stays_bounded_when_a_guest_sets_distinct_keys_for_ever() {
 #[test]
 fn kvp_handle_packet_on_random_and_mutated_packets() {
     let mut rng = Rng::new(0x9ac4);
-    let mut store = kvp::KvpStore::new();
+    let mut store = KvpStore::new();
     let agreed = IcVersions {
         frame: IcVersion::new(3, 0),
         message: IcVersion::new(4, 0),

@@ -15,12 +15,12 @@
     clippy::type_complexity
 )]
 
-use hypervkit_hv::ic::engine::{
+use hypervkit_ic::engine::{
     DisconnectReason, EngineConfig, EngineError, Event, GuestState, HostPolicy, IcEngine, KvpEvent,
     KvpOp, Service, ShutdownOutcome, TimeSyncEvent,
 };
-use hypervkit_hv::ic::timesync::{self, FixedClock, TimeSample};
-use hypervkit_hv::ic::{
+use hypervkit_ic::proto::timesync::{self, FixedClock, TimeSample};
+use hypervkit_ic::proto::{
     HEADER_SIZE, HOST_MAX_MESSAGE_TYPE, IcError, IcHeader, IcProfile, IcVersion, IcVersions,
     heartbeat, kvp, negotiate, parse_packet, parse_packet_strict, shutdown, split_packets,
 };
@@ -538,7 +538,7 @@ fn a_skipped_first_sample_keeps_the_sync_for_the_next_one_and_a_renegotiation_sy
     assert_eq!(
         e.drain_events(),
         [Event::TimeSync(TimeSyncEvent::Skipped(
-            hypervkit_hv::ic::engine::SkipReason::ReferenceNotBelowGuest
+            hypervkit_ic::engine::SkipReason::ReferenceNotBelowGuest
         ))]
     );
     e.set_guest_reference_time(None);

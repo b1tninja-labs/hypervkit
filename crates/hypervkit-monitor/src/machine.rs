@@ -27,10 +27,10 @@ use crate::fb::FbConfig;
 use crate::hypercall::HypercallProfile;
 use crate::msr::UnknownMsrPolicy;
 use crate::pci_host::{GpuConfig, PciExtras};
-use crate::services::IcKind;
 use crate::vm::{AtaCompat, GuestDialect, OfferProfile};
-use hypervkit_hv::ic::IcProfile;
-use hypervkit_hv::ic::engine::{EngineConfig, HostPolicy};
+use hypervkit_ic::IcKind;
+use hypervkit_ic::engine::{EngineConfig, HostPolicy};
+use hypervkit_ic::proto::IcProfile;
 
 /// A spec type of the profile as the type of the crate that writes the bytes.
 pub trait ToWire {

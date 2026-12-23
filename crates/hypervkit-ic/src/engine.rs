@@ -15,7 +15,7 @@
 //!   strictly below it (the Windows guest drops it, findings section 5). The flags are [`timesync::FLAG_SYNC`] only when
 //!   the caller allowed a clock step ([`EngineConfig::allow_clock_step`]), otherwise [`timesync::FLAG_SAMPLE`].
 //! - **KVP**: a harvest at the first tick and every `kvp_harvest_interval_ms`: for each pool 0 to 3 an enumerate request at
-//!   index 0, 1, 2, ... until the header status `0x80070103` (a pool is capped at [`kvp::MAX_ITEMS_PER_POOL`] items and
+//!   index 0, 1, 2, ... until the header status `0x80070103` (a pool is capped at [`MAX_ITEMS_PER_POOL`](crate::MAX_ITEMS_PER_POOL) items and
 //!   reported `truncated`). Host-side set and delete of the two settable pools (0 and 3) go through [`IcEngine::kvp_set`]
 //!   and [`IcEngine::kvp_delete`] with at most [`EngineConfig::max_pending_kvp`] requests in flight.
 //! - **Shutdown**: one request ([`IcEngine::request_shutdown`]); the outcome is [`ShutdownOutcome::Accepted`] (status 0),
@@ -36,10 +36,13 @@
 //! [`EngineStats::events_dropped`], never silently. **No guest has run against this engine**; the timings and the
 //! `Unresponsive` threshold are the host's choice (`docs/windows-guest-services-plan.md` R3), not observed values.
 
+#![allow(clippy::cast_possible_truncation)] // as in `proto`: the sizes are fixed wire sizes
+
 use std::collections::{BTreeMap, VecDeque};
 
-use super::kvp::{self, EnumerateReply, KvpStore};
-use super::{
+use crate::KvpStore;
+use crate::proto::kvp::{self, EnumerateReply};
+use crate::proto::{
     IcError, IcHeader, IcProfile, IcVersions, heartbeat, parse_packet, parse_packet_strict,
     shutdown, split_packets, timesync, write_packet,
 };
@@ -342,7 +345,7 @@ pub enum Event {
         pool: u8,
         /// Its items in the guest's enumeration order.
         items: Vec<EnumerateReply>,
-        /// True when the pool had more than [`kvp::MAX_ITEMS_PER_POOL`] items and the rest were not read.
+        /// True when the pool had more than [`MAX_ITEMS_PER_POOL`](crate::MAX_ITEMS_PER_POOL) items and the rest were not read.
         truncated: bool,
     },
     /// KVP news.
@@ -601,8 +604,8 @@ impl IcEngine {
     pub const fn kvp_timeout_ms(&self, op: KvpOp) -> u64 {
         if self.policy().kvp_op_timeouts {
             match op {
-                KvpOp::Enumerate => super::kvp::HOST_ENUMERATE_TIMEOUT_MS,
-                KvpOp::Set | KvpOp::Delete => super::kvp::HOST_SET_DELETE_TIMEOUT_MS,
+                KvpOp::Enumerate => kvp::HOST_ENUMERATE_TIMEOUT_MS,
+                KvpOp::Set | KvpOp::Delete => kvp::HOST_SET_DELETE_TIMEOUT_MS,
             }
         } else if self.cfg.kvp_reply_timeout_ms == 0 {
             1
@@ -620,7 +623,7 @@ impl IcEngine {
     }
 
     /// Stages an item of pool 0 or 3 to be pushed to the guest after the next KVP negotiation ([`HostPolicy::kvp_push`]);
-    /// without the policy it is kept and never sent. At most [`kvp::MAX_ITEMS_PER_POOL`] per pool.
+    /// without the policy it is kept and never sent. At most [`MAX_ITEMS_PER_POOL`](crate::MAX_ITEMS_PER_POOL) per pool.
     ///
     /// # Errors
     /// [`EngineError::PoolNotSettable`], [`EngineError::Codec`] for an item the codec would refuse,
@@ -636,7 +639,7 @@ impl IcEngine {
             return Err(EngineError::PoolNotSettable);
         }
         kvp::build_set(pool, value_type, key, value).map_err(EngineError::Codec)?;
-        if self.kvp_staged.iter().filter(|i| i.pool == pool).count() >= kvp::MAX_ITEMS_PER_POOL {
+        if self.kvp_staged.iter().filter(|i| i.pool == pool).count() >= crate::MAX_ITEMS_PER_POOL {
             return Err(EngineError::QueueFull);
         }
         self.kvp_staged.push(StagedItem {
@@ -1501,8 +1504,8 @@ impl IcEngine {
             return;
         };
         hv.items.push(item);
-        if hv.items.len() >= kvp::MAX_ITEMS_PER_POOL {
-            // The pool may hold more; the cap is the host's choice (`kvp::MAX_ITEMS_PER_POOL`).
+        if hv.items.len() >= crate::MAX_ITEMS_PER_POOL {
+            // The pool may hold more; the cap is the host's choice (`crate::MAX_ITEMS_PER_POOL`).
             Self::bump(&mut self.stats.harvest_truncated);
             self.finish_pool(now, v, pool, true);
         } else {

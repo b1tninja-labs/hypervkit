@@ -9,8 +9,8 @@
     clippy::doc_markdown
 )]
 
-use hypervkit_hv::ic::timesync::{self, FixedClock, PAYLOAD_SIZE, TimeSample, build_sample};
-use hypervkit_hv::ic::{HEADER_SIZE, IcHeader, parse_packet};
+use hypervkit_ic::proto::timesync::{self, FixedClock, PAYLOAD_SIZE, TimeSample, build_sample};
+use hypervkit_ic::proto::{HEADER_SIZE, IcHeader, parse_packet};
 
 struct Rng(u64);
 

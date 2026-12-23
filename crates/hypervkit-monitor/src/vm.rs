@@ -47,6 +47,7 @@ pub use error::VmError;
 pub use guest_dump::GuestDump;
 pub use handle::{FrameSource, Vm};
 use hypervisor::Hypervisor;
+pub use hypervkit_ic::{EngineReport, HarvestedPool, MAX_ENGINE_HARVESTS, MAX_ENGINE_LOG_LINES};
 pub use hypervkit_virtio::ata::AtaCompat;
 use monitor::{Monitor, Step, WakeReason};
 pub use multiboot_boot::{MultibootBoot, MultibootBootError, MultibootReport};
@@ -57,10 +58,9 @@ pub use offers::{
 use platform::{Mem, slot_kind};
 use run_loop::{Request, next_rip};
 pub use run_report::{
-    ChannelSummary, DisplayReport, Ending, EngineReport, HarvestedPool, MAX_ENGINE_HARVESTS,
-    MAX_ENGINE_LOG_LINES, RunReport, WakeCounts, WindowsDiskReport, display_report_text,
-    engine_report_text, probe_report_text, windows_clock_text, windows_report_text,
-    windows_tsc_hz_text,
+    ChannelSummary, DisplayReport, Ending, RunReport, WakeCounts, WindowsDiskReport,
+    display_report_text, engine_report_text, probe_report_text, windows_clock_text,
+    windows_report_text, windows_tsc_hz_text,
 };
 pub use seam::{
     Command, ConsoleCursor, ControlConfig, ControlHandle, ControlStats, DEFAULT_RING_BYTES,
@@ -142,7 +142,7 @@ mod tests {
     use super::*;
     use crate::clock::SystemClock;
     use crate::msr::MsrReport;
-    use crate::services::{IcKind, IcResults};
+    use hypervkit_ic::{IcKind, IcResults};
     use hypervkit_vmbus::probe::ProbeStats;
     use hypervkit_vmbus_protocol::HvMessage;
     use hypervkit_whv::HResult;

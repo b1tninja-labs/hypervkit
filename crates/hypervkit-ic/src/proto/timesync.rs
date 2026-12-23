@@ -9,7 +9,7 @@
 //! Windows guest has run against any of it.**
 //!
 //! What is observed and what is not (Linux). The sample layout and the request headers below are exactly the bytes the
-//! monitor's inline builder has sent since the first Linux run (`hypervkit-monitor` `services.rs`, `hypervkit-whv`
+//! monitor's inline builder has sent since the first Linux run (the channel host, `channel.rs` of this crate, `hypervkit-whv`
 //! `tests/linux.rs`): frame 3.0, message 4.0, a 22-byte payload of parent time, reference time, flags 1, leap 0,
 //! stratum 1 and three zero bytes. A real Linux guest answered that request with status 0 and reply flags 5
 //! (`docs/vmbus-observed.md`, ROADMAP `ic.guestcheck`). Everything else is **unconfirmed**: the field names, the flag
@@ -17,10 +17,8 @@
 //! public Linux headers, and no source read in this project settles them (plan items U3 and U4 of
 //! `docs/windows-guest-services-plan.md`, closed by R0 or R9). Nothing here says what a Windows guest does with a sample.
 //!
-//! Pure byte slicing and a trait: no I/O, no partition. `SystemClock` reads the host wall clock; every test uses a
-//! `FixedClock`.
-
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+//! Pure byte slicing and a trait: no I/O, no partition. the host wall clock is `SystemClock`, outside this module; every test
+//! here uses a `FixedClock`.
 
 use super::{
     IcError, IcHeader, IcProfile, IcVersion, IcVersions, MAX_PAYLOAD, negotiate, write_packet,
@@ -111,43 +109,6 @@ impl ClockSource for FixedClock {
     }
     fn reference_time(&self) -> u64 {
         self.reference_time
-    }
-}
-
-/// The host's wall clock, with the reference time counted from creation. Not used by the monitor yet; whether the guest
-/// should be handed real time at all is the owner's question W15 of the plan (default: samples only).
-#[derive(Clone, Copy, Debug)]
-pub struct SystemClock {
-    started: Instant,
-}
-
-impl SystemClock {
-    /// A clock whose reference time starts at zero now.
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            started: Instant::now(),
-        }
-    }
-}
-
-impl Default for SystemClock {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl ClockSource for SystemClock {
-    fn host_utc(&self) -> u64 {
-        // A host clock before 1970 reads as the epoch rather than failing; ticks saturate instead of wrapping.
-        let since = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let ticks = u64::try_from(since.as_nanos() / 100).unwrap_or(u64::MAX);
-        ticks.saturating_add(UNIX_EPOCH_AS_TICKS)
-    }
-    fn reference_time(&self) -> u64 {
-        u64::try_from(self.started.elapsed().as_nanos() / 100).unwrap_or(u64::MAX)
     }
 }
 
@@ -553,7 +514,7 @@ pub fn parse_negotiate_reply_for(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ic::parse_packet;
+    use crate::proto::parse_packet;
 
     /// The payload bytes the inline builder pushed, written out so a change to the constants fails here.
     fn inline_payload() -> Vec<u8> {
@@ -577,7 +538,7 @@ mod tests {
         let (h, body) = parse_packet(&packet, None).unwrap();
         assert_eq!((h.frame, h.message), (FRAME_VERSION, MESSAGE_VERSION));
         assert_eq!(h.msg_type, 4);
-        assert_eq!(h.flags, crate::ic::REQUEST_FLAGS);
+        assert_eq!(h.flags, crate::proto::REQUEST_FLAGS);
         assert_eq!(usize::from(h.payload_size), PAYLOAD_SIZE);
         assert_eq!(body, inline_payload().as_slice());
     }
@@ -607,13 +568,6 @@ mod tests {
             (0x0123_4567_89ab_cdef, 42, 2)
         );
         assert_eq!(TimeSample::from_payload(&s.to_payload()), Ok(s));
-    }
-
-    #[test]
-    fn the_system_clock_is_after_2020_in_1601_ticks() {
-        let c = SystemClock::new();
-        assert!(c.host_utc() > 132_000_000_000_000_000);
-        assert!(c.reference_time() < 10_000_000 * 60);
     }
 
     #[test]

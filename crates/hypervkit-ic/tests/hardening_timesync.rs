@@ -4,10 +4,10 @@
 //! does, not what any guest does.
 #![allow(clippy::doc_markdown, clippy::missing_panics_doc)]
 
-use hypervkit_hv::ic::timesync::{
+use hypervkit_ic::proto::timesync::{
     self, FLAG_SAMPLE, FLAG_SYNC, FixedClock, PAYLOAD_SIZE, TimeSample, build_sample,
 };
-use hypervkit_hv::ic::{
+use hypervkit_ic::proto::{
     HEADER_SIZE, IcError, IcHeader, IcVersion, IcVersions, MAX_PACKET, MAX_PAYLOAD, negotiate,
     parse_packet,
 };

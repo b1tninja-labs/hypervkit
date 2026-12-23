@@ -2,8 +2,8 @@
 //! `hypervkit-hv`: the 28-byte time-sync payload reader and the host-shaped request packet. Public API only.
 #![allow(clippy::missing_panics_doc)]
 
-use hypervkit_hv::ic::timesync::{BELOW4_PAYLOAD_SIZE, TimeSample};
-use hypervkit_hv::ic::{IcError, IcProfile, IcVersion, IcVersions, MAX_PAYLOAD};
+use hypervkit_ic::proto::timesync::{BELOW4_PAYLOAD_SIZE, TimeSample};
+use hypervkit_ic::proto::{IcError, IcProfile, IcVersion, IcVersions, MAX_PAYLOAD};
 
 fn sample() -> TimeSample {
     TimeSample {

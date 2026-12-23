@@ -1,6 +1,6 @@
 # Refactoring plan: crates, one device interface, features, names (2026-12-23)
 
-**Proposal, being built: steps 1 to 5 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
+**Proposal, being built: steps 1 to 6 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
 `crates/`; `mon/` is `hypervkit-monitor/src/`. The vmbus, netvsc and guestlink facts added for the host and guest split
 were read at `4af16ff`. The owner's direction: an independently useful part is a crate that builds
 alone (perhaps with a CLI), otherwise a module; optional parts are Cargo features; the current structure is no reason not
@@ -404,6 +404,15 @@ type-9 reader yields one checked range at a time, so the host still reads each r
 checked and counts the same error first. The host does not parse a type-7 body and does not encode a type-9 one; those
 halves are exercised by their own tests until a guest exists. The monitor's re-export is now `hypervkit_monitor::netvsp`.
 The crate has no `no_std` user yet; `hypervkit-netvsc-protocol` builds for `x86_64-unknown-none`.
+
+**Step 6 as built** (decided in the session that runs this plan, 2026-12-23, not by the owner). `-ic` has the modules
+`proto`, `engine`, `store`, `clock`, `channel` (the former `services`) and `report`. The monitor re-exports `IcChannel`,
+`IcKind` and `IcResults` at its root, as before. Departures from the row: the conformance suite and the other codec
+suites moved to `hypervkit-ic/tests` and changed in their `use` lines and in two paths, `kvp::KvpStore` and
+`kvp::MAX_ITEMS_PER_POOL`, now at the crate root, since `proto` may not name the store; the three suites that test `-hv`
+and the codec together moved too, because `-hv` is a common crate and may not dev-depend on a host one (`-ic` dev-depends
+on `-hv`); the three store tests and the system clock test moved beside their code; `KvpReply::status_only` is now
+public.
 
 Steps 4 to 9 take the shared formats out before later steps reshape the host code around them. Steps 27 to 32 are the guest drivers; they need steps 4, 5 and 7 (the
 disk round trip also 12) and may run earlier. Each ends by updating the crate map. `-client`, `-worker` and the agents are not steps here: each appears with its

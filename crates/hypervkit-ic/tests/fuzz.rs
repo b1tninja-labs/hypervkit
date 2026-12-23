@@ -23,10 +23,11 @@
 
 use std::collections::BTreeMap;
 
-use hypervkit_hv::ic::{
-    self, HEADER_SIZE, IcError, IcHeader, IcVersion, IcVersions, MAX_PACKET, REPLY_FLAGS,
+use hypervkit_ic::proto::{
+    self as ic, HEADER_SIZE, IcError, IcHeader, IcVersion, IcVersions, MAX_PACKET, REPLY_FLAGS,
     guest_service, heartbeat, kvp, negotiate, shutdown,
 };
+use hypervkit_ic::{KvpStore, MAX_ITEMS_PER_POOL};
 
 type KvpModel = BTreeMap<Vec<u8>, (u32, Vec<u8>)>;
 
@@ -247,7 +248,7 @@ fn every_single_bit_flip_of_a_valid_packet_is_survived_and_answered_within_bound
                 let _ = guest_service::read_operation(p);
                 let _ = shutdown::ShutdownRequest::from_payload(p);
             }
-            let mut store = kvp::KvpStore::new();
+            let mut store = KvpStore::new();
             if let Ok(reply) = store.handle_packet(&m, None) {
                 let (h, payload) = ic::parse_packet(&reply, None).expect("a reply must parse");
                 let (req, _) = ic::parse_packet(&m, None).unwrap();
@@ -262,7 +263,7 @@ fn every_single_bit_flip_of_a_valid_packet_is_survived_and_answered_within_bound
                 assert_eq!(h.msg_type, kvp::MESSAGE_TYPE);
             }
             for pool in 0..kvp::POOL_COUNT {
-                assert!(store.len(pool) <= kvp::MAX_ITEMS_PER_POOL);
+                assert!(store.len(pool) <= MAX_ITEMS_PER_POOL);
             }
         }
     }
@@ -339,7 +340,7 @@ fn kvp_builders_and_parsers_round_trip_over_random_valid_values() {
 #[test]
 fn kvp_store_behind_packets_equals_a_btreemap_model() {
     let mut rng = Rng::new(0xDEAD_BEEF_1234);
-    let mut store = kvp::KvpStore::new();
+    let mut store = KvpStore::new();
     let mut model: [KvpModel; 4] = Default::default();
     for step in 0..8_000u32 {
         let tid = rng.next() as u8;

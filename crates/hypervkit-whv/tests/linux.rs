@@ -13,7 +13,7 @@
 //! Every exit is counted; the serial output is printed at the end. Unknown exits end the run and are printed.
 
 use hypervkit_boot::boot::{self, BOOT_CS, BOOT_DS};
-use hypervkit_hv::ic::{self, IcHeader, IcVersion};
+use hypervkit_ic::proto::{self as ic, IcHeader, IcVersion};
 use hypervkit_mem::GuestMemory as ByteAccess;
 use hypervkit_vmbus::Host;
 use hypervkit_vmbus_protocol::Ring;

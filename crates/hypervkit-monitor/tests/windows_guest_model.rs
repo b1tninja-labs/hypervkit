@@ -37,13 +37,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hypervkit_hv::ic::engine::{EngineConfig, GuestState, ShutdownOutcome};
-use hypervkit_hv::ic::{self, IcHeader, IcProfile, IcVersion};
+use hypervkit_ic::engine::{EngineConfig, GuestState, ShutdownOutcome};
+use hypervkit_ic::proto::{self as ic, IcHeader, IcProfile, IcVersion};
+use hypervkit_ic::proto::{HEARTBEAT_CLASS, KVP_CLASS, SHUTDOWN_CLASS, TIMESYNC_CLASS};
+use hypervkit_ic::{EngineHost, IcChannel, IcKind, IcResults, pipe_packet};
 use hypervkit_mem::GuestMemory;
-use hypervkit_monitor::services::{
-    EngineHost, HEARTBEAT_CLASS, IcChannel, IcKind, IcResults, KVP_CLASS, SHUTDOWN_CLASS,
-    TIMESYNC_CLASS, pipe_packet,
-};
 use hypervkit_monitor::storvsc::disk;
 use hypervkit_monitor::storvsc::{
     MAX_PACKET_LEN, SCSI_CLASS, STATUS_REVISION_MISMATCH, StorvscResponder, StorvscStats, op,

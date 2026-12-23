@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::IcKind::{Heartbeat, Kvp, Shutdown, TimeSync};
+use hypervkit_ic::IcKind::{Heartbeat, Kvp, Shutdown, TimeSync};
 use std::time::Duration;
 
 fn kinds(config: &VmConfig) -> Vec<IcKind> {

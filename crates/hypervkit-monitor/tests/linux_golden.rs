@@ -51,14 +51,13 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hypervkit_hv::ic::{self, IcHeader, IcVersion};
+use hypervkit_ic::proto::{self as ic, IcHeader, IcVersion};
+use hypervkit_ic::proto::{HEARTBEAT_CLASS, KVP_CLASS, SHUTDOWN_CLASS, TIMESYNC_CLASS};
+use hypervkit_ic::{IcChannel, IcKind, IcResults};
 use hypervkit_mem::GuestMemory;
 use hypervkit_monitor::bus::{IoAccess, PortBus};
 use hypervkit_monitor::chipset_host::ChipsetHost;
 use hypervkit_monitor::msr::MsrReport;
-use hypervkit_monitor::services::{
-    HEARTBEAT_CLASS, IcChannel, IcKind, IcResults, KVP_CLASS, SHUTDOWN_CLASS, TIMESYNC_CLASS,
-};
 use hypervkit_monitor::storvsc::{SCSI_CLASS, StorvscResponder, StorvscStats};
 use hypervkit_monitor::vm::{
     ChannelSummary, HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE,
@@ -1280,7 +1279,7 @@ fn the_default_configuration_has_every_windows_and_legacy_knob_off() {
     );
     assert_eq!(
         config.ic_profile(),
-        hypervkit_hv::ic::IcProfile::LinuxObserved
+        hypervkit_ic::proto::IcProfile::LinuxObserved
     );
     assert!(!config.ic_engine_enabled());
     assert!(!config.ic_engine);

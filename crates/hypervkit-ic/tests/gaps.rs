@@ -2,8 +2,10 @@
 //! packet-level KVP entry point (wrong type, a reply sent as a request, version mismatch, transaction id echo).
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 
-use hypervkit_hv::ic::{
-    self, HEADER_SIZE, IcError, IcHeader, IcVersion, IcVersions, REPLY_FLAGS, REQUEST_FLAGS, kvp,
+use hypervkit_ic::KvpStore;
+use hypervkit_ic::proto::{
+    self as ic, HEADER_SIZE, IcError, IcHeader, IcVersion, IcVersions, REPLY_FLAGS, REQUEST_FLAGS,
+    kvp,
 };
 
 #[test]
@@ -58,7 +60,7 @@ fn kvp_request(payload: &[u8], tid: u8) -> Vec<u8> {
 
 #[test]
 fn handle_packet_echoes_every_transaction_id_and_answers_with_reply_flags() {
-    let mut store = kvp::KvpStore::new();
+    let mut store = KvpStore::new();
     let key = kvp::utf16z("k");
     store.set(0, kvp::TYPE_DWORD, &key, &[1, 0, 0, 0]).unwrap();
     for tid in 0..=255u8 {
@@ -80,7 +82,7 @@ fn handle_packet_echoes_every_transaction_id_and_answers_with_reply_flags() {
 
 #[test]
 fn handle_packet_refuses_what_is_not_a_kvp_request_without_touching_the_store() {
-    let mut store = kvp::KvpStore::new();
+    let mut store = KvpStore::new();
     let set = kvp::build_set(0, kvp::TYPE_DWORD, &kvp::utf16z("k"), &[9; 4]).unwrap();
     // A reply, not a request.
     let mut h =

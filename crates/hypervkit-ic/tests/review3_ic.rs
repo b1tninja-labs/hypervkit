@@ -3,9 +3,9 @@
 //! `--ignored`; a test without the attribute pins what the code does today.
 #![allow(clippy::too_many_lines)]
 
-use hypervkit_hv::ic::engine::{EngineConfig, Event, GuestState, HostPolicy, IcEngine, Service};
-use hypervkit_hv::ic::timesync::FixedClock;
-use hypervkit_hv::ic::{IcProfile, IcVersion, IcVersions, parse_packet};
+use hypervkit_ic::engine::{EngineConfig, Event, GuestState, HostPolicy, IcEngine, Service};
+use hypervkit_ic::proto::timesync::FixedClock;
+use hypervkit_ic::proto::{IcProfile, IcVersion, IcVersions, parse_packet};
 
 fn v(major: u16, minor: u16) -> IcVersions {
     IcVersions {

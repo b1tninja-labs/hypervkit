@@ -6,7 +6,7 @@ use crate::vm::{
     GuestClock, MultibootBoot, NetBackendFactory, NetPump, ProbeSpec, VmConfig, WindowsDisk,
 };
 use crate::{GpuConfig, SystemClock};
-use hypervkit_hv::ic::timesync::FixedClock;
+use hypervkit_ic::proto::timesync::FixedClock;
 use hypervkit_virtio::blk::MemBackend;
 use hypervkit_virtio::net::EchoBackend;
 use std::sync::Arc;

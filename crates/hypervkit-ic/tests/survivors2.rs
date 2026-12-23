@@ -2,9 +2,9 @@
 //! Public API only. Line numbers are those of audit base `4f875d9`.
 #![allow(clippy::missing_panics_doc)]
 
-use hypervkit_hv::ic::IcProfile;
-use hypervkit_hv::ic::heartbeat::{self, PAYLOAD_SIZE};
 use hypervkit_hv::reftime::{self, PAGE_SIZE, RefTimeError, ReferenceTscPage};
+use hypervkit_ic::proto::IcProfile;
+use hypervkit_ic::proto::heartbeat::{self, PAYLOAD_SIZE};
 
 // heartbeat.rs:87 `LinuxObserved => len == PAYLOAD_SIZE` -> `!=`: the Linux profile accepts exactly PAYLOAD_SIZE bytes.
 #[test]

@@ -1,4 +1,4 @@
-//! Deterministic fuzz of the Windows-shaped parsers of `hypervkit_hv::ic` (`IcProfile::WindowsShaped`), after `fuzz.rs`: a
+//! Deterministic fuzz of the Windows-shaped parsers of `hypervkit_ic::proto` (`IcProfile::WindowsShaped`), after `fuzz.rs`: a
 //! fixed-seed xorshift generator, bounded iteration counts, no third-party dependencies. Properties: builders and parsers
 //! round-trip over random valid values, random and bit-flipped bytes never panic and are accepted exactly when the
 //! documented rule says (heartbeat 16 bytes or more, time sync 24 bytes with flags 1 or 2, shutdown 0x80c bytes with
@@ -11,8 +11,8 @@
     clippy::doc_markdown
 )]
 
-use hypervkit_hv::ic::timesync::{self, TimeSample, WINDOWS_PAYLOAD_SIZE};
-use hypervkit_hv::ic::{IcError, IcProfile, MAX_PAYLOAD, heartbeat, negotiate, shutdown};
+use hypervkit_ic::proto::timesync::{self, TimeSample, WINDOWS_PAYLOAD_SIZE};
+use hypervkit_ic::proto::{IcError, IcProfile, MAX_PAYLOAD, heartbeat, negotiate, shutdown};
 
 const WIN: IcProfile = IcProfile::WindowsShaped;
 

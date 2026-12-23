@@ -7,15 +7,14 @@ use crate::chipset_host::ChipsetHost;
 use crate::chipset_host::ChipsetReport;
 use crate::msr::MsrReport;
 use crate::pci_host::PciDeviceReport;
-#[cfg(doc)]
-use crate::services::IcChannel;
-use crate::services::IcResults;
 use crate::storvsc::StorvscStats;
 use crate::storvsc::disk::DiskStats;
 use crate::synthdev::hid::InputStats;
 use crate::synthdev::video::{Mode, VideoStats};
-use hypervkit_hv::ic::engine::{EngineStats, GuestState, ShutdownOutcome};
-use hypervkit_hv::ic::kvp::EnumerateReply;
+use hypervkit_ic::EngineReport;
+#[cfg(doc)]
+use hypervkit_ic::IcChannel;
+use hypervkit_ic::IcResults;
 use hypervkit_netvsp::NetVspStats;
 #[cfg(doc)]
 use hypervkit_vmbus::probe::{MAX_PROBE_BYTES, MAX_PROBE_EVENTS, MAX_PROBE_PACKETS};
@@ -97,46 +96,6 @@ impl WakeCounts {
     pub fn total(&self) -> u32 {
         self.timer + self.poll + self.input + self.cancelled
     }
-}
-
-/// Most event lines [`EngineReport::log`] keeps for a run; the rest are counted in [`EngineReport::log_dropped`]. The host's
-/// choice.
-pub const MAX_ENGINE_LOG_LINES: usize = 64;
-/// Most harvested pools [`EngineReport::harvests`] keeps; the rest are counted in [`EngineReport::harvests_dropped`]. A pool
-/// is at most `kvp::MAX_ITEMS_PER_POOL` items. The host's choice.
-pub const MAX_ENGINE_HARVESTS: usize = 16;
-
-/// One KVP pool the engine read to its end.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HarvestedPool {
-    /// The pool, 0 to 3.
-    pub pool: u8,
-    /// Its items in the guest's enumeration order. Guest data, untrusted.
-    pub items: Vec<EnumerateReply>,
-    /// Whether the pool was cut at the item cap.
-    pub truncated: bool,
-}
-
-/// What the periodic integration engine did over the life of the [`Vm`] (present only when it ran, see
-/// [`VmConfig::ic_engine`]). Every drop and refusal the engine made is a counter in [`EngineReport::stats`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct EngineReport {
-    /// The engine's counters of what it dropped or ignored.
-    pub stats: EngineStats,
-    /// The last heartbeat verdict, or `None` before the first valid reply.
-    pub guest_state: Option<GuestState>,
-    /// Guest-state changes and other engine news, one line each, at most [`MAX_ENGINE_LOG_LINES`].
-    pub log: Vec<String>,
-    /// Lines [`EngineReport::log`] did not keep.
-    pub log_dropped: u64,
-    /// Pools read from the guest, oldest first, at most [`MAX_ENGINE_HARVESTS`].
-    pub harvests: Vec<HarvestedPool>,
-    /// Harvested pools not kept in [`EngineReport::harvests`].
-    pub harvests_dropped: u64,
-    /// How the shutdown request ended, once it has.
-    pub shutdown: Option<ShutdownOutcome>,
-    /// Engine packets the guest's receive ring had no room for.
-    pub send_failed: u64,
 }
 
 /// What the Windows disk's channel did ([`VmConfig::windows_disk`]): the storage responder's counters and the disk's.

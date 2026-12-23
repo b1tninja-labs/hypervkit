@@ -1,0 +1,18 @@
+[package]
+name = "hypervkit-ic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-ic: the host side of the Hyper-V integration components: message formats, the periodic engine, the KVP store and the channel host over VMBus rings; no partition, no unsafe"
+publish = false
+
+[dependencies]
+hypervkit-mem = { path = "../hypervkit-mem" }
+hypervkit-vmbus-protocol = { path = "../hypervkit-vmbus-protocol" }
+
+[dev-dependencies]
+hypervkit-hv = { path = "../hypervkit-hv" }
+
+[lints]
+workspace = true

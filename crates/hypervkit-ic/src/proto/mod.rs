@@ -373,6 +373,30 @@ impl<'a> Iterator for SplitPackets<'a> {
     }
 }
 
+/// The heartbeat device class, as the mixed-endian bytes of 57164f39-9115-4e78-ab55-382f3bd5422d.
+pub const HEARTBEAT_CLASS: [u8; 16] = [
+    0x39, 0x4f, 0x16, 0x57, 0x15, 0x91, 0x78, 0x4e, 0xab, 0x55, 0x38, 0x2f, 0x3b, 0xd5, 0x42, 0x2d,
+];
+
+/// The time-sync device class, as the mixed-endian bytes of 9527e630-d0ae-497b-adce-e80ab0175caf.
+pub const TIMESYNC_CLASS: [u8; 16] = [
+    0x30, 0xe6, 0x27, 0x95, 0xae, 0xd0, 0x7b, 0x49, 0xad, 0xce, 0xe8, 0x0a, 0xb0, 0x17, 0x5c, 0xaf,
+];
+
+/// The shutdown device class, as the mixed-endian bytes of 0e0b6031-5213-4934-818b-38d90ced39db: the value the Linux
+/// `hv_utils` driver binds to. The hyperward note records it at index 3 of a GUID table in `vmiccore.dll` and lists the
+/// other candidate, b6650ff7-33bc-4840-8048-e0676786f393, as unresolved (`guest-service-re.md`, H4); the guest kernel
+/// decides, and a run shows whether it binds this one.
+pub const SHUTDOWN_CLASS: [u8; 16] = [
+    0x31, 0x60, 0x0b, 0x0e, 0x13, 0x52, 0x34, 0x49, 0x81, 0x8b, 0x38, 0xd9, 0x0c, 0xed, 0x39, 0xdb,
+];
+
+/// The data-exchange (KVP) device class, as the mixed-endian bytes of a9a0f4e7-5a45-4d96-b827-8a841e8c03e6 (the value
+/// the hyperward note found in `vmiccore.dll`'s table).
+pub const KVP_CLASS: [u8; 16] = [
+    0xe7, 0xf4, 0xa0, 0xa9, 0x45, 0x5a, 0x96, 0x4d, 0xb8, 0x27, 0x8a, 0x84, 0x1e, 0x8c, 0x03, 0xe6,
+];
+
 /// Version negotiation (message type 0). Request and reply share one payload layout: u16 framework count, u16 message
 /// count, four reserved bytes, the framework versions, then the message versions.
 pub mod negotiate;
@@ -399,8 +423,6 @@ pub mod timesync;
 
 /// Volume Shadow Copy (message type 5) requests the host sends: operations 2 to 8, sizes, version gates and timeouts (from decompile, no Windows guest run).
 pub mod vss;
-
-pub mod engine;
 
 #[cfg(test)]
 mod tests;

@@ -11,12 +11,12 @@ use crate::msr::UnknownMsrPolicy;
 #[cfg(doc)]
 use crate::pci_host::PciHost;
 use crate::pci_host::{BoxedNetBackend, PciDevices, PciExtras};
-use crate::services::IcKind;
 use crate::storvsc::disk::{DiskError, DiskStats, ReadOnlyDisk};
 use crate::storvsc::{StorProfile, StorvscResponder, StorvscStats};
-use hypervkit_hv::ic::IcProfile;
-use hypervkit_hv::ic::engine::EngineConfig;
-use hypervkit_hv::ic::timesync::ClockSource;
+use hypervkit_ic::IcKind;
+use hypervkit_ic::engine::EngineConfig;
+use hypervkit_ic::proto::IcProfile;
+use hypervkit_ic::proto::timesync::ClockSource;
 use hypervkit_netvsp::{NetProfile, NetVspLink, NetVspResponder, NetVspStats, RECV_SECTION_SIZE};
 use hypervkit_virtio::ata::AtaCompat;
 use hypervkit_virtio::blk::{BlkError, BlockBackend, ReadOnlyMemBackend, SECTOR};
@@ -151,7 +151,7 @@ pub struct VmConfig {
     /// What the monitor does with an MSR access its table does not cover: [`UnknownMsrPolicy::Fault`] (inject `#GP`, the
     /// default) or [`UnknownMsrPolicy::ReadZeroWriteIgnore`] (an experiment: the guest sees the MSR as present and zero).
     pub unknown_msr: UnknownMsrPolicy,
-    /// Drive the integration channels with the periodic engine ([`hypervkit_hv::ic::engine::IcEngine`]) instead of the
+    /// Drive the integration channels with the periodic engine ([`hypervkit_ic::engine::IcEngine`]) instead of the
     /// single request each channel sends once: heartbeats at a cadence with a liveness verdict, time samples (only with
     /// [`VmConfig::guest_clock`]), a KVP harvest and the shutdown request, with a counter for everything the engine drops.
     /// Off by default; [`GuestDialect::Windows`] turns it on (see [`VmConfig::ic_engine_enabled`]). With it off every byte

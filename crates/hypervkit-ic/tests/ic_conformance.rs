@@ -1,5 +1,5 @@
 //! IC conformance suite (rung R2 of `docs/windows-guest-services-plan.md`): the integration-component codecs of
-//! `hypervkit_hv::ic` (framing and header, version negotiation, heartbeat, shutdown, KVP) against two profiles of a
+//! `hypervkit_ic::proto` (framing and header, version negotiation, heartbeat, shutdown, KVP) against two profiles of a
 //! guest, held as data tables so a new profile row is one line.
 //!
 //! - **`Profile::Linux`**: byte sequences replayed from `docs/vmbus-observed.md` (a real Linux 6.6.87.2 `hv_utils`
@@ -11,7 +11,7 @@
 //!   Windows row panics with that tag, so a codec change that breaks an assumption names the U number that has to be
 //!   revisited, rather than quietly changing what a Windows guest is believed to do.
 //!
-//! The pipe header (flags 1, u32 size) lives in the transport, not in `hypervkit_hv::ic`; the framing tests here pin
+//! The pipe header (flags 1, u32 size) lives in the transport, not in `hypervkit_ic::proto`; the framing tests here pin
 //! its layout from the observed document and check that the IC codec refuses a packet that still carries it.
 //! `timesync` is covered only through the Windows-shaped sample (`Codec::TimesyncWindows`); the Linux sample has its own
 //! hardening and fuzz files.
@@ -28,11 +28,12 @@
     clippy::assert_is_empty
 )]
 
-use hypervkit_hv::ic::IcProfile;
-use hypervkit_hv::ic::{
-    self, HEADER_SIZE, IcError, IcHeader, IcVersion, IcVersions, MAX_PACKET, MAX_PAYLOAD,
+use hypervkit_ic::proto::IcProfile;
+use hypervkit_ic::proto::{
+    self as ic, HEADER_SIZE, IcError, IcHeader, IcVersion, IcVersions, MAX_PACKET, MAX_PAYLOAD,
     REPLY_FLAGS, REQUEST_FLAGS, heartbeat, kvp, negotiate, shutdown, timesync,
 };
+use hypervkit_ic::{KvpStore, MAX_ITEMS_PER_POOL};
 
 // ---------------------------------------------------------------------------------------------------------------
 // Rows
@@ -1518,7 +1519,7 @@ fn kvp_key_value_and_size_boundaries() {
 
 #[test]
 fn kvp_store_replies_to_a_guest_request_with_typed_statuses_and_a_bounded_pool() {
-    let mut store = kvp::KvpStore::new();
+    let mut store = KvpStore::new();
     let key = kvp::utf16z("k");
     let set = kvp::build_set(0, kvp::TYPE_STRING, &key, &kvp::utf16z("v")).unwrap();
     let packet = request_packet(kvp::MESSAGE_TYPE, 7, &set);
@@ -1542,8 +1543,8 @@ fn kvp_store_replies_to_a_guest_request_with_typed_statuses_and_a_bounded_pool()
         Err(IcError::Invalid)
     );
     // Growth is bounded: the 1025th distinct key in a pool is refused.
-    let mut s = kvp::KvpStore::new();
-    for i in 0..kvp::MAX_ITEMS_PER_POOL {
+    let mut s = KvpStore::new();
+    for i in 0..MAX_ITEMS_PER_POOL {
         s.set(
             0,
             kvp::TYPE_DWORD,
@@ -1556,7 +1557,7 @@ fn kvp_store_replies_to_a_guest_request_with_typed_statuses_and_a_bounded_pool()
         s.set(0, kvp::TYPE_DWORD, &kvp::utf16z("one-more"), &[0; 4]),
         Err(IcError::Invalid)
     );
-    assert_eq!(s.len(0), kvp::MAX_ITEMS_PER_POOL);
+    assert_eq!(s.len(0), MAX_ITEMS_PER_POOL);
 }
 
 #[test]

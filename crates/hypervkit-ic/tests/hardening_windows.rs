@@ -1,4 +1,4 @@
-//! The Windows-shaped profile of `hypervkit_hv::ic` (`IcProfile::WindowsShaped`), one test per mismatch proposed in
+//! The Windows-shaped profile of `hypervkit_ic::proto` (`IcProfile::WindowsShaped`), one test per mismatch proposed in
 //! `docs/ghidra-icsvc-findings.md` section 10, plus the guarantee that the default profile still produces the bytes the
 //! Linux observations pin.
 //!
@@ -8,11 +8,12 @@
 //! Item 9 of section 10 (per-type instance GUIDs) belongs to the offers module of `hypervkit-monitor` and is not tested here.
 #![allow(clippy::doc_markdown, clippy::missing_panics_doc)]
 
-use hypervkit_hv::ic::timesync::{
-    self, ClockSource, FLAG_PROBE, FLAG_SAMPLE, FLAG_SYNC, FixedClock, SystemClock, TimeSample,
+use hypervkit_ic::SystemClock;
+use hypervkit_ic::proto::timesync::{
+    self, ClockSource, FLAG_PROBE, FLAG_SAMPLE, FLAG_SYNC, FixedClock, TimeSample,
     UNIX_EPOCH_AS_TICKS, WINDOWS_PAYLOAD_SIZE,
 };
-use hypervkit_hv::ic::{
+use hypervkit_ic::proto::{
     HEADER_SIZE, IcError, IcHeader, IcProfile, IcVersion, IcVersions, NEGOTIATE_TYPE, REPLY_FLAGS,
     heartbeat, kvp, negotiate, parse_packet, shutdown,
 };
@@ -188,13 +189,13 @@ fn heartbeat_reply_of_40_bytes_is_read_but_the_host_buffer_refuses_it() {
     assert!(heartbeat::is_valid_reply_for(LINUX, 9, &reply));
     assert_eq!(heartbeat::seq_for(LINUX, &reply), Ok(10));
     // Any length from 16 to the packet limit reads the first 8 bytes only.
-    for n in [16, 17, 39, 41, 1000, hypervkit_hv::ic::MAX_PAYLOAD] {
+    for n in [16, 17, 39, 41, 1000, hypervkit_ic::proto::MAX_PAYLOAD] {
         let mut p = vec![0xeeu8; n];
         p[..8].copy_from_slice(&3u64.to_le_bytes());
         assert_eq!(heartbeat::seq_for(WIN, &p), Ok(3), "len {n}");
     }
     assert_eq!(
-        heartbeat::seq_for(WIN, &vec![0; hypervkit_hv::ic::MAX_PAYLOAD + 1]),
+        heartbeat::seq_for(WIN, &vec![0; hypervkit_ic::proto::MAX_PAYLOAD + 1]),
         Err(IcError::TooLong)
     );
 }
@@ -369,7 +370,7 @@ fn timesync_reply_of_24_bytes_parses() {
         Err(IcError::SizeMismatch)
     );
     assert_eq!(
-        TimeSample::from_payload_for(WIN, &vec![0; hypervkit_hv::ic::MAX_PAYLOAD + 1]),
+        TimeSample::from_payload_for(WIN, &vec![0; hypervkit_ic::proto::MAX_PAYLOAD + 1]),
         Err(IcError::TooLong)
     );
     let mut zero = echo;
@@ -742,11 +743,11 @@ fn negotiate_failure_reply_is_reported_as_no_common_version() {
 #[test]
 fn message_size_limits_agree_with_the_guest() {
     // Item 10: 0x33ec payload, 0x3400 packet, header 0x14.
-    assert_eq!(hypervkit_hv::ic::MAX_PAYLOAD, 0x33ec);
-    assert_eq!(hypervkit_hv::ic::MAX_PACKET, 0x3400);
+    assert_eq!(hypervkit_ic::proto::MAX_PAYLOAD, 0x33ec);
+    assert_eq!(hypervkit_ic::proto::MAX_PACKET, 0x3400);
     assert_eq!(HEADER_SIZE, 0x14);
     assert_eq!(
-        hypervkit_hv::ic::MAX_PAYLOAD + HEADER_SIZE,
-        hypervkit_hv::ic::MAX_PACKET
+        hypervkit_ic::proto::MAX_PAYLOAD + HEADER_SIZE,
+        hypervkit_ic::proto::MAX_PACKET
     );
 }

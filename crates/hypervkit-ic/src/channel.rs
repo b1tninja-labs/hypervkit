@@ -12,40 +12,17 @@
 //! [`ClockSource`] the caller supplies (there is no constant-time default), and a UTF-16 shutdown message. **No Windows
 //! guest has run**; nothing here is observed from one.
 
-use crate::vm::{EngineReport, HarvestedPool, MAX_ENGINE_HARVESTS, MAX_ENGINE_LOG_LINES};
-use hypervkit_hv::ic::engine::{
+use crate::engine::{
     DisconnectReason, EngineConfig, Event, IcEngine, Service, ShutdownOutcome, TimeSyncEvent,
 };
-use hypervkit_hv::ic::timesync::{self, ClockSource, TimeSample};
-use hypervkit_hv::ic::{self, IcHeader, IcProfile, IcVersion, IcVersions};
+use crate::proto::timesync::{self, ClockSource, TimeSample};
+use crate::proto::{self as ic, IcHeader, IcProfile, IcVersion, IcVersions};
+use crate::proto::{HEARTBEAT_CLASS, KVP_CLASS, SHUTDOWN_CLASS, TIMESYNC_CLASS};
+use crate::{EngineReport, HarvestedPool, MAX_ENGINE_HARVESTS, MAX_ENGINE_LOG_LINES};
 use hypervkit_mem::GuestMemory;
 use hypervkit_vmbus_protocol::Ring;
 use std::sync::Arc;
 use std::time::Duration;
-
-/// The heartbeat device class, as the mixed-endian bytes of 57164f39-9115-4e78-ab55-382f3bd5422d.
-pub const HEARTBEAT_CLASS: [u8; 16] = [
-    0x39, 0x4f, 0x16, 0x57, 0x15, 0x91, 0x78, 0x4e, 0xab, 0x55, 0x38, 0x2f, 0x3b, 0xd5, 0x42, 0x2d,
-];
-
-/// The time-sync device class, as the mixed-endian bytes of 9527e630-d0ae-497b-adce-e80ab0175caf.
-pub const TIMESYNC_CLASS: [u8; 16] = [
-    0x30, 0xe6, 0x27, 0x95, 0xae, 0xd0, 0x7b, 0x49, 0xad, 0xce, 0xe8, 0x0a, 0xb0, 0x17, 0x5c, 0xaf,
-];
-
-/// The shutdown device class, as the mixed-endian bytes of 0e0b6031-5213-4934-818b-38d90ced39db: the value the Linux
-/// `hv_utils` driver binds to. The hyperward note records it at index 3 of a GUID table in `vmiccore.dll` and lists the
-/// other candidate, b6650ff7-33bc-4840-8048-e0676786f393, as unresolved (`guest-service-re.md`, H4); the guest kernel
-/// decides, and a run shows whether it binds this one.
-pub const SHUTDOWN_CLASS: [u8; 16] = [
-    0x31, 0x60, 0x0b, 0x0e, 0x13, 0x52, 0x34, 0x49, 0x81, 0x8b, 0x38, 0xd9, 0x0c, 0xed, 0x39, 0xdb,
-];
-
-/// The data-exchange (KVP) device class, as the mixed-endian bytes of a9a0f4e7-5a45-4d96-b827-8a841e8c03e6 (the value
-/// the hyperward note found in `vmiccore.dll`'s table).
-pub const KVP_CLASS: [u8; 16] = [
-    0xe7, 0xf4, 0xa0, 0xa9, 0x45, 0x5a, 0x96, 0x4d, 0xb8, 0x27, 0x8a, 0x84, 0x1e, 0x8c, 0x03, 0xe6,
-];
 
 /// IC message type of time synchronisation (0 negotiate, 1 heartbeat, 2 KVP, 3 shutdown, 4 time sync, 5 VSS, 7 guest
 /// service).
@@ -59,7 +36,7 @@ const KVP_MESSAGE_VERSIONS: [(u16, u16); 3] = [(3, 0), (4, 0), (5, 0)];
 /// How long after the open the host sends its negotiation request (the prototype's 300 ms).
 pub const NEGOTIATE_DELAY: Duration = Duration::from_millis(300);
 
-/// How long a channel under [`ic::engine::HostPolicy::immediate_negotiation`] waits for the guest's negotiation reply
+/// How long a channel under [`HostPolicy::immediate_negotiation`](crate::engine::HostPolicy::immediate_negotiation) waits for the guest's negotiation reply
 /// before it sends the request again (`docs/ic-host-side-ghidra-2026-12-20.md` section 6 item 6; from decompile of the
 /// host binaries, no Windows guest has run).
 pub const HOST_NEGOTIATE_RETRY: Duration = Duration::from_secs(60);
@@ -204,7 +181,7 @@ pub struct IcChannel {
     profile: IcProfile,
     /// The clock a Windows-shaped time-sync sample is read from; `None` sends no sample.
     clock: Option<SharedClock>,
-    /// The channel only negotiates and hands the rest to the monitor's [`ic::engine::IcEngine`] (see [`Self::with_engine`]).
+    /// The channel only negotiates and hands the rest to the monitor's [`IcEngine`] (see [`Self::with_engine`]).
     engine: bool,
     /// Versions the negotiation just chose, until the monitor takes them ([`Self::take_negotiated`]); engine mode only.
     new_versions: Option<IcVersions>,
@@ -323,7 +300,7 @@ impl IcChannel {
         self.strict_receive && self.profile == IcProfile::WindowsShaped
     }
 
-    /// The host disconnected the channel and negotiates again ([`ic::engine::Event::Disconnect`]): back to the stage before the
+    /// The host disconnected the channel and negotiates again ([`Event::Disconnect`]): back to the stage before the
     /// negotiation request, which goes out on the next pass, with no versions and an empty inbox.
     pub fn renegotiate(&mut self, now: Duration) {
         self.stage = 0;
@@ -336,7 +313,7 @@ impl IcChannel {
 
     /// Puts the channel under the periodic engine: it still sends the negotiation request and reads the guest's reply, but
     /// it then sends nothing of its own and queues every later guest packet for the monitor, which feeds an
-    /// [`ic::engine::IcEngine`] and writes what the engine sends (through [`Self::send_ic`]). Without this call the
+    /// [`IcEngine`] and writes what the engine sends (through [`Self::send_ic`]). Without this call the
     /// channel's single-stage exchange is exactly as it always was.
     #[must_use]
     pub fn with_engine(mut self) -> Self {
@@ -1004,14 +981,14 @@ impl EngineHost {
         report
     }
 
-    /// Whether the engine runs the host's receive rules ([`ic::engine::HostPolicy::strict_receive`] on a Windows-shaped
+    /// Whether the engine runs the host's receive rules ([`HostPolicy::strict_receive`](crate::engine::HostPolicy::strict_receive) on a Windows-shaped
     /// engine): the channels are then built with [`IcChannel::with_strict_receive`].
     #[must_use]
     pub fn strict_receive(&self) -> bool {
         self.engine.policy().strict_receive
     }
 
-    /// Whether the channels use the host's negotiation timing ([`ic::engine::HostPolicy::immediate_negotiation`] on a
+    /// Whether the channels use the host's negotiation timing ([`HostPolicy::immediate_negotiation`](crate::engine::HostPolicy::immediate_negotiation) on a
     /// Windows-shaped engine): they are then built with [`IcChannel::with_immediate_negotiation`].
     #[must_use]
     pub fn immediate_negotiation(&self) -> bool {

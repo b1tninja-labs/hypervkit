@@ -2,7 +2,7 @@
 //! finding the channels the guest has opened.
 
 use super::{Hypervisor, MAX_OUTBOX, MAX_REFUSAL_LINES, Mem, Monitor, SINT, slot_kind};
-use crate::services::{IcChannel, IcKind};
+use hypervkit_ic::{IcChannel, IcKind};
 use hypervkit_vmbus::Host;
 use hypervkit_vmbus::probe::ChannelId;
 use hypervkit_vmbus_protocol::HvMessage;

@@ -7,12 +7,12 @@
     clippy::doc_markdown
 )]
 
-use hypervkit_hv::ic::vss::{
+use hypervkit_ic::proto::vss::{
     self, AUTO_RECOVER_SIZE, FREEZE_SIZE, Gate, LUN_ENTRY_SIZE, LunList, MAX_LUNS, Mode, Operation,
     QUERY_SIZE_V6, QUERY_SIZE_V7, Reply, Request, SECOND_ARRAY_SIZE, SHORT_SIZE, decode_reply,
     decode_request, encode_request,
 };
-use hypervkit_hv::ic::{
+use hypervkit_ic::proto::{
     HEADER_SIZE, IcError, IcProfile, IcVersion, IcVersions, MAX_PAYLOAD, negotiate, parse_packet,
 };
 
@@ -248,7 +248,7 @@ fn every_size_fits_one_ic_packet() {
         QUERY_SIZE_V7,
     ] {
         assert!(s <= MAX_PAYLOAD, "{s:#x}");
-        assert!(s + HEADER_SIZE <= hypervkit_hv::ic::MAX_PACKET);
+        assert!(s + HEADER_SIZE <= hypervkit_ic::proto::MAX_PACKET);
     }
 }
 

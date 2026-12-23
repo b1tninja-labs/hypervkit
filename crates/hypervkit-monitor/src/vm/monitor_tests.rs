@@ -8,7 +8,7 @@ use crate::bus::IoAccess;
 use crate::chipset_host::ChipsetHost;
 use crate::clock::{Clock, ManualClock, SystemClock};
 use crate::pci_host::{PciDevices, PciHost};
-use crate::services::{IcChannel, IcKind};
+use hypervkit_ic::{IcChannel, IcKind};
 use hypervkit_vmbus::probe::{ChannelId, ProbeEvent, ProbeResponder};
 use hypervkit_vmbus_protocol::HvMessage;
 use hypervkit_vmbus_protocol::message::{self, InitiateContact, Open};
@@ -296,7 +296,7 @@ fn each_channels_event_flag_goes_to_the_processor_its_open_names() {
     assert_eq!(
         m.next_due(),
         Some((
-            opened + crate::services::NEGOTIATE_DELAY + Duration::from_nanos(1),
+            opened + hypervkit_ic::NEGOTIATE_DELAY + Duration::from_nanos(1),
             WakeReason::Timer
         ))
     );
@@ -1976,9 +1976,9 @@ fn a_net_backend_without_a_net_device_is_refused_before_a_partition_is_made_or_n
 /// no Windows guest has run.
 mod dialect {
     use super::*;
-    use crate::services::pipe_packet;
     use crate::vm::GuestDialect;
-    use hypervkit_hv::ic::{self, IcHeader, IcProfile, IcVersion};
+    use hypervkit_ic::pipe_packet;
+    use hypervkit_ic::proto::{self as ic, IcHeader, IcProfile, IcVersion};
     use hypervkit_netvsp::NetProfile;
     use hypervkit_vmbus_protocol::Ring;
     use hypervkit_vmbus_protocol::message::{InitiateContact, kind};
@@ -2471,11 +2471,11 @@ mod dialect {
 /// Windows guest has run.
 mod engine_wiring {
     use super::*;
-    use crate::services::pipe_packet;
     use crate::vm::{GuestClock, GuestDialect};
-    use hypervkit_hv::ic::engine::{EngineConfig, GuestState, ShutdownOutcome};
-    use hypervkit_hv::ic::timesync::{self, FixedClock};
-    use hypervkit_hv::ic::{self, IcHeader, IcProfile, IcVersion};
+    use hypervkit_ic::engine::{EngineConfig, GuestState, ShutdownOutcome};
+    use hypervkit_ic::pipe_packet;
+    use hypervkit_ic::proto::timesync::{self, FixedClock};
+    use hypervkit_ic::proto::{self as ic, IcHeader, IcProfile, IcVersion};
     use hypervkit_vmbus_protocol::Ring;
     use hypervkit_vmbus_protocol::message::InitiateContact;
     use std::collections::BTreeMap;
@@ -2992,7 +2992,7 @@ mod engine_wiring {
         let report = windows_m.report(Ending::Deadline, Duration::ZERO);
         assert_eq!(
             report.engine.as_ref().unwrap().stats,
-            hypervkit_hv::ic::engine::EngineStats::default()
+            hypervkit_ic::engine::EngineStats::default()
         );
         assert!(
             report
@@ -3061,7 +3061,7 @@ mod engine_wiring {
     /// Windows guest has run.
     mod host_shaped {
         use super::*;
-        use hypervkit_hv::ic::timesync::ClockSource;
+        use hypervkit_ic::proto::timesync::ClockSource;
         use std::sync::atomic::AtomicU64;
 
         /// A guest clock the test sets: host UTC moves only when the test says so.
@@ -4403,10 +4403,10 @@ mod display_wiring {
 // negotiated state) outlived the guest's CLOSE and a reopened relid was skipped as "already present".
 mod ic_channel_close {
     use super::*;
-    use crate::services::pipe_packet;
     use crate::vm::GuestDialect;
-    use hypervkit_hv::ic::engine::EngineConfig;
-    use hypervkit_hv::ic::{self, IcHeader};
+    use hypervkit_ic::engine::EngineConfig;
+    use hypervkit_ic::pipe_packet;
+    use hypervkit_ic::proto::{self as ic, IcHeader};
     use hypervkit_vmbus_protocol::Ring;
 
     const HB: u32 = 1;

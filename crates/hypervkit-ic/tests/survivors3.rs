@@ -2,11 +2,11 @@
 //! `hypervkit-hv`. Public API only. Line numbers are those of audit base `420ce88`.
 #![allow(clippy::missing_panics_doc)]
 
-use hypervkit_hv::ic::engine::{
+use hypervkit_ic::engine::{
     AbortReason, EngineConfig, Event, IcEngine, KvpEvent, Service, ShutdownOutcome,
 };
-use hypervkit_hv::ic::timesync::FixedClock;
-use hypervkit_hv::ic::{IcVersion, IcVersions, kvp, parse_packet, shutdown};
+use hypervkit_ic::proto::timesync::FixedClock;
+use hypervkit_ic::proto::{IcVersion, IcVersions, kvp, parse_packet, shutdown};
 
 fn versions(major: u16) -> IcVersions {
     IcVersions {

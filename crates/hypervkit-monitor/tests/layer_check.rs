@@ -105,6 +105,7 @@ const ROLES: &[(&str, Role)] = &[
     ("hypervkit-netvsp", Role::Host),
     ("hypervkit-netvsc-protocol", Role::Protocol),
     ("hypervkit-nic-legacy", Role::Host),
+    ("hypervkit-ic", Role::Host),
     ("hypervkit-pci", Role::Host),
     ("hypervkit-supervisor", Role::Host),
     ("hypervkit-whv", Role::Host),
@@ -148,6 +149,7 @@ const CRATES: &[(&str, Layer)] = &[
     ("hypervkit-chipset", Layer::Platform),
     ("hypervkit-pci", Layer::Platform),
     ("hypervkit-nic-legacy", Layer::Platform),
+    ("hypervkit-ic", Layer::HyperV),
     ("hypervkit-hv", Layer::HyperV),
     ("hypervkit-vmbus", Layer::HyperV),
     ("hypervkit-vmbus-protocol", Layer::HyperV),
@@ -187,7 +189,6 @@ const MODULES: &[(&str, Layer)] = &[
     ("multiboot_entry", Layer::Platform),
     ("pci_host", Layer::Platform),
     ("hypercall", Layer::HyperV),
-    ("services", Layer::HyperV),
     ("storvsc", Layer::HyperV),
     ("synthdev", Layer::HyperV),
     ("machine", Layer::Profile),
@@ -211,10 +212,11 @@ const CRATE_ALLOW: &[(&str, &str, &str, &str)] = &[
 
 /// Upward dev-dependencies of L0 (section 4, "open check"; rule 9 allows them in tests). `hypervkit-whv` has no normal edge to
 /// any of them: `-boot` is compared with its register constants (`src/regs/tests.rs`) and drives `tests/linux.rs`, `-hv` gives
-/// CPUID overrides to `tests/apic.rs` and codecs to `tests/linux.rs`, `-vmbus` the host and ring of `tests/linux.rs`.
+/// CPUID overrides to `tests/apic.rs`, `-ic` codecs to `tests/linux.rs`, `-vmbus` the host and ring of `tests/linux.rs`.
 const L0_DEV_UPWARD: &[(&str, &str)] = &[
     ("hypervkit-whv", "hypervkit-boot"),
     ("hypervkit-whv", "hypervkit-hv"),
+    ("hypervkit-whv", "hypervkit-ic"),
     ("hypervkit-whv", "hypervkit-vmbus"),
     ("hypervkit-whv", "hypervkit-vmbus-protocol"),
 ];
@@ -246,7 +248,8 @@ const MODULE_ALLOW: &[(&str, &str)] = &[
     ("vm", "legacy_pci"),
     ("vm", "multiboot_entry"),
     ("vm", "pci_host"),
-    ("vm", "services"),
+    // 2026-12-23: the integration components left the monitor for a crate of their own (refactor step 6).
+    ("vm", "hypervkit-ic"),
     ("vm", "storvsc"),
     ("vm", "synthdev"),
 ];
@@ -728,6 +731,54 @@ fn the_machine_profile_is_pure() {
         }
     }
     assert!(seen >= 2, "the machine module was not found");
+}
+
+/// The paths in a file of a `proto` module that leave the module. `file` is its name: in `mod.rs`, `super` is already
+/// outside.
+fn leaves_proto(file: &str, code: &str) -> Vec<String> {
+    let mut found: Vec<String> = code
+        .match_indices("crate::")
+        .map(|(at, _)| identifier(&code[at + "crate::".len()..]))
+        .filter(|name| *name != "proto")
+        .map(|name| format!("crate::{name}"))
+        .collect();
+    let up = if file == "mod.rs" {
+        "super::"
+    } else {
+        "super::super::"
+    };
+    found.extend(code.match_indices(up).map(|_| up.to_owned()));
+    found
+}
+
+/// `proto` holds what a guest would share with the host, so it names no other module of its crate (a text check; `-vmui`
+/// joins it when it exists).
+#[test]
+fn proto_names_no_other_module_of_its_crate() {
+    assert_eq!(
+        leaves_proto("kvp.rs", "use crate::store::KvpStore;"),
+        ["crate::store"]
+    );
+    assert_eq!(leaves_proto("mod.rs", "use super::engine;"), ["super::"]);
+    assert_eq!(
+        leaves_proto("kvp.rs", "use super::IcError;\nuse crate::proto::kvp;"),
+        Vec::<String>::new()
+    );
+
+    let proto = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hypervkit-ic/src/proto");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(proto).expect("read the proto module") {
+        let path = entry.expect("a directory entry").path();
+        let file = path.file_name().expect("a file name").to_string_lossy();
+        if file == "tests.rs" {
+            continue;
+        }
+        let code = production_code(&std::fs::read_to_string(&path).expect("read a source file"));
+        let found = leaves_proto(&file, &code);
+        assert!(found.is_empty(), "proto/{file} names {found:?}");
+        seen += 1;
+    }
+    assert!(seen > 1, "no files read");
 }
 
 #[test]

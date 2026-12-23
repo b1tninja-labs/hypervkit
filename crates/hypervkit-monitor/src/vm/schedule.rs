@@ -8,7 +8,7 @@ use super::{
 };
 use crate::chipset_host::ChipsetHost;
 use crate::pci_host::PciHost;
-use crate::services::IcChannel;
+use hypervkit_ic::IcChannel;
 use std::time::{Duration, Instant};
 
 impl Monitor {

@@ -1,6 +1,6 @@
 use super::*;
-use crate::ic::IcVersion;
-use crate::ic::timesync::FixedClock;
+use crate::proto::IcVersion;
+use crate::proto::timesync::FixedClock;
 
 const FRAME: IcVersion = IcVersion::new(3, 0);
 
@@ -498,9 +498,9 @@ fn harvest_of_1100_items_stops_at_the_cap_and_counts() {
             _ => None,
         })
         .unwrap();
-    assert_eq!(pool1, (kvp::MAX_ITEMS_PER_POOL, true));
+    assert_eq!(pool1, (crate::MAX_ITEMS_PER_POOL, true));
     assert_eq!(e.stats().harvest_truncated, 1);
-    assert_eq!(e.harvest_store().len(1), kvp::MAX_ITEMS_PER_POOL);
+    assert_eq!(e.harvest_store().len(1), crate::MAX_ITEMS_PER_POOL);
     // The other pools were still read.
     assert_eq!(e.harvest_store().len(3), 2);
 }
@@ -894,8 +894,8 @@ fn fuzz_once(seed: u64, steps: u32, max_events: usize) {
         assert!(e.queued_events() <= max_events.max(1));
         assert!(e.pending_kvp() <= 4 + 1);
         for p in 0..4 {
-            assert!(e.harvest_store().len(p) <= kvp::MAX_ITEMS_PER_POOL);
-            assert!(e.host_store().len(p) <= kvp::MAX_ITEMS_PER_POOL);
+            assert!(e.harvest_store().len(p) <= crate::MAX_ITEMS_PER_POOL);
+            assert!(e.host_store().len(p) <= crate::MAX_ITEMS_PER_POOL);
         }
     }
 }

@@ -3,7 +3,8 @@
 #[cfg(doc)]
 use super::Vm;
 use super::VmConfig;
-use crate::services::{HEARTBEAT_CLASS, IcKind, KVP_CLASS, SHUTDOWN_CLASS, TIMESYNC_CLASS};
+use hypervkit_ic::IcKind;
+use hypervkit_ic::proto::{HEARTBEAT_CLASS, KVP_CLASS, SHUTDOWN_CLASS, TIMESYNC_CLASS};
 use hypervkit_vmbus::Host;
 use hypervkit_vmbus_protocol::guid::{RDV_CLASS, guid};
 use hypervkit_vmbus_protocol::message::Offer;

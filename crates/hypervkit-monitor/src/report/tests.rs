@@ -1,6 +1,6 @@
 use super::*;
-use crate::services::IcResults;
 use crate::vm::{Ending, WakeCounts};
+use hypervkit_ic::IcResults;
 use std::collections::BTreeMap;
 use std::time::Duration;
 

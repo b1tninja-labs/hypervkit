@@ -46,6 +46,15 @@ name = "hypervkit-hv"
 version = "0.1.0"
 
 [[package]]
+name = "hypervkit-ic"
+version = "0.1.0"
+dependencies = [
+ "hypervkit-hv",
+ "hypervkit-mem",
+ "hypervkit-vmbus-protocol",
+]
+
+[[package]]
 name = "hypervkit-machine"
 version = "0.1.0"
 
@@ -60,6 +69,7 @@ dependencies = [
  "hypervkit-boot",
  "hypervkit-chipset",
  "hypervkit-hv",
+ "hypervkit-ic",
  "hypervkit-machine",
  "hypervkit-mem",
  "hypervkit-netvsc-protocol",
@@ -181,6 +191,7 @@ version = "0.1.0"
 dependencies = [
  "hypervkit-boot",
  "hypervkit-hv",
+ "hypervkit-ic",
  "hypervkit-mem",
  "hypervkit-vmbus",
  "hypervkit-vmbus-protocol",

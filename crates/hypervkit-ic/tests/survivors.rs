@@ -3,8 +3,8 @@
 //! Equivalent, no test: the two `kvp.rs:237` rows (the validators repeat the checks) and `kvp.rs:70`
 //! `text.len() < 2 -> < 1` (a length of 0 is below 1 as well, a length of 1 is odd and refused by the parity check).
 
-use hypervkit_hv::ic::IcError;
-use hypervkit_hv::ic::kvp::{
+use hypervkit_ic::proto::IcError;
+use hypervkit_ic::proto::kvp::{
     TYPE_STRING, VALUE_BYTES, build_enumerate_reply, build_set, parse_enumerate_reply, parse_set,
     utf16z,
 };

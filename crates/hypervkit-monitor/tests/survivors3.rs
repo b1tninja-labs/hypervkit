@@ -2,12 +2,12 @@
 //! `hypervkit-monitor` and are reachable through its public API: the synthetic video and HID devices, the read-only disk's
 //! page-range check, string port I/O and the chipset's MMIO window edges. Every test names `file:line old -> new` of the
 //! mutant it kills (lines of `4c5c417`). The in-crate survivors (private counters of `chipset_host.rs`, the engine host
-//! of `services.rs`) are in `src/chipset_host/tests.rs` and `src/services/tests.rs`.
+//! of `services.rs`, now `hypervkit-ic` `channel.rs`) are in `src/chipset_host/tests.rs` and `hypervkit-ic/src/channel/tests.rs`.
 
 use std::sync::{Arc, Mutex};
 
+use hypervkit_ic::{MAX_LOGGED_PACKETS, MAX_PACKET_BYTES, MAX_PACKETS_PER_PASS};
 use hypervkit_monitor::chipset_host::{HPET_BASE, IOAPIC_BASE, RTC_PIN};
-use hypervkit_monitor::services::{MAX_LOGGED_PACKETS, MAX_PACKET_BYTES, MAX_PACKETS_PER_PASS};
 use hypervkit_monitor::storvsc::disk::ReadOnlyDisk;
 use hypervkit_monitor::storvsc::{StorProfile, StorvscResponder};
 use hypervkit_monitor::synthdev::hid::{self, HidIds, HidKind, SynthHid};
