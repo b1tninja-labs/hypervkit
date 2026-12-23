@@ -33,7 +33,7 @@ fn expected_plain() -> Vec<u8> {
 
 #[test]
 fn the_first_reply_is_the_bytes_of_section_6() {
-    let mut r = StorvscResponder::new();
+    let mut r = StorVsp::new();
     let replies = r.on_packet(&packet(6, TXID, &vstor(7, 0)));
     assert_eq!(replies.len(), 1);
     let reply = &replies[0];
@@ -47,7 +47,7 @@ fn the_first_reply_is_the_bytes_of_section_6() {
 
 #[test]
 fn the_whole_handshake_is_answered_with_the_chosen_properties() {
-    let mut r = StorvscResponder::new();
+    let mut r = StorVsp::new();
     let begin = r.on_packet(&packet(6, TXID, &vstor(7, 0)));
     let version = r.on_packet(&packet(6, TXID, &vstor(9, 0x0602)));
     let props = r.on_packet(&packet(6, TXID, &vstor(10, 0)));
@@ -82,7 +82,7 @@ fn the_whole_handshake_is_answered_with_the_chosen_properties() {
 
 #[test]
 fn any_first_offered_version_is_accepted() {
-    let mut r = StorvscResponder::new();
+    let mut r = StorVsp::new();
     let replies = r.on_packet(&packet(6, TXID, &vstor(9, 0x0501)));
     assert_eq!(replies[0].payload, expected_plain());
     assert_eq!(r.stats().last_version_offered, 0x0501);
@@ -90,14 +90,14 @@ fn any_first_offered_version_is_accepted() {
 
 #[test]
 fn the_transaction_id_is_echoed_whatever_it_is() {
-    let mut r = StorvscResponder::new();
+    let mut r = StorVsp::new();
     let replies = r.on_packet(&packet(6, 0x1234_5678_9abc_def0, &vstor(7, 0)));
     assert_eq!(replies[0].transaction_id, 0x1234_5678_9abc_def0);
 }
 
 #[test]
 fn a_payload_that_is_not_64_bytes_is_counted_and_dropped() {
-    let mut r = StorvscResponder::new();
+    let mut r = StorVsp::new();
     for len in [0usize, 4, 8, 56, 72, 128] {
         let mut payload = vec![0u8; len];
         if len >= 4 {
@@ -116,7 +116,7 @@ fn a_payload_that_is_not_64_bytes_is_counted_and_dropped() {
 fn a_length_field_that_disagrees_with_the_bytes_is_dropped() {
     let mut p = packet(6, TXID, &vstor(7, 0));
     p.length = 8; // claims 48 payload bytes while 64 are present
-    let mut r = StorvscResponder::new();
+    let mut r = StorVsp::new();
     assert!(r.on_packet(&p).is_empty());
     let mut p = packet(6, TXID, &vstor(7, 0));
     p.length = 1; // shorter than the data offset
@@ -129,7 +129,7 @@ fn a_length_field_that_disagrees_with_the_bytes_is_dropped() {
 
 #[test]
 fn a_packet_that_is_not_inband_is_dropped() {
-    let mut r = StorvscResponder::new();
+    let mut r = StorVsp::new();
     for kind in [7u16, 9, 0xb, 0, 0xffff] {
         assert!(r.on_packet(&packet(kind, TXID, &vstor(7, 0))).is_empty());
     }
@@ -138,7 +138,7 @@ fn a_packet_that_is_not_inband_is_dropped() {
 
 #[test]
 fn execute_srb_and_unknown_operations_are_dropped_not_answered() {
-    let mut r = StorvscResponder::new();
+    let mut r = StorVsp::new();
     assert!(r.on_packet(&packet(6, 1, &vstor(3, 0))).is_empty());
     for operation in [0u32, 1, 2, 4, 11, 12, 13, 0xffff_ffff] {
         assert!(r.on_packet(&packet(6, 1, &vstor(operation, 0))).is_empty());
@@ -151,7 +151,7 @@ fn execute_srb_and_unknown_operations_are_dropped_not_answered() {
 
 #[test]
 fn garbage_never_panics_and_counters_stay_consistent() {
-    let mut r = StorvscResponder::new();
+    let mut r = StorVsp::new();
     // A packet shorter than its own descriptor is not constructible (`from_bytes` refuses under 16 bytes).
     assert!(Packet::from_bytes(0, vec![6, 0, 2]).is_none());
     let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
@@ -180,11 +180,11 @@ fn garbage_never_panics_and_counters_stay_consistent() {
 
 #[test]
 fn shared_stats_follow_the_responder() {
-    let shared = Arc::new(Mutex::new(StorvscStats::default()));
-    let factory = StorvscResponder::factory_with_shared_stats(Arc::clone(&shared));
+    let shared = Arc::new(Mutex::new(StorVspStats::default()));
+    let factory = StorVsp::factory_with_shared_stats(Arc::clone(&shared));
     let spec = ProbeSpec::new(SCSI_CLASS, [1; 16], "s").with_responder(factory);
     assert!(spec.responder.is_some());
-    let mut r = StorvscResponder::with_shared_stats(Arc::clone(&shared));
+    let mut r = StorVsp::with_shared_stats(Arc::clone(&shared));
     let _ = r.on_packet(&packet(6, TXID, &vstor(7, 0)));
     assert_eq!(shared.lock().unwrap().begin_init, 1);
 }
@@ -555,7 +555,7 @@ fn answer_srb_never_panics_on_garbage() {
 fn the_responder_routes_execute_srb_through_answer_srb_when_it_has_a_writer() {
     let log = Arc::new(Mutex::new(Vec::<(u64, Vec<u8>)>::new()));
     let sink = Arc::clone(&log);
-    let mut r = StorvscResponder::new().with_guest_write(Box::new(move |gpa: u64, data: &[u8]| {
+    let mut r = StorVsp::new().with_guest_write(Box::new(move |gpa: u64, data: &[u8]| {
         sink.lock().unwrap().push((gpa, data.to_vec()));
         true
     }));
@@ -580,7 +580,7 @@ fn packet_with(kind: u16, txid: u64, payload: &[u8]) -> Packet {
 
 #[test]
 fn without_a_writer_a_gpa_direct_packet_is_still_dropped() {
-    let mut r = StorvscResponder::new();
+    let mut r = StorVsp::new();
     let packet = Packet::from_bytes(0, observed_inquiry()).unwrap();
     assert!(r.on_packet(&packet).is_empty());
     assert_eq!(r.stats().dropped_kind, 1);
@@ -594,7 +594,7 @@ fn the_absent_target_responder_writes_through_the_probe_memory() {
     ram.map_page(0x48ee);
     let gpadls: BTreeMap<u32, Vec<u64>> = BTreeMap::new();
     let packet = Packet::from_bytes(0, observed_inquiry()).unwrap();
-    let mut r = StorvscResponder::new().with_absent_target();
+    let mut r = StorVsp::new().with_absent_target();
     let replies = {
         let mut access = ProbeMemory::new(&mut ram, &gpadls);
         r.on_packet_with_memory(&packet, &mut access)
@@ -614,7 +614,7 @@ fn the_absent_target_responder_writes_through_the_probe_memory() {
     assert!(r.on_packet_with_memory(&packet, &mut access).is_empty());
     assert_eq!((r.stats().answered_srb, r.stats().dropped_srb), (1, 1));
     // The default responder ignores the memory and drops the packet as in stage 1.
-    let mut d = StorvscResponder::new();
+    let mut d = StorVsp::new();
     let mut access = ProbeMemory::new(&mut ram, &gpadls);
     assert!(d.on_packet_with_memory(&packet, &mut access).is_empty());
     assert_eq!(d.stats().dropped_kind, 1);
@@ -622,8 +622,8 @@ fn the_absent_target_responder_writes_through_the_probe_memory() {
 
 // ---- Windows-shaped profile (docs/ghidra-storvsc-findings.md; from a decompile, no Windows guest has run) ----
 
-fn win() -> StorvscResponder {
-    StorvscResponder::new().with_profile(StorProfile::WindowsShaped)
+fn win() -> StorVsp {
+    StorVsp::new().with_profile(StorProfile::WindowsShaped)
 }
 
 /// A handshake packet of `len` bytes (a multiple of 8) with operation `operation` and `version` at offset 12.
@@ -642,7 +642,7 @@ fn status_of(reply: &Reply) -> u32 {
 #[test]
 fn the_default_profile_is_linux_and_its_bytes_do_not_change() {
     assert_eq!(StorProfile::default(), StorProfile::LinuxObserved);
-    let mut r = StorvscResponder::new();
+    let mut r = StorVsp::new();
     assert_eq!(r.profile(), StorProfile::LinuxObserved);
     // 48-byte packets are still dropped, a 0x0A00 offer is still accepted with zero at offset 12.
     assert!(
@@ -787,12 +787,12 @@ fn windows_packets_of_the_wrong_length_or_operation_are_dropped_or_ignored() {
 fn max_transfer_bytes_is_validated_at_construction() {
     for bad in [0u32, MAX_TRANSFER_BYTES_LIMIT + 1, u32::MAX] {
         assert_eq!(
-            StorvscResponder::new().with_max_transfer_bytes(bad).err(),
+            StorVsp::new().with_max_transfer_bytes(bad).err(),
             Some(StorvscConfigError::MaxTransferBytes(bad))
         );
     }
     assert!(
-        StorvscResponder::new()
+        StorVsp::new()
             .with_max_transfer_bytes(0)
             .unwrap_err()
             .to_string()
@@ -862,7 +862,7 @@ fn the_responder_passes_its_profile_to_answer_srb() {
     let mut r = win().with_guest_write(Box::new(|_: u64, _: &[u8]| true));
     let replies = r.on_packet(&p);
     assert_eq!(&replies[0].payload[24..28], &[5, 0, 0, 0]);
-    let mut r = StorvscResponder::new().with_guest_write(Box::new(|_: u64, _: &[u8]| true));
+    let mut r = StorVsp::new().with_guest_write(Box::new(|_: u64, _: &[u8]| true));
     assert_eq!(&r.on_packet(&p)[0].payload[24..28], &[36, 0, 0, 0]);
 }
 
@@ -901,7 +901,7 @@ fn the_enumerate_bus_packet_is_64_bytes_op_11_txid_0_and_nothing_else() {
 #[test]
 fn hostile_packets_never_panic_and_no_reply_exceeds_64_bytes() {
     for profile in [StorProfile::LinuxObserved, StorProfile::WindowsShaped] {
-        let mut r = StorvscResponder::new().with_profile(profile);
+        let mut r = StorVsp::new().with_profile(profile);
         let mut seed = 0x0bad_5eed_dead_beef_u64;
         let mut next = || {
             seed ^= seed << 13;
@@ -1065,7 +1065,7 @@ fn windows_handshake_replies_are_completions_and_linux_keeps_type_6() {
         (op::END_INITIALIZATION, 64, 0),
     ];
     let mut w = win();
-    let mut l = StorvscResponder::new();
+    let mut l = StorVsp::new();
     for (i, (operation, len, version)) in requests.into_iter().enumerate() {
         let txid = 0x10 + i as u64;
         let p = packet(6, txid, &vstor_len(len, operation, version));
@@ -1129,7 +1129,7 @@ fn a_windows_request_without_the_completion_flag_or_with_txid_zero_gets_no_reply
     assert_eq!(w.stats().dropped_no_completion, 2);
     assert_eq!(w.stats().answered_srb, 1);
     // The Linux profile is unchanged: it answers a request without the flag.
-    let mut l = StorvscResponder::new();
+    let mut l = StorVsp::new();
     assert_eq!(
         l.on_packet(&packet_flags(6, 0, 0, &vstor(7, 0))).len(),
         1,
@@ -1141,7 +1141,7 @@ fn a_windows_request_without_the_completion_flag_or_with_txid_zero_gets_no_reply
 /// Drives the scripted Windows `storvsc.sys` handshake (`docs/ghidra-storvsc-findings.md`: BEGIN at 48 bytes, the
 /// version offers newest first, QUERY_PROPERTIES and END at 64) through the guest-library model. `Err` names the
 /// step that never completed or faulted.
-fn windows_handshake(r: &mut StorvscResponder) -> Result<GuestLib, String> {
+fn windows_handshake(r: &mut StorVsp) -> Result<GuestLib, String> {
     let mut g = GuestLib::default();
     let mut step = |g: &mut GuestLib, name: &str, payload: Vec<u8>| -> Result<Vec<u8>, String> {
         let p = g.request(&payload);
@@ -1183,12 +1183,12 @@ fn the_scripted_windows_handshake_completes_under_the_windows_profile_and_fails_
     assert!(g.pending.is_empty() && g.faults.is_empty() && g.callback.is_empty());
     // LinuxObserved drops the 48-byte BEGIN: the first request never completes.
     assert_eq!(
-        windows_handshake(&mut StorvscResponder::new()).unwrap_err(),
+        windows_handshake(&mut StorVsp::new()).unwrap_err(),
         "BEGIN: never completed"
     );
     // Even with the 64-byte packets Linux accepts, its type-6 reply is an unsolicited packet to the guest library, so
     // the request keeps waiting: the difference the completion type makes.
-    let mut l = StorvscResponder::new();
+    let mut l = StorVsp::new();
     let mut g = GuestLib::default();
     let p = g.request(&vstor(op::BEGIN_INITIALIZATION, 0));
     g.deliver(&l.on_packet(&p));
@@ -1213,7 +1213,7 @@ fn an_oversized_reply_is_refused_and_counted_never_sent() {
     assert_eq!(r.on_packet(&packet(6, 1, &vstor_len(48, 7, 0))).len(), 1);
     assert_eq!(r.stats().refused_oversize, 0);
     // The Linux profile has no guard.
-    let mut l = StorvscResponder::new().with_max_packet_len(8);
+    let mut l = StorVsp::new().with_max_packet_len(8);
     assert_eq!(l.on_packet(&packet(6, 1, &vstor(7, 0))).len(), 1);
     assert_eq!(l.stats().refused_oversize, 0);
     // The ENUMERATE_BUS builder is a host-initiated in-band packet, as before, and fits the maximum.
@@ -1293,7 +1293,7 @@ fn a_disk_changes_nothing_under_the_linux_profile() {
     let packet = Packet::from_bytes(0, observed_inquiry()).unwrap();
     let writes = Arc::new(Mutex::new(Vec::<(u64, Vec<u8>)>::new()));
     let sink = Arc::clone(&writes);
-    let mut with = StorvscResponder::new()
+    let mut with = StorVsp::new()
         .with_read_only_disk(tiny_disk())
         .with_guest_write(Box::new(move |gpa: u64, data: &[u8]| {
             sink.lock().unwrap().push((gpa, data.to_vec()));
@@ -1350,7 +1350,7 @@ fn a_windows_responder_with_a_disk_answers_through_the_probe_memory() {
 fn an_address_the_windows_driver_never_sends_is_counted_and_still_answered() {
     let mut memory = Mem::default();
     let mut counted = 0u64;
-    let mut r = StorvscResponder::new().with_guest_write(Box::new(|_: u64, _: &[u8]| true));
+    let mut r = StorVsp::new().with_guest_write(Box::new(|_: u64, _: &[u8]| true));
     // (path_id, target_id, lun, unexpected)
     for (addr, unexpected) in [
         ([0u8, 0, 0], false),
@@ -1387,5 +1387,5 @@ fn an_address_the_windows_driver_never_sends_is_counted_and_still_answered() {
         "{block}"
     );
     assert!(block.contains(": 4\n"), "{block}");
-    assert_eq!(StorvscStats::default().unexpected_address_block(), None);
+    assert_eq!(StorVspStats::default().unexpected_address_block(), None);
 }

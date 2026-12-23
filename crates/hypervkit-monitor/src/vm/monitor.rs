@@ -1,6 +1,6 @@
 //! [`Monitor`]: everything the exits touch, and what it takes to build it, hand out handles to it and report on it.
 
-use super::config::{DiskReporting, GuestDialect, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE};
+use super::config::{GuestDialect, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE};
 use super::logs::{ProbeLog, VmbusLog};
 use super::offers::{build_host, configured_services, default_services};
 use super::synthdev_wiring::{DisplayInput, DisplayWiring};
@@ -14,14 +14,14 @@ use crate::clock::Clock;
 use crate::hypercall::HypercallHandler;
 use crate::msr::MsrHandler;
 use crate::pci_host::PciHost;
-use crate::storvsc::disk::DiskStats;
-use crate::storvsc::{StorProfile, StorvscResponder, StorvscStats};
 use hypervkit_ic::engine::EngineConfig;
 use hypervkit_ic::proto::IcProfile;
 use hypervkit_ic::{EngineHost, IcChannel, IcKind, IcResults};
 use hypervkit_netvsc_protocol::NETWORK_CLASS;
 use hypervkit_netvsp::{NetVspLink, NetVspStats};
 use hypervkit_storvsc_protocol::SCSI_CLASS;
+use hypervkit_storvsp::disk::DiskStats;
+use hypervkit_storvsp::{DiskReporting, StorProfile, StorVsp, StorVspStats};
 use hypervkit_vmbus::Host;
 use hypervkit_vmbus::probe::{ChannelId, ProbeStats};
 use hypervkit_vmbus_protocol::message::Offer;
@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// The counters of the Windows disk's responder and of the disk itself, as they publish them.
-pub(super) type WindowsDiskShared = (Arc<Mutex<StorvscStats>>, Arc<Mutex<DiskStats>>);
+pub(super) type WindowsDiskShared = (Arc<Mutex<StorVspStats>>, Arc<Mutex<DiskStats>>);
 
 /// Why the monitor woke.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,12 +274,12 @@ impl Monitor {
         if let Some(disk) = &config.windows_disk {
             match disk.make_disk() {
                 Ok(disk) => {
-                    let storvsc = Arc::new(Mutex::new(StorvscStats::default()));
+                    let storvsc = Arc::new(Mutex::new(StorVspStats::default()));
                     let disk_stats = Arc::new(Mutex::new(DiskStats::default()));
                     let id =
                         self.host
                             .offer_probe(SCSI_CLASS, WINDOWS_DISK_INSTANCE, "windows-disk");
-                    let responder = StorvscResponder::with_shared_stats(Arc::clone(&storvsc))
+                    let responder = StorVsp::with_shared_stats(Arc::clone(&storvsc))
                         .with_profile(StorProfile::WindowsShaped)
                         .with_read_only_disk(disk);
                     self.host.set_probe_responder(

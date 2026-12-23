@@ -96,6 +96,7 @@ dependencies = [
  "hypervkit-nic-legacy",
  "hypervkit-pci",
  "hypervkit-storvsc-protocol",
+ "hypervkit-storvsp",
  "hypervkit-virtio",
  "hypervkit-vmbus",
  "hypervkit-vmbus-protocol",
@@ -169,6 +170,16 @@ dependencies = [
 name = "hypervkit-storvsc-protocol"
 version = "0.1.0"
 dependencies = [
+ "hypervkit-vmbus-protocol",
+]
+
+[[package]]
+name = "hypervkit-storvsp"
+version = "0.1.0"
+dependencies = [
+ "hypervkit-blk",
+ "hypervkit-storvsc-protocol",
+ "hypervkit-vmbus",
  "hypervkit-vmbus-protocol",
 ]
 

@@ -7,8 +7,6 @@ use crate::chipset_host::ChipsetHost;
 use crate::chipset_host::ChipsetReport;
 use crate::msr::MsrReport;
 use crate::pci_host::PciDeviceReport;
-use crate::storvsc::StorvscStats;
-use crate::storvsc::disk::DiskStats;
 use crate::synthdev::hid::InputStats;
 use crate::synthdev::video::{Mode, VideoStats};
 use hypervkit_ic::EngineReport;
@@ -16,6 +14,8 @@ use hypervkit_ic::EngineReport;
 use hypervkit_ic::IcChannel;
 use hypervkit_ic::IcResults;
 use hypervkit_netvsp::NetVspStats;
+use hypervkit_storvsp::StorVspStats;
+use hypervkit_storvsp::disk::DiskStats;
 #[cfg(doc)]
 use hypervkit_vmbus::probe::{MAX_PROBE_BYTES, MAX_PROBE_EVENTS, MAX_PROBE_PACKETS};
 use hypervkit_vmbus::probe::{ProbeRecord, ProbeStats};
@@ -102,7 +102,7 @@ impl WakeCounts {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WindowsDiskReport {
     /// The responder's counters (handshake, `EXECUTE_SRB` answered and dropped, refusals).
-    pub storvsc: StorvscStats,
+    pub storvsc: StorVspStats,
     /// The disk's counters (commands, reads, bytes, writes refused, check conditions, backend errors).
     pub disk: DiskStats,
 }
@@ -307,7 +307,7 @@ pub fn windows_report_text(report: &RunReport, verbose: bool) -> String {
             let _ = writeln!(text, "windows disk: {d:?}");
         }
         // Its own block, only once the Windows driver's never-sent addresses were seen: the short and the long report both
-        // carry it (`StorvscStats::unexpected_address_block`).
+        // carry it (`StorVspStats::unexpected_address_block`).
         if let Some(block) = s.unexpected_address_block() {
             text.push_str(&block);
         }

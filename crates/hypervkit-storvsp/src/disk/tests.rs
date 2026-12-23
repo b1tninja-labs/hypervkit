@@ -6,7 +6,7 @@ use hypervkit_vmbus::probe::ProbeResponder;
 use hypervkit_vmbus_protocol::packet::Packet;
 
 use super::*;
-use crate::storvsc::StorvscResponder;
+use crate::StorVsp;
 use hypervkit_storvsc_protocol::check_condition_completion;
 
 const ID: [u8; 16] = [
@@ -842,7 +842,7 @@ fn a_refused_guest_write_returns_no_completion() {
 /// sequence through the responder's public entry point and checks what each reply must be for the guest to go on.
 /// **A model of the decompiles, not a Windows guest.**
 struct Guest {
-    responder: StorvscResponder,
+    responder: StorVsp,
     ram: Arc<Mutex<Ram>>,
     next_id: u64,
     pending: BTreeSet<u64>,
@@ -851,7 +851,7 @@ struct Guest {
 impl Guest {
     fn new(backend: Spy) -> Self {
         let ram = Arc::new(Mutex::new(Ram::default()));
-        let responder = StorvscResponder::new()
+        let responder = StorVsp::new()
             .with_profile(StorProfile::WindowsShaped)
             .with_read_only_disk(ReadOnlyDisk::new(Box::new(backend), ID).unwrap())
             .with_guest_write(Box::new(SharedRam(Arc::clone(&ram))));

@@ -22,8 +22,8 @@
 //!
 //! Only a type-6 packet whose payload is exactly 64 bytes is looked at; anything else is counted and dropped. An
 //! operation other than 7, 8, 9 and 10 gets **no reply**. **(Stage 1 / no writer only:** `EXECUTE_SRB`, 3, is in that
-//! set only while the responder has no [`GuestWrite`], that is, without [`StorvscResponder::with_absent_target`] or
-//! [`StorvscResponder::with_guest_write`]; with one, it is answered as the stage 2 section below says. Stage 1 left it
+//! set only while the responder has no [`GuestWrite`], that is, without [`StorVsp::with_absent_target`] or
+//! [`StorVsp::with_guest_write`]; with one, it is answered as the stage 2 section below says. Stage 1 left it
 //! unanswered because the note gave the layout of the SRB completion but not the `srb_status` for a failure, and
 //! inventing one would have been a guess about the guest; the guest's scan commands then wait on its side.) Handshake
 //! operations are answered whenever they arrive, in any order and any number of times: the responder keeps no sequence
@@ -55,15 +55,15 @@
 //! (not merely for want of room, which the probe now defers and retries) is counted only in the probe's
 //! `replies_dropped`, which the responder cannot see. Read both (`RunReport::probe_stats`) for what reached the guest.
 //!
-//! Wiring: [`StorvscResponder::with_absent_target`] makes `on_packet_with_memory` (the `hypervkit-vmbus` memory access added
-//! during this work) route `EXECUTE_SRB` through `answer_srb` over `ProbeMemory::write_gpa`; [`StorvscResponder::with_guest_write`]
+//! Wiring: [`StorVsp::with_absent_target`] makes `on_packet_with_memory` (the `hypervkit-vmbus` memory access added
+//! during this work) route `EXECUTE_SRB` through `answer_srb` over `ProbeMemory::write_gpa`; [`StorVsp::with_guest_write`]
 //! does the same with an arbitrary writer for `on_packet`. Without either, `EXECUTE_SRB` is dropped as in stage 1, and
 //! the default responder (used by the real-guest test) is unchanged.
 //!
 //! # Profiles
 //!
 //! [`StorProfile::LinuxObserved`] (the default) is everything above, byte for byte. [`StorProfile::WindowsShaped`]
-//! (select it with [`StorvscResponder::with_profile`]) follows `docs/ghidra-storvsc-findings.md`, which is **from a
+//! (select it with [`StorVsp::with_profile`]) follows `docs/ghidra-storvsc-findings.md`, which is **from a
 //! decompile of the Windows guest driver; no Windows guest has run against it**:
 //!
 //! - the initial packet size is 48 (M1): `BEGIN_INITIALIZATION` is accepted only at 48 bytes and resets the
@@ -76,7 +76,7 @@
 //!   Refused: `0x0A00` (nothing is known to differ, but nothing is built for it), `0x0402` and `0x0200` (their 48,
 //!   36 and 18 layout is not built), version 0 and anything else;
 //! - after a served version the packet size is 64;
-//! - `max_transfer_bytes` is validated at construction ([`StorvscResponder::with_max_transfer_bytes`], 1 to
+//! - `max_transfer_bytes` is validated at construction ([`StorVsp::with_max_transfer_bytes`], 1 to
 //!   [`MAX_TRANSFER_BYTES_LIMIT`]; the guest fast-fails otherwise);
 //! - [`answer_srb_for`] never completes more than the `data_transfer_length` the request asked for;
 //! - [`check_condition_completion`] builds the CHECK CONDITION completion the guest accepts (`srb_status` 0x84,
@@ -92,14 +92,14 @@
 //! sends any type 6 packet to its unsolicited-packet callback (F8, F9, V1); a reply is sent **only** when the request
 //! carried the completion-requested flag (bit 0) and a non-zero transaction id, because a completion for an id that
 //! is not pending is a protocol fault in the guest (F10, V3), and a request without them is counted in
-//! [`StorvscStats::dropped_no_completion`] and changes no state; and a reply whose payload (padded to 8) is above the
+//! [`StorVspStats::dropped_no_completion`] and changes no state; and a reply whose payload (padded to 8) is above the
 //! channel's maximum packet size, [`MAX_PACKET_LEN`] (0x40, F15), is refused and counted in
-//! [`StorvscStats::refused_oversize`] (V11). [`StorProfile::LinuxObserved`] keeps type 6, flags 0 and
+//! [`StorVspStats::refused_oversize`] (V11). [`StorProfile::LinuxObserved`] keeps type 6, flags 0 and
 //! no gate, byte for byte.
 //!
 //! # A read-only disk (`StorProfile::WindowsShaped` only)
 //!
-//! [`StorvscResponder::with_read_only_disk`] gives a Windows-shaped responder a [`disk::ReadOnlyDisk`] over a
+//! [`StorVsp::with_read_only_disk`] gives a Windows-shaped responder a [`disk::ReadOnlyDisk`] over a
 //! `BlockBackend`, and `EXECUTE_SRB` is then answered by [`disk`] (the boot SCSI sequence of
 //! `docs/ghidra-scsi-boot-findings.md`, the per-command table of `docs/ghidra-disk-identity-findings.md` section 8;
 //! decompile only, no Windows guest has run) instead of as an absent target. It needs the guest memory the probe hands
@@ -108,8 +108,11 @@
 //!
 //! # Bounds
 //!
-//! The responder holds a fixed-size [`StorvscStats`] of saturating `u64` counters and nothing the guest chooses grows
+//! The responder holds a fixed-size [`StorVspStats`] of saturating `u64` counters and nothing the guest chooses grows
 //! it. At most one reply is returned per packet. No input panics.
+
+#![allow(clippy::doc_markdown)] // register and protocol names are prose, not code
+#![cfg_attr(test, allow(clippy::assert_is_empty))]
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -123,8 +126,9 @@ use hypervkit_vmbus::probe::{ProbeMemory, ProbeResponder, Reply};
 use hypervkit_vmbus_protocol::packet::{Packet, PacketKind};
 
 pub mod disk;
+use disk::DiskStats;
 
-use crate::vm::{ProbeResponderFactory, ProbeSpec};
+use hypervkit_vmbus::probe_spec::{ProbeResponderFactory, ProbeSpec};
 
 /// The `max_transfer_bytes` of the `QUERY_PROPERTIES` reply. **Chosen**, not observed: the note requires nonzero; the
 /// guest derives `sg_tablesize` 17 and `max_sectors` 128 from it.
@@ -366,7 +370,7 @@ pub fn answer_srb_for(
 
 /// Counters of one responder. All saturate; none is reset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct StorvscStats {
+pub struct StorVspStats {
     /// Packets handed to the responder.
     pub packets: u64,
     /// `BEGIN_INITIALIZATION` answered.
@@ -392,22 +396,22 @@ pub struct StorvscStats {
     /// The version the guest offered most recently (`major_minor`), 0 if none.
     pub last_version_offered: u16,
     /// Requests that got no reply because they lacked the completion-requested flag or carried transaction id 0
-    /// ([`StorProfile::WindowsShaped`] only). Counted in [`StorvscStats::dropped`]; they change no state.
+    /// ([`StorProfile::WindowsShaped`] only). Counted in [`StorVspStats::dropped`]; they change no state.
     pub dropped_no_completion: u64,
-    /// Replies refused for a payload above [`StorvscResponder::max_packet_len`] ([`StorProfile::WindowsShaped`]
+    /// Replies refused for a payload above [`StorVsp::max_packet_len`] ([`StorProfile::WindowsShaped`]
     /// only). The reply was already counted in the outcome counter of its operation (`begin_init`, ...), so this
-    /// counter is **not** part of [`StorvscStats::dropped`] and the sum `replies() + dropped()` exceeds the packet count
+    /// counter is **not** part of [`StorVspStats::dropped`] and the sum `replies() + dropped()` exceeds the packet count
     /// by it.
     pub refused_oversize: u64,
     /// `EXECUTE_SRB` requests whose address (`path_id` byte 17, `target_id` 18, `lun` 19) the Windows driver never sends:
     /// `path_id` 8 or more, `target_id` 2 or more, or `lun` `0xFF` (`docs/netvsc-validator-ghidra-2026-12-20.md`
     /// section 7, item 4; from decompile, no Windows guest run). Informational: the request is still answered or
-    /// dropped and counted as before, so this counter is **not** part of [`StorvscStats::replies`] or
-    /// [`StorvscStats::dropped`]. Counted under either profile. See [`StorvscStats::unexpected_address_block`].
+    /// dropped and counted as before, so this counter is **not** part of [`StorVspStats::replies`] or
+    /// [`StorVspStats::dropped`]. Counted under either profile. See [`StorVspStats::unexpected_address_block`].
     pub unexpected_address: u64,
 }
 
-impl StorvscStats {
+impl StorVspStats {
     /// Replies the responder produced.
     #[must_use]
     pub fn replies(&self) -> u64 {
@@ -418,7 +422,7 @@ impl StorvscStats {
             .saturating_add(self.answered_srb)
     }
 
-    /// A report block for [`StorvscStats::unexpected_address`], `None` while it is zero (so a report that prints it only
+    /// A report block for [`StorVspStats::unexpected_address`], `None` while it is zero (so a report that prints it only
     /// when present is unchanged for every run that saw none). The block is delimited by its own first and last line.
     #[must_use]
     pub fn unexpected_address_block(&self) -> Option<String> {
@@ -442,9 +446,9 @@ impl StorvscStats {
 }
 
 /// Answers the storvsc handshake and nothing else; see the module notes.
-pub struct StorvscResponder {
-    stats: StorvscStats,
-    shared: Option<Arc<Mutex<StorvscStats>>>,
+pub struct StorVsp {
+    stats: StorVspStats,
+    shared: Option<Arc<Mutex<StorVspStats>>>,
     guest_write: Option<Box<dyn GuestWrite + Send>>,
     /// Stage 2: answer `EXECUTE_SRB` using the memory the probe hands to `on_packet_with_memory`.
     absent_target: bool,
@@ -470,9 +474,9 @@ impl GuestWrite for ProbeWrite<'_, '_> {
     }
 }
 
-impl fmt::Debug for StorvscResponder {
+impl fmt::Debug for StorVsp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StorvscResponder")
+        f.debug_struct("StorVsp")
             .field("stats", &self.stats)
             .field("guest_write", &self.guest_write.is_some())
             .field("absent_target", &self.absent_target)
@@ -480,10 +484,10 @@ impl fmt::Debug for StorvscResponder {
     }
 }
 
-impl Default for StorvscResponder {
+impl Default for StorVsp {
     fn default() -> Self {
         Self {
-            stats: StorvscStats::default(),
+            stats: StorVspStats::default(),
             shared: None,
             guest_write: None,
             absent_target: false,
@@ -501,7 +505,7 @@ fn bump(counter: &mut u64) {
     *counter = counter.saturating_add(1);
 }
 
-impl StorvscResponder {
+impl StorVsp {
     /// A responder with fresh counters.
     #[must_use]
     pub fn new() -> Self {
@@ -510,7 +514,7 @@ impl StorvscResponder {
 
     /// A responder that copies its counters to `shared` after every packet.
     #[must_use]
-    pub fn with_shared_stats(shared: Arc<Mutex<StorvscStats>>) -> Self {
+    pub fn with_shared_stats(shared: Arc<Mutex<StorVspStats>>) -> Self {
         Self {
             shared: Some(shared),
             ..Self::default()
@@ -574,7 +578,7 @@ impl StorvscResponder {
     #[must_use]
     pub fn factory_with_profile(
         profile: StorProfile,
-        shared: Arc<Mutex<StorvscStats>>,
+        shared: Arc<Mutex<StorVspStats>>,
     ) -> ProbeResponderFactory {
         ProbeResponderFactory::new(move || {
             Box::new(Self::with_shared_stats(Arc::clone(&shared)).with_profile(profile))
@@ -589,10 +593,10 @@ impl StorvscResponder {
         self
     }
 
-    /// A factory of stage 2 responders (see [`StorvscResponder::with_absent_target`]).
+    /// A factory of stage 2 responders (see [`StorVsp::with_absent_target`]).
     #[must_use]
     pub fn absent_target_factory_with_shared_stats(
-        shared: Arc<Mutex<StorvscStats>>,
+        shared: Arc<Mutex<StorVspStats>>,
     ) -> ProbeResponderFactory {
         ProbeResponderFactory::new(move || {
             Box::new(Self::with_shared_stats(Arc::clone(&shared)).with_absent_target())
@@ -601,7 +605,7 @@ impl StorvscResponder {
 
     /// Serves `disk` to a [`StorProfile::WindowsShaped`] guest (see the module notes); ignored under
     /// [`StorProfile::LinuxObserved`]. `EXECUTE_SRB` then needs guest memory: the probe's, through
-    /// `on_packet_with_memory`, or [`StorvscResponder::with_guest_write`].
+    /// `on_packet_with_memory`, or [`StorVsp::with_guest_write`].
     #[must_use]
     pub fn with_read_only_disk(mut self, disk: disk::ReadOnlyDisk) -> Self {
         self.disk = Some(disk);
@@ -682,7 +686,7 @@ impl StorvscResponder {
 
     /// The counters so far.
     #[must_use]
-    pub fn stats(&self) -> StorvscStats {
+    pub fn stats(&self) -> StorVspStats {
         self.stats
     }
 
@@ -694,7 +698,7 @@ impl StorvscResponder {
 
     /// A factory whose responders all publish their counters to `shared`.
     #[must_use]
-    pub fn factory_with_shared_stats(shared: Arc<Mutex<StorvscStats>>) -> ProbeResponderFactory {
+    pub fn factory_with_shared_stats(shared: Arc<Mutex<StorVspStats>>) -> ProbeResponderFactory {
         ProbeResponderFactory::new(move || Box::new(Self::with_shared_stats(Arc::clone(&shared))))
     }
 
@@ -793,7 +797,7 @@ impl StorvscResponder {
     }
 }
 
-impl ProbeResponder for StorvscResponder {
+impl ProbeResponder for StorVsp {
     fn on_packet(&mut self, packet: &Packet) -> Vec<Reply> {
         let mut stored = self.guest_write.take();
         let reply = self.handle(
@@ -818,6 +822,51 @@ impl ProbeResponder for StorvscResponder {
         let out = self.finish(reply);
         self.publish();
         out
+    }
+}
+
+/// A [`StorVsp`] that also publishes its disk's counters after every packet, so the report can show them: the
+/// responder itself publishes only [`StorVspStats`].
+pub struct DiskReporting {
+    inner: StorVsp,
+    disk: Arc<Mutex<DiskStats>>,
+}
+
+impl DiskReporting {
+    /// `inner`, publishing its disk's counters into `disk`.
+    #[must_use]
+    pub fn new(inner: StorVsp, disk: Arc<Mutex<DiskStats>>) -> Self {
+        Self { inner, disk }
+    }
+
+    fn publish(&self) {
+        if let Some(stats) = self.inner.disk_stats() {
+            if let Ok(mut guard) = self.disk.lock() {
+                *guard = stats;
+            }
+        }
+    }
+}
+
+impl ProbeResponder for DiskReporting {
+    fn on_packet(&mut self, packet: &Packet) -> Vec<Reply> {
+        let out = self.inner.on_packet(packet);
+        self.publish();
+        out
+    }
+
+    fn on_packet_with_memory(
+        &mut self,
+        packet: &Packet,
+        memory: &mut ProbeMemory<'_>,
+    ) -> Vec<Reply> {
+        let out = self.inner.on_packet_with_memory(packet, memory);
+        self.publish();
+        out
+    }
+
+    fn on_poll(&mut self, memory: &mut ProbeMemory<'_>) -> Vec<Reply> {
+        self.inner.on_poll(memory)
     }
 }
 

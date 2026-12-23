@@ -1,5 +1,5 @@
 //! Stage 1 of `docs/vmbus-storage-plan.md`: boots the host's `WSL2` kernel with the synthetic SCSI class offered and a
-//! [`StorvscResponder`] behind it that answers only the init handshake (no disk, no LUN), and records what the guest does.
+//! [`StorVsp`] behind it that answers only the init handshake (no disk, no LUN), and records what the guest does.
 //!
 //! `#[ignore]`: creates a hypervisor partition and runs a real kernel for up to 45 seconds. Run on purpose, with the
 //! owner's word (PLAN.md D3), one partition at a time:
@@ -11,14 +11,14 @@
 //! recorded in `docs/vmbus-storage-plan.md`, "Stage 1 result"; it is not asserted, and no disk exists.
 //!
 //! The second test, `storvsc_absent_target_is_answered`, runs stage 2: the same guest against
-//! [`StorvscResponder::absent_target_factory_with_shared_stats`], which answers `EXECUTE_SRB` as an absent target (INQUIRY
+//! [`StorVsp::absent_target_factory_with_shared_stats`], which answers `EXECUTE_SRB` as an absent target (INQUIRY
 //! with the 36 bytes `7F .. 1F`, REPORT LUNS empty, anything else 0x20) with a type-11 completion. It asserts only that
 //! the handshake still worked, that at least one `EXECUTE_SRB` was answered and the run did not end badly; what the guest
 //! printed afterwards is printed and recorded in `docs/vmbus-storage-plan.md`. It asserts no disk and none exists.
 
 use hypervkit_initrd::sleeper_initrd;
-use hypervkit_monitor::storvsc::{StorvscResponder, StorvscStats};
 use hypervkit_monitor::{Ending, Vm, VmConfig, probe_report_text};
+use hypervkit_storvsp::{StorVsp, StorVspStats};
 use hypervkit_vmbus::probe::ProbeEvent;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -32,11 +32,11 @@ const DEADLINE: Duration = Duration::from_secs(45);
 /// the guest's lines about storage (also printed).
 fn run_guest(
     name: &str,
-    factory: impl FnOnce(Arc<Mutex<StorvscStats>>) -> hypervkit_monitor::ProbeResponderFactory,
-) -> (hypervkit_monitor::RunReport, StorvscStats) {
+    factory: impl FnOnce(Arc<Mutex<StorVspStats>>) -> hypervkit_monitor::ProbeResponderFactory,
+) -> (hypervkit_monitor::RunReport, StorVspStats) {
     let kernel = std::fs::read(KERNEL).expect("kernel");
     let initrd = sleeper_initrd();
-    let shared = Arc::new(Mutex::new(StorvscStats::default()));
+    let shared = Arc::new(Mutex::new(StorVspStats::default()));
     let spec =
         hypervkit_monitor::ProbeSpec::new(hypervkit_storvsc_protocol::SCSI_CLASS, [0x5c; 16], name)
             .with_responder(factory(Arc::clone(&shared)));
@@ -82,7 +82,7 @@ fn run_guest(
 #[ignore = "boots the host's WSL2 kernel with a synthetic SCSI responder in a hypervisor partition for up to 45 seconds; run on purpose"]
 fn the_guest_completes_the_storvsc_handshake_against_a_responder_with_no_disk() {
     let (report, stats) = run_guest("storvsc-handshake-only", |shared| {
-        StorvscResponder::factory_with_shared_stats(shared)
+        StorVsp::factory_with_shared_stats(shared)
     });
     let serial = report.serial_text();
     assert!(
@@ -128,7 +128,7 @@ fn the_guest_completes_the_storvsc_handshake_against_a_responder_with_no_disk() 
 #[ignore = "boots the host's WSL2 kernel with the stage 2 absent-target SCSI responder in a hypervisor partition for up to 45 seconds; run on purpose"]
 fn storvsc_absent_target_is_answered() {
     let (report, stats) = run_guest("storvsc-absent-target", |shared| {
-        StorvscResponder::absent_target_factory_with_shared_stats(shared)
+        StorVsp::absent_target_factory_with_shared_stats(shared)
     });
     assert!(
         !matches!(report.ending, Ending::Failed(_) | Ending::Unhandled(_)),

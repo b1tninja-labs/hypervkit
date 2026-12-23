@@ -401,16 +401,16 @@ hypercall: control 0x5c
 ";
 
 fn with_windows(mut r: RunReport) -> RunReport {
-    use crate::storvsc::StorvscStats;
-    use crate::storvsc::disk::DiskStats;
     use crate::vm::WindowsDiskReport;
+    use hypervkit_storvsp::StorVspStats;
+    use hypervkit_storvsp::disk::DiskStats;
     r.windows_disk = Some(WindowsDiskReport {
-        storvsc: StorvscStats {
+        storvsc: StorVspStats {
             packets: 9,
             answered_srb: 4,
             dropped_srb: 1,
             refused_oversize: 2,
-            ..StorvscStats::default()
+            ..StorVspStats::default()
         },
         disk: DiskStats {
             commands: 4,
@@ -478,7 +478,7 @@ fn the_windows_sections_are_printed_only_when_those_features_were_active() {
     );
     let long = r.verbose_summary();
     assert!(
-        long.contains(&format!("{disk}windows disk storvsc: StorvscStats {{")),
+        long.contains(&format!("{disk}windows disk storvsc: StorVspStats {{")),
         "{long}"
     );
     assert!(
@@ -694,7 +694,7 @@ fn the_storvsc_unexpected_address_block_is_printed_in_every_form_only_when_non_z
     }
     // The disk line stays directly above its verbose detail; the block follows the detail.
     let long = r.verbose_summary();
-    assert!(long.contains("windows disk storvsc: StorvscStats {"));
+    assert!(long.contains("windows disk storvsc: StorVspStats {"));
     let (detail, after) = long.split_once("windows disk: DiskStats").unwrap();
     assert!(!detail.contains("storvsc unexpected addresses"));
     assert!(after.contains(block));

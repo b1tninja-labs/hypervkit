@@ -8,8 +8,6 @@ use std::sync::{Arc, Mutex};
 
 use hypervkit_ic::{MAX_LOGGED_PACKETS, MAX_PACKET_BYTES, MAX_PACKETS_PER_PASS};
 use hypervkit_monitor::chipset_host::{HPET_BASE, IOAPIC_BASE, RTC_PIN};
-use hypervkit_monitor::storvsc::disk::ReadOnlyDisk;
-use hypervkit_monitor::storvsc::{StorProfile, StorvscResponder};
 use hypervkit_monitor::synthdev::hid::{HidKind, SynthHid};
 use hypervkit_monitor::synthdev::proto::hid as hid_proto;
 use hypervkit_monitor::synthdev::proto::hid::HidIds;
@@ -20,6 +18,8 @@ use hypervkit_monitor::vm::string_io::{
     StringPort, run_string_io,
 };
 use hypervkit_monitor::{ChipsetHost, ManualClock};
+use hypervkit_storvsp::disk::ReadOnlyDisk;
+use hypervkit_storvsp::{StorProfile, StorVsp};
 use hypervkit_virtio::blk::ReadOnlyMemBackend;
 use hypervkit_vmbus::probe::ProbeResponder;
 use hypervkit_vmbus_protocol::packet::Packet;
@@ -283,12 +283,12 @@ fn disk_inquiry(txid: u64, len: u32, offset: u32, pfns: &[u64]) -> Packet {
 
 type Writes = Arc<Mutex<Vec<(u64, usize)>>>;
 
-fn disk_responder() -> (StorvscResponder, Writes) {
+fn disk_responder() -> (StorVsp, Writes) {
     let backend = ReadOnlyMemBackend::from_bytes(vec![0u8; 4096]);
     let disk = ReadOnlyDisk::new(Box::new(backend), [7; 16]).unwrap();
     let writes: Writes = Arc::default();
     let log = Arc::clone(&writes);
-    let r = StorvscResponder::new()
+    let r = StorVsp::new()
         .with_profile(StorProfile::WindowsShaped)
         .with_read_only_disk(disk)
         .with_guest_write(Box::new(move |gpa: u64, data: &[u8]| {

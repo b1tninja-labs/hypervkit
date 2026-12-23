@@ -25,7 +25,6 @@ pub mod msr;
 pub mod multiboot_entry;
 pub mod pci_host;
 pub mod report;
-pub mod storvsc;
 pub mod synthdev;
 pub mod vm;
 

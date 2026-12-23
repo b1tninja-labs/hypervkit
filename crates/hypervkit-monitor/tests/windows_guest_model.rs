@@ -8,7 +8,7 @@
 //! this file's own transcription of `Monitor::configure_services`, `offer_windows_devices`, `service_channels` and
 //! `discover_channels`; where it differs from them it is said below. `RunReport` can only be built by `Vm::run`, which needs
 //! a partition, so the counters asserted here are the ones that feed it: [`EngineHost::report`], the shared
-//! `StorvscStats` and `NetVspStats`, the disk's `DiskStats` and the host's `ProbeStats`.
+//! `StorVspStats` and `NetVspStats`, the disk's `DiskStats` and the host's `ProbeStats`.
 //!
 //! **The guest.** `GuestLib` is the receive side of the Windows guest's VMBus library as `docs/ghidra-vmbkmcl-findings.md`
 //! section 2 reads it from a decompile (not a Windows guest, none has run): only a type `0xb` packet whose transaction id
@@ -42,8 +42,6 @@ use hypervkit_ic::proto::{self as ic, IcHeader, IcProfile, IcVersion};
 use hypervkit_ic::proto::{HEARTBEAT_CLASS, KVP_CLASS, SHUTDOWN_CLASS, TIMESYNC_CLASS};
 use hypervkit_ic::{EngineHost, IcChannel, IcKind, IcResults, pipe_packet};
 use hypervkit_mem::GuestMemory;
-use hypervkit_monitor::storvsc::disk;
-use hypervkit_monitor::storvsc::{StorvscResponder, StorvscStats};
 use hypervkit_monitor::vm::{
     GuestDialect, HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE,
     TIMESYNC_INSTANCE, VmConfig, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, WindowsDisk,
@@ -51,6 +49,8 @@ use hypervkit_monitor::vm::{
 use hypervkit_netvsc_protocol::NETWORK_CLASS;
 use hypervkit_netvsp::{NetVspLink, NetVspStats};
 use hypervkit_storvsc_protocol::{MAX_PACKET_LEN, SCSI_CLASS, STATUS_REVISION_MISMATCH, op};
+use hypervkit_storvsp::disk;
+use hypervkit_storvsp::{StorVsp, StorVspStats};
 use hypervkit_virtio::blk::{BlkError, BlockBackend, ReadOnlyMemBackend};
 use hypervkit_vmbus::Host;
 use hypervkit_vmbus::probe::{ChannelId, ProbeMemory, ProbeResponder, Reply};
@@ -594,8 +594,8 @@ struct Rig {
     mem: SparseMemory,
     ic: Vec<IcChannel>,
     engine: Option<EngineHost>,
-    disk: Option<Arc<Mutex<StorvscResponder>>>,
-    storvsc_stats: Arc<Mutex<StorvscStats>>,
+    disk: Option<Arc<Mutex<StorVsp>>>,
+    storvsc_stats: Arc<Mutex<StorVspStats>>,
     net_stats: Arc<Mutex<NetVspStats>>,
     probe_ids: BTreeMap<u32, ChannelId>,
     results: IcResults,
@@ -637,7 +637,7 @@ impl Rig {
             let (major, minor) = opts.ceiling.unwrap_or(profile.version_ceiling());
             host = host.with_version_ceiling(major, minor);
         }
-        let storvsc_stats = Arc::new(Mutex::new(StorvscStats::default()));
+        let storvsc_stats = Arc::new(Mutex::new(StorVspStats::default()));
         let net_stats = Arc::new(Mutex::new(NetVspStats::default()));
         let mut probe_ids = BTreeMap::new();
         let mut disk = None;
@@ -645,7 +645,7 @@ impl Rig {
             if let Some(windows_disk) = &config.windows_disk {
                 let id = host.offer_probe(SCSI_CLASS, WINDOWS_DISK_INSTANCE, "windows-disk");
                 let responder = Arc::new(Mutex::new(
-                    StorvscResponder::with_shared_stats(Arc::clone(&storvsc_stats))
+                    StorVsp::with_shared_stats(Arc::clone(&storvsc_stats))
                         .with_profile(config.dialect.stor_profile())
                         .with_read_only_disk(windows_disk.make_disk().unwrap()),
                 ));

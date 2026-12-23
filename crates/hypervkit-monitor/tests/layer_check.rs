@@ -110,6 +110,7 @@ const ROLES: &[(&str, Role)] = &[
     ("hypervkit-ic", Role::Host),
     ("hypervkit-agent-protocol", Role::Protocol),
     ("hypervkit-storvsc-protocol", Role::Protocol),
+    ("hypervkit-storvsp", Role::Host),
     ("hypervkit-pci", Role::Host),
     ("hypervkit-supervisor", Role::Host),
     ("hypervkit-whv", Role::Host),
@@ -158,6 +159,7 @@ const CRATES: &[(&str, Layer)] = &[
     ("hypervkit-ic", Layer::HyperV),
     ("hypervkit-agent-protocol", Layer::Core),
     ("hypervkit-storvsc-protocol", Layer::HyperV),
+    ("hypervkit-storvsp", Layer::HyperV),
     ("hypervkit-hv", Layer::HyperV),
     ("hypervkit-vmbus", Layer::HyperV),
     ("hypervkit-vmbus-protocol", Layer::HyperV),
@@ -194,7 +196,6 @@ const MODULES: &[(&str, Layer)] = &[
     ("multiboot_entry", Layer::Platform),
     ("pci_host", Layer::Platform),
     ("hypercall", Layer::HyperV),
-    ("storvsc", Layer::HyperV),
     ("synthdev", Layer::HyperV),
     ("machine", Layer::Profile),
 ];
@@ -254,7 +255,8 @@ const MODULE_ALLOW: &[(&str, &str)] = &[
     ("vm", "pci_host"),
     // 2026-12-23: the integration components left the monitor for a crate of their own (refactor step 6).
     ("vm", "hypervkit-ic"),
-    ("vm", "storvsc"),
+    // 2026-12-23: the `storvsc` module became the crate `-storvsp` (refactor step 12).
+    ("vm", "hypervkit-storvsp"),
     // 2026-12-23: the storage wire formats left the `storvsc` module (refactor step 7).
     ("vm", "hypervkit-storvsc-protocol"),
     ("vm", "synthdev"),

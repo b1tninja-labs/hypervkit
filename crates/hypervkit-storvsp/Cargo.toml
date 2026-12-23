@@ -1,0 +1,17 @@
+[package]
+name = "hypervkit-storvsp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-storvsp: the host side of the Hyper-V synthetic SCSI device, a probe responder with an optional read-only disk; pure, no I/O"
+publish = false
+
+[dependencies]
+hypervkit-blk = { path = "../hypervkit-blk" }
+hypervkit-storvsc-protocol = { path = "../hypervkit-storvsc-protocol" }
+hypervkit-vmbus = { path = "../hypervkit-vmbus" }
+hypervkit-vmbus-protocol = { path = "../hypervkit-vmbus-protocol" }
+
+[lints]
+workspace = true

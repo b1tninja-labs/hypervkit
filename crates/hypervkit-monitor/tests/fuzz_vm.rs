@@ -21,11 +21,9 @@ use std::sync::{Arc, Mutex};
 
 use hypervkit_mem::GuestMemory;
 use hypervkit_monitor::hypercall::LOG_LIMIT;
-use hypervkit_monitor::storvsc::{
-    GuestWrite, MAX_DMA_BYTES, StorProfile, StorvscResponder, answer_srb_for,
-};
 use hypervkit_monitor::{Effect, HypercallHandler};
 use hypervkit_storvsc_protocol::{VSTOR_PACKET_LEN, op};
+use hypervkit_storvsp::{GuestWrite, MAX_DMA_BYTES, StorProfile, StorVsp, answer_srb_for};
 use hypervkit_vmbus::Host;
 use hypervkit_vmbus::probe::ProbeResponder;
 use hypervkit_vmbus_protocol::message::Offer;
@@ -359,10 +357,8 @@ fn random_srb_packets_write_only_a_page_bounded_prefix_of_the_fixed_answers_wind
 
 fn responder_run(profile: StorProfile, seed: u64, iterations: u32) {
     let mut rng = Rng::new(seed);
-    let shared = Arc::new(Mutex::new(
-        hypervkit_monitor::storvsc::StorvscStats::default(),
-    ));
-    let mut r = StorvscResponder::with_shared_stats(Arc::clone(&shared))
+    let shared = Arc::new(Mutex::new(hypervkit_storvsp::StorVspStats::default()));
+    let mut r = StorVsp::with_shared_stats(Arc::clone(&shared))
         .with_profile(profile)
         .with_guest_write(Box::new(|_gpa: u64, _d: &[u8]| true));
     let max = r.max_packet_len();

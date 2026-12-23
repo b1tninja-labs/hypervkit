@@ -2403,7 +2403,10 @@ mod dialect {
         let d = GuestDialect::Linux;
         assert_eq!(d.offer_profile(), crate::vm::OfferProfile::LinuxObserved);
         assert_eq!(d.ic_profile(), IcProfile::LinuxObserved);
-        assert_eq!(d.stor_profile(), crate::storvsc::StorProfile::LinuxObserved);
+        assert_eq!(
+            d.stor_profile(),
+            hypervkit_storvsp::StorProfile::LinuxObserved
+        );
         assert_eq!(d.net_profile(), NetProfile::LinuxObserved);
         // The existing field keeps working on its own.
         assert_eq!(
@@ -2418,7 +2421,10 @@ mod dialect {
         let d = GuestDialect::Windows;
         assert_eq!(d.offer_profile(), crate::vm::OfferProfile::WindowsShaped);
         assert_eq!(d.ic_profile(), IcProfile::WindowsShaped);
-        assert_eq!(d.stor_profile(), crate::storvsc::StorProfile::WindowsShaped);
+        assert_eq!(
+            d.stor_profile(),
+            hypervkit_storvsp::StorProfile::WindowsShaped
+        );
         assert_eq!(d.net_profile(), NetProfile::WindowsShaped);
         let config = by_dialect();
         assert_eq!(
@@ -2449,9 +2455,9 @@ mod dialect {
 
     #[test]
     fn the_storage_factory_follows_the_dialect() {
-        use crate::storvsc::StorvscStats;
         use hypervkit_storvsc_protocol::STATUS_REVISION_MISMATCH;
-        let shared = || Arc::new(Mutex::new(StorvscStats::default()));
+        use hypervkit_storvsp::StorVspStats;
+        let shared = || Arc::new(Mutex::new(StorVspStats::default()));
         let windows = by_dialect().storvsc_factory(shared()).make();
         let linux = VmConfig::default().storvsc_factory(shared()).make();
         let (mut windows, mut linux) = (windows, linux);

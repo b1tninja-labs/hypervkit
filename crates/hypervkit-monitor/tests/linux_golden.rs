@@ -29,7 +29,7 @@
 //! | `RunReport::render` | no engine or Windows section | calls `engine_report_text` and `windows_report_text`, both empty when absent | the byte-identical text |
 //! | `VmConfig` | `offer_profile` only | `dialect` (default `Linux`), `ic_engine`, `legacy_irq`, `ide`, `com1_input`, `windows_*`, `netvsc_*`, `guest_clock` | HEAD-only scenario: every one at its off value, `check_legacy` ok |
 //! | offers | `config.offer_profile` | `config.effective_offer_profile()` (the dialect first) | same offers (the Host transcript) |
-//! | `StorvscResponder` | no completion gate, no disk | `StorProfile::WindowsShaped` completion rules, `with_read_only_disk` | the Linux responder transcript only |
+//! | `StorVsp` | no completion gate, no disk | `StorProfile::WindowsShaped` completion rules, `with_read_only_disk` | the Linux responder transcript only |
 //! | `NetVspResponder` | no media indication, no trailing pad | `set_link`, `with_trailing_pad` | the Linux responder transcript only |
 //! | `ChipsetHost` | RTC claim only | `claims_port_here` adds the legacy devices when `with_legacy` is used | with no `with_legacy`, claims equal `claims_port` |
 //! | `IcChannel` | single-stage only | `with_engine` (engine mode) | single-stage path only |
@@ -58,7 +58,6 @@ use hypervkit_mem::GuestMemory;
 use hypervkit_monitor::bus::{IoAccess, PortBus};
 use hypervkit_monitor::chipset_host::ChipsetHost;
 use hypervkit_monitor::msr::MsrReport;
-use hypervkit_monitor::storvsc::{StorvscResponder, StorvscStats};
 use hypervkit_monitor::vm::{
     ChannelSummary, HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE,
     TIMESYNC_INSTANCE,
@@ -69,6 +68,7 @@ use hypervkit_monitor::{
 use hypervkit_netvsc_protocol::NETWORK_CLASS;
 use hypervkit_netvsp::{NetVspResponder, NetVspStats};
 use hypervkit_storvsc_protocol::SCSI_CLASS;
+use hypervkit_storvsp::{StorVsp, StorVspStats};
 use hypervkit_vmbus::Host;
 use hypervkit_vmbus::probe::{ProbeRecord, ProbeResponder, ProbeStats};
 use hypervkit_vmbus_protocol::message::{self, InitiateContact, Offer, Open, gpadl_messages};
@@ -658,7 +658,7 @@ fn gpa_direct(txid: u64, len: u32, offset: u32, pfns: &[u64], vstor: &[u8]) -> V
 /// A `EXECUTE_SRB` case: name, CDB, data length, offset in the first page, page frame numbers.
 type SrbCase<'a> = (&'a str, &'a [u8], u32, u32, &'a [u64]);
 
-fn stor_stats_line(s: &StorvscStats) -> String {
+fn stor_stats_line(s: &StorVspStats) -> String {
     format!(
         "stats packets {} begin {} version {} props {} end {} dropped_kind {} dropped_length {} dropped_srb {} answered_srb {} dropped_other {} refused_version {} last_version {:#x} replies {} dropped {}",
         s.packets,
@@ -681,7 +681,7 @@ fn stor_stats_line(s: &StorvscStats) -> String {
 /// The storvsc script; `responder` is installed behind a probe channel of the SCSI class.
 fn storvsc_transcript(
     responder: Box<dyn ProbeResponder + Send>,
-    shared: &Arc<Mutex<StorvscStats>>,
+    shared: &Arc<Mutex<StorVspStats>>,
 ) -> (String, Vec<ProbeRecord>, ProbeStats) {
     let mut t = Tx::default();
     let mut host = Host::new(Vec::new());
@@ -792,8 +792,8 @@ fn storvsc_transcript(
 }
 
 fn linux_storvsc(absent: bool) -> (String, Vec<ProbeRecord>, ProbeStats) {
-    let shared = Arc::new(Mutex::new(StorvscStats::default()));
-    let r = StorvscResponder::with_shared_stats(Arc::clone(&shared));
+    let shared = Arc::new(Mutex::new(StorVspStats::default()));
+    let r = StorVsp::with_shared_stats(Arc::clone(&shared));
     let r = if absent { r.with_absent_target() } else { r };
     storvsc_transcript(Box::new(r), &shared)
 }
@@ -1304,7 +1304,7 @@ fn the_default_configuration_has_every_windows_and_legacy_knob_off() {
 fn the_default_configuration_s_factories_play_the_linux_bytes() {
     use hypervkit_monitor::VmConfig;
     let config = VmConfig::default();
-    let shared = Arc::new(Mutex::new(StorvscStats::default()));
+    let shared = Arc::new(Mutex::new(StorVspStats::default()));
     let responder = config.storvsc_factory(Arc::clone(&shared)).make();
     // The factory makes a handshake-only responder; the golden of that path is the same one.
     let transcript = storvsc_transcript(responder, &shared).0;

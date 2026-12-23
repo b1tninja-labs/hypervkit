@@ -11,8 +11,6 @@ use crate::msr::UnknownMsrPolicy;
 #[cfg(doc)]
 use crate::pci_host::PciHost;
 use crate::pci_host::{BoxedNetBackend, PciDevices, PciExtras};
-use crate::storvsc::disk::{DiskError, DiskStats, ReadOnlyDisk};
-use crate::storvsc::{StorProfile, StorvscResponder, StorvscStats};
 pub use hypervkit_blk::file::DiskImageError as WindowsDiskError;
 use hypervkit_blk::file::{ReadOnlyFile, check_image_len};
 use hypervkit_blk::{BlockBackend, ReadOnlyMemBackend};
@@ -21,10 +19,10 @@ use hypervkit_ic::engine::EngineConfig;
 use hypervkit_ic::proto::IcProfile;
 use hypervkit_ic::proto::timesync::ClockSource;
 use hypervkit_netvsp::{NetProfile, NetVspLink, NetVspResponder, NetVspStats, RECV_SECTION_SIZE};
+use hypervkit_storvsp::disk::{DiskError, ReadOnlyDisk};
+use hypervkit_storvsp::{StorProfile, StorVsp, StorVspStats};
 use hypervkit_virtio::ata::AtaCompat;
-use hypervkit_vmbus::probe::{ProbeMemory, ProbeResponder, Reply};
 pub use hypervkit_vmbus::probe_spec::{ProbeResponderFactory, ProbeSpec};
-use hypervkit_vmbus_protocol::packet::Packet;
 use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -326,49 +324,6 @@ impl WindowsDisk {
 impl fmt::Debug for WindowsDisk {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("WindowsDisk")
-    }
-}
-
-/// A [`StorvscResponder`] that also publishes its disk's counters after every packet, so the report can show them: the
-/// responder itself publishes only [`StorvscStats`].
-pub(super) struct DiskReporting {
-    inner: StorvscResponder,
-    disk: Arc<Mutex<DiskStats>>,
-}
-
-impl DiskReporting {
-    pub(super) fn new(inner: StorvscResponder, disk: Arc<Mutex<DiskStats>>) -> Self {
-        Self { inner, disk }
-    }
-
-    fn publish(&self) {
-        if let Some(stats) = self.inner.disk_stats() {
-            if let Ok(mut guard) = self.disk.lock() {
-                *guard = stats;
-            }
-        }
-    }
-}
-
-impl ProbeResponder for DiskReporting {
-    fn on_packet(&mut self, packet: &Packet) -> Vec<Reply> {
-        let out = self.inner.on_packet(packet);
-        self.publish();
-        out
-    }
-
-    fn on_packet_with_memory(
-        &mut self,
-        packet: &Packet,
-        memory: &mut ProbeMemory<'_>,
-    ) -> Vec<Reply> {
-        let out = self.inner.on_packet_with_memory(packet, memory);
-        self.publish();
-        out
-    }
-
-    fn on_poll(&mut self, memory: &mut ProbeMemory<'_>) -> Vec<Reply> {
-        self.inner.on_poll(memory)
     }
 }
 
@@ -717,8 +672,8 @@ impl VmConfig {
 
     /// A factory of storage responders in the profile of [`VmConfig::dialect`], for a [`ProbeSpec`].
     #[must_use]
-    pub fn storvsc_factory(&self, shared: Arc<Mutex<StorvscStats>>) -> ProbeResponderFactory {
-        StorvscResponder::factory_with_profile(self.dialect.stor_profile(), shared)
+    pub fn storvsc_factory(&self, shared: Arc<Mutex<StorVspStats>>) -> ProbeResponderFactory {
+        StorVsp::factory_with_profile(self.dialect.stor_profile(), shared)
     }
 
     /// A factory of network responders in the profile of [`VmConfig::dialect`], for a [`ProbeSpec`], with

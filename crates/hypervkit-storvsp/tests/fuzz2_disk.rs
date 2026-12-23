@@ -1,5 +1,5 @@
 //! Seeded, deterministic, dependency-free differential fuzz of the read-only disk behind
-//! `StorvscResponder::with_read_only_disk` (Windows profile) and of the absent-target answer (Linux profile),
+//! `StorVsp::with_read_only_disk` (Windows profile) and of the absent-target answer (Linux profile),
 //! through the public API only: `ProbeResponder::on_packet` with a guest-write closure.
 //!
 //! A naive model written from the module notes of `storvsc/disk.rs` (not from its code) predicts, for every
@@ -27,9 +27,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use hypervkit_monitor::storvsc::disk::{DiskStats, ReadOnlyDisk};
-use hypervkit_monitor::storvsc::{StorProfile, StorvscResponder};
-use hypervkit_virtio::blk::{BlkError, BlockBackend};
+use hypervkit_blk::{BlkError, BlockBackend};
+use hypervkit_storvsp::disk::{DiskStats, ReadOnlyDisk};
+use hypervkit_storvsp::{StorProfile, StorVsp};
 use hypervkit_vmbus::probe::ProbeResponder;
 use hypervkit_vmbus_protocol::packet::Packet;
 
@@ -116,7 +116,7 @@ impl BlockBackend for Backend {
 type Writes = Arc<Mutex<Vec<(u64, Vec<u8>)>>>;
 
 struct Rig {
-    r: StorvscResponder,
+    r: StorVsp,
     sectors: u64,
     cap: u32,
     log: Arc<Mutex<Log>>,
@@ -135,7 +135,7 @@ fn rig(sectors: u64, cap: u32, profile: StorProfile) -> Rig {
         ID,
     )
     .unwrap();
-    let mut r = StorvscResponder::new()
+    let mut r = StorVsp::new()
         .with_profile(profile)
         .with_max_transfer_bytes(cap)
         .unwrap()

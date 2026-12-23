@@ -1,6 +1,6 @@
 # Refactoring plan: crates, one device interface, features, names (2026-12-23)
 
-**Proposal, being built: steps 1 to 11 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
+**Proposal, being built: steps 1 to 12 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
 `crates/`; `mon/` is `hypervkit-monitor/src/`. The vmbus, netvsc and guestlink facts added for the host and guest split
 were read at `4af16ff`. The owner's direction: an independently useful part is a crate that builds
 alone (perhaps with a CLI), otherwise a module; optional parts are Cargo features; the current structure is no reason not
@@ -433,6 +433,8 @@ Core.
 **Step 10 as built** (decided in the session that runs this plan, 2026-12-23, not by the owner): `initrd` is the root of `hypervkit-initrd`, `initrd_net` and `initrd_tty` are its modules `net` and `tty`, and `catalog` names the seven built-ins for the tool (`list`, `write`, `markers`). The monitor names the crate only in tests (a dev edge). The bytes are pinned by `hypervkit-initrd/tests/bytes.rs`, recorded before the move. Role common, layer Core.
 
 **Step 11 as built** (decided in the session that runs this plan, 2026-12-23, not by the owner). Of the two ways section 5 leaves open, `-blk` is a **host** crate (not common) and keeps `file` as a feature, off by default, that pulls `-whv` for the final path of an open handle; `-winsys` still arrives with step 14 and `-whv` stays the only crate with `unsafe` until then. The crate does not depend on `-mem` (nothing in it touches guest memory). `WindowsDiskError` is `DiskImageError` in `-blk`, re-exported under its old name, as are `ReadCapError`, `read_capped`, `read_file_capped`, `read_files_within` and `check_input_path`, so `disk_open_hardening` and `input_policy` are unedited. `ide_factory_from_file` stays in the monitor. CI checks `-blk` without the feature.
+
+**Step 12 as built** (decided in the session that runs this plan, 2026-12-23, not by the owner): the module is the root of `hypervkit-storvsp`, with `disk` beside it; `StorvscResponder` and `StorvscStats` are `StorVsp` and `StorVspStats`, so the verbose report's line reads `windows disk storvsc: StorVspStats {..}` (its prefix unchanged, as with step 5's `NetVspStats`) and two assertions in `report/tests.rs` name the new type. `DiskReporting` moved too. The monitor does not re-export the module.
 
 Steps 4 to 9 take the shared formats out before later steps reshape the host code around them. Steps 27 to 32 are the guest drivers; they need steps 4, 5 and 7 (the
 disk round trip also 12) and may run earlier. Each ends by updating the crate map. `-client`, `-worker` and the agents are not steps here: each appears with its
