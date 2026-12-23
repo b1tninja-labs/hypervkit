@@ -6,10 +6,10 @@
 //! except those hexadecimal digits.
 //!
 //! The program is hand-assembled x86-64 in a static ELF, with raw system calls and no libc, like the other helpers in
-//! [`crate::initrd`]. The segment is writable (it patches its own data: the interface index, the MAC address, the digits
+//! the crate root. The segment is writable (it patches its own data: the interface index, the MAC address, the digits
 //! of each line).
 
-use crate::initrd::{
+use crate::{
     POWEROFF_MARKER, REBOOT_CMD_POWER_OFF, cpio, elf, elf_with_flags, shutdown_helper_code,
 };
 
@@ -714,7 +714,7 @@ pub fn net_probe_elf() -> Vec<u8> {
 }
 
 /// An initramfs of the network probe (`--initrd builtin-net-probe`): the `/dev/kmsg` node (1:11) the init logs to,
-/// `/sbin/poweroff` (the helper of [`crate::initrd::shutdown_responder_initrd`], so a host shutdown request ends the
+/// `/sbin/poweroff` (the helper of [`crate::shutdown_responder_initrd`], so a host shutdown request ends the
 /// run), and `/init` ([`net_probe_elf`]). It needs a guest with the virtio-net driver and a peer on the other end
 /// (`--net-switch --net-peer 10.0.2.2`).
 #[must_use]

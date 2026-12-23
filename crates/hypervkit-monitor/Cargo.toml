@@ -24,5 +24,8 @@ hypervkit-chipset = { path = "../hypervkit-chipset" }
 hypervkit-virtio = { path = "../hypervkit-virtio" }
 hypervkit-machine = { path = "../hypervkit-machine" }
 
+[dev-dependencies]
+hypervkit-initrd = { path = "../hypervkit-initrd" }
+
 [lints]
 workspace = true

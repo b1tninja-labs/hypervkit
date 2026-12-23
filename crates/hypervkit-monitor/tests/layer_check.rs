@@ -93,6 +93,7 @@ const ROLES: &[(&str, Role)] = &[
     ("hypervkit-protocol", Role::Protocol),
     ("hypervkit-vmbus-protocol", Role::Protocol),
     ("hypervkit-machine", Role::Common),
+    ("hypervkit-initrd", Role::Common),
     ("hypervkit-mem", Role::Common),
     ("hypervkit-netswitch", Role::Common),
     ("hypervkit-boot", Role::Host),
@@ -144,6 +145,7 @@ fn crate_role(name: &str) -> Role {
 /// Every crate of the workspace. `hypervkit-monitor` is split by module (below) and is not here.
 const CRATES: &[(&str, Layer)] = &[
     ("hypervkit-whv", Layer::Core),
+    ("hypervkit-initrd", Layer::Core),
     ("hypervkit-mem", Layer::Core),
     ("hypervkit-netswitch", Layer::Core),
     ("hypervkit-machine", Layer::Profile),
@@ -187,9 +189,6 @@ const MODULES: &[(&str, Layer)] = &[
     ("empty_pci", Layer::Platform),
     ("fb", Layer::Platform),
     ("legacy_pci", Layer::Platform),
-    ("initrd", Layer::Platform),
-    ("initrd_net", Layer::Platform),
-    ("initrd_tty", Layer::Platform),
     ("multiboot_entry", Layer::Platform),
     ("pci_host", Layer::Platform),
     ("hypercall", Layer::HyperV),

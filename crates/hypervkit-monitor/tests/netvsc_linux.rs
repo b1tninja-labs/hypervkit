@@ -11,7 +11,7 @@
 //! guest did afterwards is printed (guest lines mentioning netvsc, hv_, vmbus, rndis, gpadl, eth, and the probe log) and is
 //! recorded in the plan, not asserted.
 
-use hypervkit_monitor::initrd::{net_sender_initrd, sleeper_initrd};
+use hypervkit_initrd::{net_sender_initrd, sleeper_initrd};
 use hypervkit_monitor::netvsp::{NetVspLink, NetVspResponder, NetVspStats};
 use hypervkit_monitor::{Ending, ProbeSpec, Vm, VmConfig, probe_report_text};
 use hypervkit_netvsc_protocol::NETWORK_CLASS;
@@ -84,7 +84,7 @@ fn the_guests_frames_reach_the_sink_and_an_injected_frame_is_completed() {
         arp.resize(60, 0);
         let first = helper_link.inject_frame(&arp);
         std::thread::sleep(Duration::from_secs(3));
-        let own = hypervkit_monitor::initrd::net_probe_frame();
+        let own = hypervkit_initrd::net_probe_frame();
         let second = helper_link.inject_frame(&own);
         vec![first, second]
     });

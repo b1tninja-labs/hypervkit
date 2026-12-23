@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 use hypervkit::cli::{self, Command, InitrdSource, RunOptions};
 use hypervkit::netsim;
 use hypervkit::serial_attach::{self, PumpEnd, ZeroRead};
-use hypervkit_monitor::follow::terminal::TERMINAL_RESET;
-use hypervkit_monitor::initrd::{
+use hypervkit_initrd::{
     KVP_DAEMON_SECONDS, hvc_writer_initrd, kvp_daemon_initrd_for, sleeper_initrd,
 };
+use hypervkit_monitor::follow::terminal::TERMINAL_RESET;
 use hypervkit_monitor::{
     Ending, FollowHandle, FrameSource, ProbeSpec, SystemClock, TerminalFollow, Vm, VmConfig,
     VmError,
@@ -359,8 +359,8 @@ fn read_linux_inputs(options: &RunOptions) -> Result<(Vec<u8>, Vec<u8>), ExitCod
         InitrdSource::None => Vec::new(),
         InitrdSource::BuiltinSleeper => sleeper_initrd(),
         InitrdSource::BuiltinHvcWriter => hvc_writer_initrd(cli::HVC_WRITER_MESSAGE),
-        InitrdSource::BuiltinNetProbe => hypervkit_monitor::initrd_net::net_probe_initrd(),
-        InitrdSource::BuiltinSerialEcho => hypervkit_monitor::initrd_tty::serial_echo_initrd(),
+        InitrdSource::BuiltinNetProbe => hypervkit_initrd::net::net_probe_initrd(),
+        InitrdSource::BuiltinSerialEcho => hypervkit_initrd::tty::serial_echo_initrd(),
         InitrdSource::BuiltinKvpDaemon => {
             kvp_daemon_initrd_for(options.kvp_daemon_seconds.unwrap_or(KVP_DAEMON_SECONDS))
         }

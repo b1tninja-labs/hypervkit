@@ -7,6 +7,7 @@ name = "hypervkit"
 version = "0.1.0"
 dependencies = [
  "hypervkit-boot",
+ "hypervkit-initrd",
  "hypervkit-monitor",
  "hypervkit-netpeer",
  "hypervkit-netport",
@@ -60,6 +61,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "hypervkit-initrd"
+version = "0.1.0"
+
+[[package]]
 name = "hypervkit-machine"
 version = "0.1.0"
 
@@ -75,6 +80,7 @@ dependencies = [
  "hypervkit-chipset",
  "hypervkit-hv",
  "hypervkit-ic",
+ "hypervkit-initrd",
  "hypervkit-machine",
  "hypervkit-mem",
  "hypervkit-netvsc-protocol",

@@ -98,15 +98,15 @@ pub enum KernelSource {
 pub enum InitrdSource {
     /// None: an empty initrd.
     None,
-    /// `hypervkit_monitor::initrd::sleeper_initrd()`.
+    /// `hypervkit_initrd::sleeper_initrd()`.
     BuiltinSleeper,
-    /// `hypervkit_monitor::initrd::hvc_writer_initrd(`[`HVC_WRITER_MESSAGE`]`)`.
+    /// `hypervkit_initrd::hvc_writer_initrd(`[`HVC_WRITER_MESSAGE`]`)`.
     BuiltinHvcWriter,
-    /// `hypervkit_monitor::initrd::kvp_daemon_initrd_for(`[`RunOptions::kvp_daemon_seconds`]`)`; implies `--kvp`.
+    /// `hypervkit_initrd::kvp_daemon_initrd_for(`[`RunOptions::kvp_daemon_seconds`]`)`; implies `--kvp`.
     BuiltinKvpDaemon,
-    /// `hypervkit_monitor::initrd_net::net_probe_initrd()`: ARP, DHCP and ICMP echo against the `--net-peer`.
+    /// `hypervkit_initrd::net::net_probe_initrd()`: ARP, DHCP and ICMP echo against the `--net-peer`.
     BuiltinNetProbe,
-    /// `hypervkit_monitor::initrd_tty::serial_echo_initrd()`: echoes the lines typed into `ttyS0`; needs `--serial-stdin`.
+    /// `hypervkit_initrd::tty::serial_echo_initrd()`: echoes the lines typed into `ttyS0`; needs `--serial-stdin`.
     BuiltinSerialEcho,
     /// A file.
     Path(PathBuf),

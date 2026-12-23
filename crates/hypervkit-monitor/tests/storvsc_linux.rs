@@ -16,7 +16,7 @@
 //! the handshake still worked, that at least one `EXECUTE_SRB` was answered and the run did not end badly; what the guest
 //! printed afterwards is printed and recorded in `docs/vmbus-storage-plan.md`. It asserts no disk and none exists.
 
-use hypervkit_monitor::initrd::sleeper_initrd;
+use hypervkit_initrd::sleeper_initrd;
 use hypervkit_monitor::storvsc::{StorvscResponder, StorvscStats};
 use hypervkit_monitor::{Ending, Vm, VmConfig, probe_report_text};
 use hypervkit_vmbus::probe::ProbeEvent;

@@ -1126,3 +1126,8 @@ fn the_cap_counters_are_left_out_while_they_are_zero() {
         }
     }
 }
+
+#[test]
+fn the_initrd_probe_frame_uses_this_hosts_mac() {
+    assert_eq!(hypervkit_initrd::NET_PROBE_SRC, NET_MAC);
+}

@@ -7,7 +7,7 @@
 //! machine off. The echo of what is typed is the tty's own (canonical mode), not the program's. What the program could or
 //! could not do is also written to `/dev/kmsg`, so that a failure shows on the kernel's console.
 
-use crate::initrd::{REBOOT_CMD_POWER_OFF, cpio, elf_with_flags};
+use crate::{REBOOT_CMD_POWER_OFF, cpio, elf_with_flags};
 
 /// Written to the serial port once it is open.
 pub const READY: &str = "hvw-tty: ready; type a line and press Enter, or exit to power off\n";

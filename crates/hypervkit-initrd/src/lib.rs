@@ -1,4 +1,14 @@
-//! A one-file initramfs, built in memory, so that a kernel has a `/init` that stays alive.
+//! Small initramfs archives (newc cpio), built in memory, whose `/init` is a hand-assembled static program: a sleeper,
+//! writers and probes for the console, the network and KVP. This module holds the sleeper, the console writer, the raw
+//! frame sender, the shutdown helpers and the KVP daemon; [`net`] the network probe, [`tty`] the serial echo, and
+//! [`catalog`] names them all for the `hypervkit-initrd` tool.
+
+#![allow(clippy::doc_markdown)] // port numbers and register names are prose, not code
+#![cfg_attr(test, allow(clippy::assert_is_empty))]
+
+pub mod catalog;
+pub mod net;
+pub mod tty;
 
 /// The code at the entry point: `mov eax, 34` (`pause`), `syscall`, `jmp` back.
 const CODE: [u8; 9] = [0xb8, 0x22, 0, 0, 0, 0x0f, 0x05, 0xeb, 0xf5];
@@ -151,8 +161,9 @@ pub fn hvc_writer_initrd(message: &[u8]) -> Vec<u8> {
 pub const NET_PROBE_ETHERTYPE: u16 = 0x88b5;
 /// The destination MAC of that frame (locally administered).
 pub const NET_PROBE_DST: [u8; 6] = [0x02, 0, 0, 0, 0, 0x02];
-/// Its source MAC: the address of the host's virtio-net device ([`crate::pci_host::NET_MAC`]).
-pub const NET_PROBE_SRC: [u8; 6] = crate::pci_host::NET_MAC;
+/// Its source MAC: the address of `hypervkit-monitor`'s virtio-net device (its `pci_host::NET_MAC`; a test there keeps
+/// the two equal).
+pub const NET_PROBE_SRC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x01];
 /// Its payload.
 const NET_PROBE_PAYLOAD: &[u8] = b"hvmkit raw frame over virtio-net";
 

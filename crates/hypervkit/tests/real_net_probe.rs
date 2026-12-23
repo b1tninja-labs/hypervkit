@@ -3,7 +3,7 @@
 
 use std::process::Command;
 
-use hypervkit_monitor::initrd_net::{
+use hypervkit_initrd::net::{
     NET_PROBE_ARP_REPLY, NET_PROBE_DHCP_OFFER, NET_PROBE_DONE, NET_PROBE_ECHO_REPLY,
     NET_PROBE_START,
 };

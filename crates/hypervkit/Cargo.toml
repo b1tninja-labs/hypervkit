@@ -15,6 +15,7 @@ workspace = true
 hypervkit-vmbus-protocol = { path = "../hypervkit-vmbus-protocol" }
 hypervkit-whv = { path = "../hypervkit-whv" }
 hypervkit-monitor = { path = "../hypervkit-monitor" }
+hypervkit-initrd = { path = "../hypervkit-initrd" }
 hypervkit-netport = { path = "../hypervkit-netport" }
 hypervkit-netpeer = { path = "../hypervkit-netpeer" }
 

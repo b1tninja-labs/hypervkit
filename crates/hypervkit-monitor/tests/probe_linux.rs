@@ -9,7 +9,7 @@
 //! passes: that is the result, and it says the GUID is not the class. The test asserts only what the run observed
 //! (that it did not end badly) and never the content of a packet.
 
-use hypervkit_monitor::initrd::sleeper_initrd;
+use hypervkit_initrd::sleeper_initrd;
 use hypervkit_monitor::{Ending, ProbeSpec, Vm, VmConfig, probe_report_text};
 use hypervkit_vmbus::probe::ProbeEvent;
 use std::time::Duration;

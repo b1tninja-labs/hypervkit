@@ -1,0 +1,11 @@
+[package]
+name = "hypervkit-initrd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-initrd: small initramfs archives built in memory, whose /init is a hand-assembled program, and a tool to write them out; usable with any VMM"
+publish = false
+
+[lints]
+workspace = true

@@ -7,13 +7,11 @@
 //! The kernel is read from `C:\Program Files\WSL\tools` and never copied anywhere. The initramfs is built in memory. No
 //! disk, no network.
 
-use hypervkit_monitor::{
-    Ending, RunReport, Vm, VmConfig,
-    initrd::{
-        POWEROFF_MARKER, hvc_writer_initrd, net_probe_frame, net_sender_initrd,
-        shutdown_responder_initrd, sleeper_initrd,
-    },
+use hypervkit_initrd::{
+    POWEROFF_MARKER, hvc_writer_initrd, net_probe_frame, net_sender_initrd,
+    shutdown_responder_initrd, sleeper_initrd,
 };
+use hypervkit_monitor::{Ending, RunReport, Vm, VmConfig};
 use std::time::Duration;
 
 const KERNEL: &str = r"C:\Program Files\WSL\tools\kernel";
