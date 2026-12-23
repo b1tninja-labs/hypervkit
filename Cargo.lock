@@ -15,6 +15,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "hypervkit-agent-protocol"
+version = "0.1.0"
+
+[[package]]
 name = "hypervkit-boot"
 version = "0.1.0"
 dependencies = [
@@ -37,6 +41,7 @@ version = "0.1.0"
 name = "hypervkit-guestlink"
 version = "0.1.0"
 dependencies = [
+ "hypervkit-agent-protocol",
  "hypervkit-virtio",
  "hypervkit-vmbus-protocol",
 ]

@@ -11,5 +11,8 @@ publish = false
 hypervkit-vmbus-protocol = { path = "../hypervkit-vmbus-protocol" }
 hypervkit-virtio = { path = "../hypervkit-virtio" }
 
+[dev-dependencies]
+hypervkit-agent-protocol = { path = "../hypervkit-agent-protocol" }
+
 [lints]
 workspace = true

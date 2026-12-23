@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use hypervkit_guestlink::frame::{self, FrameError, FrameReader, MAX_BUFFERED, TYPE_STDIN};
+use hypervkit_agent_protocol::{self as frame, FrameError, FrameReader, MAX_BUFFERED, TYPE_STDIN};
 use hypervkit_guestlink::hvsock::{HvConfig, ServiceId};
 use hypervkit_guestlink::hvsock_wire::{HvSockWire, Outbound};
 use hypervkit_guestlink::{

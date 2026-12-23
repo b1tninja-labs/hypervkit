@@ -5,7 +5,7 @@
 //! offering a channel and issuing a connect request (events [`Event::Offer`] and [`Event::ConnectRequest`]); the
 //! connect request and result message layouts belong to the `VMBus` side (another agent, `hypervkit-vmbus`) and are
 //! not implemented here `[unc]`. A [`HvSockPeer`] is whatever answers: today a test double, later the `VMBus` glue.
-//! The link carries whatever bytes the caller writes; hyperward's frame layer ([`crate::frame`]) sits above it.
+//! The link carries whatever bytes the caller writes; hyperward's frame layer (`hypervkit-agent-protocol`) sits above it.
 //!
 //! Differences from the relay behind [`crate::LinkHandle`]: there is no `VsockBackend` and no socket thread, so
 //! nothing here needs a [`crate::Waker`]; the peer is polled by whoever owns it. `LinkHandle::serve_loopback` is a

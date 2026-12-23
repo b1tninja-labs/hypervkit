@@ -5,10 +5,17 @@
 //! itself (`5 + payload.len()`), so a frame is `9 + payload.len()` bytes. A payload is at most [`MAX_PAYLOAD`] bytes
 //! (1 MiB). Control payloads are UTF-8 JSON, data payloads raw bytes. Guest output is untrusted data.
 //!
-//! This module only frames bytes. It is the stream above the link, not part of the Hyper-V socket layer, and it
-//! knows nothing about what a type means beyond the constants below.
+//! This crate only frames bytes. It is the stream above the link, not part of the Hyper-V socket layer, and it
+//! knows nothing about what a type means beyond the constants below. `no_std`; the host's end of the link is
+//! `hypervkit-guestlink`.
 
-use std::fmt;
+#![no_std]
+
+#[cfg_attr(test, macro_use)]
+extern crate alloc;
+
+use alloc::vec::Vec;
+use core::fmt;
 
 /// Bytes before the payload: length, type, channel.
 pub const HEADER_LEN: usize = 9;
@@ -71,7 +78,7 @@ impl fmt::Display for FrameError {
     }
 }
 
-impl std::error::Error for FrameError {}
+impl core::error::Error for FrameError {}
 
 /// Encode a frame.
 ///

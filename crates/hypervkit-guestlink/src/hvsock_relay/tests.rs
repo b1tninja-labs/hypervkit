@@ -12,11 +12,11 @@ use std::sync::mpsc;
 use std::sync::{Arc, MutexGuard, PoisonError};
 
 use super::*;
-use crate::frame::{self, FrameReader, TYPE_HELLO};
 use crate::hvsock::{Half, HvConfig, ServiceId, State};
 use crate::hvsock_link::{ConnId, HvSockLink, HvSockPeer};
 use crate::hvsock_wire::{HvSockWire, Outbound, STATUS_REFUSED, decode_connect_request};
 use crate::relay::{ACCEPT_SERIAL, accept_threads};
+use hypervkit_agent_protocol::{self as frame, FrameReader, TYPE_HELLO};
 
 const PORT: u32 = 0x4857;
 const V52: u32 = 5 << 16 | 2;

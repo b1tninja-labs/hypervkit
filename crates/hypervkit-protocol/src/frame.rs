@@ -5,7 +5,7 @@
 //! ```
 //!
 //! The payload is at most [`MAX_PAYLOAD`] bytes (the control-line cap, 64 KiB). The length convention (little-endian,
-//! the field counts the bytes after itself) is that of `hypervkit_guestlink::frame` (P3); the rest differs on purpose:
+//! the field counts the bytes after itself) is that of `hypervkit_agent_protocol` (P3); the rest differs on purpose:
 //! P2 has one channel byte and no type byte, because the channel says what the payload is
 //! (`hvworker/docs/hypervkit-design.md` section 5.2). A frame of the other layout is not accepted by this reader.
 //!

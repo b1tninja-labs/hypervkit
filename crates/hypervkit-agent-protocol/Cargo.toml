@@ -1,0 +1,11 @@
+[package]
+name = "hypervkit-agent-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-agent-protocol: the frames a guest agent and the host speak over a stream; no_std, no I/O"
+publish = false
+
+[lints]
+workspace = true

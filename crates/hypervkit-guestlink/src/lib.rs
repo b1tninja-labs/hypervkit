@@ -20,7 +20,7 @@
 //!
 //! [`hvsock`] and [`HvSockLink`] are the Hyper-V socket carrier for Windows guests (rungs R6 and R7 of
 //! `docs/windows-guest-services-plan.md`): a pure service-id and state-machine module, and a [`GuestLink`] over it
-//! with an in-process peer ([`HvSockPeer`]) standing where the `VMBus` side will stand. [`frame`] is hyperward's
+//! with an in-process peer ([`HvSockPeer`]) standing where the `VMBus` side will stand. `hypervkit-agent-protocol` is hyperward's
 //! length-framed protocol. None of it starts a partition. [`hvsock_wire`] joins the link to the `VMBus` connect request and result
 //! messages (types 21 and 23, codecs in `hypervkit-vmbus`) without opening a channel.
 //!
@@ -33,7 +33,6 @@
 //! per connection are capped ([`RelayConfig`]).
 
 mod channel;
-pub mod frame;
 pub mod hvsock;
 mod hvsock_link;
 mod hvsock_relay;

@@ -10,11 +10,11 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::ErrorKind;
 
 use super::*;
-use crate::frame::{
-    self, Frame, FrameReader, TYPE_ERROR, TYPE_EXIT, TYPE_HELLO, TYPE_KILL, TYPE_START,
+use crate::hvsock::{Event, HV_GUID_PARENT, HvConfig, ServiceId};
+use hypervkit_agent_protocol::{
+    self as frame, Frame, FrameReader, TYPE_ERROR, TYPE_EXIT, TYPE_HELLO, TYPE_KILL, TYPE_START,
     TYPE_STARTED, TYPE_STDERR, TYPE_STDIN, TYPE_STDOUT,
 };
-use crate::hvsock::{Event, HV_GUID_PARENT, HvConfig, ServiceId};
 
 const PORT: u32 = 0x4857;
 const HELLO: &[u8] = br#"{"agent":"scripted-agent","version":2,"os":"scripted-os"}"#;
