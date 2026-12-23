@@ -19,7 +19,8 @@ use crate::storvsc::disk::DiskStats;
 use crate::storvsc::{SCSI_CLASS, StorProfile, StorvscResponder, StorvscStats};
 use hypervkit_hv::ic::IcProfile;
 use hypervkit_hv::ic::engine::EngineConfig;
-use hypervkit_netvsc::{NETWORK_CLASS, NetvscLink, NetvscStats};
+use hypervkit_netvsc_protocol::NETWORK_CLASS;
+use hypervkit_netvsp::{NetVspLink, NetVspStats};
 use hypervkit_vmbus::Host;
 use hypervkit_vmbus::probe::{ChannelId, ProbeStats};
 use hypervkit_vmbus_protocol::message::Offer;
@@ -126,7 +127,7 @@ pub(super) struct Monitor {
     /// The counters of the Windows disk's responder and of the disk, shared with them ([`VmConfig::windows_disk`]).
     pub(super) windows_disk_stats: Option<WindowsDiskShared>,
     /// The counters of the Windows network responder ([`VmConfig::windows_netvsc`]).
-    pub(super) windows_netvsc_stats: Option<Arc<Mutex<NetvscStats>>>,
+    pub(super) windows_netvsc_stats: Option<Arc<Mutex<NetVspStats>>>,
     /// The periodic integration engine and what it has told the report, when [`VmConfig::ic_engine_enabled`].
     pub(super) engine: Option<EngineHost>,
     /// The synthetic display and input channels' shared state, when [`VmConfig::windows_display`] offered them.
@@ -293,8 +294,8 @@ impl Monitor {
             }
         }
         if config.windows_netvsc {
-            let shared = Arc::new(Mutex::new(NetvscStats::default()));
-            let factory = config.netvsc_factory(NetvscLink::new(), Arc::clone(&shared));
+            let shared = Arc::new(Mutex::new(NetVspStats::default()));
+            let factory = config.netvsc_factory(NetVspLink::new(), Arc::clone(&shared));
             let id =
                 self.host
                     .offer_probe(NETWORK_CLASS, WINDOWS_NETVSC_INSTANCE, "windows-netvsc");

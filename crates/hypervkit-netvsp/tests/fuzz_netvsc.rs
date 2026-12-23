@@ -5,7 +5,7 @@
 //! lengths, offsets and page frame numbers, including unmapped and out-of-range ones), run in both profiles over a
 //! responder that is sometimes handshaken and sometimes not. Per packet: no panic, at most two replies, every reply
 //! within the packet cap, a completion reply echoes the guest's transaction id; per run: every packet is accounted
-//! exactly once (`NetvscStats::accounted() == packets`), the section ring never claims more than
+//! exactly once (`NetVspStats::accounted() == packets`), the section ring never claims more than
 //! `RECV_SECTION_RING`, the data counters stay inside the frame caps.
 #![allow(
     clippy::cast_possible_truncation,
@@ -21,10 +21,12 @@
 use std::collections::BTreeMap;
 
 use hypervkit_mem::GuestMemory;
-use hypervkit_netvsc::{
-    DataError, HOST_TXID_BASE, MAX_FRAME, MIN_FRAME, NETVSC_MAX_PACKET_UNCONFIRMED, NetProfile,
-    NetvscResponder, RECV_RING_PAGES, RECV_SECTION_RING, RNDIS_PACKET_HEADER, RNDIS_PACKET_MSG,
-    parse_rndis_data,
+use hypervkit_netvsc_protocol::{
+    DataError, MAX_FRAME, MIN_FRAME, RNDIS_PACKET_HEADER, RNDIS_PACKET_MSG, parse_rndis_data,
+};
+use hypervkit_netvsp::{
+    HOST_TXID_BASE, NETVSC_MAX_PACKET_UNCONFIRMED, NetProfile, NetVspResponder, RECV_RING_PAGES,
+    RECV_SECTION_RING,
 };
 use hypervkit_vmbus::probe::{ProbeMemory, ProbeResponder, Reply};
 use hypervkit_vmbus_protocol::SparseMemory;
@@ -248,7 +250,7 @@ fn ranges(rng: &mut Rng) -> Vec<u8> {
 struct World {
     mem: SparseMemory,
     table: BTreeMap<u32, Vec<u64>>,
-    r: NetvscResponder,
+    r: NetVspResponder,
 }
 
 impl World {
@@ -269,7 +271,7 @@ impl World {
         Self {
             mem,
             table,
-            r: NetvscResponder::new().with_profile(profile),
+            r: NetVspResponder::new().with_profile(profile),
         }
     }
 }
@@ -304,7 +306,7 @@ fn drive(profile: NetProfile, seed: u64, iterations: u32, with_memory: bool) {
     for i in 0..iterations {
         // Handshake now and then so the deeper paths are reached; a reset (a fresh responder) now and then too.
         if i % 997 == 0 {
-            w.r = NetvscResponder::new().with_profile(profile);
+            w.r = NetVspResponder::new().with_profile(profile);
             calls = 0;
             let hs = [
                 words(28, &[(0, 1), (4, 0x6_0001), (8, 0x6_0001)]),

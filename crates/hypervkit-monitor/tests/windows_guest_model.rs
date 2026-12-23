@@ -8,7 +8,7 @@
 //! this file's own transcription of `Monitor::configure_services`, `offer_windows_devices`, `service_channels` and
 //! `discover_channels`; where it differs from them it is said below. `RunReport` can only be built by `Vm::run`, which needs
 //! a partition, so the counters asserted here are the ones that feed it: [`EngineHost::report`], the shared
-//! `StorvscStats` and `NetvscStats`, the disk's `DiskStats` and the host's `ProbeStats`.
+//! `StorvscStats` and `NetVspStats`, the disk's `DiskStats` and the host's `ProbeStats`.
 //!
 //! **The guest.** `GuestLib` is the receive side of the Windows guest's VMBus library as `docs/ghidra-vmbkmcl-findings.md`
 //! section 2 reads it from a decompile (not a Windows guest, none has run): only a type `0xb` packet whose transaction id
@@ -52,7 +52,8 @@ use hypervkit_monitor::vm::{
     GuestDialect, HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE,
     TIMESYNC_INSTANCE, VmConfig, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, WindowsDisk,
 };
-use hypervkit_netvsc::{NETWORK_CLASS, NetvscLink, NetvscStats};
+use hypervkit_netvsc_protocol::NETWORK_CLASS;
+use hypervkit_netvsp::{NetVspLink, NetVspStats};
 use hypervkit_virtio::blk::{BlkError, BlockBackend, ReadOnlyMemBackend};
 use hypervkit_vmbus::Host;
 use hypervkit_vmbus::probe::{ChannelId, ProbeMemory, ProbeResponder, Reply};
@@ -169,7 +170,7 @@ const OID_SUPPORTED: u32 = 0x0001_0101;
 const OID_PERM_MAC: u32 = 0x0101_0101;
 const OID_CUR_MAC: u32 = 0x0101_0102;
 
-/// The six-byte address the netvsc model serves (`hypervkit_netvsc::MAC`), spelled out so a change shows here.
+/// The six-byte address the netvsc model serves (`hypervkit_netvsp::MAC`), spelled out so a change shows here.
 const MAC: [u8; 6] = [0x02, 0x48, 0x57, 0x00, 0x00, 0x01];
 
 struct Rng(u64);
@@ -598,7 +599,7 @@ struct Rig {
     engine: Option<EngineHost>,
     disk: Option<Arc<Mutex<StorvscResponder>>>,
     storvsc_stats: Arc<Mutex<StorvscStats>>,
-    net_stats: Arc<Mutex<NetvscStats>>,
+    net_stats: Arc<Mutex<NetVspStats>>,
     probe_ids: BTreeMap<u32, ChannelId>,
     results: IcResults,
     log: Vec<String>,
@@ -640,7 +641,7 @@ impl Rig {
             host = host.with_version_ceiling(major, minor);
         }
         let storvsc_stats = Arc::new(Mutex::new(StorvscStats::default()));
-        let net_stats = Arc::new(Mutex::new(NetvscStats::default()));
+        let net_stats = Arc::new(Mutex::new(NetVspStats::default()));
         let mut probe_ids = BTreeMap::new();
         let mut disk = None;
         if windows {
@@ -662,7 +663,7 @@ impl Rig {
             }
             if config.windows_netvsc {
                 let id = host.offer_probe(NETWORK_CLASS, WINDOWS_NETVSC_INSTANCE, "windows-netvsc");
-                let factory = config.netvsc_factory(NetvscLink::new(), Arc::clone(&net_stats));
+                let factory = config.netvsc_factory(NetVspLink::new(), Arc::clone(&net_stats));
                 assert!(host.set_probe_responder(id, factory.make()));
                 probe_ids.insert(id.0, id);
             }
@@ -860,7 +861,7 @@ impl Rig {
         let max = match role {
             Role::Ic(_) => ic::MAX_PACKET + 8,
             Role::Disk => MAX_PACKET_LEN,
-            Role::Net => hypervkit_netvsc::NETVSC_MAX_PACKET_UNCONFIRMED,
+            Role::Net => hypervkit_netvsp::NETVSC_MAX_PACKET_UNCONFIRMED,
         };
         if let Role::Ic(kind) = role {
             let mut channel = IcChannel::new(relid, kind, send.clone(), recv.clone(), self.now)
@@ -2111,7 +2112,7 @@ fn a_refused_feature_is_not_granted_and_the_guest_goes_on_without_it() {
     let r = rig.completion(NET, "RECV_BUF bad", txid);
     assert_eq!(
         (le32(&r, 0), le32(&r, 4)),
-        (0x66, hypervkit_netvsc::NVSP_STATUS_FAIL)
+        (0x66, hypervkit_netvsp::NVSP_STATUS_FAIL)
     );
     // A storage protocol version the host does not serve is refused with the mismatch status and the next is served.
     assert_eq!(rig.storvsc_handshake(), 0x0602);

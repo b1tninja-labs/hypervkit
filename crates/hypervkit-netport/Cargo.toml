@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 hypervkit-netswitch = { path = "../hypervkit-netswitch" }
 hypervkit-virtio = { path = "../hypervkit-virtio" }
-hypervkit-netvsc = { path = "../hypervkit-netvsc" }
+hypervkit-netvsp = { path = "../hypervkit-netvsp" }
 
 [dev-dependencies]
 hypervkit-mem = { path = "../hypervkit-mem" }

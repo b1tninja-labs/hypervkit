@@ -65,8 +65,8 @@ pub const WSL_KERNEL_CANDIDATES: &[&str] = &[r"C:\Program Files\WSL\tools\kernel
 /// is `/dev/console`, the 8250 ports are off, and the bootconsole stays so that early messages are kept).
 pub const CMDLINE_HVC0_RECORD: &str = "earlycon=uart8250,io,0x3f8,115200 keep_bootcon console=ttyS0 console=hvc0 8250.nr_uarts=0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000 loglevel=8 rdinit=/init";
 /// Largest `--netvsc-trailing-pad`: the receive section a frame and its pad must fit
-/// (`hypervkit_netvsc::RECV_SECTION_SIZE`).
-pub const MAX_NETVSC_TRAILING_PAD: usize = hypervkit_monitor::netvsc::RECV_SECTION_SIZE as usize;
+/// (`hypervkit_netvsp::RECV_SECTION_SIZE`).
+pub const MAX_NETVSC_TRAILING_PAD: usize = hypervkit_monitor::netvsp::RECV_SECTION_SIZE as usize;
 /// Most `--probe` channels.
 pub const MAX_PROBES: usize = 4;
 /// Longest probe name, in bytes.

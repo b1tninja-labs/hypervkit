@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use hypervkit_mem::GuestMemory;
-use hypervkit_netvsc::{
-    MAX_RANGE_PAGES, MAX_RANGES, MAX_RNDIS_REQUEST, NetvscLink, NetvscResponder, SEND_SECTION_SIZE,
+use hypervkit_netvsp::{
+    MAX_RANGE_PAGES, MAX_RANGES, MAX_RNDIS_REQUEST, NetVspLink, NetVspResponder, SEND_SECTION_SIZE,
 };
 use hypervkit_vmbus::probe::{ProbeMemory, ProbeResponder, Reply};
 use hypervkit_vmbus_protocol::SparseMemory;
@@ -86,8 +86,8 @@ fn padded_query(total: usize) -> Vec<u8> {
 struct World {
     mem: SparseMemory,
     table: BTreeMap<u32, Vec<u64>>,
-    r: NetvscResponder,
-    link: NetvscLink,
+    r: NetVspResponder,
+    link: NetVspLink,
 }
 
 impl World {
@@ -104,8 +104,8 @@ impl World {
         }
         let mut table = BTreeMap::new();
         table.insert(RECV_HANDLE, recv);
-        let link = NetvscLink::new();
-        let mut r = NetvscResponder::with_link(link.clone());
+        let link = NetVspLink::new();
+        let mut r = NetVspResponder::with_link(link.clone());
         let _ = r.on_packet(&packet(
             6,
             2,

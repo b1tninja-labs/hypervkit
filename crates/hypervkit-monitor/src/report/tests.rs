@@ -422,7 +422,7 @@ fn with_windows(mut r: RunReport) -> RunReport {
             other_address: 6,
         },
     });
-    r.windows_netvsc = Some(hypervkit_netvsc::NetvscStats {
+    r.windows_netvsc = Some(hypervkit_netvsp::NetVspStats {
         media_requested: 3,
         media_published: 2,
         media_superseded: 1,
@@ -434,7 +434,7 @@ fn with_windows(mut r: RunReport) -> RunReport {
         data_hybrid_bad_shape: 9,
         inject_queued: 10,
         inject_pad_dropped: 11,
-        ..hypervkit_netvsc::NetvscStats::default()
+        ..hypervkit_netvsp::NetVspStats::default()
     });
     r
 }
@@ -486,7 +486,7 @@ fn the_windows_sections_are_printed_only_when_those_features_were_active() {
         "{long}"
     );
     assert!(
-        long.contains(&format!("{net}windows netvsc: NetvscStats {{")),
+        long.contains(&format!("{net}windows netvsc: NetVspStats {{")),
         "{long}"
     );
     assert!(long.contains("inject_pad_dropped: 11"), "{long}");

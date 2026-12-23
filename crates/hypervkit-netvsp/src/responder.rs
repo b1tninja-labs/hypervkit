@@ -1,35 +1,31 @@
 use std::sync::{Arc, Mutex};
 
+use hypervkit_netvsc_protocol::{DataError, parse_rndis_data, rndis_packet_msg};
 use hypervkit_vmbus::probe::{MAX_REPLIES_PER_PACKET, ProbeMemory, ProbeResponder, Reply};
+use hypervkit_vmbus_protocol::gpa_direct::{self, Limits};
 use hypervkit_vmbus_protocol::packet::{Packet, PacketKind};
+use hypervkit_vmbus_protocol::transfer_page;
 
-use super::data::{DataError, parse_rndis_data, rndis_packet_msg};
 use super::messages::{completion, init_c, keepalive_c, media_indicate, query_c, reset_c, set_c};
 use super::{
     FrameSink, HOST_TXID_BASE, InjectRefused, MAC, MAX_DATA_MESSAGE, MAX_DATA_RANGE_PAGES,
     MAX_DATA_RANGES, MAX_RANGE_PAGES, MAX_RANGES, MAX_RNDIS_REQUEST, NETVSC_MAX_PACKET_UNCONFIRMED,
-    NETWORK_CLASS, NVSP_REPLY_LEN, NVSP_STATUS_FAIL, NVSP_VERSION_6_1, NetProfile, NetvscLink,
-    NetvscStats, RECV_RING_PAGES, RECV_SECTION_COUNT, RECV_SECTION_RING, RECV_SECTION_SIZE,
-    RNDIS_MAX_PACKETS, RNDIS_MAX_PACKETS_WINDOWS, RNDIS_PACKET_HEADER, SEND_SECTION_SIZE,
-    STATUS_BUFFER_TOO_SHORT, STATUS_NOT_SUPPORTED, bump, le32, nvsp, rndis, u32_at,
+    NVSP_STATUS_FAIL, NetProfile, NetVspLink, NetVspStats, RECV_RING_PAGES, RECV_SECTION_COUNT,
+    RECV_SECTION_RING, RECV_SECTION_SIZE, RNDIS_MAX_PACKETS, RNDIS_MAX_PACKETS_WINDOWS,
+    SEND_SECTION_SIZE, STATUS_BUFFER_TOO_SHORT, STATUS_NOT_SUPPORTED, bump, le32, u32_at,
+};
+use hypervkit_netvsc_protocol::{
+    NETWORK_CLASS, NVSP_REPLY_LEN, NVSP_VERSION_6_1, RNDIS_PACKET_HEADER, nvsp, rndis,
 };
 use hypervkit_vmbus::probe_spec::{ProbeResponderFactory, ProbeSpec};
 
-/// What the type-9 reader may take from one packet.
-#[derive(Clone, Copy)]
-struct ReadLimits {
-    ranges: usize,
-    bytes: usize,
-    pages: usize,
-}
-
-const CONTROL_LIMITS: ReadLimits = ReadLimits {
+const CONTROL_LIMITS: Limits = Limits {
     ranges: MAX_RANGES,
     bytes: MAX_RNDIS_REQUEST,
     pages: MAX_RANGE_PAGES,
 };
 
-const DATA_LIMITS: ReadLimits = ReadLimits {
+const DATA_LIMITS: Limits = Limits {
     ranges: MAX_DATA_RANGES,
     bytes: MAX_DATA_MESSAGE,
     pages: MAX_DATA_RANGE_PAGES,
@@ -50,9 +46,9 @@ const WINDOWS_SUPPORTED_OIDS: [u32; 7] = [
 
 /// Answers the NVSP handshake, the RNDIS control requests and the data path; see the module notes.
 #[derive(Debug, Default)]
-pub struct NetvscResponder {
-    stats: NetvscStats,
-    shared: Option<Arc<Mutex<NetvscStats>>>,
+pub struct NetVspResponder {
+    stats: NetVspStats,
+    shared: Option<Arc<Mutex<NetVspStats>>>,
     recv_gpadl: Option<u32>,
     send_gpadl: Option<u32>,
     /// The id (u16 at payload 8) of the last accepted `RECV_BUF`, echoed as the transfer-page set id.
@@ -67,7 +63,7 @@ pub struct NetvscResponder {
     host_txids: u64,
     /// Where the guest's frames go.
     sink: Option<Box<dyn FrameSink>>,
-    link: NetvscLink,
+    link: NetVspLink,
     profile: NetProfile,
     /// Test override of [`NETVSC_MAX_PACKET_UNCONFIRMED`].
     max_packet_override: Option<usize>,
@@ -75,7 +71,7 @@ pub struct NetvscResponder {
     trailing_pad: usize,
 }
 
-impl NetvscResponder {
+impl NetVspResponder {
     /// A responder with fresh counters.
     #[must_use]
     pub fn new() -> Self {
@@ -84,7 +80,7 @@ impl NetvscResponder {
 
     /// A responder that copies its counters to `shared` after every packet.
     #[must_use]
-    pub fn with_shared_stats(shared: Arc<Mutex<NetvscStats>>) -> Self {
+    pub fn with_shared_stats(shared: Arc<Mutex<NetVspStats>>) -> Self {
         Self {
             shared: Some(shared),
             ..Self::default()
@@ -93,7 +89,7 @@ impl NetvscResponder {
 
     /// The counters so far.
     #[must_use]
-    pub fn stats(&self) -> NetvscStats {
+    pub fn stats(&self) -> NetVspStats {
         let mut s = self.stats;
         let (queued, refused_full, refused_size) = self.link.counters();
         s.inject_queued = queued;
@@ -107,16 +103,16 @@ impl NetvscResponder {
 
     /// A responder whose sink and inbound queue are those of `link`.
     #[must_use]
-    pub fn with_link(link: NetvscLink) -> Self {
+    pub fn with_link(link: NetVspLink) -> Self {
         Self {
             link,
             ..Self::default()
         }
     }
 
-    /// As [`NetvscResponder::with_link`], also publishing counters to `shared` after every packet and poll.
+    /// As [`NetVspResponder::with_link`], also publishing counters to `shared` after every packet and poll.
     #[must_use]
-    pub fn with_link_and_stats(link: NetvscLink, shared: Arc<Mutex<NetvscStats>>) -> Self {
+    pub fn with_link_and_stats(link: NetVspLink, shared: Arc<Mutex<NetVspStats>>) -> Self {
         Self {
             link,
             shared: Some(shared),
@@ -155,7 +151,7 @@ impl NetvscResponder {
     /// effective pad is `max(pad, `[`crate::P5_MIN_TRAILING_PAD`]`)`: a smaller value cannot lower it, because from
     /// decompile (no Windows guest run) the guest drops a message with under 0x24 spare bytes
     /// (`docs/netvsc-validator-ghidra-2026-12-20.md`). A message that no longer fits a receive section is dropped and
-    /// counted in [`NetvscStats::inject_pad_dropped`]. Clamped to [`RECV_SECTION_SIZE`].
+    /// counted in [`NetVspStats::inject_pad_dropped`]. Clamped to [`RECV_SECTION_SIZE`].
     #[must_use]
     pub fn with_trailing_pad(mut self, pad: usize) -> Self {
         self.trailing_pad = pad.min(RECV_SECTION_SIZE as usize);
@@ -172,8 +168,8 @@ impl NetvscResponder {
     #[must_use]
     pub fn factory_with_profile(
         profile: NetProfile,
-        link: NetvscLink,
-        shared: Arc<Mutex<NetvscStats>>,
+        link: NetVspLink,
+        shared: Arc<Mutex<NetVspStats>>,
     ) -> ProbeResponderFactory {
         ProbeResponderFactory::new(move || {
             Box::new(
@@ -184,14 +180,14 @@ impl NetvscResponder {
 
     /// The link of this responder (its default sink and its inbound queue).
     #[must_use]
-    pub fn link(&self) -> &NetvscLink {
+    pub fn link(&self) -> &NetVspLink {
         &self.link
     }
 
-    /// Queues a frame for the guest; see [`NetvscLink::inject_frame`].
+    /// Queues a frame for the guest; see [`NetVspLink::inject_frame`].
     ///
     /// # Errors
-    /// [`InjectRefused`] as for [`NetvscLink::inject_frame`].
+    /// [`InjectRefused`] as for [`NetVspLink::inject_frame`].
     pub fn inject_frame(&self, frame: &[u8]) -> Result<(), InjectRefused> {
         self.link.inject_frame(frame)
     }
@@ -199,8 +195,8 @@ impl NetvscResponder {
     /// A factory whose responders share `link` and publish their counters to `shared`.
     #[must_use]
     pub fn factory_with_link(
-        link: NetvscLink,
-        shared: Arc<Mutex<NetvscStats>>,
+        link: NetVspLink,
+        shared: Arc<Mutex<NetVspStats>>,
     ) -> ProbeResponderFactory {
         ProbeResponderFactory::new(move || {
             Box::new(Self::with_link_and_stats(link.clone(), Arc::clone(&shared)))
@@ -233,7 +229,7 @@ impl NetvscResponder {
 
     /// A factory whose responders all publish their counters to `shared`.
     #[must_use]
-    pub fn factory_with_shared_stats(shared: Arc<Mutex<NetvscStats>>) -> ProbeResponderFactory {
+    pub fn factory_with_shared_stats(shared: Arc<Mutex<NetVspStats>>) -> ProbeResponderFactory {
         ProbeResponderFactory::new(move || Box::new(Self::with_shared_stats(Arc::clone(&shared))))
     }
 
@@ -515,12 +511,12 @@ enum DataReject {
     Section,
 }
 
-impl NetvscResponder {
+impl NetVspResponder {
     /// Reads the RNDIS request out of a type-9 packet's ranges.
     fn read_request(
         packet: &Packet,
         memory: &mut ProbeMemory<'_>,
-        limits: ReadLimits,
+        limits: Limits,
     ) -> Result<Vec<u8>, Reject> {
         let b = &packet.bytes;
         let nvsp_at = usize::from(packet.data_offset) * 8;
@@ -531,45 +527,14 @@ impl NetvscResponder {
         if u32_at(nvsp, 0) != Some(nvsp::SEND_RNDIS_PKT) {
             return Err(Reject::Layout);
         }
-        let count =
-            usize::try_from(u32_at(b, 0x14).ok_or(Reject::Layout)?).map_err(|_| Reject::Layout)?;
-        if count == 0 || count > limits.ranges {
-            return Err(Reject::Layout);
-        }
-        let mut pos = 0x18usize;
+        let ranges = gpa_direct::ranges(b, nvsp_at, limits).map_err(|_| Reject::Layout)?;
         let mut request = Vec::new();
-        for _ in 0..count {
-            let len = u32_at(b, pos).ok_or(Reject::Layout)?;
-            let offset = u32_at(b, pos + 4).ok_or(Reject::Layout)?;
-            let len = usize::try_from(len).map_err(|_| Reject::Layout)?;
-            let offset = usize::try_from(offset).map_err(|_| Reject::Layout)?;
-            if len == 0 || offset >= 4096 || request.len() + len > limits.bytes {
-                return Err(Reject::Layout);
-            }
-            let pages = (offset + len).div_ceil(4096);
-            let end = pos + 8 + 8 * pages;
-            if pages > limits.pages || end > nvsp_at {
-                return Err(Reject::Layout);
-            }
-            let mut left = len;
-            for i in 0..pages {
-                let at = pos + 8 + 8 * i;
-                let pfn = b
-                    .get(at..at + 8)
-                    .and_then(|s| s.try_into().ok())
-                    .map(u64::from_le_bytes)
-                    .ok_or(Reject::Layout)?;
-                let start = if i == 0 { offset } else { 0 };
-                let n = (4096 - start).min(left);
-                let gpa = pfn
-                    .checked_mul(4096)
-                    .and_then(|g| g.checked_add(start as u64))
-                    .ok_or(Reject::Layout)?;
+        for range in ranges {
+            for piece in range.map_err(|_| Reject::Layout)?.pieces() {
+                let (gpa, n) = piece.map_err(|_| Reject::Layout)?;
                 let got = memory.read_gpa(gpa, n).map_err(|_| Reject::Memory)?;
                 request.extend_from_slice(&got);
-                left -= n;
             }
-            pos = end;
         }
         Ok(request)
     }
@@ -780,17 +745,16 @@ impl NetvscResponder {
         self.host_txids = self.host_txids.wrapping_add(1);
         self.in_flight |= 1u32 << section;
         self.pending.push((txid, section, channel_type == 0));
-        // Transfer-page packet payload: set id u16 @0, sender-owns u8 @2, range count u32 @4, one range
-        // {byte count, byte offset} @8, then the NVSP message (data offset 4, i.e. 32 bytes into the packet).
-        let mut payload = vec![0u8; 16 + NVSP_REPLY_LEN];
-        payload[0..2].copy_from_slice(&self.recv_set_id.to_le_bytes());
-        payload[2] = 1;
-        le32(&mut payload, 4, 1);
-        le32(&mut payload, 8, u32::try_from(len).unwrap_or(0));
-        le32(&mut payload, 12, offset);
-        le32(&mut payload, 16, nvsp::SEND_RNDIS_PKT);
-        le32(&mut payload, 20, channel_type);
-        le32(&mut payload, 24, u32::MAX);
+        // The NVSP message follows one range (data offset 4, i.e. 32 bytes into the packet).
+        let mut message = [0u8; NVSP_REPLY_LEN];
+        le32(&mut message, 0, nvsp::SEND_RNDIS_PKT);
+        le32(&mut message, 4, channel_type);
+        le32(&mut message, 8, u32::MAX);
+        let range = transfer_page::Range {
+            byte_count: u32::try_from(len).unwrap_or(0),
+            byte_offset: offset,
+        };
+        let payload = transfer_page::encode(self.recv_set_id, true, &[range], &message);
         Reply {
             packet_type: 7,
             flags: 1,
@@ -919,7 +883,7 @@ impl NetvscResponder {
             .read_gpadl(handle, at, size)
             .map_err(|_| DataReject::Read(Reject::Memory))?;
         // The ranges may add at most what is left of the message cap.
-        let limits = ReadLimits {
+        let limits = Limits {
             bytes: MAX_DATA_MESSAGE - size.min(MAX_DATA_MESSAGE),
             ..DATA_LIMITS
         };
@@ -1064,7 +1028,7 @@ impl NetvscResponder {
     }
 }
 
-impl ProbeResponder for NetvscResponder {
+impl ProbeResponder for NetVspResponder {
     fn on_packet(&mut self, packet: &Packet) -> Vec<Reply> {
         let replies = self.handle(packet, None);
         self.publish();

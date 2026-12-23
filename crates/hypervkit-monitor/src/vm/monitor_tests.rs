@@ -1979,7 +1979,7 @@ mod dialect {
     use crate::services::pipe_packet;
     use crate::vm::GuestDialect;
     use hypervkit_hv::ic::{self, IcHeader, IcProfile, IcVersion};
-    use hypervkit_netvsc::NetProfile;
+    use hypervkit_netvsp::NetProfile;
     use hypervkit_vmbus_protocol::Ring;
     use hypervkit_vmbus_protocol::message::{InitiateContact, kind};
 
@@ -3625,7 +3625,8 @@ mod windows_devices {
     use crate::vm::{
         WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, WindowsDisk, WindowsDiskError,
     };
-    use hypervkit_netvsc::{NETWORK_CLASS, NetProfile};
+    use hypervkit_netvsc_protocol::NETWORK_CLASS;
+    use hypervkit_netvsp::NetProfile;
 
     const PFN: u64 = 0x20;
     const DATA_GPA: usize = 0x20 * 4096;
@@ -3898,7 +3899,7 @@ mod windows_devices {
         // Nothing has run, so the shared counters are still zero; the section exists because the feature does.
         assert_eq!(
             report.windows_netvsc,
-            Some(hypervkit_netvsc::NetvscStats::default())
+            Some(hypervkit_netvsp::NetVspStats::default())
         );
         assert!(report.windows_disk.is_none());
         assert!(
@@ -3910,14 +3911,14 @@ mod windows_devices {
 
     #[test]
     fn the_netvsc_factory_applies_the_pad_and_the_initial_link_and_is_unchanged_without_them() {
-        let shared = || Arc::new(Mutex::new(hypervkit_netvsc::NetvscStats::default()));
+        let shared = || Arc::new(Mutex::new(hypervkit_netvsp::NetVspStats::default()));
         // Off: no request on the link, and the profile of the dialect.
-        let link = hypervkit_netvsc::NetvscLink::new();
+        let link = hypervkit_netvsp::NetVspLink::new();
         let off = windows(None).netvsc_factory(link.clone(), shared());
         assert_eq!(link.pending_media(), None);
         drop(off);
         // On: the link announces the state once, when the factory is made.
-        let link = hypervkit_netvsc::NetvscLink::new();
+        let link = hypervkit_netvsp::NetVspLink::new();
         let config = VmConfig {
             netvsc_trailing_pad: 36,
             netvsc_initial_link: Some(true),

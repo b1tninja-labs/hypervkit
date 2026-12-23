@@ -3,21 +3,21 @@
 //! * [`SwitchHandle`] shares one switch between devices; [`SwitchPort`] is one attached device's port
 //!   (`send`, `take`, counters). Dropping the last clone of a port detaches it.
 //! * [`SwitchBackend`] is the virtio-net [`hypervkit_virtio::net::NetBackend`] of a port.
-//! * [`NetvscPort`] gives the netvsc responder a [`SwitchSink`] (guest frames go to the switch) and moves frames
-//!   the switch delivered into [`hypervkit_netvsc::NetvscLink::inject_frame`].
+//! * [`NetVspPort`] gives the netvsc responder a [`SwitchSink`] (guest frames go to the switch) and moves frames
+//!   the switch delivered into [`hypervkit_netvsp::NetVspLink::inject_frame`].
 //! * [`Pump`] drives [`Switch::poll`] with a tick the caller supplies (a counter, never a clock read here) and
 //!   moves deliveries to the netvsc ports. virtio ports need no move: the device pulls with `poll_receive`.
 //!
 //! Bounds are the switch's (`hypervkit-netswitch`: 256 frames and 1 MiB per queue, 256 MAC entries, 64 frames per
 //! poll, frames of 14..=9014 bytes), all **chosen**, none observed. A frame the switch refuses is counted on the
 //! port ([`PortStats::tx_refused`], and the switch's own per-reason counters); a frame a netvsc guest cannot take
-//! (over [`hypervkit_netvsc::MAX_INJECT_FRAME`]) is counted in [`PortStats::inject_refused`]; a full netvsc
+//! (over [`hypervkit_netvsp::MAX_INJECT_FRAME`]) is counted in [`PortStats::inject_refused`]; a full netvsc
 //! inject queue leaves the frame in the port's egress queue ([`PortStats::rx_deferred`]), where the switch bounds
 //! it and counts `egress_full`. Nothing is dropped silently.
 //!
 //! **Lock order.** A netvsc responder calls [`SwitchSink::on_frame`] while it holds its own lock, so the order is
-//! responder, then switch. Nothing here takes a responder lock while holding the switch lock. [`NetvscPort::deliver`]
-//! and [`NetvscPort::reset`] take the port's delivery lock first, then the switch lock (released before the link's
+//! responder, then switch. Nothing here takes a responder lock while holding the switch lock. [`NetVspPort::deliver`]
+//! and [`NetVspPort::reset`] take the port's delivery lock first, then the switch lock (released before the link's
 //! queue lock is taken); the link's queue lock and the per-port statistics lock are leaves, held for no other
 //! acquisition. The delivery lock is what keeps a reset from interleaving with a delivery between taking a frame
 //! from the port and injecting it.
@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use hypervkit_netswitch::Delivery;
 pub use hypervkit_netswitch::PortId;
 use hypervkit_netswitch::{Counters, PinError, SendError, Switch, SwitchCounters, SwitchError};
-use hypervkit_netvsc::{FrameSink, InjectRefused, MAX_INJECT_QUEUE, NetvscLink};
+use hypervkit_netvsp::{FrameSink, InjectRefused, MAX_INJECT_QUEUE, NetVspLink};
 use hypervkit_virtio::net::NetBackend;
 
 /// The largest forward step of the tick one pump accepts (2^32, **chosen**). A caller's first tick is taken as it is;
@@ -219,7 +219,7 @@ struct PortInner {
     handle: SwitchHandle,
     id: PortId,
     stats: Mutex<PortStats>,
-    /// Serialises [`NetvscPort::deliver`] and [`NetvscPort::reset`]; holds the frame a delivery took but the
+    /// Serialises [`NetVspPort::deliver`] and [`NetVspPort::reset`]; holds the frame a delivery took but the
     /// guest's inject queue could not accept yet.
     deliver: Mutex<Option<Vec<u8>>>,
 }
@@ -423,21 +423,21 @@ impl FrameSink for SwitchSink {
     }
 }
 
-/// A netvsc responder's attachment: the port, and the responder's [`NetvscLink`] that feeds the guest.
+/// A netvsc responder's attachment: the port, and the responder's [`NetVspLink`] that feeds the guest.
 #[derive(Clone, Debug)]
-pub struct NetvscPort {
+pub struct NetVspPort {
     port: SwitchPort,
-    link: NetvscLink,
+    link: NetVspLink,
 }
 
-impl NetvscPort {
-    /// Attach `link` (the one given to `NetvscResponder::with_link`) to `port`.
+impl NetVspPort {
+    /// Attach `link` (the one given to `NetVspResponder::with_link`) to `port`.
     #[must_use]
-    pub fn new(port: SwitchPort, link: NetvscLink) -> Self {
+    pub fn new(port: SwitchPort, link: NetVspLink) -> Self {
         Self { port, link }
     }
 
-    /// The sink to give the responder with `NetvscResponder::with_sink`.
+    /// The sink to give the responder with `NetVspResponder::with_sink`.
     #[must_use]
     pub fn sink(&self) -> SwitchSink {
         SwitchSink {
@@ -462,7 +462,7 @@ impl NetvscPort {
         self.deliver_with(budget, &mut || {})
     }
 
-    /// [`NetvscPort::deliver`] with a hook run after a frame was taken and before it is injected (tests).
+    /// [`NetVspPort::deliver`] with a hook run after a frame was taken and before it is injected (tests).
     fn deliver_with(&self, budget: usize, between: &mut dyn FnMut()) -> usize {
         let mut deferred = self
             .port
@@ -540,7 +540,7 @@ pub struct PumpOutcome {
 #[derive(Debug)]
 pub struct Pump {
     handle: SwitchHandle,
-    netvsc: Vec<NetvscPort>,
+    netvsc: Vec<NetVspPort>,
 }
 
 impl Pump {
@@ -554,11 +554,11 @@ impl Pump {
     }
 
     /// Also move deliveries for `port`.
-    pub fn add_netvsc(&mut self, port: NetvscPort) {
+    pub fn add_netvsc(&mut self, port: NetVspPort) {
         self.netvsc.push(port);
     }
 
-    /// Stop moving deliveries for `port` and drop the pump's clone of its [`NetvscPort`], so the slot is freed once
+    /// Stop moving deliveries for `port` and drop the pump's clone of its [`NetVspPort`], so the slot is freed once
     /// the owner's clones are gone too. Returns whether the port was registered.
     pub fn remove_netvsc(&mut self, port: PortId) -> bool {
         let before = self.netvsc.len();
@@ -595,11 +595,11 @@ mod tests {
     const B: [u8; 6] = [2, 0, 0, 0, 0, 2];
 
     /// A netvsc port `B` that has `n` frames (tags `0..n`) waiting in its egress queue from a sender port.
-    fn netvsc_with_waiting(n: u8) -> (SwitchHandle, NetvscPort, SwitchPort, NetvscLink) {
+    fn netvsc_with_waiting(n: u8) -> (SwitchHandle, NetVspPort, SwitchPort, NetVspLink) {
         let h = SwitchHandle::new();
         let sender = h.attach().unwrap();
-        let link = NetvscLink::new();
-        let np = NetvscPort::new(h.attach().unwrap(), link.clone());
+        let link = NetVspLink::new();
+        let np = NetVspPort::new(h.attach().unwrap(), link.clone());
         // Teach the switch where B is, then send known unicast.
         np.port().send(&eth([0xff; 6], B, 0)).unwrap();
         let _ = h.pump(0, 64);

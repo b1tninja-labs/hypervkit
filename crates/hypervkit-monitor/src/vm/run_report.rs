@@ -16,7 +16,7 @@ use crate::synthdev::hid::InputStats;
 use crate::synthdev::video::{Mode, VideoStats};
 use hypervkit_hv::ic::engine::{EngineStats, GuestState, ShutdownOutcome};
 use hypervkit_hv::ic::kvp::EnumerateReply;
-use hypervkit_netvsc::NetvscStats;
+use hypervkit_netvsp::NetVspStats;
 #[cfg(doc)]
 use hypervkit_vmbus::probe::{MAX_PROBE_BYTES, MAX_PROBE_EVENTS, MAX_PROBE_PACKETS};
 use hypervkit_vmbus::probe::{ProbeRecord, ProbeStats};
@@ -265,7 +265,7 @@ pub struct RunReport {
     /// What the Windows disk's channel did; `None` unless [`VmConfig::windows_disk`] was set and offered.
     pub windows_disk: Option<WindowsDiskReport>,
     /// What the Windows network responder did; `None` unless [`VmConfig::windows_netvsc`] was set.
-    pub windows_netvsc: Option<NetvscStats>,
+    pub windows_netvsc: Option<NetVspStats>,
     /// What the synthetic display and input channels did; `None` unless [`VmConfig::windows_display`] was set and offered.
     pub display: Option<DisplayReport>,
     // ---- mmio_refusals: begin (own block) ----

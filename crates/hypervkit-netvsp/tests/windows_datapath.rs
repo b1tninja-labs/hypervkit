@@ -20,10 +20,11 @@
 use std::collections::BTreeMap;
 
 use hypervkit_mem::GuestMemory;
-use hypervkit_netvsc::{
-    InjectRefused, MAX_INJECT_FRAME, MAX_INJECT_FRAME_WINDOWS, NetProfile, NetvscLink,
-    NetvscResponder, NetvscStats, P5_MIN_TRAILING_PAD, RECV_SECTION_RING, RECV_SECTION_SIZE,
-    SEND_SECTION_SIZE, parse_rndis_data,
+use hypervkit_netvsc_protocol::parse_rndis_data;
+use hypervkit_netvsp::{
+    InjectRefused, MAX_INJECT_FRAME, MAX_INJECT_FRAME_WINDOWS, NetProfile, NetVspLink,
+    NetVspResponder, NetVspStats, P5_MIN_TRAILING_PAD, RECV_SECTION_RING, RECV_SECTION_SIZE,
+    SEND_SECTION_SIZE,
 };
 use hypervkit_vmbus::probe::{ProbeMemory, ProbeResponder, Reply};
 use hypervkit_vmbus_protocol::SparseMemory;
@@ -313,8 +314,8 @@ struct Delivery {
 struct World {
     mem: SparseMemory,
     table: BTreeMap<u32, Vec<u64>>,
-    r: NetvscResponder,
-    link: NetvscLink,
+    r: NetVspResponder,
+    link: NetVspLink,
     txid: u64,
     /// (offset, sub_alloc_size, count, end_offset) of the last `RECV_BUF_COMPLETE`.
     sections: Option<(u32, u32, u32, u32)>,
@@ -339,11 +340,11 @@ impl World {
             mem.map_page(*p);
         }
         table.insert(SEND_HANDLE, send);
-        let link = NetvscLink::new();
+        let link = NetVspLink::new();
         Self {
             mem,
             table,
-            r: NetvscResponder::with_link(link.clone())
+            r: NetVspResponder::with_link(link.clone())
                 .with_profile(profile)
                 .with_trailing_pad(pad),
             link,
@@ -490,7 +491,7 @@ impl World {
         self.send(&p)
     }
 
-    fn stats(&self) -> NetvscStats {
+    fn stats(&self) -> NetVspStats {
         self.r.stats()
     }
 }
@@ -1145,7 +1146,7 @@ enum Why {
     Layout,
 }
 
-fn count_of(s: &NetvscStats, why: Why) -> u64 {
+fn count_of(s: &NetVspStats, why: Why) -> u64 {
     match why {
         Why::Shape => s.data_hybrid_bad_shape,
         Why::Section => s.data_bad_section,
@@ -1321,7 +1322,7 @@ fn inband_section_send_requires_index_and_size_inside_the_section() {
         let mut w = World::ready(profile);
         let gpa = SEND_PFN0 * 4096 + 2 * u64::from(SEND_SECTION_SIZE);
         assert!(w.mem.write(gpa, &msg));
-        let try_send = |w: &mut World, index: u32, size: u32| -> NetvscStats {
+        let try_send = |w: &mut World, index: u32, size: u32| -> NetVspStats {
             w.txid += 1;
             let p = packet(
                 6,

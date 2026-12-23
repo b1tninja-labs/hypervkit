@@ -1,5 +1,5 @@
 //! Netvsc stages 1 and 2 (`docs/vmbus-storage-plan.md`, "Netvsc stage 1 result" and "Netvsc stage 2 result"): boots the
-//! host's `WSL2` kernel with the synthetic network class offered and a [`NetvscResponder`] behind it that answers the NVSP
+//! host's `WSL2` kernel with the synthetic network class offered and a [`NetVspResponder`] behind it that answers the NVSP
 //! handshake and the RNDIS control requests of the guest's probe. There is no frame path; whether the guest registered a
 //! net device is read from its console lines, not assumed.
 //!
@@ -12,8 +12,9 @@
 //! recorded in the plan, not asserted.
 
 use hypervkit_monitor::initrd::{net_sender_initrd, sleeper_initrd};
-use hypervkit_monitor::netvsc::{NETWORK_CLASS, NetvscLink, NetvscResponder, NetvscStats};
+use hypervkit_monitor::netvsp::{NetVspLink, NetVspResponder, NetVspStats};
 use hypervkit_monitor::{Ending, ProbeSpec, Vm, VmConfig, probe_report_text};
+use hypervkit_netvsc_protocol::NETWORK_CLASS;
 use hypervkit_vmbus::probe::ProbeEvent;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -47,10 +48,10 @@ fn the_guest_probe_alone_with_a_sleeper_initrd_is_answered() {
 fn the_guests_frames_reach_the_sink_and_an_injected_frame_is_completed() {
     let kernel = std::fs::read(KERNEL).expect("kernel");
     let initrd = net_sender_initrd();
-    let shared = Arc::new(Mutex::new(NetvscStats::default()));
-    let link = NetvscLink::new();
+    let shared = Arc::new(Mutex::new(NetVspStats::default()));
+    let link = NetVspLink::new();
     let spec = ProbeSpec::new(NETWORK_CLASS, [0x6e; 16], "netvsc-frames").with_responder(
-        NetvscResponder::factory_with_link(link.clone(), Arc::clone(&shared)),
+        NetVspResponder::factory_with_link(link.clone(), Arc::clone(&shared)),
     );
     let config = VmConfig {
         probe: vec![spec],
@@ -142,9 +143,9 @@ fn the_guests_frames_reach_the_sink_and_an_injected_frame_is_completed() {
 
 fn run_guest(initrd: Vec<u8>, name: &str) {
     let kernel = std::fs::read(KERNEL).expect("kernel");
-    let shared = Arc::new(Mutex::new(NetvscStats::default()));
+    let shared = Arc::new(Mutex::new(NetVspStats::default()));
     let spec = ProbeSpec::new(NETWORK_CLASS, [0x6e; 16], name).with_responder(
-        NetvscResponder::factory_with_shared_stats(Arc::clone(&shared)),
+        NetVspResponder::factory_with_shared_stats(Arc::clone(&shared)),
     );
     let config = VmConfig {
         probe: vec![spec],

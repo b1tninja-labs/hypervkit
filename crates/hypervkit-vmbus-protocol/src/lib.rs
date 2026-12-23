@@ -12,11 +12,13 @@
 #[macro_use]
 extern crate alloc;
 
+pub mod gpa_direct;
 pub mod guid;
 pub mod message;
 pub mod packet;
 pub mod ring;
 pub mod synic;
+pub mod transfer_page;
 
 pub use message::{GuestMessage, HostMessage};
 pub use packet::{Packet, PacketKind};

@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 
-use hypervkit_monitor::netvsc::NetvscLink;
-use hypervkit_netport::{MAX_TICK_STEP, NetvscPort, Pump, SwitchBackend, SwitchHandle};
+use hypervkit_monitor::netvsp::NetVspLink;
+use hypervkit_netport::{MAX_TICK_STEP, NetVspPort, Pump, SwitchBackend, SwitchHandle};
 use hypervkit_netswitch::{MAX_PORTS, SendError};
 use hypervkit_virtio::net::NetBackend;
 
@@ -30,10 +30,10 @@ fn tag(f: &[u8]) -> u32 {
 }
 
 /// A sender port and a netvsc port whose address (`B`) the switch has learned.
-fn pair(h: &SwitchHandle) -> (hypervkit_netport::SwitchPort, NetvscPort, NetvscLink) {
+fn pair(h: &SwitchHandle) -> (hypervkit_netport::SwitchPort, NetVspPort, NetVspLink) {
     let sender = h.attach().unwrap();
-    let link = NetvscLink::new();
-    let np = NetvscPort::new(h.attach().unwrap(), link.clone());
+    let link = NetVspLink::new();
+    let np = NetVspPort::new(h.attach().unwrap(), link.clone());
     np.port().send(&frame([0xff; 6], B, 0)).unwrap();
     let _ = h.pump(0, 64);
     while sender.take().is_some() {}

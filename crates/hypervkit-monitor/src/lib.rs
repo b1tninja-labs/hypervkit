@@ -42,8 +42,8 @@ pub use clock::{Clock, ManualClock, SystemClock};
 pub use devices::{CmosStub, Pit, Pm1a, SleepRegs, Uart16550};
 pub use follow::{ConsoleFollow, FollowHandle, Stream, TerminalFollow};
 pub use hypercall::{Effect, HypercallHandler, HypercallOutcome};
-/// The netvsc responder; the crate `hypervkit-netvsc`, re-exported so `hypervkit_monitor::netvsc::...` paths keep working.
-pub use hypervkit_netvsc as netvsc;
+/// The network host; the crate `hypervkit-netvsp`, re-exported so `hypervkit_monitor::netvsp::...` paths keep working.
+pub use hypervkit_netvsp as netvsp;
 pub use msr::UnknownMsrPolicy;
 pub use pci_host::{GpuConfig, PciDeviceReport, PciDevices, PciExtras, PciHost};
 pub use services::{IcChannel, IcKind, IcResults};

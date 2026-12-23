@@ -8,13 +8,14 @@ description = "hypervkit-monitor: the reusable virtual machine monitor: port-I/O
 publish = false
 
 [dependencies]
+hypervkit-netvsc-protocol = { path = "../hypervkit-netvsc-protocol" }
 hypervkit-vmbus-protocol = { path = "../hypervkit-vmbus-protocol" }
 hypervkit-mem = { path = "../hypervkit-mem" }
 hypervkit-whv = { path = "../hypervkit-whv" }
 hypervkit-boot = { path = "../hypervkit-boot" }
 hypervkit-hv = { path = "../hypervkit-hv" }
 hypervkit-vmbus = { path = "../hypervkit-vmbus" }
-hypervkit-netvsc = { path = "../hypervkit-netvsc" }
+hypervkit-netvsp = { path = "../hypervkit-netvsp" }
 hypervkit-pci = { path = "../hypervkit-pci" }
 hypervkit-nic-legacy = { path = "../hypervkit-nic-legacy" }
 hypervkit-chipset = { path = "../hypervkit-chipset" }

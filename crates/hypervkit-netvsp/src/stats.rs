@@ -1,12 +1,13 @@
 #[cfg(doc)]
 use super::{
-    MAX_FRAME, MAX_INJECT_FRAME, MAX_INJECT_QUEUE, MIN_FRAME, NVSP_STATUS_FAIL, NetvscResponder,
-    RECV_RING_PAGES,
+    MAX_INJECT_FRAME, MAX_INJECT_QUEUE, NVSP_STATUS_FAIL, NetVspResponder, RECV_RING_PAGES,
 };
+#[cfg(doc)]
+use hypervkit_netvsc_protocol::{MAX_FRAME, MIN_FRAME};
 
 /// Counters of one responder. All saturate; none is reset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct NetvscStats {
+pub struct NetVspStats {
     /// Packets handed to the responder.
     pub packets: u64,
     /// `INIT` answered with status 1.
@@ -74,10 +75,10 @@ pub struct NetvscStats {
     pub dropped_other_type: u64,
     /// Synchronous requests (`INIT`, `RECV_BUF`, `SEND_BUF`) that got no reply and changed no state because they
     /// lacked the completion-requested flag or carried transaction id 0 (`NetProfile::WindowsShaped` only). Counted in
-    /// [`NetvscStats::dropped`].
+    /// [`NetVspStats::dropped`].
     pub dropped_no_completion: u64,
     /// Host packets refused for a payload above the maximum packet size (`NetProfile::WindowsShaped` only). They were
-    /// already counted in their outcome counter, so this one is **not** part of [`NetvscStats::accounted`].
+    /// already counted in their outcome counter, so this one is **not** part of [`NetVspStats::accounted`].
     pub refused_oversize: u64,
     /// The GPADL handle of the most recent `RECV_BUF`, 0 if none.
     pub last_recv_gpadl: u32,
@@ -105,7 +106,7 @@ pub struct NetvscStats {
     pub data_bad_section: u64,
     /// ... there was no send buffer, or no memory access, or the guest's pages could not be read.
     pub data_unreadable: u64,
-    /// Guest completions of a data frame (a type-7 packet from [`NetvscResponder::inject_frame`]) with status 1.
+    /// Guest completions of a data frame (a type-7 packet from [`NetVspResponder::inject_frame`]) with status 1.
     pub inject_completed_ok: u64,
     /// Guest completions of such a packet with any other status, and the most recent status of either kind.
     pub inject_completed_other: u64,
@@ -125,11 +126,11 @@ pub struct NetvscStats {
     pub inject_refused_full: u64,
     /// Frames refused for being under [`MIN_FRAME`] or over [`MAX_INJECT_FRAME`] bytes.
     pub inject_refused_size: u64,
-    /// Queued frames dropped because the message with its trailing pad (`NetvscResponder::with_trailing_pad`) did not
+    /// Queued frames dropped because the message with its trailing pad (`NetVspResponder::with_trailing_pad`) did not
     /// fit a receive section although the unpadded one would have.
     pub inject_pad_dropped: u64,
     // ---- Media indications (`NetProfile::WindowsShaped` only). Not guest packets: not part of `accounted()`. ----
-    /// `NetvscLink::set_link` calls.
+    /// `NetVspLink::set_link` calls.
     pub media_requested: u64,
     /// Requests replaced by a request for the other state before they were published.
     pub media_superseded: u64,
@@ -151,7 +152,7 @@ pub struct NetvscStats {
     pub data_hybrid_bad_shape: u64,
 }
 
-impl NetvscStats {
+impl NetVspStats {
     /// Replies the responder produced.
     #[must_use]
     pub fn replies(&self) -> u64 {

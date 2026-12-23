@@ -2,9 +2,10 @@
 //! Public API only. Line numbers are those of audit base `420ce88`.
 #![allow(clippy::missing_panics_doc)]
 
-use hypervkit_netvsc::{NetvscLink, NetvscResponder, rndis};
+use hypervkit_netvsc_protocol::rndis;
+use hypervkit_netvsp::{NetVspLink, NetVspResponder};
 
-fn counters(r: &NetvscResponder) -> (u64, u64) {
+fn counters(r: &NetVspResponder) -> (u64, u64) {
     let s = r.stats();
     (s.media_requested, s.media_superseded)
 }
@@ -14,8 +15,8 @@ fn counters(r: &NetvscResponder) -> (u64, u64) {
 // swap places under the mutation and a total over the sequence can hide it.
 #[test]
 fn a_media_request_replaced_before_it_is_published_counts_as_superseded() {
-    let link = NetvscLink::new();
-    let r = NetvscResponder::with_link(link.clone());
+    let link = NetVspLink::new();
+    let r = NetVspResponder::with_link(link.clone());
     assert_eq!(counters(&r), (0, 0));
     link.set_link(true);
     assert_eq!(counters(&r), (1, 0), "nothing pending to replace");

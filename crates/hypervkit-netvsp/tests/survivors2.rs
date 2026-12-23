@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use hypervkit_mem::GuestMemory;
-use hypervkit_netvsc::NetvscResponder;
+use hypervkit_netvsp::NetVspResponder;
 use hypervkit_vmbus::probe::{ProbeMemory, ProbeResponder, Reply};
 use hypervkit_vmbus_protocol::SparseMemory;
 use hypervkit_vmbus_protocol::packet::Packet;
@@ -71,7 +71,7 @@ fn control_packet(nvsp_len: usize) -> Packet {
     Packet::from_bytes(0, bytes).unwrap()
 }
 
-fn run(nvsp_len: usize) -> (NetvscResponder, Vec<Reply>) {
+fn run(nvsp_len: usize) -> (NetVspResponder, Vec<Reply>) {
     let mut mem = SparseMemory::new();
     mem.map_page(REQ_PFN);
     let recv: Vec<u64> = (0x2000..0x2008).collect();
@@ -81,7 +81,7 @@ fn run(nvsp_len: usize) -> (NetvscResponder, Vec<Reply>) {
     assert!(mem.write(REQ_PFN * 4096, &query_frame_size()));
     let mut table = BTreeMap::new();
     table.insert(RECV_HANDLE, recv);
-    let mut r = NetvscResponder::new();
+    let mut r = NetVspResponder::new();
     let _ = r.on_packet(&packet(
         6,
         2,

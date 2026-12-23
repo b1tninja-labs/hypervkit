@@ -62,7 +62,8 @@ dependencies = [
  "hypervkit-hv",
  "hypervkit-machine",
  "hypervkit-mem",
- "hypervkit-netvsc",
+ "hypervkit-netvsc-protocol",
+ "hypervkit-netvsp",
  "hypervkit-nic-legacy",
  "hypervkit-pci",
  "hypervkit-virtio",
@@ -90,7 +91,7 @@ dependencies = [
  "hypervkit-mem",
  "hypervkit-monitor",
  "hypervkit-netswitch",
- "hypervkit-netvsc",
+ "hypervkit-netvsp",
  "hypervkit-pci",
  "hypervkit-testkit",
  "hypervkit-virtio",
@@ -102,10 +103,15 @@ name = "hypervkit-netswitch"
 version = "0.1.0"
 
 [[package]]
-name = "hypervkit-netvsc"
+name = "hypervkit-netvsc-protocol"
+version = "0.1.0"
+
+[[package]]
+name = "hypervkit-netvsp"
 version = "0.1.0"
 dependencies = [
  "hypervkit-mem",
+ "hypervkit-netvsc-protocol",
  "hypervkit-vmbus",
  "hypervkit-vmbus-protocol",
 ]

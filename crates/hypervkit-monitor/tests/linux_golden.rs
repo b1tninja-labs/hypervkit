@@ -30,7 +30,7 @@
 //! | `VmConfig` | `offer_profile` only | `dialect` (default `Linux`), `ic_engine`, `legacy_irq`, `ide`, `com1_input`, `windows_*`, `netvsc_*`, `guest_clock` | HEAD-only scenario: every one at its off value, `check_legacy` ok |
 //! | offers | `config.offer_profile` | `config.effective_offer_profile()` (the dialect first) | same offers (the Host transcript) |
 //! | `StorvscResponder` | no completion gate, no disk | `StorProfile::WindowsShaped` completion rules, `with_read_only_disk` | the Linux responder transcript only |
-//! | `NetvscResponder` | no media indication, no trailing pad | `set_link`, `with_trailing_pad` | the Linux responder transcript only |
+//! | `NetVspResponder` | no media indication, no trailing pad | `set_link`, `with_trailing_pad` | the Linux responder transcript only |
 //! | `ChipsetHost` | RTC claim only | `claims_port_here` adds the legacy devices when `with_legacy` is used | with no `with_legacy`, claims equal `claims_port` |
 //! | `IcChannel` | single-stage only | `with_engine` (engine mode) | single-stage path only |
 //! | `hvmkit --help` | (see `linux_golden_cli.rs`) | the new flags | every old help line still present, verbatim |
@@ -67,7 +67,8 @@ use hypervkit_monitor::vm::{
 use hypervkit_monitor::{
     ChipsetReport, Ending, ManualClock, RunReport, WakeCounts, probe_report_text,
 };
-use hypervkit_netvsc::{NETWORK_CLASS, NetvscResponder, NetvscStats};
+use hypervkit_netvsc_protocol::NETWORK_CLASS;
+use hypervkit_netvsp::{NetVspResponder, NetVspStats};
 use hypervkit_vmbus::Host;
 use hypervkit_vmbus::probe::{ProbeRecord, ProbeResponder, ProbeStats};
 use hypervkit_vmbus_protocol::message::{self, InitiateContact, Offer, Open, gpadl_messages};
@@ -867,7 +868,7 @@ fn rndis(kind: u32, request_id: u32, oid: u32, data: &[u8]) -> Vec<u8> {
     m
 }
 
-fn net_stats_line(s: &NetvscStats) -> String {
+fn net_stats_line(s: &NetVspStats) -> String {
     format!(
         "stats packets {} init_ok {} init_refused {} ndis_config {} ndis_ver {} recv_buf {} recv_buf_refused {} send_buf {} rndis_answered {} rndis_init {} rndis_query {} rndis_set {} rndis_dropped {} rndis_error_completed {} rndis_completed_only {} data_completed {} bad_layout {} memory_errors {} last_query {:#x} last_set {:#x} guest_completions {} dropped_kind {} dropped_length {} dropped_other {}",
         s.packets,
@@ -899,7 +900,7 @@ fn net_stats_line(s: &NetvscStats) -> String {
 
 fn netvsc_transcript(
     responder: Box<dyn ProbeResponder + Send>,
-    shared: &Arc<Mutex<NetvscStats>>,
+    shared: &Arc<Mutex<NetVspStats>>,
 ) -> String {
     let mut t = Tx::default();
     let mut host = Host::new(Vec::new());
@@ -1016,9 +1017,9 @@ fn netvsc_transcript(
 }
 
 fn linux_netvsc() -> String {
-    let shared = Arc::new(Mutex::new(NetvscStats::default()));
+    let shared = Arc::new(Mutex::new(NetVspStats::default()));
     netvsc_transcript(
-        Box::new(NetvscResponder::with_shared_stats(Arc::clone(&shared))),
+        Box::new(NetVspResponder::with_shared_stats(Arc::clone(&shared))),
         &shared,
     )
 }
@@ -1309,8 +1310,8 @@ fn the_default_configuration_s_factories_play_the_linux_bytes() {
     let transcript = storvsc_transcript(responder, &shared).0;
     check("storvsc_handshake", &transcript, GOLDEN_STORVSC_HANDSHAKE);
 
-    let shared = Arc::new(Mutex::new(NetvscStats::default()));
-    let link = hypervkit_netvsc::NetvscLink::new();
+    let shared = Arc::new(Mutex::new(NetVspStats::default()));
+    let link = hypervkit_netvsp::NetVspLink::new();
     let responder = config.netvsc_factory(link, Arc::clone(&shared)).make();
     check(
         "netvsc",

@@ -1,5 +1,5 @@
 //! The description of one probe channel to offer and the factory of its responder, shared by the monitor that offers
-//! the channel (`hypervkit-monitor`) and the responder crates that build the factory (`hypervkit-netvsc`, `hypervkit-monitor`'s
+//! the channel (`hypervkit-monitor`) and the responder crates that build the factory (`hypervkit-netvsp`, `hypervkit-monitor`'s
 //! storvsc). They live here, beside [`ProbeResponder`], so a responder crate needs no dependency on the monitor.
 
 use crate::probe::ProbeResponder;

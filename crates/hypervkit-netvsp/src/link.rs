@@ -1,12 +1,13 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use super::{MAX_INJECT_FRAME, MAX_INJECT_QUEUE, MIN_FRAME, SharedSink};
+use super::{MAX_INJECT_FRAME, MAX_INJECT_QUEUE, SharedSink};
+use hypervkit_netvsc_protocol::MIN_FRAME;
 
 #[cfg(doc)]
-use super::NetvscStats;
+use super::NetVspStats;
 
-/// Why [`NetvscLink::inject_frame`] refused a frame.
+/// Why [`NetVspLink::inject_frame`] refused a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InjectRefused {
     /// Under [`MIN_FRAME`] bytes.
@@ -23,9 +24,9 @@ struct Inbound {
     queued: u64,
     refused_full: u64,
     refused_size: u64,
-    /// Bumped by every [`NetvscLink::pop_injected`]: a frame the responder read before it is no longer the front.
+    /// Bumped by every [`NetVspLink::pop_injected`]: a frame the responder read before it is no longer the front.
     epoch: u64,
-    /// Frames removed from the queue, by the responder or by [`NetvscLink::pop_injected`]; `queued` is
+    /// Frames removed from the queue, by the responder or by [`NetVspLink::pop_injected`]; `queued` is
     /// `popped` plus the frames still waiting.
     popped: u64,
     /// The media state the host wants the guest told about and has not yet published: `Some(true)` up. Latest wins.
@@ -39,12 +40,12 @@ struct Inbound {
 /// The two ends a test or a host needs besides the responder itself: the sink the guest's frames reach and the queue
 /// of frames to deliver to the guest. Cloneable; every clone sees the same state.
 #[derive(Clone, Debug, Default)]
-pub struct NetvscLink {
+pub struct NetVspLink {
     pub(super) sink: SharedSink,
     inbound: Arc<Mutex<Inbound>>,
 }
 
-impl NetvscLink {
+impl NetVspLink {
     /// A link with an empty sink and queue.
     #[must_use]
     pub fn new() -> Self {
@@ -69,7 +70,7 @@ impl NetvscLink {
     /// finds a receive section free.
     ///
     /// # Errors
-    /// [`InjectRefused`], counted in [`NetvscStats`], if the frame is under [`MIN_FRAME`] or over [`MAX_INJECT_FRAME`]
+    /// [`InjectRefused`], counted in [`NetVspStats`], if the frame is under [`MIN_FRAME`] or over [`MAX_INJECT_FRAME`]
     /// bytes (or [`crate::MAX_INJECT_FRAME_WINDOWS`] under the Windows profile) or [`MAX_INJECT_QUEUE`] frames already wait.
     pub fn inject_frame(&self, frame: &[u8]) -> Result<(), InjectRefused> {
         let mut q = self
@@ -101,8 +102,8 @@ impl NetvscLink {
     /// Asks for a media-state indication to be sent to the guest: `up` is a media connect, `!up` a media disconnect.
     /// Only a [`NetProfile::WindowsShaped`](crate::NetProfile) responder publishes it (at the next poll that finds a
     /// receive section free, before any queued frame); under the other profile it is discarded and counted in
-    /// [`NetvscStats::media_refused_profile`]. One request is held: a second one before the first was published
-    /// replaces it (counted in [`NetvscStats::media_superseded`] if the state differs), so the guest is told the latest
+    /// [`NetVspStats::media_refused_profile`]. One request is held: a second one before the first was published
+    /// replaces it (counted in [`NetVspStats::media_superseded`] if the state differs), so the guest is told the latest
     /// state.
     pub fn set_link(&self, up: bool) {
         let mut q = self
@@ -172,8 +173,8 @@ impl NetvscLink {
         f
     }
 
-    /// Frames removed from the queue so far, by the responder and by [`NetvscLink::pop_injected`]. For
-    /// reconciliation: frames accepted by `inject_frame` equal `popped` plus [`NetvscLink::queue_len`].
+    /// Frames removed from the queue so far, by the responder and by [`NetVspLink::pop_injected`]. For
+    /// reconciliation: frames accepted by `inject_frame` equal `popped` plus [`NetVspLink::queue_len`].
     #[must_use]
     pub fn popped(&self) -> u64 {
         self.inbound
@@ -191,7 +192,7 @@ impl NetvscLink {
         q.frames.front().cloned().map(|f| (f, q.epoch))
     }
 
-    /// Remove the front frame if no [`NetvscLink::pop_injected`] ran since `front` returned `epoch`. `false`
+    /// Remove the front frame if no [`NetVspLink::pop_injected`] ran since `front` returned `epoch`. `false`
     /// means a reset took the frame (and possibly more) meanwhile: the caller must discard its copy, and the
     /// frame now at the front, which it never read, stays queued.
     pub(super) fn pop_claimed(&self, epoch: u64) -> bool {

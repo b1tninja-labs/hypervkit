@@ -11,8 +11,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hypervkit_mem::GuestMemory;
-use hypervkit_netvsc::{
-    MAC, NetProfile, NetvscResponder, RNDIS_MAX_PACKETS, STATUS_BUFFER_TOO_SHORT,
+use hypervkit_netvsp::{
+    MAC, NetProfile, NetVspResponder, RNDIS_MAX_PACKETS, STATUS_BUFFER_TOO_SHORT,
     STATUS_NOT_SUPPORTED,
 };
 use hypervkit_vmbus::probe::{ProbeMemory, ProbeResponder, Reply};
@@ -130,7 +130,7 @@ struct QueryReply {
 struct World {
     mem: SparseMemory,
     table: BTreeMap<u32, Vec<u64>>,
-    r: NetvscResponder,
+    r: NetVspResponder,
     txid: u64,
 }
 
@@ -156,7 +156,7 @@ impl World {
         Self {
             mem,
             table,
-            r: NetvscResponder::new().with_profile(profile),
+            r: NetVspResponder::new().with_profile(profile),
             txid: 100,
         }
     }
@@ -617,7 +617,7 @@ fn nvsp_versions_below_6_1_are_still_refused_under_both_profiles() {
 #[test]
 fn the_default_profile_keeps_the_linux_observed_bytes() {
     assert_eq!(NetProfile::default(), NetProfile::LinuxObserved);
-    assert_eq!(NetvscResponder::new().profile(), NetProfile::LinuxObserved);
+    assert_eq!(NetVspResponder::new().profile(), NetProfile::LinuxObserved);
     let mut w = World::ready(NetProfile::LinuxObserved, 0xcafe);
     // Windows-only queries are not answered; a zero-length buffer is no reason to refuse a Linux answer.
     for oid in [OID_LIST, OID_CUR_MAC, OID_MCAST, OID_FILTER] {
@@ -1006,7 +1006,7 @@ fn the_scripted_windows_probe_fails_under_linux_observed() {
 #[test]
 fn a_host_packet_above_the_maximum_is_refused_and_counted_under_windows_only() {
     // The unconfirmed default (0x8008) is far above every packet the responder builds.
-    assert_eq!(hypervkit_netvsc::NETVSC_MAX_PACKET_UNCONFIRMED, 0x8008);
+    assert_eq!(hypervkit_netvsp::NETVSC_MAX_PACKET_UNCONFIRMED, 0x8008);
     let init = nvsp(28, &[(0, 1), (4, 0x60001), (8, 0x60001)]);
     let mut w = World::bare(NetProfile::WindowsShaped);
     assert_eq!(w.send(&packet(6, 1, &init)).len(), 1);
@@ -1014,7 +1014,7 @@ fn a_host_packet_above_the_maximum_is_refused_and_counted_under_windows_only() {
     // With the limit pulled under the 40-byte reply, the completion is refused (not sent) and counted.
     for limit in [0usize, 8, 32, 39] {
         let mut w = World::bare(NetProfile::WindowsShaped);
-        w.r = NetvscResponder::new()
+        w.r = NetVspResponder::new()
             .with_profile(NetProfile::WindowsShaped)
             .with_max_packet_len(limit);
         assert!(w.send(&packet(6, 1, &init)).is_empty(), "limit {limit}");
@@ -1022,14 +1022,14 @@ fn a_host_packet_above_the_maximum_is_refused_and_counted_under_windows_only() {
     }
     // 40 fits exactly; a larger value is clamped, not trusted.
     let mut w = World::bare(NetProfile::WindowsShaped);
-    w.r = NetvscResponder::new()
+    w.r = NetVspResponder::new()
         .with_profile(NetProfile::WindowsShaped)
         .with_max_packet_len(40);
     assert_eq!(w.send(&packet(6, 1, &init)).len(), 1);
     // A type-7 host packet is measured by what follows its 16-byte transfer header: it is refused at 32, sent at 40.
     for (limit, sent) in [(32usize, 0usize), (40, 1)] {
         let mut w = World::ready(NetProfile::WindowsShaped, WINDOWS_BUF_ID);
-        w.r = NetvscResponder::new()
+        w.r = NetVspResponder::new()
             .with_profile(NetProfile::WindowsShaped)
             .with_max_packet_len(limit);
         let _ = w.send(&packet(
@@ -1049,7 +1049,7 @@ fn a_host_packet_above_the_maximum_is_refused_and_counted_under_windows_only() {
     }
     // The Linux profile has no guard.
     let mut l = World::bare(NetProfile::LinuxObserved);
-    l.r = NetvscResponder::new().with_max_packet_len(8);
+    l.r = NetVspResponder::new().with_max_packet_len(8);
     assert_eq!(l.send(&packet(6, 1, &init)).len(), 1);
     assert_eq!(l.r.stats().refused_oversize, 0);
 }

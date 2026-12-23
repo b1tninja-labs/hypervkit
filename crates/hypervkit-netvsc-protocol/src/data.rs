@@ -1,4 +1,7 @@
-use super::{MAX_FRAME, MIN_FRAME, RNDIS_PACKET_HEADER, RNDIS_PACKET_MSG, le32, u32_at};
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::{MAX_FRAME, MIN_FRAME, RNDIS_PACKET_HEADER, RNDIS_PACKET_MSG};
 
 /// Why a guest data message yielded no frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +58,8 @@ pub fn parse_rndis_data(msg: &[u8]) -> Result<&[u8], DataError> {
 /// `trailing_pad` zero bytes that `MessageLength` counts and `DataLength` does not. `0` is the tight layout
 /// (`MessageLength` = header + frame) the Linux profile keeps; the Windows profile passes at least `0x24` (check V2 of
 /// `docs/netvsc-validator-ghidra-2026-12-20.md`; from decompile, no Windows guest run).
-pub(super) fn rndis_packet_msg(frame: &[u8], trailing_pad: usize) -> Vec<u8> {
+#[must_use]
+pub fn rndis_packet_msg(frame: &[u8], trailing_pad: usize) -> Vec<u8> {
     let mut m = vec![0u8; RNDIS_PACKET_HEADER];
     le32(&mut m, 0, RNDIS_PACKET_MSG);
     le32(
@@ -73,4 +77,15 @@ pub(super) fn rndis_packet_msg(frame: &[u8], trailing_pad: usize) -> Vec<u8> {
     m.extend_from_slice(frame);
     m.resize(m.len() + trailing_pad, 0);
     m
+}
+
+fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+    let s = b.get(at..at.checked_add(4)?)?;
+    Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn le32(buf: &mut [u8], at: usize, v: u32) {
+    if let Some(s) = buf.get_mut(at..at + 4) {
+        s.copy_from_slice(&v.to_le_bytes());
+    }
 }

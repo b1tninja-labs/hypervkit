@@ -1,6 +1,6 @@
 # Refactoring plan: crates, one device interface, features, names (2026-12-23)
 
-**Proposal, being built: steps 1 to 4 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
+**Proposal, being built: steps 1 to 5 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
 `crates/`; `mon/` is `hypervkit-monitor/src/`. The vmbus, netvsc and guestlink facts added for the host and guest split
 were read at `4af16ff`. The owner's direction: an independently useful part is a crate that builds
 alone (perhaps with a CLI), otherwise a module; optional parts are Cargo features; the current structure is no reason not
@@ -397,6 +397,13 @@ overridable, so that a range is refused without allocating), the wrap-checked fo
 (guest-virtual addresses, a fault) and `GuestWrite` (write-only) stay. The monitor's three adapters are one,
 `memory::Mem`; `SysMemory` stays because it bounds by the mapped size. Test implementations were edited, so this step
 is the exception to "only `use` lines"; assertions and test count are unchanged.
+
+**Step 5 as built** (decided in the session that runs this plan, 2026-12-23, not by the owner): the type-7 body is
+`hypervkit_vmbus_protocol::transfer_page` (`encode`, `parse`) and the type-9 body `gpa_direct` (`encode`, `ranges`). The
+type-9 reader yields one checked range at a time, so the host still reads each range's memory before the next is
+checked and counts the same error first. The host does not parse a type-7 body and does not encode a type-9 one; those
+halves are exercised by their own tests until a guest exists. The monitor's re-export is now `hypervkit_monitor::netvsp`.
+The crate has no `no_std` user yet; `hypervkit-netvsc-protocol` builds for `x86_64-unknown-none`.
 
 Steps 4 to 9 take the shared formats out before later steps reshape the host code around them. Steps 27 to 32 are the guest drivers; they need steps 4, 5 and 7 (the
 disk round trip also 12) and may run earlier. Each ends by updating the crate map. `-client`, `-worker` and the agents are not steps here: each appears with its

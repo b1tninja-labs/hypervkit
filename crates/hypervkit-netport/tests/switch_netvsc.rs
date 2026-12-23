@@ -1,6 +1,6 @@
 //! virtio-net and netvsc ports on one switch, in memory. The netvsc guest side is stood in for at the two seams
 //! the responder exposes: the guest's frames reach `FrameSink::on_frame` (what the responder calls for each
-//! frame it read from a send section) and frames for the guest are read back from the `NetvscLink` inject queue
+//! frame it read from a send section) and frames for the guest are read back from the `NetVspLink` inject queue
 //! (what the responder wraps in a RNDIS packet and publishes). Both seams are tested against the responder
 //! itself in `hypervkit-monitor`; this file tests the wiring.
 
@@ -9,10 +9,10 @@
 mod common;
 
 use common::{BCAST, Guest, eth};
-use hypervkit_monitor::netvsc::{
-    FrameSink, MAX_INJECT_FRAME, MAX_INJECT_QUEUE, NetvscLink, NetvscResponder,
+use hypervkit_monitor::netvsp::{
+    FrameSink, MAX_INJECT_FRAME, MAX_INJECT_QUEUE, NetVspLink, NetVspResponder,
 };
-use hypervkit_netport::{NetvscPort, Pump, SwitchHandle};
+use hypervkit_netport::{NetVspPort, Pump, SwitchHandle};
 
 const MAC_V: [u8; 6] = [0x02, 0, 0, 0, 0, 0x01];
 const MAC_N: [u8; 6] = [0x02, 0, 0, 0, 0, 0x02];
@@ -20,17 +20,17 @@ const MAC_M: [u8; 6] = [0x02, 0, 0, 0, 0, 0x03];
 
 /// A netvsc "guest": its link, the sink the responder would call, and the attachment.
 struct Nv {
-    link: NetvscLink,
+    link: NetVspLink,
     sink: hypervkit_netport::SwitchSink,
-    att: NetvscPort,
+    att: NetVspPort,
 }
 
 impl Nv {
     fn new(h: &SwitchHandle) -> Self {
-        let link = NetvscLink::new();
-        let att = NetvscPort::new(h.attach().unwrap(), link.clone());
+        let link = NetVspLink::new();
+        let att = NetVspPort::new(h.attach().unwrap(), link.clone());
         // The sink type plugs into the real responder.
-        let _responder = NetvscResponder::with_link(link.clone()).with_sink(Box::new(att.sink()));
+        let _responder = NetVspResponder::with_link(link.clone()).with_sink(Box::new(att.sink()));
         Self {
             link,
             sink: att.sink(),

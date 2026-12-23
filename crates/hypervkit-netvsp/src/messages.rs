@@ -1,6 +1,7 @@
 use hypervkit_vmbus::probe::Reply;
 
-use super::{NVSP_REPLY_LEN, RNDIS_MAX_TRANSFER, le32, rndis};
+use super::{RNDIS_MAX_TRANSFER, le32};
+use hypervkit_netvsc_protocol::{NVSP_REPLY_LEN, rndis};
 
 pub(super) fn completion(txid: u64, words: &[(usize, u32)]) -> Reply {
     let mut payload = vec![0u8; NVSP_REPLY_LEN];

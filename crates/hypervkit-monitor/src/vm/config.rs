@@ -17,7 +17,7 @@ use crate::storvsc::{StorProfile, StorvscResponder, StorvscStats};
 use hypervkit_hv::ic::IcProfile;
 use hypervkit_hv::ic::engine::EngineConfig;
 use hypervkit_hv::ic::timesync::ClockSource;
-use hypervkit_netvsc::{NetProfile, NetvscLink, NetvscResponder, NetvscStats, RECV_SECTION_SIZE};
+use hypervkit_netvsp::{NetProfile, NetVspLink, NetVspResponder, NetVspStats, RECV_SECTION_SIZE};
 use hypervkit_virtio::ata::AtaCompat;
 use hypervkit_virtio::blk::{BlkError, BlockBackend, ReadOnlyMemBackend, SECTOR};
 use hypervkit_vmbus::probe::{ProbeMemory, ProbeResponder, Reply};
@@ -168,15 +168,15 @@ pub struct VmConfig {
     /// **Needs [`GuestDialect::Windows`]** (the boot is refused otherwise). `None` by default: no channel is added and every
     /// byte is as before. Never written to; the report carries counters and never a path.
     pub windows_disk: Option<WindowsDisk>,
-    /// Offer a synthetic network channel ([`WINDOWS_NETVSC_INSTANCE`]) behind a host-owned [`NetvscLink`], served by the
+    /// Offer a synthetic network channel ([`WINDOWS_NETVSC_INSTANCE`]) behind a host-owned [`NetVspLink`], served by the
     /// Windows-shaped responder with [`VmConfig::netvsc_trailing_pad`] and [`VmConfig::netvsc_initial_link`]. No frame goes
     /// anywhere: the link has no peer. **Needs [`GuestDialect::Windows`]**. Off by default.
     pub windows_netvsc: bool,
-    /// Zero bytes the netvsc responder appends after every frame it delivers (`NetvscResponder::with_trailing_pad`; up to
+    /// Zero bytes the netvsc responder appends after every frame it delivers (`NetVspResponder::with_trailing_pad`; up to
     /// `RECV_SECTION_SIZE`). 0, the default, is the tight layout. Used by [`VmConfig::netvsc_factory`] too; non-zero needs
     /// [`GuestDialect::Windows`] at boot.
     pub netvsc_trailing_pad: usize,
-    /// The media state [`VmConfig::netvsc_factory`] asks the link to announce (`NetvscLink::set_link`): `Some(true)` up,
+    /// The media state [`VmConfig::netvsc_factory`] asks the link to announce (`NetVspLink::set_link`): `Some(true)` up,
     /// `Some(false)` down. `None`, the default, asks for nothing. Needs [`GuestDialect::Windows`] at boot.
     pub netvsc_initial_link: Option<bool>,
     // ---- windows_display: begin (own block) ----
@@ -962,8 +962,8 @@ impl VmConfig {
     #[must_use]
     pub fn netvsc_factory(
         &self,
-        link: NetvscLink,
-        shared: Arc<Mutex<NetvscStats>>,
+        link: NetVspLink,
+        shared: Arc<Mutex<NetVspStats>>,
     ) -> ProbeResponderFactory {
         if let Some(up) = self.netvsc_initial_link {
             link.set_link(up);
@@ -971,11 +971,11 @@ impl VmConfig {
         let profile = self.dialect.net_profile();
         let pad = self.netvsc_trailing_pad;
         if pad == 0 {
-            return NetvscResponder::factory_with_profile(profile, link, shared);
+            return NetVspResponder::factory_with_profile(profile, link, shared);
         }
         ProbeResponderFactory::new(move || {
             Box::new(
-                NetvscResponder::with_link_and_stats(link.clone(), Arc::clone(&shared))
+                NetVspResponder::with_link_and_stats(link.clone(), Arc::clone(&shared))
                     .with_profile(profile)
                     .with_trailing_pad(pad),
             )

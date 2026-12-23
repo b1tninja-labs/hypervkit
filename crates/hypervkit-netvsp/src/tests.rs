@@ -4,6 +4,7 @@
     clippy::range_plus_one
 )]
 use super::*;
+use hypervkit_netvsc_protocol::{DataError, NETWORK_CLASS, parse_rndis_data};
 use hypervkit_vmbus::probe::{ProbeResponder, Reply};
 use hypervkit_vmbus::probe_spec::ProbeSpec;
 use hypervkit_vmbus_protocol::packet::Packet;
@@ -35,7 +36,7 @@ fn init(min: u32, max: u32) -> Vec<u8> {
 
 #[test]
 fn init_reply_is_the_bytes_of_section_8() {
-    let mut r = NetvscResponder::new();
+    let mut r = NetVspResponder::new();
     let replies = r.on_packet(&packet(6, 1, &init(0x60001, 0x60001)));
     assert_eq!(replies.len(), 1);
     let reply = &replies[0];
@@ -51,7 +52,7 @@ fn init_reply_is_the_bytes_of_section_8() {
 
 #[test]
 fn init_whose_range_excludes_6_1_is_refused_with_status_0() {
-    let mut r = NetvscResponder::new();
+    let mut r = NetVspResponder::new();
     for (min, max) in [(0x60000, 0x60000), (2, 0x50000), (0x60002, 0x60002)] {
         let replies = r.on_packet(&packet(6, 9, &init(min, max)));
         let p = &replies[0].payload;
@@ -67,7 +68,7 @@ fn init_whose_range_excludes_6_1_is_refused_with_status_0() {
 
 #[test]
 fn ndis_config_and_ver_are_silent_and_counted() {
-    let mut r = NetvscResponder::new();
+    let mut r = NetVspResponder::new();
     assert!(
         r.on_packet(&packet(6, u64::MAX - 2, &msg(&[(0, 0x7d), (4, 1514)])))
             .is_empty()
@@ -86,7 +87,7 @@ fn ndis_config_and_ver_are_silent_and_counted() {
 
 #[test]
 fn recv_buf_reply_has_one_section_at_offset_0() {
-    let mut r = NetvscResponder::new();
+    let mut r = NetVspResponder::new();
     let replies = r.on_packet(&packet(6, 7, &msg(&[(0, 0x65), (4, 0x1234), (8, 0xcafe)])));
     let reply = &replies[0];
     assert_eq!(
@@ -110,7 +111,7 @@ fn recv_buf_reply_has_one_section_at_offset_0() {
 
 #[test]
 fn send_buf_reply_carries_the_section_size() {
-    let mut r = NetvscResponder::new();
+    let mut r = NetVspResponder::new();
     let replies = r.on_packet(&packet(6, 8, &msg(&[(0, 0x68), (4, 0x77)])));
     let p = &replies[0].payload;
     assert_eq!(replies[0].packet_type, 0xb);
@@ -123,7 +124,7 @@ fn send_buf_reply_carries_the_section_size() {
 
 #[test]
 fn rndis_gpa_direct_is_counted_and_dropped() {
-    let mut r = NetvscResponder::new();
+    let mut r = NetVspResponder::new();
     assert!(r.on_packet(&packet(9, 3, &[0u8; 80])).is_empty());
     assert!(r.on_packet(&packet(0xb, 3, &[0u8; 8])).is_empty());
     assert!(r.on_packet(&packet(7, 3, &[0u8; 8])).is_empty());
@@ -136,7 +137,7 @@ fn rndis_gpa_direct_is_counted_and_dropped() {
 
 #[test]
 fn short_and_unknown_inband_packets_are_dropped() {
-    let mut r = NetvscResponder::new();
+    let mut r = NetVspResponder::new();
     for len in [0usize, 4, 8] {
         let mut payload = vec![0u8; len];
         if len >= 4 {
@@ -158,7 +159,7 @@ fn short_and_unknown_inband_packets_are_dropped() {
 
 #[test]
 fn garbage_never_panics_and_counters_stay_consistent() {
-    let mut r = NetvscResponder::new();
+    let mut r = NetVspResponder::new();
     let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
     let mut next = || {
         seed ^= seed << 13;
@@ -194,11 +195,11 @@ fn garbage_never_panics_and_counters_stay_consistent() {
 
 #[test]
 fn shared_stats_follow_the_responder() {
-    let shared = Arc::new(Mutex::new(NetvscStats::default()));
-    let factory = NetvscResponder::factory_with_shared_stats(Arc::clone(&shared));
+    let shared = Arc::new(Mutex::new(NetVspStats::default()));
+    let factory = NetVspResponder::factory_with_shared_stats(Arc::clone(&shared));
     let spec = ProbeSpec::new(NETWORK_CLASS, [1; 16], "n").with_responder(factory);
     assert!(spec.responder.is_some());
-    let mut r = NetvscResponder::with_shared_stats(Arc::clone(&shared));
+    let mut r = NetVspResponder::with_shared_stats(Arc::clone(&shared));
     let _ = r.on_packet(&packet(6, 1, &init(0x60001, 0x60001)));
     assert_eq!(shared.lock().unwrap().init_accepted, 1);
 }
@@ -217,7 +218,7 @@ const REQ_PFN: u64 = 0x100;
 struct World {
     mem: SparseMemory,
     table: BTreeMap<u32, Vec<u64>>,
-    r: NetvscResponder,
+    r: NetVspResponder,
 }
 
 impl World {
@@ -232,7 +233,7 @@ impl World {
         }
         let mut table = BTreeMap::new();
         table.insert(RECV_HANDLE, pfns);
-        let mut r = NetvscResponder::new();
+        let mut r = NetVspResponder::new();
         let _ = r.on_packet(&packet(
             6,
             2,
@@ -521,7 +522,7 @@ fn a_request_may_cross_a_page_in_two_ranges_or_one_range_with_two_pfns() {
 
 #[test]
 fn an_inband_send_rndis_pkt_is_completed_without_being_read() {
-    let mut r = NetvscResponder::new();
+    let mut r = NetVspResponder::new();
     let replies = r.on_packet(&packet(
         6,
         0x77,
@@ -661,7 +662,7 @@ fn without_a_receive_buffer_or_with_a_bad_one_the_answer_is_not_written_but_the_
  {
     // No RECV_BUF seen.
     let mut w = World::new();
-    w.r = NetvscResponder::new();
+    w.r = NetVspResponder::new();
     let p = w.request(1, 0, &rndis_req(2, 1, &[1, 0, 0x4000]));
     assert_completion_only(&w.send(&p), 1, "no receive buffer");
     assert_eq!(w.r.stats().rndis_memory_errors, 1);
@@ -1048,11 +1049,11 @@ const SEND_PAGES: u64 = 255;
 const SEND_SECTIONS: usize = 170;
 const DATA_PFN: u64 = 0x200;
 
-/// A [`World`] whose guest also registered a send buffer, with a [`NetvscLink`] to read the sink and feed the queue.
-fn data_world() -> (World, NetvscLink) {
+/// A [`World`] whose guest also registered a send buffer, with a [`NetVspLink`] to read the sink and feed the queue.
+fn data_world() -> (World, NetVspLink) {
     let mut w = World::new();
-    let link = NetvscLink::new();
-    w.r = NetvscResponder::with_link(link.clone());
+    let link = NetVspLink::new();
+    w.r = NetVspResponder::with_link(link.clone());
     let _ = w.r.on_packet(&packet(
         6,
         2,
@@ -1280,7 +1281,7 @@ fn parse_rndis_data_returns_only_a_frame_wholly_inside_the_message() {
 #[test]
 fn inband_data_without_memory_or_a_send_buffer_is_completed_and_counted() {
     // No memory access: the packet is completed as before.
-    let mut r = NetvscResponder::new();
+    let mut r = NetVspResponder::new();
     let replies = r.on_packet(&inband_send(5, 0, 0, 104));
     assert_completion_only(&replies, 5, "no memory");
     assert_eq!(
@@ -1472,7 +1473,7 @@ fn the_default_sink_keeps_the_last_sixteen_frames_and_a_custom_sink_sees_every_f
     }
     let seen = Arc::new(Mutex::new(Vec::new()));
     let (mut w, link) = data_world();
-    w.r = NetvscResponder::with_link(link.clone()).with_sink(Box::new(Collect(Arc::clone(&seen))));
+    w.r = NetVspResponder::with_link(link.clone()).with_sink(Box::new(Collect(Arc::clone(&seen))));
     let _ =
         w.r.on_packet(&packet(6, 2, &msg(&[(0, 0x68), (4, SEND_HANDLE)])));
     for i in 0..40usize {
@@ -1491,7 +1492,7 @@ fn the_default_sink_keeps_the_last_sixteen_frames_and_a_custom_sink_sees_every_f
 
 // ---- Stage 3: host to guest ----
 
-fn inject(link: &NetvscLink, frame: &[u8]) {
+fn inject(link: &NetVspLink, frame: &[u8]) {
     link.inject_frame(frame).unwrap();
 }
 
@@ -1528,7 +1529,7 @@ fn published(w: &World, t: &Reply) -> Vec<u8> {
 
 #[test]
 fn inject_frame_refuses_what_cannot_be_delivered_and_counts_each_refusal() {
-    let link = NetvscLink::new();
+    let link = NetVspLink::new();
     assert_eq!(link.inject_frame(&[]), Err(InjectRefused::TooShort));
     assert_eq!(link.inject_frame(&[0; 13]), Err(InjectRefused::TooShort));
     assert_eq!(
@@ -1538,7 +1539,7 @@ fn inject_frame_refuses_what_cannot_be_delivered_and_counts_each_refusal() {
     assert_eq!(MAX_INJECT_FRAME, 1684);
     assert_eq!(link.inject_frame(&[0; 14]), Ok(()));
     assert_eq!(link.inject_frame(&vec![0; MAX_INJECT_FRAME]), Ok(()));
-    let r = NetvscResponder::with_link(link.clone());
+    let r = NetVspResponder::with_link(link.clone());
     assert_eq!(
         r.inject_frame(&[0; 60]),
         Ok(()),
@@ -1551,7 +1552,7 @@ fn inject_frame_refuses_what_cannot_be_delivered_and_counts_each_refusal() {
 
 #[test]
 fn the_inject_queue_holds_sixty_four_frames_and_refuses_the_sixty_fifth() {
-    let link = NetvscLink::new();
+    let link = NetVspLink::new();
     for i in 0..MAX_INJECT_QUEUE {
         link.inject_frame(&eth(i as u8, 0x0800, 60)).unwrap();
     }
@@ -1562,14 +1563,14 @@ fn the_inject_queue_holds_sixty_four_frames_and_refuses_the_sixty_fifth() {
         );
     }
     assert_eq!(link.queue_len(), 64);
-    let r = NetvscResponder::with_link(link);
+    let r = NetVspResponder::with_link(link);
     let s = r.stats();
     assert_eq!((s.inject_queued, s.inject_refused_full), (64, 3));
 }
 
 #[test]
 fn a_reset_between_the_responders_read_and_pop_does_not_cost_the_next_frame() {
-    let link = NetvscLink::new();
+    let link = NetVspLink::new();
     link.inject_frame(&eth(1, 0x0800, 60)).unwrap();
     link.inject_frame(&eth(2, 0x0800, 60)).unwrap();
     let (read, epoch) = link.front().unwrap();
@@ -1591,7 +1592,7 @@ fn a_reset_between_the_responders_read_and_pop_does_not_cost_the_next_frame() {
 fn concurrent_responder_pops_and_resets_account_for_every_frame_exactly_once() {
     use std::sync::{Barrier, atomic::AtomicBool, atomic::Ordering};
     const N: usize = 3000;
-    let link = NetvscLink::new();
+    let link = NetVspLink::new();
     let barrier = Arc::new(Barrier::new(3));
     let done = Arc::new(AtomicBool::new(false));
     let tag = |f: &[u8]| usize::from(f[5]) | (usize::from(f[4]) << 8);
@@ -1782,7 +1783,7 @@ fn queued_frames_are_delivered_in_order_across_polls_as_the_guest_completes_them
 #[test]
 fn no_receive_buffer_keeps_the_frame_queued_and_a_revoke_stops_delivery() {
     let (mut w, link) = data_world();
-    w.r = NetvscResponder::with_link(link.clone());
+    w.r = NetVspResponder::with_link(link.clone());
     inject(&link, &eth(1, 0x0800, 60));
     assert!(poll(&mut w).is_empty());
     assert_eq!((link.queue_len(), w.r.stats().inject_no_buffer), (1, 1));
@@ -1936,7 +1937,7 @@ mod host_scope {
     fn a_recv_buf_naming_the_channels_ring_or_another_channels_gpadl_is_refused() {
         let mut host = Host::new(vec![Offer::new([0x39; 16], [0x11; 16], 1)]);
         let id = host.offer_probe(NETWORK_CLASS, [0x42; 16], "net");
-        host.set_probe_responder(id, Box::new(NetvscResponder::new()));
+        host.set_probe_responder(id, Box::new(NetVspResponder::new()));
         let mut mem = SparseMemory::new();
         let make = |host: &mut Host, mem: &mut SparseMemory, relid, handle, first: u64, n: u64| {
             let pfns: Vec<u64> = (first..first + n).collect();
@@ -1988,8 +1989,8 @@ mod host_scope {
     fn an_injected_frame_reaches_the_guests_ring_through_a_real_host() {
         let mut host = Host::new(vec![Offer::new([0x39; 16], [0x11; 16], 1)]);
         let id = host.offer_probe(NETWORK_CLASS, [0x42; 16], "net");
-        let link = NetvscLink::new();
-        host.set_probe_responder(id, Box::new(NetvscResponder::with_link(link.clone())));
+        let link = NetVspLink::new();
+        host.set_probe_responder(id, Box::new(NetVspResponder::with_link(link.clone())));
         let mut mem = SparseMemory::new();
         let make = |host: &mut Host, mem: &mut SparseMemory, handle, first: u64, n: u64| {
             let pfns: Vec<u64> = (first..first + n).collect();

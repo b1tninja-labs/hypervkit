@@ -1,0 +1,11 @@
+[package]
+name = "hypervkit-netvsc-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-netvsc-protocol: what the two ends of the synthetic network device agree on (NVSP, RNDIS, the class GUID, data framing); no_std, no I/O"
+publish = false
+
+[lints]
+workspace = true

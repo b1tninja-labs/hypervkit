@@ -2,10 +2,11 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use super::{MIN_FRAME, RECENT_FRAMES};
+use super::RECENT_FRAMES;
+use hypervkit_netvsc_protocol::MIN_FRAME;
 
 #[cfg(doc)]
-use super::MAX_FRAME;
+use hypervkit_netvsc_protocol::MAX_FRAME;
 
 /// What a [`FrameSink`] is told about a frame the guest sent: the two MACs, the EtherType and the length. Never the
 /// payload.

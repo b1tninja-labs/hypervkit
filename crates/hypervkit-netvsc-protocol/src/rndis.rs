@@ -6,7 +6,7 @@ pub const INIT_C: u32 = 0x8000_0002;
 pub const HALT: u32 = 3;
 /// `QUERY` request.
 pub const QUERY: u32 = 4;
-/// `RESET` request (12 bytes). Answered only under [`NetProfile::WindowsShaped`](crate::NetProfile).
+/// `RESET` request (12 bytes). Answered only under `NetProfile::WindowsShaped` (in `hypervkit-netvsp`).
 pub const RESET: u32 = 6;
 /// `RESET_C` (16 bytes: type, length, status, addressing-reset). **Inferred**, no guest code for it was read.
 pub const RESET_C: u32 = 0x8000_0006;
@@ -15,7 +15,7 @@ pub const KEEPALIVE: u32 = 8;
 /// `KEEPALIVE_C` (16 bytes: type, length, request id, status).
 pub const KEEPALIVE_C: u32 = 0x8000_0008;
 /// `INDICATE_STATUS`, host to guest (from byte 8: status, status buffer length, status buffer offset). Sent only under
-/// [`NetProfile::WindowsShaped`](crate::NetProfile), for a change of the media state
+/// `NetProfile::WindowsShaped` (in `hypervkit-netvsp`), for a change of the media state
 /// (`docs/ghidra-netvsc-datapath-findings.md` I1).
 pub const INDICATE: u32 = 7;
 /// Status of a media-connect indication (`NDIS_STATUS_MEDIA_CONNECT`, the number read from the decompile, the NDIS name
