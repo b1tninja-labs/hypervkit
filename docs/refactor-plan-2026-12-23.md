@@ -390,6 +390,16 @@ Public API changes are expected, so test `use` lines may change and nothing else
 | 31 | `-storvsc`: init, INQUIRY, capacity, reads | unit tests; builds alone, `no_std` | +crate |
 | 32 | round-trip test in `-storvsp` | init to a disk read; a write is refused | dev edge only |
 
+**Step 3 is not done: it does not work as written** (found 2026-12-23, after step 2). The six traits are not one shape.
+`virtio`'s and `nic-legacy`'s are identical (`read` and `write` on a buffer). `vmbus::PageMemory::read` returns a new
+`Vec`. `boot`'s adds `size` and `zero`. `StringMemory` takes guest-virtual addresses through the page tables and returns
+a fault. `GuestWrite` is write-only, so that a responder gets bounded access and nothing more. Merging the first four
+changes the body of test implementations (at least twelve, in `boot`, `vmbus`, `whv` and `monitor`), which this
+section's "only `use` lines" rule forbids. Proposed instead: `-mem` holds `read` and `write` on a buffer; `virtio`,
+`nic-legacy` and `PageMemory` use it; `boot` extends it with `size` and `zero`; `StringMemory` and `GuestWrite` stay;
+this step may edit test implementations, with the same assertions and test count. Step 4 waits, because the ring code
+it moves uses `PageMemory`.
+
 Steps 4 to 9 take the shared formats out before later steps reshape the host code around them. Steps 27 to 32 are the guest drivers; they need steps 4, 5 and 7 (the
 disk round trip also 12) and may run earlier. Each ends by updating the crate map. `-client`, `-worker` and the agents are not steps here: each appears with its
 design stage (D:470-473), with content. Step 14 is due before the client's `console_attach`.
