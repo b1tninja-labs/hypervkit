@@ -11,7 +11,7 @@ use crate::hypercall::Effect;
 use crate::legacy_pci::LegacyMem;
 use crate::msr::MsrOutcome;
 use crate::pci_host::PciHost;
-use hypervkit_sys::{
+use hypervkit_whv::{
     EXIT_HALT, EXIT_HYPERCALL, EXIT_INTERRUPT_WINDOW, EXIT_IO_PORT, EXIT_MEMORY_ACCESS,
     EXIT_MSR_ACCESS, ExitContext, GuestMemory, HResult, InterruptControl, IoPortContext,
     REG_PENDING_EVENT, RegisterValue, reg,
@@ -376,7 +376,7 @@ impl Monitor {
             // stays on the instruction. Under `ReadZeroWriteIgnore` an unknown access comes back as `Read(0)` or `Written`.
             MsrOutcome::Fault => Some(hv.set_registers(
                 vp,
-                &[(REG_PENDING_EVENT, hypervkit_sys::pending_gp_fault())],
+                &[(REG_PENDING_EVENT, hypervkit_whv::pending_gp_fault())],
             )),
         }
     }

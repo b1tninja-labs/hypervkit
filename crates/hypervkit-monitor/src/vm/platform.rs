@@ -4,8 +4,8 @@
 use super::{
     PM1A_CNT_PORT, PM1A_EVT_PORT, S5_SLP_TYP, SCI_INT, SLEEP_CONTROL_PORT, SLEEP_STATUS_PORT,
 };
-use hypervkit_sys::GuestMemory;
 use hypervkit_vmbus::PageMemory;
+use hypervkit_whv::GuestMemory;
 
 /// Guest memory as the VMBus ring code sees it.
 pub(super) struct Mem<'a>(pub(super) &'a mut GuestMemory);

@@ -4,7 +4,7 @@ Pure models of the legacy chipset devices a UEFI or Windows guest probes (`docs/
 (`ioapic`), an HPET (`hpet`), an MC146818 RTC with CMOS RAM (`rtc`) and a dual 8259 PIC (`pic`). No `unsafe`, no I/O, no threads,
 no dependencies, no other workspace crate. Time enters through the `Clock` (monotonic nanoseconds) and `TimeSource` (wall
 seconds) traits; interrupts leave as small values (`ioapic::Delivery`, `hpet::Fire`) that the caller converts, for example to
-`hypervkit_sys::interrupt::InterruptControl`. Nothing here has run in a guest.
+`hypervkit_whv::interrupt::InterruptControl`. Nothing here has run in a guest.
 
 ## Sources
 

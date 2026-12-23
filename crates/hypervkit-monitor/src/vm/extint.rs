@@ -38,7 +38,7 @@
 //! [`ChipsetHost::with_extint_delivery`] was used, which `VmConfig::legacy_irq` does.
 
 use super::{Hypervisor, Monitor};
-use hypervkit_sys::{
+use hypervkit_whv::{
     DELIVERABILITY_INTERRUPT_NOTIFICATION, INTERNAL_ACTIVITY_HALT_SUSPEND,
     REG_DELIVERABILITY_NOTIFICATIONS, REG_INTERNAL_ACTIVITY_STATE, REG_INTERRUPT_STATE,
     REG_PENDING_INTERRUPTION, RegisterValue, pending_external_interrupt, reg,

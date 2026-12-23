@@ -1,9 +1,9 @@
 //! Creates, sets up and deletes ONE empty partition: no guest memory, no virtual processor, no guest code.
 //!
 //! `#[ignore]` so that a routine `cargo test` never creates a partition on the host. The owner approved this run in
-//! chat on 2026-12-17; run it on purpose with `cargo test -p hypervkit-sys --test partition -- --ignored --nocapture`.
+//! chat on 2026-12-17; run it on purpose with `cargo test -p hypervkit-whv --test partition -- --ignored --nocapture`.
 
-use hypervkit_sys::{HResult, Partition, hypervisor_present};
+use hypervkit_whv::{HResult, Partition, hypervisor_present};
 
 #[test]
 #[ignore = "creates a hypervisor partition on the host; run on purpose"]

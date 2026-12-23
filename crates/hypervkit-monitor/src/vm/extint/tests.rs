@@ -6,7 +6,7 @@ use super::{EXTINT_ARMED_RECHECK, EXTINT_RETRY, can_take_external_interrupt};
 use crate::bus::IoAccess;
 use crate::chipset_host::ChipsetHost;
 use crate::clock::ManualClock;
-use hypervkit_sys::{
+use hypervkit_whv::{
     DELIVERABILITY_INTERRUPT_NOTIFICATION, EXIT_INTERRUPT_WINDOW, ExitContext, GuestMemory,
     HResult, INTERNAL_ACTIVITY_HALT_SUSPEND, InterruptControl, REG_DELIVERABILITY_NOTIFICATIONS,
     REG_INTERNAL_ACTIVITY_STATE, REG_INTERRUPT_STATE, REG_PENDING_INTERRUPTION, RegisterValue, Run,

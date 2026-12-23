@@ -179,7 +179,7 @@ impl fmt::Display for PciHostError {
 impl std::error::Error for PciHostError {}
 
 /// Adapts the partition's memory block to the virtio crate's memory trait.
-pub struct VirtioMem<'a>(pub &'a mut hypervkit_sys::GuestMemory);
+pub struct VirtioMem<'a>(pub &'a mut hypervkit_whv::GuestMemory);
 
 impl GuestMemory for VirtioMem<'_> {
     fn read(&self, gpa: u64, buf: &mut [u8]) -> bool {
@@ -526,7 +526,7 @@ impl PciHost {
         &mut self,
         gpa: u64,
         size: usize,
-        memory: &mut hypervkit_sys::GuestMemory,
+        memory: &mut hypervkit_whv::GuestMemory,
     ) -> Option<u64> {
         let mut data = [0u8; 8];
         let data = data.get_mut(..size)?;
@@ -549,7 +549,7 @@ impl PciHost {
         gpa: u64,
         size: usize,
         value: u64,
-        memory: &mut hypervkit_sys::GuestMemory,
+        memory: &mut hypervkit_whv::GuestMemory,
     ) -> bool {
         let bytes = value.to_le_bytes();
         let Some(data) = bytes.get(..size) else {
@@ -579,7 +579,7 @@ impl PciHost {
     /// Serves the queues for host-produced work (console input, frames the network backend has queued) and for work a
     /// per-call budget left over. The console is skipped only when it has neither. Input held back for "after the guest
     /// wrote" is released here once the console has output.
-    pub fn pump(&mut self, memory: &mut hypervkit_sys::GuestMemory) {
+    pub fn pump(&mut self, memory: &mut hypervkit_whv::GuestMemory) {
         if !self.reply.is_empty() && !self.output().is_empty() {
             let reply = std::mem::take(&mut self.reply);
             let taken = self.push_input(&reply);

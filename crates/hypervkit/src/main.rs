@@ -17,7 +17,7 @@ use hypervkit_monitor::{
     Ending, FollowHandle, FrameSource, ProbeSpec, SystemClock, TerminalFollow, Vm, VmConfig,
     VmError,
 };
-use hypervkit_sys::{RawConsole, RawModeError, VtConsole};
+use hypervkit_whv::{RawConsole, RawModeError, VtConsole};
 
 fn main() -> ExitCode {
     // `args_os`, not `args`: an argument that is not Unicode is a usage error, not a panic.
@@ -49,7 +49,7 @@ fn main() -> ExitCode {
 
 fn info() {
     println!("hvmkit {}", env!("CARGO_PKG_VERSION"));
-    match hypervkit_sys::hypervisor_present() {
+    match hypervkit_whv::hypervisor_present() {
         Ok(true) => println!("Windows Hypervisor Platform: present"),
         Ok(false) => println!("Windows Hypervisor Platform: not present"),
         Err(error) => println!("Windows Hypervisor Platform: unknown ({error:?})"),
@@ -302,9 +302,9 @@ fn start_serial_stdin(vm: &Vm) -> Option<RawConsole> {
         match end {
             PumpEnd::Quit => input.stop_run(),
             // Nothing reads any more, so give the keys (Ctrl-C included) back to the system.
-            PumpEnd::Eof => hypervkit_sys::restore_now(),
+            PumpEnd::Eof => hypervkit_whv::restore_now(),
             PumpEnd::Failed(why) => {
-                hypervkit_sys::restore_now();
+                hypervkit_whv::restore_now();
                 eprintln!("hvmkit: serial stdin: reading failed: {why}");
             }
         }

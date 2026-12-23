@@ -8,7 +8,7 @@
 //! `stop_state` already uses (base, limit, selector, attributes), a table register is shown raw because its layout here is
 //! **unconfirmed (from memory)**.
 
-use hypervkit_sys::{RegisterName, RegisterValue};
+use hypervkit_whv::{RegisterName, RegisterValue};
 use std::fmt::Write as _;
 use std::io::{self, Write};
 

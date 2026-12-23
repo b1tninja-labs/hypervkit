@@ -32,7 +32,7 @@
 //! * Elements completed before a fault stay completed and the returned registers reflect them.
 
 use super::hypervisor::Hypervisor;
-use hypervkit_sys::{
+use hypervkit_whv::{
     HResult, IoPortContext, RegisterValue, SegmentOverride, TranslateFlags, TranslateResult, reg,
 };
 

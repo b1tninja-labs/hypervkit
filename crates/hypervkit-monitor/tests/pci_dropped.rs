@@ -8,7 +8,7 @@
 
 use hypervkit_monitor::pci_host::MEM64_BASE;
 use hypervkit_monitor::{IoAccess, PciDevices, PciHost};
-use hypervkit_sys::GuestMemory;
+use hypervkit_whv::GuestMemory;
 
 const RAM: usize = 1 << 20;
 const AVAIL_TX: u64 = 0x12000;

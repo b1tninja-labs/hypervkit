@@ -40,8 +40,8 @@
 use super::Monitor;
 use super::mmio_bridge::{self, BridgeError};
 use super::string_io::{AddrWidth, MAX_STRING_ELEMENTS};
-use hypervkit_sys::mmio_decode::{CodeMode, Refusal, Segment, StringInsn, StringOp};
-use hypervkit_sys::{AccessType, HResult, MemoryAccess, RegisterValue, reg};
+use hypervkit_whv::mmio_decode::{CodeMode, Refusal, Segment, StringInsn, StringOp};
+use hypervkit_whv::{AccessType, HResult, MemoryAccess, RegisterValue, reg};
 
 /// The most elements one exit moves: the cap of string port I/O, reused (the host's choice, not an observed value).
 pub(super) const MAX_MMIO_STRING_ELEMENTS: u64 = MAX_STRING_ELEMENTS;

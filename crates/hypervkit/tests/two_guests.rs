@@ -262,7 +262,7 @@ fn two_guests_on_one_switch_without_a_peer_see_each_others_broadcasts() {
 #[test]
 #[ignore = "creates two bare hypervisor partitions at once in one process, no virtual processor, no guest code (256 MiB and 1 MiB of memory); owner approved 2026-12-19; run on purpose"]
 fn two_bare_partitions_which_mapping_does_the_second_one_refuse() {
-    use hypervkit_sys::{GuestMemory, Partition};
+    use hypervkit_whv::{GuestMemory, Partition};
     // Memory first: it is dropped after the partitions that map it.
     let mut mem_a = GuestMemory::new(256 * 1024 * 1024).expect("memory A");
     let mut mem_b_small = GuestMemory::new(4096).expect("memory B small");
@@ -299,7 +299,7 @@ fn two_bare_partitions_which_mapping_does_the_second_one_refuse() {
 #[test]
 #[ignore = "creates two bare hypervisor partitions at once in one process, no virtual processor, no guest code (4 KiB of memory each); owner approved 2026-12-19; run on purpose"]
 fn two_bare_partitions_does_the_order_of_the_mappings_matter() {
-    use hypervkit_sys::{GuestMemory, Partition};
+    use hypervkit_whv::{GuestMemory, Partition};
     let mut mem_a = GuestMemory::new(4096).expect("memory A");
     let mut mem_b = GuestMemory::new(4096).expect("memory B");
     let make = |name: &str| {

@@ -41,7 +41,7 @@ at 34.99 s and 35.29 s of guest time, `ended: guest powered off` after 43617 exi
 
 ## run-guest-tests.ps1
 
-Runs the `#[ignore]` partition tests of `crates/hypervkit-monitor/tests/linux.rs`, `crates/hypervkit-sys/tests/*.rs` and, since 48c7c0e,
+Runs the `#[ignore]` partition tests of `crates/hypervkit-monitor/tests/linux.rs`, `crates/hypervkit-whv/tests/*.rs` and, since 48c7c0e,
 `crates/hypervkit/tests/real_net_probe.rs` one at a time. These tests create hypervisor partitions on the host, so the script refuses to run unless
 `-IKnowThisStartsPartitions` is given, and only with the owner's word in chat for the session (`AGENTS.md`).
 The approved envelope is 1 partition at a time, at most 2 vCPUs, 256 MiB, 60 s, no disk or network; the script has
@@ -50,7 +50,7 @@ no parameter to change it (the limits live in the tests). `real_net_probe.rs` as
 It scans only those three places, so the ignored tests of `crates/hypervkit-monitor/tests/kvp_linux.rs` (2),
 `crates/hypervkit-monitor/tests/probe_linux.rs` (3), `crates/hypervkit-monitor/tests/storvsc_linux.rs` (2) and
 `crates/hypervkit-monitor/tests/netvsc_linux.rs` (3) are not listed by `-List` and are not run by it: `-List` printed 26
-ignored tests (11 + 15) at 7567e11 and at 712c29f, and 27 (11 + 15 + 1) on 2026-12-19 on a scratch copy of HEAD 1687349 (`(27 ignored tests; nothing was run)`, a static scan), and the workspace holds 37 at 1687349 (`--ignored --list`, 2026-12-19: 1 in `crates/hypervkit/tests/real_net_probe.rs`, 15 in `hypervkit-sys`, 21 in `hypervkit-monitor`; 36 at 712c29f and 66a3610, 34 at f3c4f8d: the two new ones are in `netvsc_linux.rs`). The one ignored test added since 66a3610 is `real_net_probe.rs`, which is why the script gained its third place. `-Filter` matches the test's name, not its file: `-List -Filter net_probe` printed `(0 ignored tests; nothing was run)` at 1687349, and `-Filter the_real_guest` printed the one test.
+ignored tests (11 + 15) at 7567e11 and at 712c29f, and 27 (11 + 15 + 1) on 2026-12-19 on a scratch copy of HEAD 1687349 (`(27 ignored tests; nothing was run)`, a static scan), and the workspace holds 37 at 1687349 (`--ignored --list`, 2026-12-19: 1 in `crates/hypervkit/tests/real_net_probe.rs`, 15 in `hypervkit-whv`, 21 in `hypervkit-monitor`; 36 at 712c29f and 66a3610, 34 at f3c4f8d: the two new ones are in `netvsc_linux.rs`). The one ignored test added since 66a3610 is `real_net_probe.rs`, which is why the script gained its third place. `-Filter` matches the test's name, not its file: `-List -Filter net_probe` printed `(0 ignored tests; nothing was run)` at 1687349, and `-Filter the_real_guest` printed the one test.
 The script was not edited for the ten it omits, so the storvsc (including the stage 2 absent-target test), netvsc, KVP and probe real-guest tests are run by hand,
 with the owner's word in chat, as `cargo test -p hypervkit-monitor --test <name> -- --ignored --nocapture`.
 

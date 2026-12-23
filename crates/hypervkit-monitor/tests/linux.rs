@@ -1,5 +1,5 @@
 //! Boots the host's WSL2 kernel with `hypervkit-monitor` and checks the `VMBus` integration-component exchanges, as the
-//! prototype `hypervkit-sys/tests/linux.rs` does with its own copies of the same logic.
+//! prototype `hypervkit-whv/tests/linux.rs` does with its own copies of the same logic.
 //!
 //! `#[ignore]`: creates a hypervisor partition and runs a real kernel for up to a minute. Run on purpose, with the
 //! owner's word (PLAN.md D3): `cargo test -p hypervkit-monitor --test linux -- --ignored --nocapture`.

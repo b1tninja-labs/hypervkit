@@ -4,9 +4,9 @@
 //!
 //! `#[ignore]`: creates a hypervisor partition. The owner approved partition test runs on 2026-12-19.
 //! With `HVMKIT_APIC_OVERRIDE=1` the per-VP topology overrides are set first (`docs/apic-id-notes.md`, section 10).
-//! Run on purpose: `cargo test -p hypervkit-sys --test apic -- --ignored --nocapture`.
+//! Run on purpose: `cargo test -p hypervkit-whv --test apic -- --ignored --nocapture`.
 
-use hypervkit_sys::{Partition, hypervisor_present};
+use hypervkit_whv::{Partition, hypervisor_present};
 
 const LOCAL_APIC_EMULATION_MODE: u32 = 0x0000_1005;
 const INITIAL_APIC_ID: u32 = 0x0000_200C;

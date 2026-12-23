@@ -1279,8 +1279,8 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         Some(v) => Some(number(
             "--tsc-hz",
             v,
-            hypervkit_sys::MIN_PROCESSOR_CLOCK_HZ,
-            hypervkit_sys::MAX_PROCESSOR_CLOCK_HZ,
+            hypervkit_whv::MIN_PROCESSOR_CLOCK_HZ,
+            hypervkit_whv::MAX_PROCESSOR_CLOCK_HZ,
         )?),
     };
     let mut probes: Vec<ProbeOption> = Vec::new();

@@ -1,7 +1,7 @@
 //! Round 5 survivors, row 11 (docs/mutation-audit-round5-2026-12-20.md): `clock_frequency.rs:30` and `:32`, the interrupt
 //! clock limits, pinned by literal values and not by the constants.
 
-use hypervkit_sys::{interrupt_clock_hz_is_valid, processor_clock_hz_is_valid};
+use hypervkit_whv::{interrupt_clock_hz_is_valid, processor_clock_hz_is_valid};
 
 #[test]
 fn the_interrupt_clock_limits_are_1_mhz_and_10_ghz() {

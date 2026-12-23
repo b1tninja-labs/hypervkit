@@ -17,7 +17,7 @@ use crate::clock::{Clock, SystemClock};
 use crate::devices::SleepRegs;
 use crate::pci_host::PciHost;
 use hypervkit_boot::boot::{self, BOOT_CS, BOOT_DS};
-use hypervkit_sys::{
+use hypervkit_whv::{
     Capabilities, GuestMemory, HResult, Partition, RegisterValue, TranslateFlags, TranslateResult,
     hypervisor_present, reg,
 };

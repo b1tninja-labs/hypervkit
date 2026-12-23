@@ -7,7 +7,7 @@ control requests of a guest's probe and carries Ethernet frames both ways throug
 
 Its only dependency is `hypervkit-vmbus`. It was `hypervkit_monitor::netvsc` until the extraction of `docs/organization-review.md`;
 `hypervkit-monitor` still re-exports the crate as `hypervkit_monitor::netvsc`, so both paths name the same items, and
-`hypervkit-netport` (and so `hypervkit-netpeer`) depends on this crate instead of the monitor and `hypervkit-sys`.
+`hypervkit-netport` (and so `hypervkit-netpeer`) depends on this crate instead of the monitor and `hypervkit-whv`.
 
 ## Layout
 

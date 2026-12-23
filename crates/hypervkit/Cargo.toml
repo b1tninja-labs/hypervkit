@@ -12,7 +12,7 @@ publish = false # remove once the name is confirmed free: python names.py --crat
 workspace = true
 
 [dependencies]
-hypervkit-sys = { path = "../hypervkit-sys" }
+hypervkit-whv = { path = "../hypervkit-whv" }
 hypervkit-monitor = { path = "../hypervkit-monitor" }
 hypervkit-netport = { path = "../hypervkit-netport" }
 hypervkit-netpeer = { path = "../hypervkit-netpeer" }

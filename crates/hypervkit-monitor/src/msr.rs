@@ -2,7 +2,7 @@
 //!
 //! The platform implements the MSRs a hypervisor must; for one it does not, the guest gets `#GP`. A Linux guest on an AMD
 //! host probes a few of them anyway (first real boot, 2026-12-19, kernel 6.6.87.2, `docs/boot-log-notes.md`). Each entry
-//! below is installed in the partition's MSR action list (`hypervkit_sys::MsrAction::Exit`) where the platform accepts it.
+//! below is installed in the partition's MSR action list (`hypervkit_whv::MsrAction::Exit`) where the platform accepts it.
 //!
 //! The platform refuses one of them in the action list (`0xC001001F`), so the partition also asks for every MSR it does not
 //! implement to come back as an exit (`X64MsrExitBitmap.UnhandledMsrs`). That catch-all also intercepts reads the platform
@@ -15,7 +15,7 @@
 //! `MSR_AMD64_NB_CFG`, `MSR_K7_HWCR`) as remembered, and from the guest's own log lines. What the table guarantees is what
 //! the guest observed, not what the silicon does.
 
-use hypervkit_sys::{MsrAccess, MsrAction, MsrActionEntry};
+use hypervkit_whv::{MsrAccess, MsrAction, MsrActionEntry};
 use std::collections::BTreeMap;
 use std::fmt;
 

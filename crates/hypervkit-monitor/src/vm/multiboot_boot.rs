@@ -5,14 +5,14 @@
 //!
 //! 1. [`prepare`] (before the partition exists) checks the request ([`MultibootBoot::validate`]), runs
 //!    [`hypervkit_boot::loader::load`] into guest memory, writes the flat GDT ([`crate::multiboot_entry::place_gdt`]) and
-//!    builds [`hypervkit_sys::Entry32`] ([`crate::multiboot_entry::entry32`]). It returns the register image and the
+//!    builds [`hypervkit_whv::Entry32`] ([`crate::multiboot_entry::entry32`]). It returns the register image and the
 //!    [`MultibootReport`] of what went where.
 //! 2. [`Prepared::apply`] (after the virtual processor exists) writes that image to processor 0 through a
 //!    [`RegisterWriter`], which the partition implements and a test fakes.
 //!
 //! **Unverified: no partition has run this.** Whether WHP accepts the register image (`CR0` with `PE` only, flat 32-bit
 //! segments with `CS` 0x10 and the data selectors 0x18, `GDTR` at [`crate::multiboot_entry::DEFAULT_GDT_BASE`], paging and
-//! long mode off) is the open question recorded in `hypervkit_sys::regs`; the first run settles it. The Multiboot facts
+//! long mode off) is the open question recorded in `hypervkit_whv::regs`; the first run settles it. The Multiboot facts
 //! used are the second-hand reading described in `hypervkit_boot::loader`, unconfirmed by this session. The default
 //! (no [`VmConfig::multiboot`]) leaves the Linux boot path as it was, byte for byte.
 //!
@@ -27,8 +27,8 @@ use hypervkit_boot::elf::{GuestMemory as BootMemory, MAX_LOAD_BYTES};
 use hypervkit_boot::loader::{self, LoadError, LoadRequest, MAX_MODULE_BYTES, ModuleImage};
 use hypervkit_boot::multiboot::{self, MultibootError};
 use hypervkit_boot::smp_tables::{self, AcpiAt, Layout, MpAt, SmpError, SmpParams};
-use hypervkit_sys::{Entry32, HResult, Partition, RegisterValue};
 use hypervkit_virtio::blk::{BlkError, BlockBackend};
+use hypervkit_whv::{Entry32, HResult, Partition, RegisterValue};
 use std::fmt;
 use std::io::Read;
 use std::path::Path;
@@ -676,13 +676,13 @@ pub fn boot_into<M: BootMemory + ?Sized, W: RegisterWriter + ?Sized>(
 
 /// The host's guest memory as the loader's [`BootMemory`]. `size` is the bytes the partition maps.
 pub struct SysMemory<'a> {
-    mem: &'a mut hypervkit_sys::GuestMemory,
+    mem: &'a mut hypervkit_whv::GuestMemory,
     size: u64,
 }
 
 impl<'a> SysMemory<'a> {
     /// Wraps `mem`, which is `size` bytes long.
-    pub fn new(mem: &'a mut hypervkit_sys::GuestMemory, size: u64) -> Self {
+    pub fn new(mem: &'a mut hypervkit_whv::GuestMemory, size: u64) -> Self {
         Self { mem, size }
     }
 }
@@ -824,11 +824,11 @@ pub fn check_input_path(path: &Path) -> Result<(), ReadCapError> {
 /// Opens the input file `path` under the policy of [`read_file_capped`].
 ///
 /// A link whose own data names a network path is refused **before** the open that would follow it, so that Windows never
-/// contacts that server ([`hypervkit_sys::link_points_to_network`]: the link is read, not followed). Anything that check
+/// contacts that server ([`hypervkit_whv::link_points_to_network`]: the link is read, not followed). Anything that check
 /// cannot answer (a missing file, no right to read the link) is left to the open, which reports it as before.
 fn open_input(path: &Path) -> Result<std::fs::File, ReadCapError> {
     super::config::path_policy(path).map_err(ReadCapError::from)?;
-    if hypervkit_sys::link_points_to_network(path).unwrap_or(false) {
+    if hypervkit_whv::link_points_to_network(path).unwrap_or(false) {
         return Err(ReadCapError::NetworkPath);
     }
     super::config::open_judged(path).map_err(ReadCapError::from)

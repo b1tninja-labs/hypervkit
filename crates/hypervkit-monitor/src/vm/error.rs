@@ -4,7 +4,7 @@ use super::MAX_CPUS;
 #[cfg(doc)]
 use super::ram_limit;
 use hypervkit_boot::boot::BootError;
-use hypervkit_sys::HResult;
+use hypervkit_whv::HResult;
 use std::fmt;
 
 /// Why a partition could not be built or started.

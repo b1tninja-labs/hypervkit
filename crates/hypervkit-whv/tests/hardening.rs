@@ -6,7 +6,7 @@
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 #![allow(clippy::doc_markdown, clippy::similar_names)]
 
-use hypervkit_sys::mmio::{DecodeError, MmioKind, MmioOp, Regs, decode};
+use hypervkit_whv::mmio::{DecodeError, MmioKind, MmioOp, Regs, decode};
 
 /// xorshift64*: small, fixed-seed, good enough to wander the input space.
 struct Rng(u64);

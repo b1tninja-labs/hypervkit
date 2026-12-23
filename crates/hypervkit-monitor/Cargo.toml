@@ -4,11 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "hypervkit-monitor: the reusable virtual machine monitor: port-I/O device models (16550, PIT, CMOS), a hypercall decoder, integration-component exchanges and a Vm runner over hypervkit-sys; contains no unsafe"
+description = "hypervkit-monitor: the reusable virtual machine monitor: port-I/O device models (16550, PIT, CMOS), a hypercall decoder, integration-component exchanges and a Vm runner over hypervkit-whv; contains no unsafe"
 publish = false
 
 [dependencies]
-hypervkit-sys = { path = "../hypervkit-sys" }
+hypervkit-whv = { path = "../hypervkit-whv" }
 hypervkit-boot = { path = "../hypervkit-boot" }
 hypervkit-hv = { path = "../hypervkit-hv" }
 hypervkit-vmbus = { path = "../hypervkit-vmbus" }

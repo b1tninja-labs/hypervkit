@@ -7,7 +7,7 @@ use super::{
 };
 use crate::clock::SystemClock;
 use crate::follow::Stream;
-use hypervkit_sys::{
+use hypervkit_whv::{
     EXIT_HALT, EXIT_IO_PORT, ExitContext, GuestMemory, HResult, RegisterValue, Run,
 };
 use std::collections::VecDeque;

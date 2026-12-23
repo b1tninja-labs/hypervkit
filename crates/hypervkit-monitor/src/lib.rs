@@ -1,11 +1,11 @@
-//! The virtual machine monitor logic that the first-boot prototype (`hypervkit-sys/tests/linux.rs`) kept inside one test,
+//! The virtual machine monitor logic that the first-boot prototype (`hypervkit-whv/tests/linux.rs`) kept inside one test,
 //! as a library: device models for the port-I/O devices a Linux guest probes, a port bus, a hypercall decoder, the
 //! integration-component exchanges that drive a heartbeat and a time-sync channel, and a [`Vm`] that owns a partition
 //! and runs it.
 //!
 //! Everything except [`Vm`] is plain data and logic that needs no partition: the device models, [`PortBus`],
 //! [`HypercallHandler`] and [`IcChannel`] have unit tests that run in `cargo test`. This crate contains no `unsafe`; all
-//! of it stays in `hypervkit-sys`.
+//! of it stays in `hypervkit-whv`.
 
 #![allow(clippy::doc_markdown)] // port numbers, VMBus and register names are prose, not code
 #![cfg_attr(test, allow(clippy::assert_is_empty))]

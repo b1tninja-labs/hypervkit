@@ -7,7 +7,7 @@ use hypervkit_monitor::IoAccess;
 use hypervkit_monitor::pci_host::{FIRST_DEVICE_SLOT, MEM64_BASE, PciExtras};
 use hypervkit_monitor::{PciDevices, PciHost};
 use hypervkit_netport::{SwitchBackend, SwitchHandle};
-use hypervkit_sys::GuestMemory;
+use hypervkit_whv::GuestMemory;
 
 const MAC_A: [u8; 6] = [0x02, 0, 0, 0, 0, 0xa1];
 const MAC_B: [u8; 6] = [0x02, 0, 0, 0, 0, 0xb2];

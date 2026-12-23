@@ -68,7 +68,7 @@ pub trait LegacyLink: Send {
 }
 
 /// The partition's memory block as the NIC models' guest-memory trait.
-pub struct LegacyMem<'a>(pub &'a mut hypervkit_sys::GuestMemory);
+pub struct LegacyMem<'a>(pub &'a mut hypervkit_whv::GuestMemory);
 
 impl NicMemory for LegacyMem<'_> {
     fn read(&self, gpa: u64, buf: &mut [u8]) -> bool {

@@ -15,7 +15,7 @@ hypervkit-netvsc = { path = "../hypervkit-netvsc" }
 [dev-dependencies]
 hypervkit-testkit = { path = "../hypervkit-testkit" }
 hypervkit-pci = { path = "../hypervkit-pci" }
-hypervkit-sys = { path = "../hypervkit-sys" }
+hypervkit-whv = { path = "../hypervkit-whv" }
 hypervkit-monitor = { path = "../hypervkit-monitor" }
 
 [lints]

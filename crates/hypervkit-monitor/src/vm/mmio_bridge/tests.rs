@@ -1,5 +1,5 @@
 use super::*;
-use hypervkit_sys::SegmentInfo;
+use hypervkit_whv::SegmentInfo;
 
 /// `CS.Long`, `CS.Default`, `CR0.PE` and `EFER.LMA` for the three code sizes.
 fn flavor(mode: CodeMode) -> (u16, u16) {

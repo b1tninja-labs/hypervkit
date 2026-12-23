@@ -6,7 +6,7 @@
 //! exit to the *monitor* (the thread that called [`Vm::run`]) and waits for its answer. The monitor alone owns everything
 //! the exits touch: the port devices, the hypercall handler, the VMBus host, the integration-component channels, the
 //! per-processor outboxes and guest memory. It is a single owner behind a request channel rather than a `Mutex`, because
-//! `hypervkit_sys::GuestMemory` is not `Send` and this crate contains no `unsafe` to make it so. The effect is the one a
+//! `hypervkit_whv::GuestMemory` is not `Send` and this crate contains no `unsafe` to make it so. The effect is the one a
 //! mutex that is never held across `run_once` gives: a processor inside `run_once` holds nothing, and exits are handled
 //! one at a time, in the order they arrive.
 
@@ -143,9 +143,9 @@ mod tests {
     use crate::clock::SystemClock;
     use crate::msr::MsrReport;
     use crate::services::{IcKind, IcResults};
-    use hypervkit_sys::HResult;
     use hypervkit_vmbus::HvMessage;
     use hypervkit_vmbus::probe::ProbeStats;
+    use hypervkit_whv::HResult;
     use std::collections::BTreeMap;
     use std::sync::Arc;
 

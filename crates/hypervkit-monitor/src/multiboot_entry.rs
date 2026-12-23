@@ -1,4 +1,4 @@
-//! The join between the Multiboot loader's [`Placement`] and the 32-bit entry registers of `hypervkit-sys`.
+//! The join between the Multiboot loader's [`Placement`] and the 32-bit entry registers of `hypervkit-whv`.
 //!
 //! Pure: nothing here starts a partition, and nothing in the monitor calls it yet (no Multiboot run exists). The machine
 //! state it implements is the **second-hand, unconfirmed by this session** reading of Multiboot 0.6.96 section 3.2:
@@ -12,7 +12,7 @@
 use hypervkit_boot::bootinfo::{RamKind, RamRegion};
 use hypervkit_boot::elf::GuestMemory;
 use hypervkit_boot::loader::{EntryState, Placement, flat_gdt};
-use hypervkit_sys::{
+use hypervkit_whv::{
     CODE_SELECTOR, CODE32_ATTRIBUTES, CR0_PROTECTED, DATA_SELECTOR, DATA32_ATTRIBUTES, Entry32,
     FLAT_LIMIT,
 };

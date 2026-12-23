@@ -8,7 +8,7 @@ use crate::vm::{GuestDialect, VmConfig, VmError};
 use hypervkit_boot::bootinfo::{OFF_FLAGS, OFF_MODS_COUNT};
 use hypervkit_boot::loader::flat_gdt;
 use hypervkit_boot::multiboot::{HEADER_MAGIC, checksum_for};
-use hypervkit_sys::reg;
+use hypervkit_whv::reg;
 use std::cell::RefCell;
 
 const MIB: u64 = 1 << 20;
@@ -473,7 +473,7 @@ fn a_missing_file_or_a_directory_is_refused_without_naming_it() {
 /// F15 residual: a link whose target is a share is refused as a network path **before** it is followed. The target does
 /// not exist and cannot be reached, so a follow would end in `NotFound` or a wait, never in `NetworkPath`. Needs the right
 /// to create a symbolic link; without it the test says so and returns (the read of the link itself is covered, with a
-/// junction and with built reparse data, in `hypervkit-sys`).
+/// junction and with built reparse data, in `hypervkit-whv`).
 #[cfg(windows)]
 #[test]
 fn a_link_to_a_share_is_refused_as_a_network_path_before_it_is_followed() {
@@ -497,7 +497,7 @@ fn a_link_to_a_share_is_refused_as_a_network_path_before_it_is_followed() {
 #[test]
 fn the_host_memory_adapter_writes_zeroes_and_refuses_past_the_end() {
     let size = 1usize << 20;
-    let mut host = hypervkit_sys::GuestMemory::new(size).expect("host memory");
+    let mut host = hypervkit_whv::GuestMemory::new(size).expect("host memory");
     assert!(host.write(0x100, &vec![9u8; 0x20000]));
     let mut mem = SysMemory::new(&mut host, size as u64);
     assert_eq!(mem.size(), size as u64);
@@ -633,7 +633,7 @@ fn the_low_available_region_ends_at_0x9f000() {
 #[test]
 fn zeroing_up_to_exactly_the_end_of_memory_succeeds() {
     let size = 1usize << 20;
-    let mut host = hypervkit_sys::GuestMemory::new(size).expect("host memory");
+    let mut host = hypervkit_whv::GuestMemory::new(size).expect("host memory");
     assert!(host.write(size - 16, &[9u8; 16]));
     let mut mem = SysMemory::new(&mut host, size as u64);
     assert!(!mem.zero(size as u64 - 16, 17), "one byte past the end");

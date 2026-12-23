@@ -41,7 +41,7 @@
 //!   PIC (0x20 or 0xA0), which the next sync follows. **These lines do not reach the I/O APIC pins**, and a delivery as a
 //!   fixed interrupt is a stand-in: a guest that stays in 8259 mode never writes the local APIC's EOI, so whether the
 //!   platform delivers the second interrupt of a vector is **unconfirmed** (the proper route is an `ExtINT` pending event,
-//!   which `hypervkit-sys` has no type for).
+//!   which `hypervkit-whv` has no type for).
 //!   **That stand-in does not work for a guest that never enables its local APIC** (a Multiboot kernel on the 8259 normally
 //!   does not): the platform accepts the request (`Ok`) and the emulated APIC, software-disabled, drops it, while the PIC
 //!   already holds the vector in service, so no second one follows (measured 2026-12-20,
@@ -77,9 +77,9 @@ use hypervkit_chipset::pit::{self, Pit8254};
 use hypervkit_chipset::rtc::Rtc;
 use hypervkit_chipset::uart::Uart16550Rx;
 use hypervkit_chipset::{Clock as ChipsetClock, TimeSource};
-use hypervkit_sys::{DestinationMode, InterruptControl, InterruptType, TriggerMode};
 use hypervkit_virtio::ata::{self, AtaCompat, AtaDisk, AtaStats};
 use hypervkit_virtio::blk::{BlkError, BlockBackend};
+use hypervkit_whv::{DestinationMode, InterruptControl, InterruptType, TriggerMode};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;

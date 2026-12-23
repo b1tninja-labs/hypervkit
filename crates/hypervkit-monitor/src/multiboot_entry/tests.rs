@@ -1,6 +1,6 @@
 use super::*;
 use hypervkit_boot::bootinfo::RamRegion;
-use hypervkit_sys::GDT_LIMIT;
+use hypervkit_whv::GDT_LIMIT;
 
 const MIB: u64 = 1 << 20;
 
@@ -153,15 +153,15 @@ fn the_default_base_is_clear_of_a_loaded_placement_and_the_table_is_decoded_thro
     let regs = e.registers();
     let gdtr = regs
         .iter()
-        .find(|r| r.0 == hypervkit_sys::reg::GDTR)
+        .find(|r| r.0 == hypervkit_whv::reg::GDTR)
         .unwrap();
     assert_eq!(
         gdtr.1.0,
-        hypervkit_sys::RegisterValue::table(0x7000, GDT_LIMIT).0
+        hypervkit_whv::RegisterValue::table(0x7000, GDT_LIMIT).0
     );
     let cr0 = regs
         .iter()
-        .find(|r| r.0 == hypervkit_sys::reg::CR0)
+        .find(|r| r.0 == hypervkit_whv::reg::CR0)
         .unwrap();
     assert_eq!(cr0.1.as_u64(), u64::from(p.entry.cr0));
 }

@@ -3,7 +3,7 @@
 //! state machine that answers a guest's channel messages. Nothing here touches a partition; a caller owns the
 //! guest memory and posts the messages the host produces.
 //!
-//! Layouts are the ones the first-boot prototype in `hypervkit-sys/tests/linux.rs` used against a real guest kernel;
+//! Layouts are the ones the first-boot prototype in `hypervkit-whv/tests/linux.rs` used against a real guest kernel;
 //! offsets are from the start of the channel message unless a name says otherwise.
 
 #![allow(clippy::doc_markdown)] // VMBus, SynIC and the message names are prose, not code

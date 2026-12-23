@@ -1,10 +1,10 @@
 [package]
-name = "hypervkit-sys"
+name = "hypervkit-whv"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "hypervkit-sys: the only crate in hypervkit that may use unsafe, a thin layer over WinHvPlatform.dll"
+description = "hypervkit-whv: the only crate in hypervkit that may use unsafe, a thin layer over WinHvPlatform.dll"
 publish = false
 
 # Not `workspace = true`: the workspace forbids unsafe_code and this crate is the one place it is allowed (PLAN.md D2).

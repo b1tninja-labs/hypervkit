@@ -591,7 +591,7 @@ fn build_and_check(on: &[Atom]) -> Built {
     }
 
     // Per device: the BAR size, the MSI-X table and PBA inside it, and the vector count against the queue count.
-    let mut memory = hypervkit_sys::GuestMemory::new(1 << 20).expect("a megabyte of host memory");
+    let mut memory = hypervkit_whv::GuestMemory::new(1 << 20).expect("a megabyte of host memory");
     let mut placed: Vec<(u64, u64, u64)> = Vec::new(); // (base, size, queues)
     let mut stride = 0;
     for report in &reports {

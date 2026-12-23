@@ -1,6 +1,6 @@
 //! Read-only: asks the platform whether the hypervisor is present. No partition is created.
 
-use hypervkit_sys::{HResult, hypervisor_present};
+use hypervkit_whv::{HResult, hypervisor_present};
 
 #[test]
 fn the_capability_query_returns_an_answer_and_creates_nothing() {

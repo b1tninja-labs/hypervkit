@@ -10,7 +10,7 @@ dependencies = [
  "hypervkit-monitor",
  "hypervkit-netpeer",
  "hypervkit-netport",
- "hypervkit-sys",
+ "hypervkit-whv",
 ]
 
 [[package]]
@@ -56,9 +56,9 @@ dependencies = [
  "hypervkit-netvsc",
  "hypervkit-nic-legacy",
  "hypervkit-pci",
- "hypervkit-sys",
  "hypervkit-virtio",
  "hypervkit-vmbus",
+ "hypervkit-whv",
 ]
 
 [[package]]
@@ -80,9 +80,9 @@ dependencies = [
  "hypervkit-netswitch",
  "hypervkit-netvsc",
  "hypervkit-pci",
- "hypervkit-sys",
  "hypervkit-testkit",
  "hypervkit-virtio",
+ "hypervkit-whv",
 ]
 
 [[package]]
@@ -122,15 +122,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hypervkit-sys"
-version = "0.1.0"
-dependencies = [
- "hypervkit-boot",
- "hypervkit-hv",
- "hypervkit-vmbus",
-]
-
-[[package]]
 name = "hypervkit-testkit"
 version = "0.1.0"
 dependencies = [
@@ -149,3 +140,12 @@ dependencies = [
 [[package]]
 name = "hypervkit-vmbus"
 version = "0.1.0"
+
+[[package]]
+name = "hypervkit-whv"
+version = "0.1.0"
+dependencies = [
+ "hypervkit-boot",
+ "hypervkit-hv",
+ "hypervkit-vmbus",
+]

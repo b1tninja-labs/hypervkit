@@ -1,6 +1,6 @@
 //! [`Hypervisor`]: the seam between the monitor and the partition.
 
-use hypervkit_sys::{
+use hypervkit_whv::{
     HResult, InterruptControl, Partition, RegisterValue, Run, TranslateFlags, Translation,
 };
 

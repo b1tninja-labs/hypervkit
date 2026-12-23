@@ -92,7 +92,7 @@ fn place(host: &mut PciHost, slot: u64, base: u64) {
 #[test]
 fn a_bar_is_unclaimed_until_the_guest_programs_and_enables_it() {
     let mut host = PciHost::new(&[], &[]).unwrap();
-    let mut memory = hypervkit_sys::GuestMemory::new(1 << 20).unwrap();
+    let mut memory = hypervkit_whv::GuestMemory::new(1 << 20).unwrap();
     assert_eq!(host.mmio_read(MEM32_BASE, 4, &mut memory), None);
     // BAR 0 low dword at config offset 0x10, then the command register's memory enable.
     host.port_io(0xCF8, port(true, 4), 0x8000_0000 | 3 << 11 | 0x10);
@@ -107,7 +107,7 @@ fn a_bar_is_unclaimed_until_the_guest_programs_and_enables_it() {
 #[test]
 fn each_device_answers_at_its_own_slice_of_the_window() {
     let mut host = all_devices();
-    let mut memory = hypervkit_sys::GuestMemory::new(1 << 20).unwrap();
+    let mut memory = hypervkit_whv::GuestMemory::new(1 << 20).unwrap();
     // Consecutive 0x8000-byte slices of the 64-bit window, handed out the way the guest would.
     for (slot, offset) in [(3u64, 0u64), (4, 0x8000), (5, 0x1_0000)] {
         place(&mut host, slot, MEM64_BASE + offset);
@@ -162,7 +162,7 @@ const RAM: usize = 1 << 20;
 /// A net-only host with its BAR at [`MEM64_BASE`] and a driver that writes the registers through the BAR.
 struct NetRig {
     host: PciHost,
-    memory: hypervkit_sys::GuestMemory,
+    memory: hypervkit_whv::GuestMemory,
 }
 
 impl NetRig {
@@ -175,7 +175,7 @@ impl NetRig {
         place(&mut host, 3, MEM64_BASE);
         Self {
             host,
-            memory: hypervkit_sys::GuestMemory::new(RAM).unwrap(),
+            memory: hypervkit_whv::GuestMemory::new(RAM).unwrap(),
         }
     }
 
@@ -398,7 +398,7 @@ const CTRL: u64 = 0;
 /// A GPU-only host with its BAR at [`MEM64_BASE`] and a driver that writes the registers through the BAR.
 struct GpuRig {
     host: PciHost,
-    memory: hypervkit_sys::GuestMemory,
+    memory: hypervkit_whv::GuestMemory,
     next: [u16; 2],
 }
 
@@ -408,7 +408,7 @@ impl GpuRig {
         place(&mut host, 3, MEM64_BASE);
         Self {
             host,
-            memory: hypervkit_sys::GuestMemory::new(RAM).unwrap(),
+            memory: hypervkit_whv::GuestMemory::new(RAM).unwrap(),
             next: [0; 2],
         }
     }
@@ -872,7 +872,7 @@ fn the_gpu_bar_is_one_slice_that_neither_aliases_nor_leaves_the_window() {
         None,
     )
     .unwrap();
-    let mut memory = hypervkit_sys::GuestMemory::new(1 << 20).unwrap();
+    let mut memory = hypervkit_whv::GuestMemory::new(1 << 20).unwrap();
     let bar = hypervkit_virtio::pci::layout::BAR_SIZE;
     place(&mut host, 3, MEM64_BASE);
     place(&mut host, 4, MEM64_BASE + bar);
@@ -915,7 +915,7 @@ fn a_net_mac_override_reaches_the_device_specific_configuration() {
     )
     .unwrap();
     place(&mut host, 3, MEM64_BASE);
-    let mut memory = hypervkit_sys::GuestMemory::new(1 << 20).unwrap();
+    let mut memory = hypervkit_whv::GuestMemory::new(1 << 20).unwrap();
     let mac: Vec<u8> = (0..6)
         .map(|i| {
             u8::try_from(
@@ -961,7 +961,7 @@ fn a_caller_supplied_net_backend_replaces_the_echo() {
     place(&mut host, 3, MEM64_BASE);
     let mut rig = NetRig {
         host,
-        memory: hypervkit_sys::GuestMemory::new(RAM).unwrap(),
+        memory: hypervkit_whv::GuestMemory::new(RAM).unwrap(),
     };
     rig.bring_up([(0x1000, 0x3000, 0x4000), (0x10000, 0x12000, 0x13000)]);
     put_tx_desc(&mut rig, 0x10000, 0, 0x20000);
@@ -994,7 +994,7 @@ const BULK_LEN: u32 = 1 << 20;
 /// A host with one device in slot 3 and a driver that writes the registers through its BAR.
 struct OneDevice {
     host: PciHost,
-    memory: hypervkit_sys::GuestMemory,
+    memory: hypervkit_whv::GuestMemory,
 }
 
 impl OneDevice {
@@ -1004,7 +1004,7 @@ impl OneDevice {
         place(&mut host, 3, MEM64_BASE);
         let mut d = Self {
             host,
-            memory: hypervkit_sys::GuestMemory::new(2 * RAM).unwrap(),
+            memory: hypervkit_whv::GuestMemory::new(2 * RAM).unwrap(),
         };
         d.w(0x14, 1, 1);
         d.w(0x14, 1, 3);

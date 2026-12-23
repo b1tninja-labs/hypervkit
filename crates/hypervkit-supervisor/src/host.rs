@@ -1,4 +1,4 @@
-//! The seams to the operating system. The real implementations arrive at H5 (`hypervkit-sys`); here they are traits.
+//! The seams to the operating system. The real implementations arrive at H5 (`hypervkit-whv`); here they are traits.
 
 use hypervkit_protocol::message::Message;
 

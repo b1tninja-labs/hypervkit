@@ -201,7 +201,7 @@ pub struct VmConfig {
     /// The processor (TSC) clock, in Hz, to set as partition property `ProcessorClockFrequency` (0x1007) when
     /// [`VmConfig::windows_frequency_msrs`] is set. `None` (the default) means the host's own value, read through
     /// `WHvGetCapability(ProcessorClockFrequency)`; the boot is refused if that cannot be read. **Needs
-    /// `windows_frequency_msrs`**, and must lie in `MIN_PROCESSOR_CLOCK_HZ` to `MAX_PROCESSOR_CLOCK_HZ` of `hypervkit-sys`.
+    /// `windows_frequency_msrs`**, and must lie in `MIN_PROCESSOR_CLOCK_HZ` to `MAX_PROCESSOR_CLOCK_HZ` of `hypervkit-whv`.
     /// The unit (Hz) is **unconfirmed** by the header.
     pub tsc_hz: Option<u64>,
     // ---- windows_clock: end ----
@@ -491,7 +491,7 @@ pub(crate) fn open_judged(path: &Path) -> Result<std::fs::File, WindowsDiskError
             });
         }
     };
-    match hypervkit_sys::final_path_of_file(&file) {
+    match hypervkit_whv::final_path_of_file(&file) {
         Ok(resolved) => path_policy(&resolved)?,
         Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {}
         Err(e) => return Err(WindowsDiskError::Io(e.kind())),
@@ -896,11 +896,11 @@ impl VmConfig {
             if !self.windows_frequency_msrs {
                 return Err("tsc_hz needs windows_frequency_msrs".to_owned());
             }
-            if !hypervkit_sys::processor_clock_hz_is_valid(hz) {
+            if !hypervkit_whv::processor_clock_hz_is_valid(hz) {
                 return Err(format!(
                     "tsc_hz {hz} is outside {} to {} Hz",
-                    hypervkit_sys::MIN_PROCESSOR_CLOCK_HZ,
-                    hypervkit_sys::MAX_PROCESSOR_CLOCK_HZ
+                    hypervkit_whv::MIN_PROCESSOR_CLOCK_HZ,
+                    hypervkit_whv::MAX_PROCESSOR_CLOCK_HZ
                 ));
             }
         }

@@ -1,9 +1,9 @@
 //! `WHvTranslateGva` against hand-built identity page tables. No guest code runs.
 //!
 //! `#[ignore]`: creates a hypervisor partition (1 vCPU, 16 MiB). Run on purpose:
-//! `cargo test -p hypervkit-sys --test translate_gva -- --ignored --nocapture`.
+//! `cargo test -p hypervkit-whv --test translate_gva -- --ignored --nocapture`.
 
-use hypervkit_sys::{
+use hypervkit_whv::{
     GuestMemory, Partition, RegisterValue, TranslateFlags, TranslateResult, hypervisor_present, reg,
 };
 

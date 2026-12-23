@@ -2,13 +2,13 @@
 //! Delivers one message into a guest's SynIC message slot and has the guest read it back.
 //!
 //! `#[ignore]`: creates a hypervisor partition and a virtual processor. The owner approved SynIC message delivery in
-//! chat on 2026-12-17. Run on purpose: `cargo test -p hypervkit-sys --test synic -- --ignored --nocapture`.
+//! chat on 2026-12-17. Run on purpose: `cargo test -p hypervkit-whv --test synic -- --ignored --nocapture`.
 //!
 //! Guest (real mode, 32-bit operands): enable the SynIC (SCONTROL, SIMP at GPA 0x2000, SIEFP at 0x3000, SINT2 unmasked),
 //! `out 0x80` ("ready"); the host posts a message to SINT 2; the guest polls slot 2 (GPA 0x2200) until its type is
 //! non-zero, copies the header and the first payload dword to 0x100.., `out 0x81`, `hlt`.
 
-use hypervkit_sys::{
+use hypervkit_whv::{
     EXIT_IO_PORT, GuestMemory, Partition, RegisterValue, Run, hypervisor_present, reg,
 };
 use std::time::Duration;

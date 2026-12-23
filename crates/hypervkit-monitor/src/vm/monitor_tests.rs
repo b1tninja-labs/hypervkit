@@ -9,13 +9,13 @@ use crate::chipset_host::ChipsetHost;
 use crate::clock::{Clock, ManualClock, SystemClock};
 use crate::pci_host::{PciDevices, PciHost};
 use crate::services::{IcChannel, IcKind};
-use hypervkit_sys::{
-    EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, EXIT_MSR_ACCESS, ExitContext, GuestMemory, HResult,
-    InterruptControl, REG_PENDING_EVENT, RegisterValue, Run, reg,
-};
 use hypervkit_vmbus::HvMessage;
 use hypervkit_vmbus::message::{self, InitiateContact, Open};
 use hypervkit_vmbus::probe::{ChannelId, ProbeEvent, ProbeResponder};
+use hypervkit_whv::{
+    EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, EXIT_MSR_ACCESS, ExitContext, GuestMemory, HResult,
+    InterruptControl, REG_PENDING_EVENT, RegisterValue, Run, reg,
+};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -865,7 +865,7 @@ fn an_hpet_timer_wakes_the_monitor_once_and_its_interrupt_is_requested_from_the_
     let sent = hv.interrupts.lock().unwrap().clone();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].vector, 0x41);
-    assert_eq!(sent[0].trigger_mode, hypervkit_sys::TriggerMode::Edge);
+    assert_eq!(sent[0].trigger_mode, hypervkit_whv::TriggerMode::Edge);
     assert!(m.next_due().is_none(), "a one-shot is spent");
     assert!(!m.wake_if_due(&hv));
 }
@@ -1606,7 +1606,7 @@ fn an_msr_the_table_does_not_cover_writes_only_the_pending_event_and_leaves_rip(
             writes,
             [(
                 0,
-                vec![(REG_PENDING_EVENT, hypervkit_sys::pending_gp_fault().0)]
+                vec![(REG_PENDING_EVENT, hypervkit_whv::pending_gp_fault().0)]
             )],
             "write {write}: no Rax, Rdx or Rip"
         );
@@ -1722,7 +1722,7 @@ fn under_read_zero_a_processor_the_vm_does_not_have_still_gets_the_fault() {
         hv.register_writes.lock().unwrap().clone(),
         [(
             5,
-            vec![(REG_PENDING_EVENT, hypervkit_sys::pending_gp_fault().0)]
+            vec![(REG_PENDING_EVENT, hypervkit_whv::pending_gp_fault().0)]
         )]
     );
 }
@@ -1738,7 +1738,7 @@ fn a_processor_the_vm_does_not_have_gets_the_fault_not_a_register_and_not_a_pani
         hv.register_writes.lock().unwrap().clone(),
         [(
             5,
-            vec![(REG_PENDING_EVENT, hypervkit_sys::pending_gp_fault().0)]
+            vec![(REG_PENDING_EVENT, hypervkit_whv::pending_gp_fault().0)]
         )]
     );
     assert_eq!(m.vp_exits, [0], "no counter belongs to vp 5");

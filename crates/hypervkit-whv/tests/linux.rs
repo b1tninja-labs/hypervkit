@@ -7,19 +7,19 @@
 //! First boot attempt of the host's WSL2 kernel in a partition: one processor, 256 MiB, a 16550 on port 0x3F8.
 //!
 //! `#[ignore]`: creates a hypervisor partition and runs a real kernel for up to a minute. The owner approved running it
-//! in chat on 2026-12-17. Run on purpose: `cargo test -p hypervkit-sys --test linux -- --ignored --nocapture`.
+//! in chat on 2026-12-17. Run on purpose: `cargo test -p hypervkit-whv --test linux -- --ignored --nocapture`.
 //!
 //! The kernel and initramfs are read from `C:\Program Files\WSL\tools` and never copied anywhere. No disk, no network.
 //! Every exit is counted; the serial output is printed at the end. Unknown exits end the run and are printed.
 
 use hypervkit_boot::boot::{self, BOOT_CS, BOOT_DS};
 use hypervkit_hv::ic::{self, IcHeader, IcVersion};
-use hypervkit_sys::{
+use hypervkit_vmbus::message::{Offer, message_kind};
+use hypervkit_vmbus::{Host, PageMemory, Ring};
+use hypervkit_whv::{
     EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, GuestMemory, Partition, RegisterValue, Run,
     hypervisor_present, reg,
 };
-use hypervkit_vmbus::message::{Offer, message_kind};
-use hypervkit_vmbus::{Host, PageMemory, Ring};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 

@@ -1,15 +1,14 @@
-#![allow(clippy::doc_markdown)]
-//! Sets up the hypercall page in a guest and calls HvSignalEvent through it.
+#![allow(clippy::doc_markdown, clippy::too_many_lines)]
+//! A posted SynIC message raises the SINT vector in the guest, and the guest answers with HvPostMessage.
 //!
 //! `#[ignore]`: creates a hypervisor partition and a virtual processor. The owner approved this in chat on 2026-12-17.
-//! Run on purpose: `cargo test -p hypervkit-sys --test hypercall -- --ignored --nocapture`.
+//! Run on purpose: `cargo test -p hypervkit-whv --test interrupt -- --ignored --nocapture`.
 //!
-//! The guest writes GUEST_OS_ID and the HYPERCALL MSR (page at GPA 0x1000), copies the first dword of that page to
-//! 0x100, signals "ready" on port 0x80, then calls the page with a fast HvSignalEvent (0x1005D) for connection 0x77,
-//! stores EAX at 0x120 and signals port 0x81. The host enables hypercall and unknown-SynIC-connection exits, so a
-//! hypercall may reach the host as an exit instead of being answered by the hypervisor.
+//! Guest (real mode): SynIC on, SINT2 vector 0x50 (IVT entry at 0x140), hypercall page at 0x1000; `out 0x80` (ready);
+//! `sti`; spin until the handler sets the byte at 0x200; then HvPostMessage (0x5C) with the input page at 0x600,
+//! store EAX at 0x210, `out 0x81`, `hlt`.
 
-use hypervkit_sys::{
+use hypervkit_whv::{
     EXIT_HYPERCALL, EXIT_IO_PORT, GuestMemory, Partition, RegisterValue, Run, hypervisor_present,
     reg,
 };
@@ -20,7 +19,6 @@ const EXTENDED_VM_EXITS: u32 = 0x0000_0001;
 const SYNTHETIC_FEATURES_BANKS: u32 = 0x0000_100C;
 const LOCAL_APIC_EMULATION_MODE: u32 = 0x0000_1005;
 const FEATURES: u64 = 0x1f3;
-/// `HypercallExit` (bit 5) and `UnknownSynicConnection` (bit 10) of `WHV_EXTENDED_VM_EXITS`.
 const EXITS: u64 = (1 << 5) | (1 << 10);
 
 fn wrmsr(msr: u32, value: u32, program: &mut Vec<u8>) {
@@ -32,32 +30,49 @@ fn wrmsr(msr: u32, value: u32, program: &mut Vec<u8>) {
     program.extend([0x0F, 0x30]);
 }
 
-fn word(bytes: &[u8], i: usize) -> u32 {
-    u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
-}
-
 #[test]
 #[ignore = "creates a hypervisor partition and a virtual processor on the host; run on purpose"]
-fn the_guest_calls_hv_signal_event_through_the_hypercall_page() {
+fn a_posted_message_interrupts_the_guest_and_it_posts_one_back() {
     assert_eq!(hypervisor_present(), Ok(true));
+    // The handler lives at 0x300: mov byte [0x200],1 ; iret.
+    let handler = [0xC6, 0x06, 0x00, 0x02, 0x01, 0xCF];
     let mut program = Vec::new();
-    wrmsr(0x4000_0000, 1, &mut program); // GUEST_OS_ID
-    wrmsr(0x4000_0001, 0x1001, &mut program); // HYPERCALL: page 1 (GPA 0x1000), enabled
-    program.extend([0x66, 0xA1, 0x00, 0x10]); // mov eax,[0x1000]
-    program.extend([0x66, 0xA3, 0x00, 0x01]); // mov [0x100],eax
+    wrmsr(0x4000_0080, 1, &mut program);
+    wrmsr(0x4000_0083, 0x2001, &mut program);
+    wrmsr(0x4000_0082, 0x3001, &mut program);
+    wrmsr(0x4000_0092, 0x50, &mut program);
+    wrmsr(0x4000_0000, 1, &mut program);
+    wrmsr(0x4000_0001, 0x1001, &mut program);
+    program.extend([0xC7, 0x06, 0x40, 0x01, 0x00, 0x03]); // mov word [0x140],0x300
+    program.extend([0xC7, 0x06, 0x42, 0x01, 0x00, 0x00]); // mov word [0x142],0
+    // a32 mov dword [0xFEE000F0],0x1FF: software-enable the emulated local APIC (SVR); DS needs a 4 GiB limit.
+    program.extend([
+        0x67, 0x66, 0xC7, 0x05, 0xF0, 0x00, 0xE0, 0xFE, 0xFF, 0x01, 0x00, 0x00,
+    ]);
     program.extend([0xB0, 0x00, 0xE6, 0x80]); // out 0x80 (ready)
-    program.extend([0x66, 0xB9, 0x77, 0, 0, 0]); // mov ecx,0x77 (connection id)
-    program.extend([0x66, 0xB8, 0x5D, 0x00, 0x01, 0x00]); // mov eax,0x1005D (fast HvSignalEvent)
-    program.extend([0x66, 0xBA, 0, 0, 0, 0]); // mov edx,0
-    program.extend([0x66, 0xBB, 0, 0, 0, 0]); // mov ebx,0
+    program.push(0xFB); // sti
+    program.extend([0x80, 0x3E, 0x00, 0x02, 0x00]); // cmp byte [0x200],0
+    program.extend([0x74, 0xF9]); // je back to the cmp
+    program.extend([0x66, 0xB9, 0x00, 0x06, 0, 0]); // mov ecx,0x600 (input GPA)
+    program.extend([0x66, 0xB8, 0x5C, 0, 0, 0]); // mov eax,0x5C (HvPostMessage)
+    program.extend([0x66, 0xBA, 0, 0, 0, 0]);
+    program.extend([0x66, 0xBB, 0, 0, 0, 0]);
     let call_end = program.len() + 3;
-    let rel = u16::try_from(0x1000 - call_end).unwrap();
-    program.push(0xE8); // call 0x1000
-    program.extend(rel.to_le_bytes());
-    program.extend([0x66, 0xA3, 0x20, 0x01]); // mov [0x120],eax
-    program.extend([0xB0, 0x01, 0xE6, 0x81, 0xF4]); // out 0x81, hlt
+    program.push(0xE8);
+    program.extend(u16::try_from(0x1000 - call_end).unwrap().to_le_bytes());
+    program.extend([0x66, 0xA3, 0x10, 0x02]); // mov [0x210],eax
+    program.extend([0xB0, 0x01, 0xE6, 0x81, 0xF4]);
+    assert!(program.len() < 0x100);
     let mut memory = GuestMemory::new(0x4000).expect("host memory");
     assert!(memory.write(0, &program));
+    assert!(memory.write(0x300, &handler));
+    // HV_INPUT_POST_MESSAGE: ConnectionId u32, Reserved u32, MessageType u32, PayloadSize u32, payload.
+    let mut input = [0u8; 32];
+    input[..4].copy_from_slice(&0x55u32.to_le_bytes());
+    input[8..12].copy_from_slice(&1u32.to_le_bytes());
+    input[12..16].copy_from_slice(&4u32.to_le_bytes());
+    input[16..20].copy_from_slice(&0xCAFE_F00Du32.to_le_bytes());
+    assert!(memory.write(0x600, &input));
     let partition = Partition::create().expect("create");
     partition.set_processor_count(1).expect("processor count");
     partition
@@ -69,8 +84,9 @@ fn the_guest_calls_hv_signal_event_through_the_hypercall_page() {
     partition
         .set_property_raw(SYNTHETIC_FEATURES_BANKS, &buffer)
         .expect("features");
-    let exits = partition.set_property_raw(EXTENDED_VM_EXITS, &EXITS.to_le_bytes());
-    eprintln!("extended vm exits {EXITS:#x}: {exits:?}");
+    partition
+        .set_property_raw(EXTENDED_VM_EXITS, &EXITS.to_le_bytes())
+        .expect("exits");
     partition.setup().expect("setup");
     partition.map_gpa(&mut memory, 0).expect("map gpa");
     partition.create_vp(0).expect("create vp");
@@ -83,20 +99,23 @@ fn the_guest_calls_hv_signal_event_through_the_hypercall_page() {
                 (reg::RSP, RegisterValue::from_u64(0x800)),
                 (reg::RFLAGS, RegisterValue::from_u64(2)),
                 (reg::CS, RegisterValue::segment(0, 0xffff, 0, 0x9b)),
-                (DS, RegisterValue::segment(0, 0xffff, 0, 0x93)),
+                (DS, RegisterValue::segment(0, 0xffff_ffff, 0, 0x93)),
                 (reg::SS, RegisterValue::segment(0, 0xffff, 0, 0x93)),
             ],
         )
         .expect("registers");
 
     let mut finished = false;
-    for step in 0..6 {
+    for step in 0..8 {
         let run = partition.run_bounded(0, Duration::from_secs(3));
         eprintln!("run {step}: {run:?}");
         let Ok(Run::Exited(exit)) = run else { break };
         if exit.reason == EXIT_IO_PORT && exit.port == 0x80 {
-            let page = memory.read(0x1000, 16).expect("page");
-            eprintln!("hypercall page after the MSR write, host view: {page:02x?}");
+            let mut message = [0u8; 256];
+            message[..4].copy_from_slice(&1u32.to_le_bytes());
+            message[4] = 4;
+            let posted = partition.post_synic_message(0, 2, &message);
+            eprintln!("post message to sint 2: {posted:?}");
             partition
                 .set_registers(0, &[(reg::RIP, RegisterValue::from_u64(exit.rip + 2))])
                 .expect("resume");
@@ -105,11 +124,11 @@ fn the_guest_calls_hv_signal_event_through_the_hypercall_page() {
             break;
         } else if exit.reason == EXIT_HYPERCALL {
             let w = exit.union_words;
+            let posted = memory.read(0x600, 32).expect("input page");
             eprintln!(
-                "hypercall exit at rip {:#x}: rax={:#x} rbx={:#x} rcx={:#x} rdx={:#x} r8={:#x} rsi={:#x} rdi={:#x}",
-                exit.rip, w[0], w[1], w[2], w[3], w[4], w[5], w[6]
+                "hypercall exit at rip {:#x}: rax={:#x} rcx={:#x}; guest input page: {posted:02x?}",
+                exit.rip, w[0], w[2]
             );
-            // Answer HV_STATUS_SUCCESS and step over the 3-byte vmcall/vmmcall.
             partition
                 .set_registers(
                     0,
@@ -124,15 +143,12 @@ fn the_guest_calls_hv_signal_event_through_the_hypercall_page() {
             break;
         }
     }
-    let stored = memory.read(0x100, 0x30);
+    let flag = memory.read(0x200, 1).expect("flag");
     partition.delete_vp(0).expect("delete vp");
     drop(partition);
     drop(memory);
-    let stored = stored.expect("read");
     eprintln!(
-        "first dword of the page seen by the guest: {:#x}",
-        word(&stored, 0)
+        "handler ran (byte at 0x200): {}; finished: {finished}",
+        flag[0]
     );
-    eprintln!("EAX after the call: {:#x}", word(&stored, 8));
-    eprintln!("finished: {finished}");
 }

@@ -338,7 +338,7 @@ mod adapter {
     use crate::clock::ManualClock;
     use crate::vm::Ending;
     use crate::vm::monitor::{Monitor, Step};
-    use hypervkit_sys::{
+    use hypervkit_whv::{
         EXIT_IO_PORT, ExitContext, GuestMemory, InterruptControl, Run, SegmentInfo, TranslateFlags,
         TranslateResult, Translation,
     };

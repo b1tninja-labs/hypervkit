@@ -104,7 +104,7 @@ const ROLES: &[(&str, Role)] = &[
     ("hypervkit-nic-legacy", Role::Host),
     ("hypervkit-pci", Role::Host),
     ("hypervkit-supervisor", Role::Host),
-    ("hypervkit-sys", Role::Host),
+    ("hypervkit-whv", Role::Host),
     ("hypervkit-virtio", Role::Host),
     ("hypervkit-vmbus", Role::Host),
     ("hypervkit", Role::Host),
@@ -137,7 +137,7 @@ fn crate_role(name: &str) -> Role {
 
 /// Every crate of the workspace. `hypervkit-monitor` is split by module (below) and is not here.
 const CRATES: &[(&str, Layer)] = &[
-    ("hypervkit-sys", Layer::Core),
+    ("hypervkit-whv", Layer::Core),
     ("hypervkit-netswitch", Layer::Core),
     ("hypervkit-machine", Layer::Profile),
     ("hypervkit-boot", Layer::Platform),
@@ -202,13 +202,13 @@ const CRATE_ALLOW: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
-/// Upward dev-dependencies of L0 (section 4, "open check"; rule 9 allows them in tests). `hypervkit-sys` has no normal edge to
+/// Upward dev-dependencies of L0 (section 4, "open check"; rule 9 allows them in tests). `hypervkit-whv` has no normal edge to
 /// any of them: `-boot` is compared with its register constants (`src/regs/tests.rs`) and drives `tests/linux.rs`, `-hv` gives
 /// CPUID overrides to `tests/apic.rs` and codecs to `tests/linux.rs`, `-vmbus` the host and ring of `tests/linux.rs`.
 const L0_DEV_UPWARD: &[(&str, &str)] = &[
-    ("hypervkit-sys", "hypervkit-boot"),
-    ("hypervkit-sys", "hypervkit-hv"),
-    ("hypervkit-sys", "hypervkit-vmbus"),
+    ("hypervkit-whv", "hypervkit-boot"),
+    ("hypervkit-whv", "hypervkit-hv"),
+    ("hypervkit-whv", "hypervkit-vmbus"),
 ];
 
 /// Module edges of `hypervkit-monitor` that break a rule, listed 2026-12-21. The monitor (`vm`) is the one assembly point (D2), so
@@ -503,8 +503,8 @@ fn the_upward_dev_edges_of_the_core_are_the_listed_ones() {
     assert!(
         !edges
             .iter()
-            .any(|(from, _, dev)| from == "hypervkit-sys" && !dev),
-        "hypervkit-sys has a normal dependency on a workspace crate"
+            .any(|(from, _, dev)| from == "hypervkit-whv" && !dev),
+        "hypervkit-whv has a normal dependency on a workspace crate"
     );
 }
 
@@ -696,7 +696,7 @@ fn a_guest_dialect_variant_is_named_only_where_listed() {
 #[test]
 fn the_machine_profile_is_pure() {
     let banned = [
-        "hypervkit_sys",
+        "hypervkit_whv",
         "std::fs",
         "std::io",
         "std::net",
