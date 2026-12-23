@@ -278,7 +278,7 @@ repository has been moved aside and merged in with its history**, in that order 
 directory, and never rename over the other.
 
 The steps of the layout plan, with its numbering changed where the new name forces a different order (the plan's own order renamed the
-directory first, because the target name was then free; plan step numbers are given for comparison). **Status 2026-12-23: S1 to S6 are done (S3a included; S3 is `291eb60` onward), S7 is dropped, S8 is under assessment, S9 has the directory rename only:**
+directory first, because the target name was then free; plan step numbers are given for comparison). **Status 2026-12-23: S1 to S6 are done (S3a included; S3 is `291eb60` onward), S7 is dropped, S8 is assessed with no replacement, S9 has the directory rename only (git pins fail because `pdbkit` and `certpath` name sibling crates outside their repositories):**
 
 | Step | Change | Proves | Who |
 |---|---|---|---|
@@ -291,7 +291,7 @@ directory first, because the target name was then free; plan step numbers are gi
 | **S5** (plan S4) | Fold the older protocol crate into `hypervkit-protocol` and delete it | its tests pass, ported unedited where possible | local |
 | **S6** (plan S5) | The profile track P1 to P4 (D11), then delete the vendored JSON reader of the broker repository: the supervisor uses the in-workspace crate | the M0 goldens are byte-identical; one reader is left (`grep`) | local |
 | **S7** (plan S6) | **Dropped by the owner on 2026-12-23** ("just ignore hyperhurd completely"): `hyperhurd` is not read, edited, moved or retired by any step here | none | none |
-| **S8** (plan S7) | Take kits as crates.io dependencies where this repository has an in-house reader (`elfobjkit`, `bootkit`, `diskkit`, image readers), one reader per commit | the same tests pass against the kit | local; an unpublished kit needs a publish (owner) or a git pin |
+| **S8** (plan S7) | **Assessed 2026-12-23, nothing replaced:** no in-house partition or image-format reader exists; `elfobjkit` parses headers only and is unpublished; no kit covers Multiboot. The one candidate is `vmlinuxkit` for the bzImage setup header (`hypervkit-boot/src/setup.rs`), which is stricter (it requires 0xAA55) and is left as the owner's option | read-only assessment; no build of the kits was run | none unless the owner wants the `vmlinuxkit` swap |
 | **S9** (plan S8) | `symsrvkit`: replace its nine `../../../` path dependencies with versions or git pins; rename `D:\code\symkit` | the clean-archive gate passes without junctions | local; the rename needs that session idle |
 | **S10** (plan S9) | Docs and registry: `PORTFOLIO.md`, the projecthub registry, the root `AGENTS.md`, the hyperward docs that mention `hvworker`, memory notes | `grep -r hvworker` finds only history | local commits; pushing the workspace root and hyperward needs the owner |
 | **S11** (plan S10 and S11) | Create the private repository and push; add the Windows CI workflow with the push (decision 7); archive the old directories; later publish the kits first, then the crates | the remote matches local | **the owner**, each time (repository creation, push and publish) |
