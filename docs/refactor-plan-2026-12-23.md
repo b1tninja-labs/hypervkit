@@ -11,13 +11,64 @@ formats in a third, so the guest side builds on its own.
 It would supersede D2 of `docs/architecture-layering-2026-12-20.md` ("modules first, no new crate") and the module moves
 of its M5. It keeps D4: **no exit-loop change before the cost of an exit is measured and recorded.**
 
+## Sides
+
+**Owner, 2026-12-23:** this one codebase will hold the host, the guest and the client sides. The worker is what is being built now. Sides were checked at `63840f7`.
+`D:` is `docs/hypervkit-design.md`; "§n" is this plan.
+
+- **Protocol:** bytes and identifiers that two sides must agree on. No I/O, no side.
+- **Host:** the worker and what serves it: device models, VMBus host, hypervisor access, supervisor, broker.
+- **Guest:** code that runs inside a VM, of two kinds. *Agents* are userland programs for Linux and Windows using the guest OS's own drivers (D:504-545; the Windows
+  one cannot be tried yet, D:532). *Drivers* are our own device drivers, possibly for the Hurd; §3 plans their Rust form and §7 says what limits a real one.
+- **Client:** three unrelated things.
+  1. *Console viewer* of a VM run by Microsoft's stack: RDP to `vmms` on TCP 2179. The preconnection PDU (MS-RDPEPS §2.2.1.1) and RDP (MS-RDPBCGR) are published; the
+     port and the TLS and CredSSP sequence are what rdpkit observed (`docs/windows-guest-services-plan.md:73-76`). rdpkit holds that code; no crate is planned here.
+  2. *VM management:* our library and CLI over our control protocol (D:136-148), with a console and then a display viewer (D:568); separately, Windows' own APIs
+     (WMI, HCS) for Hyper-V VMs, which the design leaves out (D:601).
+  3. *Offline reading* of saved state and dumps. Microsoft offers an API and no published saved-state format.
+
+| Facility | protocol | host | guest | client |
+|---|---|---|---|---|
+| VMBus | planned `vmbus-protocol` (§3) | `-vmbus`, `-monitor` | planned `-vmbus-guest` (§3) | none |
+| Network | planned `netvsc-protocol` (§3) | `-netvsc` (to `-netvsp`), `-netport`, `-netpeer`, `-netswitch` | planned `-netvsc` (§3) | NIC ops planned (D:85) |
+| Storage | planned `storvsc-protocol` (§3) | `-monitor` `storvsc` (to `-storvsp`) | planned `-storvsc` (§3) | none |
+| Integration services | planned `ic-protocol` (§3) | `-hv` `ic`, `-monitor` `services` (to `-ic`) | OS drivers; a KVP daemon initrd (`mon/initrd.rs:449`) | guest info planned (D:79) |
+| Video, keyboard, mouse | planned `vmui-protocol` (§3) | `-monitor` `synthdev` (to `-vmui`) | none | thumbnail, input, viewer planned (D:77-78, D:568) |
+| Console stream | `-protocol` (`frame.rs:29-41`) | `-monitor`, `-supervisor` | none | `-client` planned (D:568) |
+| Agent channel (vsock, hvsock) | planned `agent-protocol` (D:523) | `-guestlink`, `-virtio` | agents planned (D:510, D:532) | `guest_*` planned (D:470-471) |
+| Control plane | `-protocol` | `-broker`, `-supervisor`; `-worker` planned (layering:271) | none | `-client`, CLI planned (D:136-148) |
+| virtio, PCI, chipset, legacy | none | `-virtio`, `-pci`, `-chipset`, `-nic-legacy` | `-testkit` (test driver only) | none |
+| Enhanced session | none (RDP is published) | RDV offer only (`mon/vm/offers.rs:63`) | the OS | none (rdpkit) |
+| Dynamic memory, vPCI, VMBus pipes | none | none | none | none |
+| Saved state, dumps | none | `-monitor` `guest_dump` (our dumps only) | none | none |
+
+No published specification was found for the VMBus, NVSP, `vstor`, integration-service or synthetic video channels, so a protocol crate holds what was read from
+images or observed, with its confidence. It is not a specification.
+
+### Roles and the layer check
+
+Every crate declares one role: **protocol, host, guest, client**, or **common** (a library that belongs to no side).
+
+| Role | Crates (present and planned) | May depend on |
+|---|---|---|
+| protocol | `vmbus-protocol`, `netvsc-protocol`, `storvsc-protocol`, `ic-protocol`, `vmui-protocol`, `agent-protocol`, `protocol`, `hv` | protocol, common |
+| common | `mem`, `blk`, `machine`, `netswitch`, `initrd`, `term`, `winsys` | common, protocol |
+| host | `whv`, `monitor`, `vmbus`, `netvsp`, `storvsp`, `ic`, `vmui`, `virtio`, `pci`, `chipset`, `nic-legacy`, `boot`, `netport`, `netpeer`, `guestlink`, `supervisor`, `broker`, `worker`, the `hypervkit` binary | host, protocol, common |
+| guest | `vmbus-guest`, `netvsc`, `storvsc`, `agent-linux`, `agent-windows` | guest, protocol, common |
+| client | `client` | client, protocol, common |
+
+**Enforced in `mon/../tests/layer_check.rs`:** a `ROLES` table beside `CRATES`; a workspace crate without a row fails, as a crate without a layer does today. Edges
+are judged by the last column. So no guest or client crate reaches a host crate or `whv`, and no protocol crate reaches a sided one. For protocol, guest and client
+crates the check includes **dev** edges (today's covers normal and build only); host crates may dev-depend on guest ones for round trips. `testkit` stays test
+support. `viewer` is outside the workspace, so the check does not see it. Roles are not layers: both tables apply.
+
 ## 1. Where the proposed target was wrong
 
 | Proposed | What the code says | This plan |
 |---|---|---|
 | Fold netport into netpeer | netpeer uses only `HostPort` and `PortId` (`hypervkit-netpeer/src/lib.rs:17`). netport is the virtio/netvsc adapter, also used by the CLI (`hypervkit/src/netsim.rs:15`) and two tests. Folding gives the pure peer the NIC models | Opposite cut: the shared switch handle and ports move down into netswitch; netpeer drops netport; netport stays an adapter |
 | MSR logic into `-hv` | The table is OSVW_ID_LENGTH, NB_CFG, HWCR (AMD registers, not Hyper-V) and uses `hypervkit_sys::{MsrAccess, ..}` (`mon/msr.rs:18`) | Stays in the monitor |
-| Integration services into `-hv` | `services.rs` needs VMBus rings (`mon/services.rs:21`); `-hv` has no dependency and `-sys` dev-depends on it | New `hypervkit-ic` (codec from `hv::ic` plus the channel host) |
+| Integration services into `-hv` | `services.rs` needs VMBus rings (`mon/services.rs:21`); `-hv` has no dependency and `-sys` dev-depends on it | Codec from `hv::ic` to `hypervkit-ic-protocol`; engine and channel host to `hypervkit-ic` |
 | Hypercall decoder into `-hv` | It drives the VMBus `Host` (`mon/hypercall.rs:11-13,221-251`) | `hypervkit-vmbus::hypercall`, using the constants crate |
 | Multiboot code into `-boot` | Only part is partition-free in the needed sense: `multiboot_entry::entry32` returns `hypervkit_sys::Entry32` (`mon/multiboot_entry.rs:15-18`); `multiboot_boot.rs` also writes registers, maps memory and opens files | Layout, loading, SMP planning and GDT placement go to `-boot`; register conversion stays; file opening goes to `-blk` |
 | storvsc is self-contained enough | Needs `BlockBackend` from `-virtio` (`mon/storvsc/disk.rs:63`); the file backend and path policy sit in `vm/config.rs` | New `hypervkit-blk` first |
@@ -29,6 +80,15 @@ Supervisor becomes a module of broker: only the broker uses it (`hypervkit-broke
 them as one service process (`docs/hypervkit-design.md` 3.1).
 
 ## 2. Names (do these first, one commit each)
+
+**The rule.** Plain words; Microsoft's name where there is a real counterpart; no cosmetic renames.
+
+- Shared wire format: `X-protocol`.
+- Where Microsoft names both ends: `Xvsp` (host), `Xvsc` (guest), `Xvsc-protocol` (the netvsp, netvsc, netvsc-protocol pattern).
+- Elsewhere the bare name is the host side (`vmbus`, `ic`, `vmui`) and `X-guest` the guest driver.
+- Programs and libraries keep the names already decided (layering:271): `-worker` (host), `-client` (client), `-agent-linux`, `-agent-windows` (guest), `-winsys`
+  (Win32). The design's `hvkit-frame` (D:523-531) becomes `-agent-protocol`; the CLI stays inside `hypervkit`.
+- A role is declared in the layer check, not necessarily spelled in the name.
 
 Evidence for Microsoft names is PDB public symbols, searched as strings in the cache of
 `docs/ghidra-symbols-2026-12-20.md`. **VSC is the guest driver, VSP the host provider.** Today's netvsc crate and storvsc
@@ -43,7 +103,7 @@ module answer the guest, so both are the host side.
 | `-storvsp` (from the storvsc module) | host side; `StorvscResponder`, `StorvscStats` become `StorVsp`, `StorVspStats` | `storvsp.sys`: `StorVspSendClientMediaNotification`, `VspAdapterHandleInquiry` | high |
 | `-storvsc` (new) | guest side | `storvsc.sys`: `VscStartIO`, `VscSrbCompletion` | high |
 | `-vmui` (from `synthdev`) | host side; type names unchanged | `VmUiDevices.dll`: `VideoDevice`, `SynthKeyboardDevice`, `SynthMouseDevice` | high for the family |
-| `-ic` | codec from `hv::ic` plus the channel host | `vmiccore`: `ICHeartbeatParent`, `ICShutdownParent`, `ICTransportVMBus` | high for "ic" |
+| `-ic` | host side: engine, KVP store, channel host; the codec is `-ic-protocol` | `vmiccore`: `ICHeartbeatParent`, `ICShutdownParent`, `ICTransportVMBus` | high for "ic" |
 | `vmbus`, `chipset` | unchanged | `vmbus.sys`, `vmbusr.sys`, `vmchipset.dll` | high |
 
 The `Netvsc*` and `Storvsc*` type renames are part of the split, not cosmetic: the plain "vsc" names must be free for the
@@ -55,9 +115,11 @@ and the guest tests `tests/netvsc_linux.rs`, `tests/storvsc_linux.rs`.
 | Current | Proposed | Why |
 |---|---|---|
 | `hypervkit-sys` | `hypervkit-whv` | It wraps the `WHv*` API of the Windows Hypervisor Platform (owner, 2026-12-23); "sys" does not say which system |
-| `hypervkit-guestlink` | `hypervkit-vsock` | It relays vsock and Hyper-V sockets to local clients |
 | (new) | `hypervkit-initrd`, `-mem`, `-blk` | Plain words |
 | `hypervkit-supervisor` | module `broker::supervisor` | Section 1 |
+
+`hypervkit-guestlink` keeps its name. It is the host relay; `-vsock` is a neutral name that would repeat the `netvsc` trap, and the one thing agents need from it,
+the frame codec, moves to `-agent-protocol`.
 
 Every other crate (`hv`, `machine` with its JSON reader inside, `protocol`, `netport`, `testkit`) and every monitor
 module and type name keeps its name, except the types that leave with netvsp and storvsp above.
@@ -75,10 +137,13 @@ such values may be renamed.
 | `-mem` (new, no deps) | Four guest-memory traits: `virtio/src/memory.rs:5`, `boot/src/elf.rs:98`, `nic-legacy/src/lib.rs:22`, `vmbus/src/ring.rs:12`; plus `StringMemory` and `storvsc.rs:219` `GuestWrite` | One trait; adapters `Mem`, `VirtioMem`, `LegacyMem`, `SysMemory`, `GuestStringMemory` collapse. Needed by section 4 |
 | `-blk` (`BlockBackend`, memory backend; feature `file`) | `vm/config.rs:283-564`: path policy, `open_judged` (uses `hypervkit_sys::final_path_of_file`, `:494`), `ReadOnlyFile`; `vm/multiboot_boot.rs:738-922`: capped reads, `link_points_to_network` (`:831`), `ide_factory_from_file` | Move trait out of `virtio::blk` (re-export); file code to `-blk::file`, error text identical |
 | `-storvsp`, `-storvsc-protocol` | `storvsc.rs:117`, `disk.rs:64` vmbus (fine); `storvsc.rs:121` `crate::vm::{ProbeResponderFactory, ProbeSpec}` (only re-exports of `vmbus::probe_spec`); `disk.rs:63` virtio | Import from vmbus; `-blk`. `DiskReporting` (`vm/config.rs:568-607`) moves too; wire formats split out |
-| `-vmui` | `synthdev.rs:27`, `hid.rs:46`, `video.rs:44`: vmbus only. Wiring: `vm/synthdev_wiring.rs:14` `offers::guid`, `:15` `DisplayReport`, `:16,140-202` `Request`/`WakeReason` | `guid` to vmbus; `DisplayReport` moves with the crate; input wakes through an `Arc<dyn Fn()>` |
-| `-ic` | `services.rs:15` `crate::vm::{EngineReport, HarvestedPool, MAX_ENGINE_HARVESTS, MAX_ENGINE_LOG_LINES}`; `:16-21` hv and vmbus | Move those four with it; `vm` re-exports |
+| `-vmui`, `-vmui-protocol` | `synthdev.rs:27`, `hid.rs:46`, `video.rs:44`: vmbus only. Video and HID layouts exist only as host builders inside the responders. Wiring: `vm/synthdev_wiring.rs:14` `offers::guid`, `:15` `DisplayReport`, `:16,140-202` `Request`/`WakeReason` | Layouts to the protocol crate first; `guid` to `-vmbus-protocol`; `DisplayReport` moves with `-vmui`; input wakes through an `Arc<dyn Fn()>` |
+| `-ic-protocol`, `-ic` | Host code sits in the constants crate: `hv/src/ic/engine.rs:91,471` (`HostPolicy`, `IcEngine`), `kvp.rs:382` (`KvpStore`), `timesync.rs:120` (`SystemClock`, `std::time` at `:23`). `services.rs:15` uses `vm`; `:16-21` hv and `Ring`, `PageMemory` | Codec to `-ic-protocol` (the `ClockSource` trait with it); those three and `services.rs` to `-ic` with the four `vm` items; `vm` re-exports |
 | `vmbus::hypercall` (with `status`; host crate) | `hypercall.rs:8-10`, `status.rs:9` hv constants | `-vmbus` gains a dependency on `-hv` (which has none); keep it out of the guest graph |
 | `-boot` (multiboot) | `multiboot_entry.rs:15-18`; `multiboot_boot.rs:30` sys, `:31` virtio blk, `:499` `chipset_host::IOAPIC_BASE`, `:441` `impl RegisterWriter for Partition`, `:678-690` sys memory | `-mem`, `-blk`; pass IOAPIC base in; `-boot` returns its own `EntryState`; `entry32`, `RegisterWriter`, `Prepared::apply` stay |
+| class GUIDs | In the monitor: `services.rs:26-45`, `storvsc.rs:125`, `vm/synthdev_wiring.rs:29-43`, `vm/offers.rs:63` (RDV) and the helper `guid` (`:12`). `netvsc/src/lib.rs:150` already sits in its crate | Each to its protocol crate; `guid` and the RDV class to `-vmbus-protocol`. A test pins the bytes |
+| `-agent-protocol` | `guestlink/src/frame.rs` uses only `std`, but `guestlink` depends on `-virtio` and `-vmbus` (`Cargo.toml:10-12`) | Move the file (D:529-531). `CloseCause` carries a virtio `CloseReason` (`channel.rs:3`) and stays host |
+| `-winsys`, `-term` | A client would link WHP and the monitor for console handling: raw mode is in `sys/src/console_mode.rs` (exported `sys/src/lib.rs:280`; `sys` links `WinHvPlatform`), the output filter in `mon/follow/terminal.rs:73`, the escape filter in the CLI binary (`hypervkit/src/serial_attach.rs:34`) | Raw mode to `-winsys` (WHP-free, holds its `unsafe`; D:150 already plans a second such crate); both filters to `-term` (no `unsafe`). Before `console_attach` is built |
 | switch handle into netswitch | `netport/src/lib.rs` `SwitchHandle`, `SwitchPort`, `HostPort` (`:353`) | Move them; netswitch gains `Arc`/`Mutex` but no threads |
 
 Not moved to crates (modules of the monitor): `chipset_host`, `virtio_pci`, `legacy_nic_bus`, `empty_pci`, `port_bus` and
@@ -92,6 +157,14 @@ instruction emulation (`string_io.rs:34` needs the `Hypervisor` trait).
 | `-netvsc-protocol`: NVSP, RNDIS, class GUID, data framing | `-netvsp`: what `-netvsc` holds now | `-netvsc` |
 | `-storvsc-protocol`: `vstor_packet`, SCSI class GUID | `-storvsp` | `-storvsc` |
 | `-vmbus-protocol`: `message`, `synic`, `ring`, packet descriptor, version list | `-vmbus` (name kept): `Host`, `probe`, `probe_spec`, `hypercall` | `-vmbus-guest` |
+| `-ic-protocol`: negotiation, header, each service's messages, class GUIDs | `-ic`: engine, KVP store, channel host | none planned (OS drivers) |
+| `-vmui-protocol`: video, keyboard, HID messages, class GUIDs | `-vmui` | none planned |
+| `-agent-protocol`: the agent frames | `-guestlink` | the agents |
+
+Protocol crates for balloon, vPCI, VMBus pipes and hvsocket, and the preconnection PDU come later, if a second side of each is taken on. **None** for saved state and
+dumps, WMI and HCS, virtual SMB and 9P (external protocols), or serial.
+
+**No empty crates:** every name above is a plan. A crate is created by the step that moves or writes its first content.
 
 **vmbus, recommended: three crates, as above.** A `guest` module or feature inside `-vmbus` would be less churn, but the
 guest graph would compile the host state machine and, after `hypercall` moves in, `-hv`. Microsoft's pair is
@@ -188,6 +261,8 @@ A small `assemble` module, the only one naming device types, builds them from `V
 - NIC interrupt line into the PIC: `Cx::lines`.
 - PCI devices need guest memory on MMIO but not on configuration ports; `Cx` always carries it.
 - IC channels are not `ProbeResponder`s (they own both rings, deadlines, an engine): `-ic` stays a named monitor service.
+- Reserve, do not build: one sentence in the trait documentation for save and restore with a state version (`arch.snapshot.reserve`, `ROADMAP.md:193`), and one
+  saying where a device emits output a client sees (the console tap now; display and input are reserved channels, `protocol/src/frame.rs:37-39`).
 - MSRs and hypercalls have one handler each and no device claims them: no trait method. Microsoft's chipset has
   `IMsrEmulation`; add one only when a device needs it.
 - SynIC posting and signalling (`vm/channels.rs`) stay in the monitor.
@@ -199,31 +274,34 @@ A small `assemble` module, the only one naming device types, builds them from `V
 ## 5. Graph after (normal dependencies, new names)
 
 ```text
-(none)      mem*  hv  pci  chipset  netswitch  whv  initrd  machine  netvsc-protocol*  storvsc-protocol*
+(none)      mem*  hv  pci  chipset  netswitch  whv  initrd  machine  netvsc-protocol*  agent-protocol  term  winsys
+vmbus-protocol* -> mem
+storvsc-protocol*, ic-protocol*, vmui-protocol* -> vmbus-protocol        (the GUID helper)
 blk         -> mem            [file: whv]
 boot        -> mem
-vmbus-protocol* -> mem
 vmbus-guest*    -> vmbus-protocol
 netvsc*         -> netvsc-protocol, vmbus-guest, vmbus-protocol
 storvsc*        -> storvsc-protocol, vmbus-guest, vmbus-protocol
 vmbus       -> vmbus-protocol, hv
 netvsp      -> netvsc-protocol, vmbus, vmbus-protocol
 storvsp     -> storvsc-protocol, vmbus, vmbus-protocol, blk
-ic          -> vmbus-protocol, hv
-vmui        -> vmbus, vmbus-protocol
+ic          -> ic-protocol, vmbus-protocol
+vmui        -> vmui-protocol, vmbus, vmbus-protocol
 virtio      -> mem, blk, pci
 nic-legacy  -> mem, pci
 netport     -> netswitch      [virtio; netvsp]
 netpeer     -> netswitch
-vsock       -> virtio, vmbus-protocol
-monitor     -> whv, mem, blk, boot, hv, vmbus, vmbus-protocol, ic, pci, virtio, chipset, machine, initrd (dev)
-               [netvsp] [storvsp] [vmui] [nic-legacy]
-hypervkit   -> monitor, initrd, whv   [netport, netpeer]
+guestlink   -> virtio, vmbus-protocol
+monitor     -> whv, mem, blk, boot, hv, vmbus, vmbus-protocol, ic, ic-protocol, pci, virtio, chipset, machine,
+               term, initrd (dev)   [netvsp] [storvsp] [vmui] [nic-legacy]
+hypervkit   -> monitor, initrd, whv, winsys, term   [netport, netpeer]
 protocol -> machine; broker (with supervisor) -> protocol
+later: client -> protocol, term, winsys; worker -> monitor, protocol; agent-* -> agent-protocol
 ```
 
-`*` = `no_std`. No protocol or guest crate has a normal or dev edge to a host crate; round-trip tests therefore live in the
-host crates, which dev-depend on the guest ones.
+`*` = `no_std`. Role rules are under Sides; round-trip tests live in the host crates, which dev-depend on the guest ones.
+
+`blk/file` needs `whv` today (`final_path_of_file`), and `blk` is common: that call moves to `winsys` with step 11, or `blk` becomes host. Decide at step 11.
 
 ## 6. Features
 
@@ -255,50 +333,56 @@ Public API changes are expected, so test `use` lines may change and nothing else
 
 | # | Step | Proves beyond the common list | LC rows |
 |---|---|---|---|
-| 1 | sys to whv | `git diff -M` shows renames; `unsafe` still only there | `CRATES`, `L0_DEV_UPWARD`, pure-profile ban list |
-| 2 | guestlink to vsock | same | `CRATES` |
+| 1 | roles in LC (today's crates) | a deliberate guest-to-host edge and an unlisted crate each fail | `ROLES` |
+| 2 | sys to whv | `git diff -M` shows renames; `unsafe` still only there | `CRATES`, `L0_DEV_UPWARD`, pure-profile ban list |
 | 3 | `-mem`, `no_std` | one trait; bounds tests (out of range, wrap) fail first when broken | +crate (Core) |
-| 4 | split out `-vmbus-protocol` (constants, packet descriptor) | host tests unedited; builds `no_std` | +crate |
+| 4 | split out `-vmbus-protocol` (constants, ring, packet descriptor, `guid`, RDV class) | host tests unedited; builds `no_std` | +crate |
 | 5 | netvsc to `-netvsp` and `-netvsc-protocol` (types `NetVsp*`; type 7/9 bodies to `-vmbus-protocol`) | INQUIRY/NVSP golden tests unchanged | `CRATES`, `MODULE_ALLOW` |
-| 6 | `-initrd` with CLI | cpio bytes of each built-in pinned before the move, equal after | +crate; -`initrd*` modules |
-| 7 | `-blk` and `file` | `disk_open_hardening`, `input_policy` unchanged; error texts equal | +crate; -(`storvsc`,virtio) |
-| 8 | storvsc module to `-storvsp` and `-storvsc-protocol` | `fuzz2_disk`, storvsc tests move; `-p` build alone | +crates; -`storvsc`; +(`vm`,crate), dated |
-| 9 | `-vmui` | builds alone; queue caps tests | +crate; -`synthdev`; `MODULE_ALLOW` row becomes the crate |
-| 10 | `-ic` | `ic_conformance` moves unedited | +crate; -`services`; row replaced |
-| 11 | `vmbus::hypercall` | `survivors5_hypercall`, `survivors6_status` | -`hypercall` and its row |
-| 12 | multiboot layout into `-boot`; `-boot` CLI | `multiboot_boot/tests` split, same count; entry registers equal | row `multiboot_entry` stays or goes |
-| 13 | switch handle into netswitch | netpeer builds without virtio (`cargo tree`) | none; netpeer edge changes |
-| 14 | supervisor into broker | `no_os.rs` covers both | -supervisor |
-| 15 | **measure exit cost** on the recording `Hypervisor`; dated doc; owner sets the margin | the baseline exists | none |
-| 16 | `Device` trait; adapters for stubs, PCI, legacy NIC (exit loop) | `exits/dispatch_tests` record identical call order; cost within margin | new module `assemble` |
-| 17 | `InterruptController`, chipset behind it | `ide_irq`, `extint/tests` unedited | -(`vm`,`chipset_host`) |
-| 18 | `VmbusPlugin` for storage, net, display | report text byte-identical on the fake run | -`vm` to device-crate rows |
-| 19 | LC test: `vm/` names no device type outside `assemble` | fails when one is added | allow-list shrinks |
-| 20-24 | one feature per commit (`storvsp`, `netvsp`, `vmui`, `legacy-nic`, `test-net`) | the matrix of section 6; a refusal test per absent feature | none |
-| 25 | docs: `layout.md`, `AGENTS.md` (no heading deleted), architecture note | stale-path grep | none |
-| 26 | `-vmbus-guest`: connection state | round trip with `vmbus::Host`: contact, offers, rescind, unload | +crate; rule: no guest-to-host edge |
-| 27 | `-vmbus-guest`: GPADL, open, rings, page allocator, close | round trip with `Host` and a probe, packets both ways | none |
-| 28 | `-netvsc`: NVSP, buffers, RNDIS, frames | unit tests; builds alone, `no_std` | +crate |
-| 29 | round-trip test in `-netvsp` | handshake to a frame each way; fails when either side is broken | dev edge only |
-| 30 | `-storvsc`: init, INQUIRY, capacity, reads | unit tests; builds alone, `no_std` | +crate |
-| 31 | round-trip test in `-storvsp` | init to a disk read; a write is refused | dev edge only |
+| 6 | `hv::ic` and `services` to `-ic-protocol` and `-ic` | `ic_conformance` moves unedited; `-hv` has no `ic` | +crates; -`services`; row replaced |
+| 7 | `-storvsc-protocol` out of the `storvsc` module | SCSI reply bytes equal | +crate |
+| 8 | `-vmui-protocol` out of `synthdev` | video and HID message bytes pinned before, equal after | +crate |
+| 9 | `-agent-protocol` from `guestlink/src/frame.rs` | frame tests move unedited | +crate |
+| 10 | `-initrd` with CLI | cpio bytes of each built-in pinned before the move, equal after | +crate; -`initrd*` modules |
+| 11 | `-blk` and `file` | `disk_open_hardening`, `input_policy` unchanged; error texts equal | +crate; -(`storvsc`,virtio) |
+| 12 | storvsc module to `-storvsp` | `fuzz2_disk`, storvsc tests move; `-p` build alone | +crate; -`storvsc`; +(`vm`,crate), dated |
+| 13 | `-vmui` | builds alone; queue caps tests | +crate; -`synthdev`; `MODULE_ALLOW` row becomes the crate |
+| 14 | `-winsys` (raw mode) and `-term` (filters) | filter and raw-mode tests move; neither names `whv` | +crates; `unsafe` rule names two crates |
+| 15 | `vmbus::hypercall` | `survivors5_hypercall`, `survivors6_status` | -`hypercall` and its row |
+| 16 | multiboot layout into `-boot`; `-boot` CLI | `multiboot_boot/tests` split, same count; entry registers equal | row `multiboot_entry` stays or goes |
+| 17 | switch handle into netswitch | netpeer builds without virtio (`cargo tree`) | none; netpeer edge changes |
+| 18 | supervisor into broker | `no_os.rs` covers both | -supervisor |
+| 19 | **measure exit cost** on the recording `Hypervisor`; dated doc; owner sets the margin | the baseline exists | none |
+| 20 | `Device` trait; adapters for stubs, PCI, legacy NIC (exit loop) | `exits/dispatch_tests` record identical call order; cost within margin | new module `assemble` |
+| 21 | `InterruptController`, chipset behind it | `ide_irq`, `extint/tests` unedited | -(`vm`,`chipset_host`) |
+| 22 | `VmbusPlugin` for storage, net, display | report text byte-identical on the fake run | -`vm` to device-crate rows |
+| 23 | LC test: `vm/` names no device type outside `assemble` | fails when one is added | allow-list shrinks |
+| 24-28 | one feature per commit (`storvsp`, `netvsp`, `vmui`, `legacy-nic`, `test-net`) | the matrix of section 6; a refusal test per absent feature | none |
+| 29 | docs: `layout.md`, `AGENTS.md` (no heading deleted), architecture note | stale-path grep | none |
+| 30 | `-vmbus-guest`: connection state | round trip with `vmbus::Host`: contact, offers, rescind, unload | +crate; role guest |
+| 31 | `-vmbus-guest`: GPADL, open, rings, page allocator, close | round trip with `Host` and a probe, packets both ways | none |
+| 32 | `-netvsc`: NVSP, buffers, RNDIS, frames | unit tests; builds alone, `no_std` | +crate |
+| 33 | round-trip test in `-netvsp` | handshake to a frame each way; fails when either side is broken | dev edge only |
+| 34 | `-storvsc`: init, INQUIRY, capacity, reads | unit tests; builds alone, `no_std` | +crate |
+| 35 | round-trip test in `-storvsp` | init to a disk read; a write is refused | dev edge only |
 
-Steps 26 to 31 add the guest side; they need only steps 4, 5 and 8 and may run earlier. Each ends by updating the crate map.
+Steps 4 to 9 take the shared formats out before later steps reshape the host code around them. Steps 30 to 35 are the guest drivers; they need steps 4, 5 and 7 (the
+disk round trip also 12) and may run earlier. Each ends by updating the crate map. `-client`, `-worker` and the agents are not steps here: each appears with its
+design stage (D:470-473), with content. Step 14 is due before the client's `console_attach`.
 
-LC cannot see `super::` escapes or aliases (its own header), so step 19 is a text check, not proof. `MODULE_ALLOW` "only
-shrinks": steps 8 to 11 replace rows with new ones, each with a dated reason.
+LC cannot see `super::` escapes or aliases (its own header), so step 23 is a text check, not proof. `MODULE_ALLOW` "only shrinks": steps 6 to 15 replace rows with
+new ones, each with a dated reason.
 
 ### Later phase: GNU/Hurd guest interfaces
 
-Possibly, after step 31. A Hurd driver would have to live inside the Hurd (gnumach or its userland drivers, likely C). So
-what these Rust crates can give it directly is the wire-format reference and a test peer (the host side), unless Rust can
-be built into it, which is unexamined. Nothing in steps 1 to 31 depends on it.
+Possibly, after step 35. A Hurd driver would have to live inside the Hurd (gnumach or its userland drivers, likely C). So what these Rust crates can give it directly
+is the wire-format reference and a test peer (the host side), unless Rust can be built into it, which is unexamined. Nothing in steps 1 to 35 depends on it. Agents
+are the other kind of guest code (Sides) and do not wait for this.
 
 ## 8. Risks
 
-- Partition behaviour is not covered by any gate here. Steps 16 to 18 can pass every test and still differ on real WHP;
-  one owner-approved run after step 18 is advisable.
-- Device order and the "claimed but returns `None`" MMIO rule are easy to lose; pin them before step 16.
+- Partition behaviour is not covered by any gate here. Steps 20 to 22 can pass every test and still differ on real WHP; one owner-approved run after step 22 is
+  advisable.
+- Device order and the "claimed but returns `None`" MMIO rule are easy to lose; pin them before step 20.
 - Feature-off builds rot unless CI runs the matrix; the matrix multiplies gate time (unmeasured).
 - Test files naming old paths are large (`vm/monitor_tests.rs` 5012 lines, `linux_golden.rs` 2134); concurrent agents will
   conflict. Do renames in one quiet window.
@@ -307,6 +391,7 @@ be built into it, which is unexamined. Nothing in steps 1 to 31 depends on it.
 - `-blk/file` pulls `-whv` into storage users who want files; whether `-whv` builds off Windows is unknown.
 - `hypervkit-netvsc` changes meaning from host to guest: older documents and branches that name it will mislead.
 - A round trip between our two sides can agree on the same wrong layout (section 3).
+- Agents need `unsafe` or a binding crate and a Linux target; the workspace forbids the first and gates on Windows only.
 
 ## 9. Open decisions for the owner
 
@@ -314,9 +399,14 @@ be built into it, which is unexamined. Nothing in steps 1 to 31 depends on it.
 2. vmbus: `-vmbus` (host) plus `-vmbus-guest` (plan), or follow Microsoft with `-vmbusr` (host) and `-vmbus` (guest)?
 3. Features: default all on (plan), or synthetic devices off by default? Is `test-net` default?
 4. "Types always, behaviour gated" (plan), or gate the fields and accept different `RunReport` shapes?
-5. Margin for the exit-cost measurement, and may one partition run follow step 18?
+5. Margin for the exit-cost measurement, and may one partition run follow step 22?
 6. Which CLI tools: initrd and boot (plan)?
-7. Are GNU/Hurd guest interfaces wanted, and if so, is building Rust into gnumach or its drivers to be examined?
+7. Does "guest" mean agents, our own drivers (Hurd, test guests), or both? If drivers for the Hurd, is building Rust into gnumach or its drivers to be examined?
+8. Which clients: the control-protocol library and CLI only, or also a console viewer for Microsoft-run VMs (rdpkit), Windows' own management APIs (reverses D:601)
+   and offline saved-state or dump reading?
+9. Are snapshots and save/restore in scope? The design says never for now (D:91); `machinekit` proposes a per-device trait.
+10. A management-only CLI would carry `-monitor` and `whv` inside `hypervkit`: a feature of that binary, or a binary of its own?
+11. Agents: workspace members with a Linux target and one `unsafe` module each, or a separate workspace like `viewer`?
 
 ## 10. Not read
 
