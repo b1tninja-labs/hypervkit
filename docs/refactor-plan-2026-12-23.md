@@ -51,7 +51,7 @@ module answer the guest, so both are the host side.
 
 | Current | Proposed | Why |
 |---|---|---|
-| `hypervkit-sys` | `hypervkit-whp` | It is the Windows Hypervisor Platform layer (its `lib.rs` says so); "sys" does not say which system |
+| `hypervkit-sys` | `hypervkit-whv` | It wraps the `WHv*` API of the Windows Hypervisor Platform, the prefix seen in code and symbols (owner, 2026-12-23); "sys" does not say which system |
 | `hypervkit-hv` | `hypervkit-tlfs` (constants; `ic/` leaves) | "hv" can mean anything here; the content is the documented Hyper-V interface |
 | `hypervkit-machine` | `hypervkit-profile`, with `json` split into `hypervkit-json` | It holds the machine *profile* and a JSON reader; protocol depends on it only for JSON |
 | `hypervkit-protocol` | `hypervkit-control-protocol` | Next to VMBus, "protocol" reads as a guest wire protocol |
@@ -170,9 +170,9 @@ A small `assemble` module, the only one naming device types, builds them from `V
 ## 5. Graph after (normal dependencies, new names)
 
 ```text
-(none)      mem  json  tlfs  pci  chipset  netswitch  whp  initrd
+(none)      mem  json  tlfs  pci  chipset  netswitch  whv  initrd
 profile     -> json
-blk         -> mem            [file: whp]
+blk         -> mem            [file: whv]
 boot        -> mem
 vmbus       -> mem, tlfs
 ic          -> vmbus, tlfs
@@ -184,9 +184,9 @@ nic-legacy  -> mem, pci
 netattach   -> netswitch      [virtio-net: virtio; netvsp: netvsp]
 netpeer     -> netswitch
 vsock-relay -> virtio, vmbus
-monitor     -> whp, mem, blk, boot, tlfs, vmbus, ic, pci, virtio, chipset, initrd (dev), profile
+monitor     -> whv, mem, blk, boot, tlfs, vmbus, ic, pci, virtio, chipset, initrd (dev), profile
                [netvsp] [storvsp] [synthui] [nic-legacy]
-hypervkit   -> monitor, initrd, whp   [netattach, netpeer]
+hypervkit   -> monitor, initrd, whv   [netattach, netpeer]
 control-protocol -> json; broker (with supervisor) -> control-protocol
 ```
 
@@ -222,7 +222,7 @@ Public API changes are expected, so test `use` lines may change and nothing else
 | R1 | netvsc to netvsp | diff is names only; INQUIRY/NVSP golden tests unchanged | `CRATES`, `MODULE_ALLOW` strings |
 | R2 | storvsc module to storvsp, types | same | `MODULES`, `MODULE_ALLOW` |
 | R3 | VMBus type names (`VmbusDevice`, `VmbusHost`) | same | none |
-| R4 | sys to whp | same; `unsafe` still only there | `CRATES`, `L0_DEV_UPWARD`, pure-profile ban list |
+| R4 | sys to whv | same; `unsafe` still only there | `CRATES`, `L0_DEV_UPWARD`, pure-profile ban list |
 | R5 | other crate renames, one commit each | `git diff -M` shows renames | `CRATES` each |
 | R6 | monitor module and type renames | same | `MODULES`, `MODULE_ALLOW`, `DIALECT_FILES` |
 | 1 | `-initrd` with CLI | cpio bytes of each built-in pinned before the move, equal after | +crate; -`initrd*` modules |
@@ -256,13 +256,13 @@ shrinks": steps 4 to 7 replace rows with new ones, each with a dated reason.
   conflict. Do renames in one quiet window.
 - Old names remain all over `docs/`; records keep them, with one path map added.
 - More crates, more public API to keep; publishing needs versions for every path dependency.
-- `-blk/file` pulls `-whp` into storage users who want files; whether `-whp` builds off Windows is unknown.
+- `-blk/file` pulls `-whv` into storage users who want files; whether `-whv` builds off Windows is unknown.
 - Profile-text member names keep "netvsc"/"windows_disk" after the types change.
 
 ## 9. Open decisions for the owner
 
 1. Accept the corrections of section 1 (no netpeer fold; MSR stays; `-ic` separate)?
-2. Which names of section 2, above all `-whp`, `-tlfs`, `-profile`, `-netvsp`/`-storvsp`?
+2. Which names of section 2, above all `-whv`, `-tlfs`, `-profile`, `-netvsp`/`-storvsp`?
 3. May `VmConfig` fields, CLI flags and profile-text members be renamed too (goldens regenerate once)? Plan says no.
 4. Report lines saying "netvsc": keep (plan) or follow the crate?
 5. Features: default all on (plan), or synthetic devices off by default? Is `test-net` default?
