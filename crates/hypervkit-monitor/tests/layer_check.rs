@@ -54,6 +54,7 @@ impl Layer {
 const CRATES: &[(&str, Layer)] = &[
     ("hypervkit-sys", Layer::Core),
     ("hypervkit-netswitch", Layer::Core),
+    ("hypervkit-machine", Layer::Profile),
     ("hypervkit-boot", Layer::Platform),
     ("hypervkit-chipset", Layer::Platform),
     ("hypervkit-pci", Layer::Platform),

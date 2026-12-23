@@ -42,12 +42,17 @@ name = "hypervkit-hv"
 version = "0.1.0"
 
 [[package]]
+name = "hypervkit-machine"
+version = "0.1.0"
+
+[[package]]
 name = "hypervkit-monitor"
 version = "0.1.0"
 dependencies = [
  "hypervkit-boot",
  "hypervkit-chipset",
  "hypervkit-hv",
+ "hypervkit-machine",
  "hypervkit-netvsc",
  "hypervkit-nic-legacy",
  "hypervkit-pci",

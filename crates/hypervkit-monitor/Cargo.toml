@@ -17,6 +17,7 @@ hypervkit-pci = { path = "../hypervkit-pci" }
 hypervkit-nic-legacy = { path = "../hypervkit-nic-legacy" }
 hypervkit-chipset = { path = "../hypervkit-chipset" }
 hypervkit-virtio = { path = "../hypervkit-virtio" }
+hypervkit-machine = { path = "../hypervkit-machine" }
 
 [lints]
 workspace = true

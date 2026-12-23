@@ -9,19 +9,18 @@
 //! run, bytes queued for the guest, host-side hooks and the run's own timing. RAM, processor count and wall time are not held
 //! either: they are not fields of `VmConfig` (D7, amended: the VM definition is the profile plus the run inputs).
 //!
-//! The data, the built-ins and the spec types they are written in are in `data.rs`, which names nothing of this workspace
-//! (D11, step P1); this module maps the spec types to the types of the crates that write the bytes ([`ToWire`], [`ToSpec`])
+//! The data, the built-ins and the spec types they are written in are the crate `hypervkit-machine`, re-exported here, which has no
+//! dependencies (D11, steps P1 and P2); this module maps the spec types to the types of the crates that write the bytes ([`ToWire`], [`ToSpec`])
 //! and holds the conversions ([`ProfileConversion`]).
 //!
 //! The module is layer L3: no I/O, no WHP, no clock read and no `unsafe` (`tests/layer_check.rs` checks it).
 
 mod convert;
-mod data;
 #[cfg(test)]
 mod tests;
 
 pub use convert::{ConversionError, ProfileConversion, RunInputs};
-pub use data::*;
+pub use hypervkit_machine::*;
 
 use crate::fb::FbConfig;
 use crate::hypercall::HypercallProfile;

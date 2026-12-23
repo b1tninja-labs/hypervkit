@@ -1,0 +1,11 @@
+[package]
+name = "hypervkit-machine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-machine: the machine profile as pure data, its built-ins and spec types; no dependencies, no I/O"
+publish = false
+
+[lints]
+workspace = true
