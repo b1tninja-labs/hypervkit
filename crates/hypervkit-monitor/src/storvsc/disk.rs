@@ -65,9 +65,10 @@ use hypervkit_vmbus::probe::Reply;
 use hypervkit_vmbus_protocol::packet::PacketKind;
 
 use super::{
-    GuestWrite, PAGE, SRB_SUCCESS, StorProfile, answer_srb_for, check_condition_reply, completion,
-    dma_plan, le16, le32, le64, op,
+    GuestWrite, PAGE, StorProfile, answer_srb_for, check_condition_reply, dma_plan, le16, le32,
+    le64,
 };
+use hypervkit_storvsc_protocol::{SRB_SUCCESS, completion, op};
 
 /// INQUIRY vendor identification (8 bytes). **Chosen**; constant across runs on purpose.
 pub const VENDOR: [u8; 8] = *b"HVMKIT  ";

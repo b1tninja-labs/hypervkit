@@ -6,7 +6,8 @@ use hypervkit_vmbus::probe::ProbeResponder;
 use hypervkit_vmbus_protocol::packet::Packet;
 
 use super::*;
-use crate::storvsc::{StorvscResponder, check_condition_completion};
+use crate::storvsc::StorvscResponder;
+use hypervkit_storvsc_protocol::check_condition_completion;
 
 const ID: [u8; 16] = [
     0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00,

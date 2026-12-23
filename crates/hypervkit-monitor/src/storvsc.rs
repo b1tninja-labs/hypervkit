@@ -114,6 +114,11 @@
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
+use hypervkit_storvsc_protocol::{
+    INITIAL_PACKET_LEN, MAX_PACKET_LEN, MAX_TRANSFER_BYTES_LIMIT, SCSI_CLASS, SRB_INVALID_LUN,
+    SRB_SUCCESS, STATUS_REVISION_MISMATCH, VSTOR_PACKET_LEN, check_condition_completion,
+    completion, enumerate_bus_payload, op,
+};
 use hypervkit_vmbus::probe::{ProbeMemory, ProbeResponder, Reply};
 use hypervkit_vmbus_protocol::packet::{Packet, PacketKind};
 
@@ -121,36 +126,9 @@ pub mod disk;
 
 use crate::vm::{ProbeResponderFactory, ProbeSpec};
 
-/// The synthetic SCSI device class `ba6163d9-04a1-4d29-b605-72e2ffb1dc7f` as the mixed-endian bytes of an offer. The
-/// guest bound it (`docs/vmbus-observed.md`, 2026-12-19), so its role is observed.
-pub const SCSI_CLASS: [u8; 16] = [
-    0xd9, 0x63, 0x61, 0xba, 0xa1, 0x04, 0x29, 0x4d, 0xb6, 0x05, 0x72, 0xe2, 0xff, 0xb1, 0xdc, 0x7f,
-];
-
-/// Size of a `vstor_packet`, which is also the exact payload size accepted.
-pub const VSTOR_PACKET_LEN: usize = 64;
-
 /// The `max_transfer_bytes` of the `QUERY_PROPERTIES` reply. **Chosen**, not observed: the note requires nonzero; the
 /// guest derives `sg_tablesize` 17 and `max_sectors` 128 from it.
 pub const MAX_TRANSFER_BYTES: u32 = 0x1_0000;
-
-/// `vstor_packet.operation` values used here (`docs/storvsc-from-kernel-image.md` section 3).
-pub mod op {
-    /// `COMPLETE_IO`: the operation of every reply.
-    pub const COMPLETE_IO: u32 = 1;
-    /// `EXECUTE_SRB`.
-    pub const EXECUTE_SRB: u32 = 3;
-    /// `BEGIN_INITIALIZATION`.
-    pub const BEGIN_INITIALIZATION: u32 = 7;
-    /// `END_INITIALIZATION`.
-    pub const END_INITIALIZATION: u32 = 8;
-    /// `QUERY_PROTOCOL_VERSION`.
-    pub const QUERY_PROTOCOL_VERSION: u32 = 9;
-    /// `QUERY_PROPERTIES`.
-    pub const QUERY_PROPERTIES: u32 = 10;
-    /// `ENUMERATE_BUS`: host to guest, "rescan" (from the Windows driver's packet callback).
-    pub const ENUMERATE_BUS: u32 = 0xB;
-}
 
 /// Which guest the responder is shaped for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -163,30 +141,8 @@ pub enum StorProfile {
     WindowsShaped,
 }
 
-/// The status of a refused protocol version (`STATUS_REVISION_MISMATCH` by memory of the NTSTATUS list; the value is
-/// from the decompile). The Windows guest then offers its next version.
-pub const STATUS_REVISION_MISMATCH: u32 = 0xC000_0059;
-
-/// The channel's maximum packet size under [`StorProfile::WindowsShaped`] (`VmbChannelInitSetMaximumPacketSize`, F15 of
-/// `docs/ghidra-vmbkmcl-findings.md`; read from a decompile): the guest rejects a host packet whose payload, padding
-/// included, is larger.
-pub const MAX_PACKET_LEN: usize = 0x40;
-
-/// The packet size before a version is accepted (Windows: the oldest layout).
-pub const INITIAL_PACKET_LEN: usize = 48;
-
-/// Largest `max_transfer_bytes` the Windows guest accepts; larger values are a fast-fail there.
-pub const MAX_TRANSFER_BYTES_LIMIT: u32 = 0x80_0000;
-
 /// Versions [`StorProfile::WindowsShaped`] accepts: the ones with the 64-byte packet layout built here.
 pub const WINDOWS_SERVED_VERSIONS: [u16; 3] = [0x0602, 0x0600, 0x0501];
-
-/// `srb_status` of an error with valid autosense data.
-pub const SRB_ERROR_AUTOSENSE: u8 = 0x84;
-/// `scsi_status` CHECK CONDITION.
-pub const SCSI_CHECK_CONDITION: u8 = 2;
-/// Length of the fixed-format sense data built here (the guest allows at most 0x14).
-pub const SENSE_LEN: u8 = 18;
 
 /// A configuration the guest would reject.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,11 +166,6 @@ impl std::error::Error for StorvscConfigError {}
 
 /// Largest transfer `answer_srb` will map (the advertised [`MAX_TRANSFER_BYTES`]); a larger `range.len` is refused.
 pub const MAX_DMA_BYTES: u32 = MAX_TRANSFER_BYTES;
-
-/// `srb_status` of a command to a LUN that does not exist (section 10.3; the guest removes the LUN).
-pub const SRB_INVALID_LUN: u8 = 0x20;
-/// `srb_status` of success.
-pub const SRB_SUCCESS: u8 = 1;
 
 /// Writes into guest physical memory. The one thing the host needs from the guest's memory to answer a read command.
 pub trait GuestWrite {
@@ -269,33 +220,6 @@ fn unexpected_srb_address(packet: &[u8]) -> bool {
     vstor[17] >= 8 || vstor[18] >= 2 || vstor[19] == 0xff
 }
 
-/// The completion payload of section 10.7: operation 1, `vm_srb.length` 0x34 (not read by the guest), `srb_status`,
-/// `data_transfer_length`; every other byte zero (`scsi_status` 0).
-fn completion(srb_status: u8, data_transfer_length: u32) -> Vec<u8> {
-    let mut p = vec![0u8; VSTOR_PACKET_LEN];
-    p[0..4].copy_from_slice(&op::COMPLETE_IO.to_le_bytes());
-    p[12..14].copy_from_slice(&0x34u16.to_le_bytes());
-    p[14] = srb_status;
-    p[24..28].copy_from_slice(&data_transfer_length.to_le_bytes());
-    p
-}
-
-/// The completion payload of a CHECK CONDITION: `srb_status` 0x84, `scsi_status` 2, `sense_info_length` 18 and
-/// fixed-format sense (response code 0x70, additional length 10) at offset 28. Transfers no data. The sense key is
-/// masked to four bits. **Not produced by any command here**; a builder for a later stage.
-#[must_use]
-pub fn check_condition_completion(sense_key: u8, asc: u8, ascq: u8) -> Vec<u8> {
-    let mut p = completion(SRB_ERROR_AUTOSENSE, 0);
-    p[15] = SCSI_CHECK_CONDITION;
-    p[21] = SENSE_LEN;
-    p[28] = 0x70;
-    p[30] = sense_key & 0x0f;
-    p[35] = 10;
-    p[40] = asc;
-    p[41] = ascq;
-    p
-}
-
 /// [`check_condition_completion`] as a reply to transaction `transaction_id` (descriptor type 11, flags 0, as
 /// [`answer_srb`]).
 #[must_use]
@@ -312,9 +236,7 @@ pub fn check_condition_reply(transaction_id: u64, sense_key: u8, asc: u8, ascq: 
 /// `vstor_packet`, operation 0xB, transaction id 0, flags 0, every other byte zero. Not wired to anything.
 #[must_use]
 pub fn enumerate_bus_packet() -> Reply {
-    let mut p = vec![0u8; VSTOR_PACKET_LEN];
-    p[0..4].copy_from_slice(&op::ENUMERATE_BUS.to_le_bytes());
-    Reply::inband(0, p)
+    Reply::inband(0, enumerate_bus_payload())
 }
 
 /// Splits a transfer of `len` bytes starting at `offset` in the first page into per-page `(gpa, start, end)` pieces of

@@ -58,7 +58,7 @@ use hypervkit_mem::GuestMemory;
 use hypervkit_monitor::bus::{IoAccess, PortBus};
 use hypervkit_monitor::chipset_host::ChipsetHost;
 use hypervkit_monitor::msr::MsrReport;
-use hypervkit_monitor::storvsc::{SCSI_CLASS, StorvscResponder, StorvscStats};
+use hypervkit_monitor::storvsc::{StorvscResponder, StorvscStats};
 use hypervkit_monitor::vm::{
     ChannelSummary, HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE,
     TIMESYNC_INSTANCE,
@@ -68,6 +68,7 @@ use hypervkit_monitor::{
 };
 use hypervkit_netvsc_protocol::NETWORK_CLASS;
 use hypervkit_netvsp::{NetVspResponder, NetVspStats};
+use hypervkit_storvsc_protocol::SCSI_CLASS;
 use hypervkit_vmbus::Host;
 use hypervkit_vmbus::probe::{ProbeRecord, ProbeResponder, ProbeStats};
 use hypervkit_vmbus_protocol::message::{self, InitiateContact, Offer, Open, gpadl_messages};

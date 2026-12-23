@@ -1,0 +1,14 @@
+[package]
+name = "hypervkit-storvsc-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-storvsc-protocol: what the two ends of the synthetic SCSI device agree on (class GUID, vstor_packet operations, statuses, completion payloads); no_std, no I/O"
+publish = false
+
+[dependencies]
+hypervkit-vmbus-protocol = { path = "../hypervkit-vmbus-protocol" }
+
+[lints]
+workspace = true

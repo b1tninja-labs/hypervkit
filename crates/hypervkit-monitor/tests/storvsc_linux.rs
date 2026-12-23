@@ -38,7 +38,7 @@ fn run_guest(
     let initrd = sleeper_initrd();
     let shared = Arc::new(Mutex::new(StorvscStats::default()));
     let spec =
-        hypervkit_monitor::ProbeSpec::new(hypervkit_monitor::storvsc::SCSI_CLASS, [0x5c; 16], name)
+        hypervkit_monitor::ProbeSpec::new(hypervkit_storvsc_protocol::SCSI_CLASS, [0x5c; 16], name)
             .with_responder(factory(Arc::clone(&shared)));
     let config = VmConfig {
         probe: vec![spec],

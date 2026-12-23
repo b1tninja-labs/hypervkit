@@ -43,15 +43,14 @@ use hypervkit_ic::proto::{HEARTBEAT_CLASS, KVP_CLASS, SHUTDOWN_CLASS, TIMESYNC_C
 use hypervkit_ic::{EngineHost, IcChannel, IcKind, IcResults, pipe_packet};
 use hypervkit_mem::GuestMemory;
 use hypervkit_monitor::storvsc::disk;
-use hypervkit_monitor::storvsc::{
-    MAX_PACKET_LEN, SCSI_CLASS, STATUS_REVISION_MISMATCH, StorvscResponder, StorvscStats, op,
-};
+use hypervkit_monitor::storvsc::{StorvscResponder, StorvscStats};
 use hypervkit_monitor::vm::{
     GuestDialect, HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE,
     TIMESYNC_INSTANCE, VmConfig, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, WindowsDisk,
 };
 use hypervkit_netvsc_protocol::NETWORK_CLASS;
 use hypervkit_netvsp::{NetVspLink, NetVspStats};
+use hypervkit_storvsc_protocol::{MAX_PACKET_LEN, SCSI_CLASS, STATUS_REVISION_MISMATCH, op};
 use hypervkit_virtio::blk::{BlkError, BlockBackend, ReadOnlyMemBackend};
 use hypervkit_vmbus::Host;
 use hypervkit_vmbus::probe::{ChannelId, ProbeMemory, ProbeResponder, Reply};

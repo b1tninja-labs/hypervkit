@@ -22,9 +22,10 @@ use std::sync::{Arc, Mutex};
 use hypervkit_mem::GuestMemory;
 use hypervkit_monitor::hypercall::LOG_LIMIT;
 use hypervkit_monitor::storvsc::{
-    GuestWrite, MAX_DMA_BYTES, StorProfile, StorvscResponder, VSTOR_PACKET_LEN, answer_srb_for, op,
+    GuestWrite, MAX_DMA_BYTES, StorProfile, StorvscResponder, answer_srb_for,
 };
 use hypervkit_monitor::{Effect, HypercallHandler};
+use hypervkit_storvsc_protocol::{VSTOR_PACKET_LEN, op};
 use hypervkit_vmbus::Host;
 use hypervkit_vmbus::probe::ProbeResponder;
 use hypervkit_vmbus_protocol::message::Offer;

@@ -2449,7 +2449,8 @@ mod dialect {
 
     #[test]
     fn the_storage_factory_follows_the_dialect() {
-        use crate::storvsc::{STATUS_REVISION_MISMATCH, StorvscStats};
+        use crate::storvsc::StorvscStats;
+        use hypervkit_storvsc_protocol::STATUS_REVISION_MISMATCH;
         let shared = || Arc::new(Mutex::new(StorvscStats::default()));
         let windows = by_dialect().storvsc_factory(shared()).make();
         let linux = VmConfig::default().storvsc_factory(shared()).make();
@@ -3621,12 +3622,12 @@ mod serial_merge {
 /// network channel, both off unless asked for, both reachable only under [`GuestDialect::Windows`].
 mod windows_devices {
     use super::*;
-    use crate::storvsc::SCSI_CLASS;
     use crate::vm::{
         WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, WindowsDisk, WindowsDiskError,
     };
     use hypervkit_netvsc_protocol::NETWORK_CLASS;
     use hypervkit_netvsp::NetProfile;
+    use hypervkit_storvsc_protocol::SCSI_CLASS;
 
     const PFN: u64 = 0x20;
     const DATA_GPA: usize = 0x20 * 4096;

@@ -106,6 +106,7 @@ const ROLES: &[(&str, Role)] = &[
     ("hypervkit-netvsc-protocol", Role::Protocol),
     ("hypervkit-nic-legacy", Role::Host),
     ("hypervkit-ic", Role::Host),
+    ("hypervkit-storvsc-protocol", Role::Protocol),
     ("hypervkit-pci", Role::Host),
     ("hypervkit-supervisor", Role::Host),
     ("hypervkit-whv", Role::Host),
@@ -150,6 +151,7 @@ const CRATES: &[(&str, Layer)] = &[
     ("hypervkit-pci", Layer::Platform),
     ("hypervkit-nic-legacy", Layer::Platform),
     ("hypervkit-ic", Layer::HyperV),
+    ("hypervkit-storvsc-protocol", Layer::HyperV),
     ("hypervkit-hv", Layer::HyperV),
     ("hypervkit-vmbus", Layer::HyperV),
     ("hypervkit-vmbus-protocol", Layer::HyperV),
@@ -251,6 +253,8 @@ const MODULE_ALLOW: &[(&str, &str)] = &[
     // 2026-12-23: the integration components left the monitor for a crate of their own (refactor step 6).
     ("vm", "hypervkit-ic"),
     ("vm", "storvsc"),
+    // 2026-12-23: the storage wire formats left the `storvsc` module (refactor step 7).
+    ("vm", "hypervkit-storvsc-protocol"),
     ("vm", "synthdev"),
 ];
 

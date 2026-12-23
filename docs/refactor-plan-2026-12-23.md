@@ -1,6 +1,6 @@
 # Refactoring plan: crates, one device interface, features, names (2026-12-23)
 
-**Proposal, being built: steps 1 to 6 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
+**Proposal, being built: steps 1 to 7 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
 `crates/`; `mon/` is `hypervkit-monitor/src/`. The vmbus, netvsc and guestlink facts added for the host and guest split
 were read at `4af16ff`. The owner's direction: an independently useful part is a crate that builds
 alone (perhaps with a CLI), otherwise a module; optional parts are Cargo features; the current structure is no reason not
@@ -413,6 +413,11 @@ suites moved to `hypervkit-ic/tests` and changed in their `use` lines and in two
 and the codec together moved too, because `-hv` is a common crate and may not dev-depend on a host one (`-ic` dev-depends
 on `-hv`); the three store tests and the system clock test moved beside their code; `KvpReply::status_only` is now
 public.
+
+**Step 7 as built** (decided in the session that runs this plan, 2026-12-23, not by the owner): the crate holds
+constants and payload builders. The host's own choices (`MAX_TRANSFER_BYTES`, the served versions, `StorProfile`) and the
+parsing of requests stay in the `storvsc` module. `completion` is now public and `enumerate_bus_payload` is new, under
+`enumerate_bus_packet`.
 
 Steps 4 to 9 take the shared formats out before later steps reshape the host code around them. Steps 27 to 32 are the guest drivers; they need steps 4, 5 and 7 (the
 disk round trip also 12) and may run earlier. Each ends by updating the crate map. `-client`, `-worker` and the agents are not steps here: each appears with its
