@@ -41,6 +41,8 @@ jobs:
             cargo-stable-${{ runner.os }}-
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # A workspace build unifies features, so `hypervkit-blk` without its `file` feature is checked alone.
+      - run: cargo clippy -p hypervkit-blk --no-default-features --all-targets -- -D warnings
       # Non-ignored tests only; the partition tests stay ignored (see the header).
       - run: cargo test --workspace
       - run: cargo doc --workspace --no-deps

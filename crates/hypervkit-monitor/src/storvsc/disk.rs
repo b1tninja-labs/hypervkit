@@ -60,7 +60,7 @@
 //! (at most [`super::MAX_TRANSFER_BYTES_LIMIT`], 8 MiB) and against `data_transfer_length`; every other answer is under
 //! 64 bytes. The guest's page-frame array is read only inside the packet. No input panics.
 
-use hypervkit_virtio::blk::BlockBackend;
+use hypervkit_blk::BlockBackend;
 use hypervkit_vmbus::probe::Reply;
 use hypervkit_vmbus_protocol::packet::PacketKind;
 

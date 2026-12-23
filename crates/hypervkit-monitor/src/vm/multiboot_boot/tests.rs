@@ -10,6 +10,7 @@ use hypervkit_boot::loader::flat_gdt;
 use hypervkit_boot::multiboot::{HEADER_MAGIC, checksum_for};
 use hypervkit_whv::reg;
 use std::cell::RefCell;
+use std::io::Read;
 
 const MIB: u64 = 1 << 20;
 

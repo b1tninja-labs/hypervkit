@@ -13,6 +13,7 @@ hypervkit-ic = { path = "../hypervkit-ic" }
 hypervkit-netvsc-protocol = { path = "../hypervkit-netvsc-protocol" }
 hypervkit-vmbus-protocol = { path = "../hypervkit-vmbus-protocol" }
 hypervkit-mem = { path = "../hypervkit-mem" }
+hypervkit-blk = { path = "../hypervkit-blk", features = ["file"] }
 hypervkit-whv = { path = "../hypervkit-whv" }
 hypervkit-boot = { path = "../hypervkit-boot" }
 hypervkit-hv = { path = "../hypervkit-hv" }

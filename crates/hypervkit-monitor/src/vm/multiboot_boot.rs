@@ -20,6 +20,10 @@
 //! an index and a size, never a path.
 
 use crate::multiboot_entry::{DEFAULT_GDT_BASE, EntryError, GDT_BYTES, entry32, place_gdt};
+pub use hypervkit_blk::file::{
+    ReadCapError, check_input_path, read_capped, read_file_capped, read_files_within,
+};
+use hypervkit_blk::{BlkError, BlockBackend};
 use hypervkit_boot::bootinfo::{
     BOOTLOADER_MAGIC, MAX_CMDLINE, MAX_MODULE_STRING, RamKind, RamRegion,
 };
@@ -28,10 +32,8 @@ use hypervkit_boot::loader::{self, LoadError, LoadRequest, MAX_MODULE_BYTES, Mod
 use hypervkit_boot::multiboot::{self, MultibootError};
 use hypervkit_boot::smp_tables::{self, AcpiAt, Layout, MpAt, SmpError, SmpParams};
 use hypervkit_mem::GuestMemory;
-use hypervkit_virtio::blk::{BlkError, BlockBackend};
 use hypervkit_whv::{Entry32, HResult, Partition, RegisterValue};
 use std::fmt;
-use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -734,166 +736,6 @@ impl BootMemory for SysMemory<'_> {
         }
         true
     }
-}
-
-/// Why a file could not be read under a cap.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReadCapError {
-    /// More than `cap` bytes.
-    TooLarge,
-    /// The reader failed; the kind, never a path.
-    Io(std::io::ErrorKind),
-    /// The path names a network share (or resolves to one): refused so that opening a file never makes Windows
-    /// authenticate to another machine.
-    NetworkPath,
-    /// The path names a device or a stream rather than a file.
-    DevicePath,
-}
-
-impl From<super::WindowsDiskError> for ReadCapError {
-    fn from(e: super::WindowsDiskError) -> Self {
-        use super::WindowsDiskError as W;
-        match e {
-            W::NetworkPath => Self::NetworkPath,
-            W::DevicePath => Self::DevicePath,
-            W::NotAFile => Self::Io(std::io::ErrorKind::InvalidInput),
-            W::Io(kind) => Self::Io(kind),
-            W::Empty | W::NotWholeSectors(_) => Self::Io(std::io::ErrorKind::InvalidData),
-        }
-    }
-}
-
-impl fmt::Display for ReadCapError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::TooLarge => f.write_str("larger than the cap"),
-            Self::Io(kind) => write!(f, "cannot be read: {kind}"),
-            Self::NetworkPath => f.write_str("is on a network path, which is refused"),
-            Self::DevicePath => f.write_str("names a device or a stream, which is refused"),
-        }
-    }
-}
-
-/// Reads `reader` to its end, refusing more than `cap` bytes (it reads at most `cap + 1`, so a huge or endless input is
-/// never held).
-///
-/// # Errors
-///
-/// [`ReadCapError`].
-pub fn read_capped(reader: impl Read, cap: u64) -> Result<Vec<u8>, ReadCapError> {
-    let mut out = Vec::new();
-    reader
-        .take(cap.saturating_add(1))
-        .read_to_end(&mut out)
-        .map_err(|e| ReadCapError::Io(e.kind()))?;
-    if out.len() as u64 > cap {
-        return Err(ReadCapError::TooLarge);
-    }
-    Ok(out)
-}
-
-/// Opens `path` read-only (never created, truncated or written; only ever read) and reads it under `cap`. The path is
-/// not kept and not in the error.
-///
-/// The path is held to the policy of [`super::WindowsDisk::from_file`]: a network or device path is refused by its text
-/// before the file system is touched, the file is opened with the share mode `FILE_SHARE_READ` (no writer can change it
-/// while it is read), and the final path of the open handle is judged too, so a link to a share or a device is refused.
-///
-/// # Errors
-///
-/// [`ReadCapError`]; a directory is [`ReadCapError::Io`] and an empty file is the caller's to refuse.
-pub fn read_file_capped(path: &Path, cap: u64) -> Result<Vec<u8>, ReadCapError> {
-    let mut file = open_input(path)?;
-    let len = file
-        .metadata()
-        .map_err(|e| ReadCapError::Io(e.kind()))?
-        .len();
-    if len > cap {
-        return Err(ReadCapError::TooLarge);
-    }
-    // One allocation of the measured length (as `read_files_within`), read exactly; a file that grew while it was read is
-    // refused by the one-byte probe, one that shrank fails `read_exact`.
-    let len = usize::try_from(len).map_err(|_| ReadCapError::TooLarge)?;
-    let mut data = vec![0u8; len];
-    file.read_exact(&mut data)
-        .map_err(|e| ReadCapError::Io(e.kind()))?;
-    let mut extra = [0u8; 1];
-    match file.read(&mut extra) {
-        Ok(0) => Ok(data),
-        Ok(_) => Err(ReadCapError::TooLarge),
-        Err(e) => Err(ReadCapError::Io(e.kind())),
-    }
-}
-
-/// The syntactic policy of an input file path alone (no file system access): a network path is
-/// [`ReadCapError::NetworkPath`], a device or stream path [`ReadCapError::DevicePath`]. [`read_file_capped`] and
-/// [`read_files_within`] apply it themselves; a caller that probes a path first (for existence) calls this before the probe.
-///
-/// # Errors
-///
-/// As above.
-pub fn check_input_path(path: &Path) -> Result<(), ReadCapError> {
-    super::config::path_policy(path).map_err(ReadCapError::from)
-}
-
-/// Opens the input file `path` under the policy of [`read_file_capped`].
-///
-/// A link whose own data names a network path is refused **before** the open that would follow it, so that Windows never
-/// contacts that server ([`hypervkit_whv::link_points_to_network`]: the link is read, not followed). Anything that check
-/// cannot answer (a missing file, no right to read the link) is left to the open, which reports it as before.
-fn open_input(path: &Path) -> Result<std::fs::File, ReadCapError> {
-    super::config::path_policy(path).map_err(ReadCapError::from)?;
-    if hypervkit_whv::link_points_to_network(path).unwrap_or(false) {
-        return Err(ReadCapError::NetworkPath);
-    }
-    super::config::open_judged(path).map_err(ReadCapError::from)
-}
-
-/// Reads the files at `paths` (the Multiboot modules) whose lengths together may not pass `total_cap`, each also within
-/// `per_file_cap`. Every file is opened and measured **before any is read**, so a set that is too large is refused having
-/// read nothing; each is then read with exactly its measured length (one allocation, no growth by doubling and no second
-/// copy into the shared slice). The error carries the index of the file that went over the cap or failed.
-///
-/// # Errors
-///
-/// `(index, ReadCapError)`: [`ReadCapError::TooLarge`] for the file that takes the total or its own size over a cap.
-pub fn read_files_within(
-    paths: &[&Path],
-    per_file_cap: u64,
-    total_cap: u64,
-) -> Result<Vec<Arc<[u8]>>, (usize, ReadCapError)> {
-    let mut open = Vec::with_capacity(paths.len());
-    let mut total = 0u64;
-    for (i, path) in paths.iter().enumerate() {
-        let file = open_input(path).map_err(|e| (i, e))?;
-        let len = file
-            .metadata()
-            .map_err(|e| (i, ReadCapError::Io(e.kind())))?
-            .len();
-        total = total.saturating_add(len);
-        if len > per_file_cap || total > total_cap {
-            return Err((i, ReadCapError::TooLarge));
-        }
-        open.push((file, len));
-    }
-    let mut out = Vec::with_capacity(open.len());
-    for (i, (mut file, len)) in open.into_iter().enumerate() {
-        let len = usize::try_from(len).map_err(|_| (i, ReadCapError::TooLarge))?;
-        let mut data: Arc<[u8]> = std::iter::repeat_n(0u8, len).collect();
-        let buf =
-            Arc::get_mut(&mut data).ok_or((i, ReadCapError::Io(std::io::ErrorKind::Other)))?;
-        file.read_exact(buf)
-            .map_err(|e| (i, ReadCapError::Io(e.kind())))?;
-        // The share mode keeps writers out; a file that grew anyway is not the file that was measured.
-        let mut extra = [0u8; 1];
-        match file.read(&mut extra) {
-            Ok(0) => {}
-            Ok(_) => return Err((i, ReadCapError::TooLarge)),
-            Err(e) => return Err((i, ReadCapError::Io(e.kind()))),
-        }
-        out.push(data);
-    }
-    Ok(out)
 }
 
 /// A boxed backend as a [`BlockBackend`].

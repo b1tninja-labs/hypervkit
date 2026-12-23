@@ -11,8 +11,8 @@
 //! descriptors (`virtio:virtio-1.4§2.7.4.2` is the general rule that a device must not assume an arrangement;
 //! not re-read for this module).
 //!
-//! The host side is a [`BlockBackend`]. This crate has no file I/O: [`MemBackend`] and [`ReadOnlyMemBackend`]
-//! keep the disk in memory; a file-backed backend belongs to a later step and to the caller.
+//! The host side is a [`BlockBackend`]. It and the in-memory backends are `hypervkit-blk`'s, re-exported here; this crate
+//! has no file I/O.
 //!
 //! Malformed requests (no header, no status byte, data in the wrong direction, a read or write whose data length
 //! is not a multiple of 512, a `GET_ID` buffer that is not 20 bytes) set `needs_reset` and, when a status byte
@@ -22,6 +22,7 @@
 use crate::device::{Budget, Served, VirtioDevice};
 use crate::mmio::{F_EVENT_IDX, F_INDIRECT_DESC};
 use crate::queue::{Buffer, Queue};
+pub use hypervkit_blk::{BlkError, BlockBackend, MemBackend, ReadOnlyMemBackend, SECTOR};
 use hypervkit_mem::{GuestMemory, read_checked, write_checked};
 
 /// Block device ID (`virtio:virtio-1.4§5.2.1`).
@@ -54,8 +55,6 @@ pub const S_IOERR: u8 = 1;
 pub const S_UNSUPP: u8 = 2;
 /// Size of the request header: `le32 type`, `le32 reserved`, `le64 sector`.
 pub const HDR_LEN: usize = 16;
-/// The protocol's sector size, always 512 bytes whatever `blk_size` says (`virtio:virtio-1.4§5.2.5`).
-pub const SECTOR: usize = 512;
 const SECTOR_U32: u32 = 512;
 const ID_LEN_U32: u32 = 20;
 /// Length of the device ID string a `GET_ID` request fetches (`virtio:virtio-1.4§5.2.6.1`).
@@ -67,144 +66,6 @@ pub const CONFIG_LEN: usize = 24;
 pub const DEFAULT_SIZE_MAX: u32 = 1 << 20;
 /// Default `seg_max` (clamped to the queue size minus the header and status descriptors).
 pub const DEFAULT_SEG_MAX: u32 = 126;
-
-/// Why a backend refused an operation. Every variant completes the request with a failure status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BlkError {
-    /// The range lies beyond the end of the disk: `VIRTIO_BLK_S_IOERR`.
-    OutOfRange,
-    /// The backend failed, or is read-only and was asked to write: `VIRTIO_BLK_S_IOERR`.
-    Io,
-    /// The backend does not do this: `VIRTIO_BLK_S_UNSUPP`.
-    Unsupported,
-}
-
-/// The host end of the disk. Offsets are in 512-byte sectors; `buf` and `data` are whole multiples of 512 bytes
-/// and the range has already been checked against [`BlockBackend::len_sectors`].
-pub trait BlockBackend {
-    /// Capacity in 512-byte sectors.
-    fn len_sectors(&self) -> u64;
-    /// Fill `buf` from `sector` on.
-    fn read(&mut self, sector: u64, buf: &mut [u8]) -> Result<(), BlkError>;
-    /// Store `data` from `sector` on.
-    fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), BlkError>;
-    /// Make completed writes stable (`virtio:virtio-1.4§5.2.6.2`).
-    fn flush(&mut self) -> Result<(), BlkError>;
-    /// Whether the disk refuses writes; the device then offers `VIRTIO_BLK_F_RO`. Default: no.
-    fn read_only(&self) -> bool {
-        false
-    }
-}
-
-/// A disk held in memory.
-#[derive(Debug, Default, Clone)]
-pub struct MemBackend {
-    data: Vec<u8>,
-    flushes: u64,
-}
-
-impl MemBackend {
-    /// A zero-filled disk of `sectors` sectors.
-    ///
-    /// # Panics
-    /// When the size does not fit in the address space.
-    pub fn new(sectors: u64) -> Self {
-        let n = usize::try_from(sectors)
-            .ok()
-            .and_then(|s| s.checked_mul(SECTOR))
-            .expect("disk size fits in memory");
-        Self {
-            data: vec![0; n],
-            flushes: 0,
-        }
-    }
-
-    /// A disk holding `data`, zero-padded to a whole number of sectors.
-    pub fn from_bytes(mut data: Vec<u8>) -> Self {
-        data.resize(data.len().div_ceil(SECTOR) * SECTOR, 0);
-        Self { data, flushes: 0 }
-    }
-
-    /// The whole disk.
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.data
-    }
-
-    /// How many flushes were requested.
-    pub fn flushes(&self) -> u64 {
-        self.flushes
-    }
-
-    fn span(&self, sector: u64, len: usize) -> Result<std::ops::Range<usize>, BlkError> {
-        let start = usize::try_from(sector)
-            .ok()
-            .and_then(|s| s.checked_mul(SECTOR))
-            .ok_or(BlkError::OutOfRange)?;
-        let end = start.checked_add(len).ok_or(BlkError::OutOfRange)?;
-        if end > self.data.len() {
-            return Err(BlkError::OutOfRange);
-        }
-        Ok(start..end)
-    }
-}
-
-impl BlockBackend for MemBackend {
-    fn len_sectors(&self) -> u64 {
-        (self.data.len() / SECTOR) as u64
-    }
-    fn read(&mut self, sector: u64, buf: &mut [u8]) -> Result<(), BlkError> {
-        let r = self.span(sector, buf.len())?;
-        buf.copy_from_slice(&self.data[r]);
-        Ok(())
-    }
-    fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), BlkError> {
-        let r = self.span(sector, data.len())?;
-        self.data[r].copy_from_slice(data);
-        Ok(())
-    }
-    fn flush(&mut self) -> Result<(), BlkError> {
-        self.flushes += 1;
-        Ok(())
-    }
-}
-
-/// An in-memory disk that refuses writes and reports itself read-only.
-#[derive(Debug, Default, Clone)]
-pub struct ReadOnlyMemBackend {
-    inner: MemBackend,
-}
-
-impl ReadOnlyMemBackend {
-    /// A read-only disk holding `data`, zero-padded to a whole number of sectors.
-    pub fn from_bytes(data: Vec<u8>) -> Self {
-        Self {
-            inner: MemBackend::from_bytes(data),
-        }
-    }
-
-    /// The whole disk.
-    pub fn as_bytes(&self) -> &[u8] {
-        self.inner.as_bytes()
-    }
-}
-
-impl BlockBackend for ReadOnlyMemBackend {
-    fn len_sectors(&self) -> u64 {
-        self.inner.len_sectors()
-    }
-    fn read(&mut self, sector: u64, buf: &mut [u8]) -> Result<(), BlkError> {
-        self.inner.read(sector, buf)
-    }
-    fn write(&mut self, _sector: u64, _data: &[u8]) -> Result<(), BlkError> {
-        Err(BlkError::Io)
-    }
-    fn flush(&mut self) -> Result<(), BlkError> {
-        Ok(())
-    }
-    fn read_only(&self) -> bool {
-        true
-    }
-}
 
 /// A virtio block device over a [`BlockBackend`].
 #[derive(Debug)]

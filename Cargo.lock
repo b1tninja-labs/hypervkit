@@ -20,6 +20,13 @@ name = "hypervkit-agent-protocol"
 version = "0.1.0"
 
 [[package]]
+name = "hypervkit-blk"
+version = "0.1.0"
+dependencies = [
+ "hypervkit-whv",
+]
+
+[[package]]
 name = "hypervkit-boot"
 version = "0.1.0"
 dependencies = [
@@ -76,6 +83,7 @@ version = "0.1.0"
 name = "hypervkit-monitor"
 version = "0.1.0"
 dependencies = [
+ "hypervkit-blk",
  "hypervkit-boot",
  "hypervkit-chipset",
  "hypervkit-hv",
@@ -184,6 +192,7 @@ dependencies = [
 name = "hypervkit-virtio"
 version = "0.1.0"
 dependencies = [
+ "hypervkit-blk",
  "hypervkit-mem",
  "hypervkit-pci",
  "hypervkit-testkit",

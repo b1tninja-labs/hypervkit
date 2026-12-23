@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use hypervkit_virtio::blk::{BlkError, ReadOnlyMemBackend};
+use hypervkit_blk::{BlkError, ReadOnlyMemBackend};
 use hypervkit_vmbus::probe::ProbeResponder;
 use hypervkit_vmbus_protocol::packet::Packet;
 

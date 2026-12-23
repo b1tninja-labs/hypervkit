@@ -1283,7 +1283,7 @@ fn duplicate_ids_garbage_flags_and_random_packets_keep_the_windows_rules() {
 // ---- A read-only disk (src/storvsc/disk.rs) ----
 
 fn tiny_disk() -> disk::ReadOnlyDisk {
-    let backend = hypervkit_virtio::ReadOnlyMemBackend::from_bytes(vec![0x5a; 4096]);
+    let backend = hypervkit_blk::ReadOnlyMemBackend::from_bytes(vec![0x5a; 4096]);
     disk::ReadOnlyDisk::new(Box::new(backend), [7; 16]).unwrap()
 }
 

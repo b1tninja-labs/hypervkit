@@ -1,0 +1,18 @@
+[package]
+name = "hypervkit-blk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-blk: the backend trait behind a block device, memory backends, and with `file` read-only disk images under a path policy"
+publish = false
+
+[features]
+# Read-only disk images and capped input reads. It pulls in `hypervkit-whv` for the final path of an open handle.
+file = ["dep:hypervkit-whv"]
+
+[dependencies]
+hypervkit-whv = { path = "../hypervkit-whv", optional = true }
+
+[lints]
+workspace = true
