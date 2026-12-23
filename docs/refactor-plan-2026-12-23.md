@@ -21,7 +21,7 @@ of its M5. It keeps D4: **no exit-loop change before the cost of an exit is meas
 | synthdev is a device crate as it is | The responders are; the wiring that makes them devices is in `vm/synthdev_wiring.rs` | Move wiring with them |
 | vm/ needs one plug-in interface | VMBus devices already have one: `vmbus::probe::ProbeResponder`. The missing one is for port/MMIO devices | Two interfaces, section 4 |
 
-Supported as proposed: `hypervkit-initrd`, `-storvsc` (as `-storvsp`), `-synthdev` (as `-synthui`). Supervisor into
+Supported as proposed: `hypervkit-initrd`, `-storvsc` (as `-storvsp`), `-synthdev` (as `-vmui`). Supervisor into
 broker is supported weakly: only the broker uses it (`hypervkit-broker/src/broker.rs:17`) and the design runs them as one
 service process (`docs/hypervkit-design.md` 3.1), but the split is harmless.
 
@@ -38,7 +38,7 @@ module answer the guest, so both are the host side.
 | storvsc module, `StorvscResponder`, `StorvscStats` | `hypervkit-storvsp`, `StorVsp`, `StorVspStats` | `storvsp.sys`: `StorVspSendClientMediaNotification`, `VspAdapterHandleInquiry`; guest `storvsc.sys`: `VscStartIO`, `VscSrbCompletion` | high |
 | `hypervkit-netvsc`, `NetvscResponder`, `NetvscLink`, `NetvscStats`, `NetvscPort` | `hypervkit-netvsp`, `NetVsp`, `NetVspLink`, `NetVspStats`, `NetVspPort` | guest `netvsc.sys` symbols `Nvsc*`; the guest's Linux driver calls its peer NetVSP (`docs/netvsc-from-kernel-image.md:224`). No host binary symbol: `vmswitch.sys` has no PDB in the cache | medium-high |
 | `ProbeResponder`, `ProbeSpec`, `ProbeResponderFactory` | `VmbusDevice`, `VmbusDeviceSpec`, `VmbusDeviceFactory` | `vmwp` `CLSID_VmbusVdev`; `vmiccore` `ICVdevDeviceBase` ("Probe" is history) | readability high; alignment low |
-| `synthdev`, `SynthVideo` | `hypervkit-synthui`; type unchanged | `VmUiDevices.dll`: `VideoDevice`, `SynthKeyboardDevice`, `SynthMouseDevice`, `HidDevice`, `SynthVid*` | high for the family; crate name is ours |
+| `synthdev`, `SynthVideo` | `hypervkit-vmui`; type unchanged | `VmUiDevices.dll`: `VideoDevice`, `SynthKeyboardDevice`, `SynthMouseDevice`, `HidDevice`, `SynthVid*` | high for the family; crate named after `VmUiDevices.dll` |
 | `SynthKeyboard`, `SynthHid` | unchanged | same; `SynthHid` also has a keyboard `HidKind`, so not `SynthMouse` | high |
 | `services`, `IcKind`, `EngineHost` | crate `hypervkit-ic`, `IcService`, `IcEngine` | `vmiccore`: `ICHeartbeatParent`, `ICShutdownParent`, `ICTimeSyncParent`, `ICTransportVMBus` | high for "ic" |
 | `vmbus`, `vmbus::Host` | crate unchanged; `VmbusHost` | `vmbus.sys`, `vmbusr.sys` (`RootIoctlChannelOffered`: Microsoft says "root") | high / readability |
@@ -84,7 +84,7 @@ such values may be renamed.
 | `-mem` (new, no deps) | Four guest-memory traits: `virtio/src/memory.rs:5`, `boot/src/elf.rs:98`, `nic-legacy/src/lib.rs:22`, `vmbus/src/ring.rs:12`; plus `StringMemory` and `storvsc.rs:219` `GuestWrite` | One trait; adapters `Mem`, `VirtioMem`, `LegacyMem`, `SysMemory`, `GuestStringMemory` collapse. Needed by section 4 |
 | `-blk` (`BlockBackend`, memory backend; feature `file`) | `vm/config.rs:283-564`: path policy, `open_judged` (uses `hypervkit_sys::final_path_of_file`, `:494`), `ReadOnlyFile`; `vm/multiboot_boot.rs:738-922`: capped reads, `link_points_to_network` (`:831`), `ide_factory_from_file` | Move trait out of `virtio::blk` (re-export); file code to `-blk::file`, its errors renamed from `WindowsDiskError` with identical text |
 | `-storvsp` | `storvsc.rs:117`, `disk.rs:64` vmbus (fine); `storvsc.rs:121` `crate::vm::{ProbeResponderFactory, ProbeSpec}` (only re-exports of `vmbus::probe_spec`); `disk.rs:63` virtio | Import from vmbus; `-blk`. `DiskReporting` (`vm/config.rs:568-607`) moves too |
-| `-synthui` | `synthdev.rs:27`, `hid.rs:46`, `video.rs:44`: vmbus only. Wiring: `vm/synthdev_wiring.rs:14` `offers::guid`, `:15` `DisplayReport`, `:16,140-202` `Request`/`WakeReason` | `guid` to vmbus; `DisplayReport` moves with the crate; input wakes through an `Arc<dyn Fn()>` |
+| `-vmui` | `synthdev.rs:27`, `hid.rs:46`, `video.rs:44`: vmbus only. Wiring: `vm/synthdev_wiring.rs:14` `offers::guid`, `:15` `DisplayReport`, `:16,140-202` `Request`/`WakeReason` | `guid` to vmbus; `DisplayReport` moves with the crate; input wakes through an `Arc<dyn Fn()>` |
 | `-ic` | `services.rs:15` `crate::vm::{EngineReport, HarvestedPool, MAX_ENGINE_HARVESTS, MAX_ENGINE_LOG_LINES}`; `:16-21` hv and vmbus | Move those four with it; `vm` re-exports |
 | `vmbus::hypercall` (with `status`) | `hypercall.rs:8-10`, `status.rs:9` hv constants | `-vmbus` gains a dependency on `-tlfs` (which has none) |
 | `-boot` (multiboot) | `multiboot_entry.rs:15-18`; `multiboot_boot.rs:30` sys, `:31` virtio blk, `:499` `chipset_host::IOAPIC_BASE`, `:441` `impl RegisterWriter for Partition`, `:678-690` sys memory | `-mem`, `-blk`; pass IOAPIC base in; `-boot` returns its own `EntryState`; `entry32`, `RegisterWriter`, `Prepared::apply` stay |
@@ -102,7 +102,7 @@ instruction emulation (`string_io.rs:34` needs the `Hypervisor` trait).
 | `-boot` | inspect a kernel: bzImage header or Multiboot header, planned memory map, SMP tables; no partition | yes |
 | `-vsock-relay` | none yet: it has no carrier outside a running monitor | no |
 | `-netswitch`/`-netpeer` | none: in-process only, no host network by design | no |
-| `-storvsp`, `-netvsp`, `-synthui`, `-ic` | none: they need a guest channel. A packet-trace replayer only if captures exist | no |
+| `-storvsp`, `-netvsp`, `-vmui`, `-ic` | none: they need a guest channel. A packet-trace replayer only if captures exist | no |
 | `-profile` | print/check a profile's text form | later, after the form is accepted |
 
 ## 4. The device interface
@@ -178,14 +178,14 @@ vmbus       -> mem, tlfs
 ic          -> vmbus, tlfs
 netvsp      -> vmbus
 storvsp     -> vmbus, blk
-synthui     -> vmbus
+vmui        -> vmbus
 virtio      -> mem, blk, pci
 nic-legacy  -> mem, pci
 netattach   -> netswitch      [virtio-net: virtio; netvsp: netvsp]
 netpeer     -> netswitch
 vsock-relay -> virtio, vmbus
 monitor     -> whv, mem, blk, boot, tlfs, vmbus, ic, pci, virtio, chipset, initrd (dev), profile
-               [netvsp] [storvsp] [synthui] [nic-legacy]
+               [netvsp] [storvsp] [vmui] [nic-legacy]
 hypervkit   -> monitor, initrd, whv   [netattach, netpeer]
 control-protocol -> json; broker (with supervisor) -> control-protocol
 ```
@@ -198,9 +198,9 @@ feature. A build lacking a feature refuses the setting at boot with a named erro
 
 | Monitor feature (default on) | Gates | CLI effect |
 |---|---|---|
-| `synth-storage` | `storvsp` responder and disk | `--windows-disk` refused |
-| `synth-net` | `netvsp` responder | `--netvsc-trailing-pad` refused |
-| `synth-ui` | display wiring and responders | none (no flag) |
+| `storvsp` | `storvsp` responder and disk | `--windows-disk` refused |
+| `netvsp` | `netvsp` responder | `--netvsc-trailing-pad` refused |
+| `vmui` | display wiring and responders | none (no flag) |
 | `legacy-nic` | `nic-legacy`, `legacy_nic_bus` | NIC option refused |
 | CLI `test-net` | `netattach`, `netpeer`, `netsim` | `--net-switch`, `--net-peer`, `--net-dhcp` refused |
 
@@ -229,7 +229,7 @@ Public API changes are expected, so test `use` lines may change and nothing else
 | 2 | `-mem` | one trait; bounds tests (out of range, wrap) fail first when broken | +crate (Core) |
 | 3 | `-blk` and `file` | `disk_open_hardening`, `input_policy` unchanged; error texts equal | +crate; -(`storvsc`,virtio) |
 | 4 | `-storvsp` | `fuzz2_disk`, storvsc tests in the new crate; `-p` build alone | +crate; -`storvsp`; +(`vm`,crate), dated |
-| 5 | `-synthui` | builds alone; queue caps tests | +crate; -`synthdev`; `MODULE_ALLOW` row becomes the crate |
+| 5 | `-vmui` | builds alone; queue caps tests | +crate; -`synthdev`; `MODULE_ALLOW` row becomes the crate |
 | 6 | `-ic` | `ic_conformance` moves unedited | +crate; -`services`; row replaced |
 | 7 | `vmbus::hypercall` | `survivors5_hypercall`, `survivors6_status` | -`hypercall` and its row |
 | 8 | multiboot layout into `-boot`; `-boot` CLI | `multiboot_boot/tests` split, same count; entry registers equal | row `multiboot_entry` stays or goes |
