@@ -1,0 +1,14 @@
+[package]
+name = "hvkit-supervisor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hvkit-supervisor: OS-free logic of the hypervkit service (stage H3), tested against fakes; no Windows API, no dependency beyond hvkit-proto"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+hvkit-proto = { path = "../hvkit-proto" }

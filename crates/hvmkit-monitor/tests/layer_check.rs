@@ -67,6 +67,9 @@ const CRATES: &[(&str, Layer)] = &[
     ("hvmkit-netpeer", Layer::Adapter),
     ("hvmkit", Layer::FrontEnd),
     ("hvmkit-proto", Layer::Control),
+    ("hvkit-proto", Layer::Control),
+    ("hvkit-supervisor", Layer::Control),
+    ("hvkit-broker", Layer::Control),
     ("hvmkit-testkit", Layer::TestSupport),
 ];
 

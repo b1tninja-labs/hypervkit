@@ -1,0 +1,11 @@
+[package]
+name = "hvkit-proto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hvkit-proto: the hypervkit control protocols (P2 frame codec, bounded JSON, message types, the operation table and the hyperward parity table); std only, no I/O, no threads"
+publish = false
+
+[lints]
+workspace = true

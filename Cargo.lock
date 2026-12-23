@@ -3,14 +3,33 @@
 version = 4
 
 [[package]]
+name = "hvkit-broker"
+version = "0.1.0"
+dependencies = [
+ "hvkit-proto",
+ "hvkit-supervisor",
+]
+
+[[package]]
+name = "hvkit-proto"
+version = "0.1.0"
+
+[[package]]
+name = "hvkit-supervisor"
+version = "0.1.0"
+dependencies = [
+ "hvkit-proto",
+]
+
+[[package]]
 name = "hvmkit"
 version = "0.1.0"
 dependencies = [
  "hvmkit-boot",
+ "hvmkit-monitor",
  "hvmkit-netpeer",
  "hvmkit-netport",
  "hvmkit-sys",
- "hvmkit-monitor",
 ]
 
 [[package]]
@@ -34,6 +53,21 @@ name = "hvmkit-hv"
 version = "0.1.0"
 
 [[package]]
+name = "hvmkit-monitor"
+version = "0.1.0"
+dependencies = [
+ "hvmkit-boot",
+ "hvmkit-chipset",
+ "hvmkit-hv",
+ "hvmkit-netvsc",
+ "hvmkit-nic-legacy",
+ "hvmkit-pci",
+ "hvmkit-sys",
+ "hvmkit-virtio",
+ "hvmkit-vmbus",
+]
+
+[[package]]
 name = "hvmkit-netpeer"
 version = "0.1.0"
 dependencies = [
@@ -48,13 +82,13 @@ dependencies = [
 name = "hvmkit-netport"
 version = "0.1.0"
 dependencies = [
+ "hvmkit-monitor",
  "hvmkit-netswitch",
  "hvmkit-netvsc",
  "hvmkit-pci",
  "hvmkit-sys",
  "hvmkit-testkit",
  "hvmkit-virtio",
- "hvmkit-monitor",
 ]
 
 [[package]]
@@ -106,21 +140,6 @@ version = "0.1.0"
 dependencies = [
  "hvmkit-pci",
  "hvmkit-testkit",
-]
-
-[[package]]
-name = "hvmkit-monitor"
-version = "0.1.0"
-dependencies = [
- "hvmkit-boot",
- "hvmkit-chipset",
- "hvmkit-hv",
- "hvmkit-netvsc",
- "hvmkit-nic-legacy",
- "hvmkit-pci",
- "hvmkit-sys",
- "hvmkit-virtio",
- "hvmkit-vmbus",
 ]
 
 [[package]]
