@@ -1,6 +1,9 @@
 //! The layer check of `docs/architecture-layering-2026-12-20.md`, section 4 (migration step M1): the layer table is data here,
 //! the edges that break a rule today are in dated allow-lists that only shrink, and a new crate or module with no layer fails.
 //!
+//! Roles (`docs/refactor-plan-2026-12-23.md`, "Roles and the layer check") are a second table beside the layers: every crate
+//! says which side it is on, and an edge must be right in both tables.
+//!
 //! Two checks. **Crate edges**: the normal and build dependencies `cargo metadata --no-deps` reports. **Module edges inside
 //! `hypervkit-monitor`**: a text check of the production code for `crate::<module>` and `hypervkit_<crate>` paths (not only `use`
 //! lines), with comments, `#[cfg(test)]` and `#[cfg(doc)]` items and test files left out. A module's submodules take its
@@ -48,6 +51,88 @@ impl Layer {
             Self::TestSupport => true,
         }
     }
+}
+
+/// Which side a crate is on. Roles are not layers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    /// Bytes and identifiers two sides agree on: no I/O, no side.
+    Protocol,
+    /// A library that belongs to no side.
+    Common,
+    /// The worker and what serves it.
+    Host,
+    /// Code that runs inside a VM.
+    Guest,
+    /// Code that talks to a worker or reads what one left.
+    Client,
+    /// Test drivers: only a dev-dependency may name them.
+    TestSupport,
+}
+
+impl Role {
+    fn may_depend_on(self, to: Self) -> bool {
+        match self {
+            Self::Protocol | Self::Common => matches!(to, Self::Protocol | Self::Common),
+            Self::Host => matches!(to, Self::Host | Self::Protocol | Self::Common),
+            Self::Guest => matches!(to, Self::Guest | Self::Protocol | Self::Common),
+            Self::Client => matches!(to, Self::Client | Self::Protocol | Self::Common),
+            Self::TestSupport => true,
+        }
+    }
+
+    /// Whether dev-dependencies are judged too. A host crate may dev-depend on a guest one for a round trip.
+    fn judges_dev_edges(self) -> bool {
+        matches!(self, Self::Protocol | Self::Guest | Self::Client)
+    }
+}
+
+/// Every crate of the workspace, the assembly included.
+const ROLES: &[(&str, Role)] = &[
+    ("hypervkit-hv", Role::Protocol),
+    ("hypervkit-protocol", Role::Protocol),
+    ("hypervkit-machine", Role::Common),
+    ("hypervkit-netswitch", Role::Common),
+    ("hypervkit-boot", Role::Host),
+    ("hypervkit-broker", Role::Host),
+    ("hypervkit-chipset", Role::Host),
+    ("hypervkit-guestlink", Role::Host),
+    ("hypervkit-monitor", Role::Host),
+    ("hypervkit-netpeer", Role::Host),
+    ("hypervkit-netport", Role::Host),
+    ("hypervkit-netvsc", Role::Host),
+    ("hypervkit-nic-legacy", Role::Host),
+    ("hypervkit-pci", Role::Host),
+    ("hypervkit-supervisor", Role::Host),
+    ("hypervkit-sys", Role::Host),
+    ("hypervkit-virtio", Role::Host),
+    ("hypervkit-vmbus", Role::Host),
+    ("hypervkit", Role::Host),
+    ("hypervkit-testkit", Role::TestSupport),
+];
+
+/// The edges, of (from, to, is it a dev-dependency), that the role table forbids.
+fn role_breaks<'a>(
+    edges: impl IntoIterator<Item = (&'a str, &'a str, bool)>,
+    role: impl Fn(&str) -> Role,
+) -> BTreeSet<(&'a str, &'a str)> {
+    edges
+        .into_iter()
+        .filter(|&(from, to, dev)| {
+            let (from, to) = (role(from), role(to));
+            let judged = !dev || (from.judges_dev_edges() && to != Role::TestSupport);
+            judged && !from.may_depend_on(to)
+        })
+        .map(|(from, to, _)| (from, to))
+        .collect()
+}
+
+fn crate_role(name: &str) -> Role {
+    ROLES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .unwrap_or_else(|| panic!("crate {name} has no role: add it to ROLES"))
+        .1
 }
 
 /// Every crate of the workspace. `hypervkit-monitor` is split by module (below) and is not here.
@@ -343,6 +428,62 @@ fn every_crate_has_a_layer_and_no_new_normal_edge_breaks_a_rule() {
             .all(|(_, _, date, why)| date.len() == 10 && !why.is_empty()),
         "every allowed edge has a date and a reason"
     );
+}
+
+#[test]
+fn every_crate_has_a_role_and_no_edge_crosses_sides() {
+    let (names, edges) = workspace_edges();
+    let listed: BTreeSet<String> = ROLES.iter().map(|(n, _)| (*n).to_owned()).collect();
+    assert_eq!(names, listed, "the crates and the role table differ");
+    let broken = role_breaks(
+        edges
+            .iter()
+            .map(|(f, t, dev)| (f.as_str(), t.as_str(), *dev)),
+        crate_role,
+    );
+    assert!(broken.is_empty(), "edges the roles forbid: {broken:?}");
+}
+
+#[test]
+fn the_role_rules_refuse_an_edge_to_the_other_side() {
+    let role = |name: &str| match name {
+        "host" => Role::Host,
+        "guest" => Role::Guest,
+        "client" => Role::Client,
+        "protocol" => Role::Protocol,
+        "common" => Role::Common,
+        _ => Role::TestSupport,
+    };
+    for (from, to, dev) in [
+        ("guest", "host", false),
+        ("guest", "host", true),
+        ("client", "host", false),
+        ("client", "guest", true),
+        ("host", "guest", false),
+        ("protocol", "host", true),
+        ("protocol", "guest", false),
+        ("common", "host", false),
+        ("host", "testsupport", false),
+    ] {
+        assert_eq!(
+            role_breaks([(from, to, dev)], role).len(),
+            1,
+            "{from} -> {to}, dev {dev}"
+        );
+    }
+    for (from, to, dev) in [
+        ("guest", "protocol", false),
+        ("guest", "testsupport", true),
+        ("host", "common", false),
+        ("host", "guest", true),
+        ("common", "host", true),
+        ("testsupport", "host", false),
+    ] {
+        assert!(
+            role_breaks([(from, to, dev)], role).is_empty(),
+            "{from} -> {to}, dev {dev}"
+        );
+    }
 }
 
 #[test]
