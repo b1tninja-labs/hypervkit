@@ -1,29 +1,23 @@
-//! The synthetic display and input channels of [`VmConfig::windows_display`]: the offers, the responders attached through
-//! the probe discipline of `windows-disk` (a completion only when the guest asked for one), the counters they publish for
-//! the report, and [`DisplayInput`], the handle host code injects pointer and key events through.
+//! The synthetic display and input channels as a set: what to offer, the responders attached through the probe
+//! discipline of `windows-disk` (a completion only when the guest asked for one), the counters they publish for the
+//! report, and [`DisplayInput`], the handle host code injects pointer and key events through.
 //!
 //! Everything here is bounded by the host's choice, not by anything the guest says: the video responder keeps no VRAM (it
 //! holds a length, 8 MiB by [`VideoConfig::standard`], and the guest's own pages are never copied),
 //! each input queue holds at most [`MAX_QUEUED_EVENTS`] events and a poll delivers at most [`MAX_EVENTS_PER_POLL`] per
 //! device. An event past the queue is dropped and counted in [`DisplayReport::events_dropped`], never silently.
 
-#[cfg(doc)]
-use super::Vm;
-#[cfg(doc)]
-use super::VmConfig;
-use super::run_report::DisplayReport;
-use super::{Request, WakeReason};
-use crate::synthdev::hid::InputStats;
-use crate::synthdev::hid::{
+use crate::hid::InputStats;
+use crate::hid::{
     HidKind, POINTER_MAX, POINTER_REPORT_LEN, SynthHid, SynthKeyboard, pointer_report,
 };
-use crate::synthdev::proto::hid::{HidIds, KeyInfo};
-use crate::synthdev::proto::{HID_CLASS, KEYBOARD_CLASS, VIDEO_CLASS};
-use crate::synthdev::video::{Mode, SynthVideo, VideoConfig, VideoStats};
+use crate::proto::hid::{HidIds, KeyInfo};
+use crate::proto::{HID_CLASS, KEYBOARD_CLASS, VIDEO_CLASS};
+use crate::video::{Mode, SynthVideo, VideoConfig, VideoStats};
 use hypervkit_vmbus::probe::{ProbeMemory, ProbeResponder, Reply};
 use hypervkit_vmbus_protocol::packet::Packet;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The instance GUID bytes of the synthetic video channel. **Chosen** (the real host's were not seen); a `--probe` may not
 /// use it.
@@ -40,7 +34,7 @@ pub const MAX_EVENTS_PER_POLL: usize = 8;
 
 /// What the three responders publish, and the two input queues, behind one lock.
 #[derive(Default)]
-pub(super) struct DisplayShared {
+struct DisplayShared {
     video: VideoStats,
     video_negotiated: bool,
     vram_gpa: Option<u64>,
@@ -57,8 +51,37 @@ pub(super) struct DisplayShared {
 
 type Shared = Arc<Mutex<DisplayShared>>;
 
+/// What the synthetic display and input channels did (the monitor's `VmConfig::windows_display`): each responder's counters, what the
+/// video channel was told, and the host-side input queue's two counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DisplayReport {
+    /// The video responder's counters.
+    pub video: VideoStats,
+    /// Whether the guest asked for protocol 3.5 and it was accepted.
+    pub video_negotiated: bool,
+    /// The VRAM location the guest set (guest data, untrusted).
+    pub vram_gpa: Option<u64>,
+    /// The mode of output 0 the guest last set.
+    pub mode: Option<Mode>,
+    /// The pointer (HID) responder's counters.
+    pub pointer: InputStats,
+    /// Whether the guest completed the pointer's device-info handshake.
+    pub pointer_ready: bool,
+    /// The keyboard responder's counters.
+    pub keyboard: InputStats,
+    /// Whether the keyboard protocol was accepted.
+    pub keyboard_negotiated: bool,
+    /// Events [`DisplayInput`] queued, over the life of the wiring.
+    pub events_queued: u64,
+    /// Events refused because a device's queue held [`MAX_QUEUED_EVENTS`].
+    pub events_dropped: u64,
+}
+
+/// What a [`DisplayInput`] calls after it queued or refused an event, so that the owner polls the channels.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
 /// One channel to offer and the responder that serves it.
-pub(super) type DisplayChannel = (ProbeIdent, Box<dyn ProbeResponder + Send>);
+pub type DisplayChannel = (ProbeIdent, Box<dyn ProbeResponder + Send>);
 
 fn locked(shared: &Shared) -> MutexGuard<'_, DisplayShared> {
     shared
@@ -66,14 +89,19 @@ fn locked(shared: &Shared) -> MutexGuard<'_, DisplayShared> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The channels of [`VmConfig::windows_display`] as the monitor holds them: the shared state the responders publish to.
-pub(super) struct DisplayWiring {
+/// The three channels as their owner holds them: the shared state the responders publish to.
+pub struct DisplayWiring {
     shared: Shared,
 }
 
 impl DisplayWiring {
     /// Makes the three responders, each with the shared state, and the wiring that reports on them.
-    pub(super) fn new() -> (Self, [DisplayChannel; 3]) {
+    ///
+    /// # Panics
+    ///
+    /// Never: the standard video configuration is valid.
+    #[must_use]
+    pub fn new() -> (Self, [DisplayChannel; 3]) {
         let shared: Shared = Arc::new(Mutex::new(DisplayShared::default()));
         let video = SynthVideo::new(VideoConfig::standard())
             .expect("the standard video configuration is valid");
@@ -116,7 +144,8 @@ impl DisplayWiring {
     }
 
     /// The handle host code injects events through.
-    pub(super) fn input(&self, wake: mpsc::Sender<Request>) -> DisplayInput {
+    #[must_use]
+    pub fn input(&self, wake: Wake) -> DisplayInput {
         DisplayInput {
             shared: Arc::clone(&self.shared),
             wake,
@@ -124,7 +153,8 @@ impl DisplayWiring {
     }
 
     /// What the report shows.
-    pub(super) fn report(&self) -> DisplayReport {
+    #[must_use]
+    pub fn report(&self) -> DisplayReport {
         let s = locked(&self.shared);
         DisplayReport {
             video: s.video,
@@ -142,14 +172,17 @@ impl DisplayWiring {
 }
 
 /// How a channel is offered.
-pub(super) struct ProbeIdent {
-    pub(super) class: [u8; 16],
-    pub(super) instance: [u8; 16],
-    pub(super) name: &'static str,
+pub struct ProbeIdent {
+    /// The class GUID.
+    pub class: [u8; 16],
+    /// The instance GUID.
+    pub instance: [u8; 16],
+    /// The name the owner logs.
+    pub name: &'static str,
 }
 
-/// A handle for injecting pointer and key events from another thread while [`Vm::run`] is running, or before it. Cloneable;
-/// taken from [`Vm::display_input`], which is `None` unless [`VmConfig::windows_display`] was set and offered.
+/// A handle for injecting pointer and key events from another thread while the machine runs, or before it. Cloneable;
+/// taken from [`DisplayWiring::input`] (the monitor's `Vm::display_input`).
 ///
 /// An event waits in a queue of [`MAX_QUEUED_EVENTS`] per device until the guest has finished that device's handshake,
 /// then goes to the guest's ring once, at most [`MAX_EVENTS_PER_POLL`] per poll. A full queue refuses the event and counts
@@ -157,7 +190,7 @@ pub(super) struct ProbeIdent {
 #[derive(Clone)]
 pub struct DisplayInput {
     shared: Shared,
-    wake: mpsc::Sender<Request>,
+    wake: Wake,
 }
 
 impl DisplayInput {
@@ -177,7 +210,7 @@ impl DisplayInput {
                 true
             }
         };
-        let _ = self.wake.send(Request::Wake(WakeReason::Input));
+        (self.wake)();
         queued
     }
 
@@ -195,7 +228,7 @@ impl DisplayInput {
                 true
             }
         };
-        let _ = self.wake.send(Request::Wake(WakeReason::Input));
+        (self.wake)();
         queued
     }
 }
@@ -297,5 +330,29 @@ impl ProbeResponder for KeyboardProbe {
         s.keyboard = self.inner.stats();
         s.keyboard_negotiated = self.inner.negotiated();
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn each_input_queue_takes_32_events_counts_the_rest_and_wakes_for_every_one() {
+        let (wiring, _channels) = DisplayWiring::new();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&woken);
+        let input = wiring.input(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }));
+        let pointer = (0..33).filter(|_| input.pointer(0, 1, 2, 0)).count();
+        let keys = (0..34)
+            .filter(|_| input.key(0x1e, KeyInfo::default()))
+            .count();
+        assert_eq!((pointer, keys), (32, 32));
+        let report = wiring.report();
+        assert_eq!((report.events_queued, report.events_dropped), (64, 3));
+        assert_eq!(woken.load(Ordering::SeqCst), 67);
     }
 }

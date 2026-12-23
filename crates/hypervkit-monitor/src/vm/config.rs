@@ -181,7 +181,7 @@ pub struct VmConfig {
     pub netvsc_initial_link: Option<bool>,
     // ---- windows_display: begin (own block) ----
     /// Offer the synthetic display and input channels of a Windows guest: video (`DA0A7802-...`, protocol 3.5), the HID
-    /// pointer (`CFA8B69E-...`) and the keyboard (`f912ad6d-...`), each with its responder (`crate::synthdev`), after every
+    /// pointer (`CFA8B69E-...`) and the keyboard (`f912ad6d-...`), each with its responder (`hypervkit_vmui`), after every
     /// other offer. Host input reaches them through [`Vm::display_input`]. **Needs [`GuestDialect::Windows`]** (the boot is
     /// refused otherwise). Off by default: no channel is added and every byte and report line is as before. **Unconfirmed**:
     /// no Windows guest has run against these responders.

@@ -3,7 +3,6 @@
 use super::config::{GuestDialect, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE};
 use super::logs::{ProbeLog, VmbusLog};
 use super::offers::{build_host, configured_services, default_services};
-use super::synthdev_wiring::{DisplayInput, DisplayWiring};
 use super::{
     BalloonControl, ChannelSummary, ConsoleInput, Ending, NetPump, Request, RunReport, SerialInput,
     ShutdownControl, VmConfig, WakeCounts, WindowsDiskReport,
@@ -25,6 +24,7 @@ use hypervkit_storvsp::{DiskReporting, StorProfile, StorVsp, StorVspStats};
 use hypervkit_vmbus::Host;
 use hypervkit_vmbus::probe::{ChannelId, ProbeStats};
 use hypervkit_vmbus_protocol::message::Offer;
+use hypervkit_vmui::wiring::{DisplayInput, DisplayWiring};
 use hypervkit_whv::GuestMemory;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -327,9 +327,12 @@ impl Monitor {
 
     /// The handle that injects pointer and key events, when the display channels were offered.
     pub(super) fn display_input(&self) -> Option<DisplayInput> {
-        self.display
-            .as_ref()
-            .map(|display| display.input(self.requests.clone()))
+        self.display.as_ref().map(|display| {
+            let requests = self.requests.clone();
+            display.input(Arc::new(move || {
+                let _ = requests.send(Request::Wake(WakeReason::Input));
+            }))
+        })
     }
 
     pub(super) fn shutdown_control(&self) -> ShutdownControl {

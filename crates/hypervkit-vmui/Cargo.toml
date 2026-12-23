@@ -1,0 +1,15 @@
+[package]
+name = "hypervkit-vmui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-vmui: the host side of the Hyper-V synthetic video, pointer and keyboard devices; pure, no I/O"
+publish = false
+
+[dependencies]
+hypervkit-vmbus = { path = "../hypervkit-vmbus" }
+hypervkit-vmbus-protocol = { path = "../hypervkit-vmbus-protocol" }
+
+[lints]
+workspace = true

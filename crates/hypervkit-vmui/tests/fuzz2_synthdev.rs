@@ -1,5 +1,5 @@
 //! Seeded, deterministic, dependency-free differential fuzz of the synthetic video, HID and keyboard responders
-//! (`hypervkit_monitor::synthdev`) through the public API only: `ProbeResponder::on_packet` and the host-side calls
+//! (`hypervkit_vmui`) through the public API only: `ProbeResponder::on_packet` and the host-side calls
 //! (`input_report`, `key_event`, `queue_feature_change`, `take_unsolicited`, `take_dirty`).
 //!
 //! Each parser gets 20,000 packets (HID: 20,000 for each of the keyboard and the pointer device) generated as
@@ -19,19 +19,17 @@
     clippy::doc_markdown
 )]
 
-use hypervkit_monitor::synthdev::hid::{HidKind, InputError, InputStats, SynthHid, SynthKeyboard};
-use hypervkit_monitor::synthdev::proto::hid::{
-    HID_PROTOCOL_VERSION, HidIds, KBD_PROTOCOL_VERSION, KeyInfo,
-};
-use hypervkit_monitor::synthdev::proto::video::{
+use hypervkit_vmbus::probe::{ProbeResponder, Reply};
+use hypervkit_vmbus_protocol::packet::Packet;
+use hypervkit_vmui::hid::{HidKind, InputError, InputStats, SynthHid, SynthKeyboard};
+use hypervkit_vmui::proto::hid::{HID_PROTOCOL_VERSION, HidIds, KBD_PROTOCOL_VERSION, KeyInfo};
+use hypervkit_vmui::proto::video::{
     Features, MAX_MESSAGE_LEN as VIDEO_MAX, MAX_RESOLUTIONS, REQUESTED_VERSION,
 };
-use hypervkit_monitor::synthdev::video::{
+use hypervkit_vmui::video::{
     MAX_UNSOLICITED, Mode, PointerPosition, Rect, ShapeInfo, SynthVideo, VideoConfig,
     VideoConfigError, VideoStats, edid,
 };
-use hypervkit_vmbus::probe::{ProbeResponder, Reply};
-use hypervkit_vmbus_protocol::packet::Packet;
 
 struct Rng(u64);
 impl Rng {

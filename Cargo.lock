@@ -100,6 +100,7 @@ dependencies = [
  "hypervkit-virtio",
  "hypervkit-vmbus",
  "hypervkit-vmbus-protocol",
+ "hypervkit-vmui",
  "hypervkit-whv",
 ]
 
@@ -222,6 +223,14 @@ name = "hypervkit-vmbus-protocol"
 version = "0.1.0"
 dependencies = [
  "hypervkit-mem",
+]
+
+[[package]]
+name = "hypervkit-vmui"
+version = "0.1.0"
+dependencies = [
+ "hypervkit-vmbus",
+ "hypervkit-vmbus-protocol",
 ]
 
 [[package]]

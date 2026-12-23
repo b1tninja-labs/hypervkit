@@ -1,14 +1,12 @@
 //! The bytes of every message the synthetic video, HID and keyboard responders send, pinned as one transcript so that
 //! moving the layouts (refactor step 8) cannot change one of them. It uses the responders only, with literal numbers.
 
-use hypervkit_monitor::synthdev::hid::{
-    HidKind, SynthHid, SynthKeyboard, keyboard_report, pointer_report,
-};
-use hypervkit_monitor::synthdev::proto::hid::{HidIds, KeyInfo};
-use hypervkit_monitor::synthdev::proto::video::Features;
-use hypervkit_monitor::synthdev::video::{SynthVideo, VideoConfig};
 use hypervkit_vmbus::probe::{ProbeResponder, Reply};
 use hypervkit_vmbus_protocol::packet::Packet;
+use hypervkit_vmui::hid::{HidKind, SynthHid, SynthKeyboard, keyboard_report, pointer_report};
+use hypervkit_vmui::proto::hid::{HidIds, KeyInfo};
+use hypervkit_vmui::proto::video::Features;
+use hypervkit_vmui::video::{SynthVideo, VideoConfig};
 use std::fmt::Write as _;
 
 /// An in-band request with transaction id 7 that waits for a completion.

@@ -7,8 +7,6 @@ use crate::chipset_host::ChipsetHost;
 use crate::chipset_host::ChipsetReport;
 use crate::msr::MsrReport;
 use crate::pci_host::PciDeviceReport;
-use crate::synthdev::hid::InputStats;
-use crate::synthdev::video::{Mode, VideoStats};
 use hypervkit_ic::EngineReport;
 #[cfg(doc)]
 use hypervkit_ic::IcChannel;
@@ -20,6 +18,7 @@ use hypervkit_storvsp::disk::DiskStats;
 use hypervkit_vmbus::probe::{MAX_PROBE_BYTES, MAX_PROBE_EVENTS, MAX_PROBE_PACKETS};
 use hypervkit_vmbus::probe::{ProbeRecord, ProbeStats};
 use hypervkit_vmbus::{GpadlStats, LateStats};
+use hypervkit_vmui::wiring::DisplayReport;
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 use std::time::Duration;
@@ -105,32 +104,6 @@ pub struct WindowsDiskReport {
     pub storvsc: StorVspStats,
     /// The disk's counters (commands, reads, bytes, writes refused, check conditions, backend errors).
     pub disk: DiskStats,
-}
-
-/// What the synthetic display and input channels did ([`VmConfig::windows_display`]): each responder's counters, what the
-/// video channel was told, and the host-side input queue's two counts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DisplayReport {
-    /// The video responder's counters.
-    pub video: VideoStats,
-    /// Whether the guest asked for protocol 3.5 and it was accepted.
-    pub video_negotiated: bool,
-    /// The VRAM location the guest set (guest data, untrusted).
-    pub vram_gpa: Option<u64>,
-    /// The mode of output 0 the guest last set.
-    pub mode: Option<Mode>,
-    /// The pointer (HID) responder's counters.
-    pub pointer: InputStats,
-    /// Whether the guest completed the pointer's device-info handshake.
-    pub pointer_ready: bool,
-    /// The keyboard responder's counters.
-    pub keyboard: InputStats,
-    /// Whether the keyboard protocol was accepted.
-    pub keyboard_negotiated: bool,
-    /// Events [`crate::vm::DisplayInput`] queued, over the life of the [`Vm`].
-    pub events_queued: u64,
-    /// Events refused because a device's queue held [`crate::vm::MAX_QUEUED_EVENTS`].
-    pub events_dropped: u64,
 }
 
 /// What a run saw. Counts are cumulative over the life of the [`Vm`].

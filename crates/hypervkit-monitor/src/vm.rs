@@ -35,9 +35,7 @@ mod schedule;
 mod seam;
 mod stop_state;
 pub mod string_io;
-mod synthdev_wiring;
 
-pub use crate::synthdev::proto::{HID_CLASS, KEYBOARD_CLASS, VIDEO_CLASS};
 pub use config::{
     GuestClock, GuestDialect, LOWEST_CHIPSET_MMIO, NetBackendFactory, NetPump,
     ProbeResponderFactory, ProbeSpec, VmConfig, WINDOWS_DISK_ID, WINDOWS_DISK_INSTANCE,
@@ -50,6 +48,11 @@ pub use handle::{FrameSource, Vm};
 use hypervisor::Hypervisor;
 pub use hypervkit_ic::{EngineReport, HarvestedPool, MAX_ENGINE_HARVESTS, MAX_ENGINE_LOG_LINES};
 pub use hypervkit_virtio::ata::AtaCompat;
+pub use hypervkit_vmui::proto::{HID_CLASS, KEYBOARD_CLASS, VIDEO_CLASS};
+pub use hypervkit_vmui::wiring::{
+    DisplayInput, DisplayReport, MAX_EVENTS_PER_POLL, MAX_QUEUED_EVENTS, WINDOWS_HID_INSTANCE,
+    WINDOWS_KEYBOARD_INSTANCE, WINDOWS_VIDEO_INSTANCE,
+};
 use monitor::{Monitor, Step, WakeReason};
 pub use multiboot_boot::{MultibootBoot, MultibootBootError, MultibootReport};
 pub use offers::{
@@ -59,17 +62,13 @@ pub use offers::{
 use platform::{Mem, slot_kind};
 use run_loop::{Request, next_rip};
 pub use run_report::{
-    ChannelSummary, DisplayReport, Ending, RunReport, WakeCounts, WindowsDiskReport,
-    display_report_text, engine_report_text, probe_report_text, windows_clock_text,
-    windows_report_text, windows_tsc_hz_text,
+    ChannelSummary, Ending, RunReport, WakeCounts, WindowsDiskReport, display_report_text,
+    engine_report_text, probe_report_text, windows_clock_text, windows_report_text,
+    windows_tsc_hz_text,
 };
 pub use seam::{
     Command, ConsoleCursor, ControlConfig, ControlHandle, ControlStats, DEFAULT_RING_BYTES,
     EndSummary, Event, MAX_PENDING_EVENTS, MAX_RING_BYTES, RunState, StatsSnapshot, StopMode,
-};
-pub use synthdev_wiring::{
-    DisplayInput, MAX_EVENTS_PER_POLL, MAX_QUEUED_EVENTS, WINDOWS_HID_INSTANCE,
-    WINDOWS_KEYBOARD_INSTANCE, WINDOWS_VIDEO_INSTANCE,
 };
 
 /// `WHvPartitionPropertyCodeExtendedVmExits`.

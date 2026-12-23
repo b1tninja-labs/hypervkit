@@ -24,12 +24,16 @@
 //! Every counter is a saturating `u64`; the state each responder keeps is a handful of fixed-size fields, and nothing
 //! the guest sends makes it grow. No input panics.
 
+#![allow(clippy::doc_markdown)] // register and protocol names are prose, not code
+#![cfg_attr(test, allow(clippy::assert_is_empty))]
+
 use hypervkit_vmbus::probe::Reply;
 use hypervkit_vmbus_protocol::packet::{Packet, PacketKind};
 
 pub mod hid;
 pub mod proto;
 pub mod video;
+pub mod wiring;
 
 #[cfg(test)]
 mod tests;

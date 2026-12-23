@@ -3941,11 +3941,11 @@ mod windows_devices {
 
 mod display_wiring {
     use super::*;
-    use crate::synthdev::proto::hid::KeyInfo;
     use crate::vm::{
         DisplayInput, HID_CLASS, KEYBOARD_CLASS, MAX_EVENTS_PER_POLL, MAX_QUEUED_EVENTS,
         VIDEO_CLASS, WINDOWS_HID_INSTANCE, WINDOWS_KEYBOARD_INSTANCE, WINDOWS_VIDEO_INSTANCE,
     };
+    use hypervkit_vmui::proto::hid::KeyInfo;
 
     fn windows(display: bool) -> VmConfig {
         VmConfig {
@@ -4691,9 +4691,9 @@ mod survivors4_channels {
 
 mod survivors4_display {
     use super::*;
-    use crate::synthdev::proto::hid::KeyInfo;
-    use crate::synthdev::video::Mode;
     use crate::vm::{GuestDialect, MAX_QUEUED_EVENTS};
+    use hypervkit_vmui::proto::hid::KeyInfo;
+    use hypervkit_vmui::video::Mode;
 
     fn rig() -> (Monitor, Fake, [(Ring, Ring); 3]) {
         let hv = Fake::new(1);

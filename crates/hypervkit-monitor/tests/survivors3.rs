@@ -8,11 +8,6 @@ use std::sync::{Arc, Mutex};
 
 use hypervkit_ic::{MAX_LOGGED_PACKETS, MAX_PACKET_BYTES, MAX_PACKETS_PER_PASS};
 use hypervkit_monitor::chipset_host::{HPET_BASE, IOAPIC_BASE, RTC_PIN};
-use hypervkit_monitor::synthdev::hid::{HidKind, SynthHid};
-use hypervkit_monitor::synthdev::proto::hid as hid_proto;
-use hypervkit_monitor::synthdev::proto::hid::HidIds;
-use hypervkit_monitor::synthdev::proto::video as video_proto;
-use hypervkit_monitor::synthdev::video::{self, SynthVideo, VideoConfig};
 use hypervkit_monitor::vm::string_io::{
     AddrWidth, MAX_STRING_ELEMENTS, MemFault, StringIoRequest, StringIoStatus, StringMemory,
     StringPort, run_string_io,
@@ -23,6 +18,11 @@ use hypervkit_storvsp::{StorProfile, StorVsp};
 use hypervkit_virtio::blk::ReadOnlyMemBackend;
 use hypervkit_vmbus::probe::ProbeResponder;
 use hypervkit_vmbus_protocol::packet::Packet;
+use hypervkit_vmui::hid::{HidKind, SynthHid};
+use hypervkit_vmui::proto::hid as hid_proto;
+use hypervkit_vmui::proto::hid::HidIds;
+use hypervkit_vmui::proto::video as video_proto;
+use hypervkit_vmui::video::{self, SynthVideo, VideoConfig};
 
 // ---- packets ------------------------------------------------------------------------------------------------------
 

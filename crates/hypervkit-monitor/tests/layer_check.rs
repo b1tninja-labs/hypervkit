@@ -115,6 +115,7 @@ const ROLES: &[(&str, Role)] = &[
     ("hypervkit-supervisor", Role::Host),
     ("hypervkit-whv", Role::Host),
     ("hypervkit-virtio", Role::Host),
+    ("hypervkit-vmui", Role::Host),
     ("hypervkit-vmbus", Role::Host),
     ("hypervkit", Role::Host),
     ("hypervkit-testkit", Role::TestSupport),
@@ -166,6 +167,7 @@ const CRATES: &[(&str, Layer)] = &[
     ("hypervkit-netvsp", Layer::HyperV),
     ("hypervkit-netvsc-protocol", Layer::HyperV),
     ("hypervkit-guestlink", Layer::HyperV),
+    ("hypervkit-vmui", Layer::HyperV),
     ("hypervkit-virtio", Layer::Virtio),
     ("hypervkit-netport", Layer::Adapter),
     ("hypervkit-netpeer", Layer::Adapter),
@@ -196,7 +198,6 @@ const MODULES: &[(&str, Layer)] = &[
     ("multiboot_entry", Layer::Platform),
     ("pci_host", Layer::Platform),
     ("hypercall", Layer::HyperV),
-    ("synthdev", Layer::HyperV),
     ("machine", Layer::Profile),
 ];
 
@@ -259,7 +260,8 @@ const MODULE_ALLOW: &[(&str, &str)] = &[
     ("vm", "hypervkit-storvsp"),
     // 2026-12-23: the storage wire formats left the `storvsc` module (refactor step 7).
     ("vm", "hypervkit-storvsc-protocol"),
-    ("vm", "synthdev"),
+    // 2026-12-23: the `synthdev` module and its wiring became the crate `-vmui` (refactor step 13).
+    ("vm", "hypervkit-vmui"),
 ];
 
 /// The files of `hypervkit-monitor` that may name a `GuestDialect` variant, listed 2026-12-21: the preset table and the modules the
@@ -775,10 +777,7 @@ fn proto_names_no_other_module_of_its_crate() {
 
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut seen = 0;
-    let dirs = [
-        "hypervkit-ic/src/proto",
-        "hypervkit-monitor/src/synthdev/proto",
-    ];
+    let dirs = ["hypervkit-ic/src/proto", "hypervkit-vmui/src/proto"];
     for entry in dirs
         .iter()
         .flat_map(|d| std::fs::read_dir(crates.join(d)).expect("read a proto module"))
