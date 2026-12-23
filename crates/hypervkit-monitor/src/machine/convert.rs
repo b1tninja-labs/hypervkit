@@ -1,7 +1,7 @@
 //! A [`MachineProfile`] plus [`RunInputs`] to a [`VmConfig`], and back. Both directions name every field (no `..`), so a new
 //! `VmConfig` field does not compile until it has a place in the profile or in the run inputs.
 
-use super::{Boot, Devices, HyperV, Limits, MachineProfile, Platform, ProfileName};
+use super::{Boot, Devices, HyperV, Limits, MachineProfile, Platform, ProfileName, ToSpec, ToWire};
 use crate::chipset_host::IdeFactory;
 use crate::follow::FollowHandle;
 use crate::legacy_pci::LegacyNic;
@@ -69,14 +69,26 @@ impl fmt::Display for ConversionError {
 
 impl std::error::Error for ConversionError {}
 
-impl MachineProfile {
+/// The two directions between a profile with its run inputs and a `VmConfig`.
+pub trait ProfileConversion: Sized {
     /// The `VmConfig` of a run of this profile with these inputs.
     ///
     /// # Errors
     ///
     /// [`ConversionError`]: firmware boot, or inputs that do not fit the boot method.
+    fn to_config(&self, inputs: RunInputs) -> Result<VmConfig, ConversionError>;
+
+    /// Splits a `VmConfig` into its profile and its run inputs; [`ProfileConversion::to_config`] of the two gives it back.
+    ///
+    /// A `VmConfig` does not record a profile name, so it is inferred: `multiboot-pc` when there is a Multiboot request,
+    /// else `linux` (today's flags edit one of those two, D3). Its interface is `None` only for a Multiboot request whose
+    /// interface fields are all those of [`HyperV::linux`]: the two are the same `VmConfig`.
+    fn from_config(config: &VmConfig) -> (Self, RunInputs);
+}
+
+impl ProfileConversion for MachineProfile {
     #[allow(clippy::too_many_lines)] // every field is named, so that a new one cannot be forgotten
-    pub fn to_config(&self, inputs: RunInputs) -> Result<VmConfig, ConversionError> {
+    fn to_config(&self, inputs: RunInputs) -> Result<VmConfig, ConversionError> {
         match self.boot {
             Boot::Firmware => return Err(ConversionError::NoFirmwareLoader),
             Boot::MultibootDirect if inputs.multiboot.is_none() => {
@@ -152,10 +164,10 @@ impl MachineProfile {
             net,
             balloon,
             balloon_target_pages,
-            offer_profile,
+            offer_profile: offer_profile.wire(),
             offer_rdv,
-            disabled_services,
-            dialect,
+            disabled_services: disabled_services.into_iter().map(ToWire::wire).collect(),
+            dialect: dialect.wire(),
             shutdown,
             shutdown_after,
             kvp,
@@ -165,16 +177,16 @@ impl MachineProfile {
             legacy_pc,
             com1_input,
             ide,
-            ide_compat,
+            ide_compat: ide_compat.wire(),
             probe,
             follow,
-            framebuffer,
-            extras,
+            framebuffer: framebuffer.map(ToWire::wire),
+            extras: extras.wire(),
             net_backend,
             net_pump,
-            unknown_msr,
+            unknown_msr: unknown_msr.wire(),
             ic_engine,
-            ic_engine_config,
+            ic_engine_config: ic_engine_config.wire(),
             guest_clock,
             windows_disk,
             windows_netvsc,
@@ -187,18 +199,12 @@ impl MachineProfile {
             multiboot,
             multiboot_smp_tables,
             legacy_nic,
-            hypercall_profile,
+            hypercall_profile: hypercall_profile.wire(),
         })
     }
 
-    /// Splits a `VmConfig` into its profile and its run inputs; [`MachineProfile::to_config`] of the two gives it back.
-    ///
-    /// A `VmConfig` does not record a profile name, so it is inferred: `multiboot-pc` when there is a Multiboot request,
-    /// else `linux` (today's flags edit one of those two, D3). Its interface is `None` only for a Multiboot request whose
-    /// interface fields are all those of [`HyperV::linux`]: the two are the same `VmConfig`.
     #[allow(clippy::too_many_lines)] // every field is named, so that a new one cannot be forgotten
-    #[must_use]
-    pub fn from_config(config: &VmConfig) -> (Self, RunInputs) {
+    fn from_config(config: &VmConfig) -> (Self, RunInputs) {
         let VmConfig {
             console,
             console_input,
@@ -245,16 +251,16 @@ impl MachineProfile {
         } = config.clone();
         let multiboot_boot = multiboot.is_some();
         let interface = HyperV {
-            dialect,
-            offer_profile,
+            dialect: dialect.spec(),
+            offer_profile: offer_profile.spec(),
             offer_rdv,
-            disabled_services,
-            hypercall_profile,
+            disabled_services: disabled_services.into_iter().map(ToSpec::spec).collect(),
+            hypercall_profile: hypercall_profile.spec(),
             shutdown,
             kvp,
             kvp_probe,
             ic_engine,
-            ic_engine_config,
+            ic_engine_config: ic_engine_config.spec(),
             windows_frequency_msrs,
             windows_reference_tsc,
             tsc_hz,
@@ -282,15 +288,17 @@ impl MachineProfile {
                 net,
                 balloon,
                 balloon_target_pages,
-                framebuffer,
-                extras,
-                ide_compat,
+                framebuffer: framebuffer.map(ToSpec::spec),
+                extras: extras.spec(),
+                ide_compat: ide_compat.spec(),
                 windows_netvsc,
                 netvsc_trailing_pad,
                 netvsc_initial_link,
                 windows_display,
             },
-            limits: Limits { unknown_msr },
+            limits: Limits {
+                unknown_msr: unknown_msr.spec(),
+            },
         };
         let inputs = RunInputs {
             console_input,

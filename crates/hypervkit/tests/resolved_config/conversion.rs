@@ -6,7 +6,7 @@
 
 use super::{ATOMS, Scratch, all_cases, command_line, main_fills, parse_run};
 use hypervkit::cli::{self, RunOptions};
-use hypervkit_monitor::machine::{HyperV, MachineProfile, RunInputs};
+use hypervkit_monitor::machine::{HyperV, MachineProfile, ProfileConversion, RunInputs, ToSpec};
 use hypervkit_monitor::vm::VmConfig;
 
 /// The built-in a command line starts from, with each of its flags applied as an edit.
@@ -24,12 +24,13 @@ fn desugar(options: &RunOptions) -> MachineProfile {
     platform.multiboot_smp_tables = options.multiboot_smp_tables;
 
     let mut hv = profile.interface.clone().unwrap_or_else(HyperV::linux);
-    hv.dialect = options.guest_dialect;
+    hv.dialect = options.guest_dialect.spec();
     hv.ic_engine = options.ic_engine;
     if options.ic_host_shaped {
         hv.ic_engine_config = VmConfig::default()
             .with_ic_host_shaped(true)
-            .ic_engine_config;
+            .ic_engine_config
+            .spec();
     }
     hv.shutdown = options.shutdown;
     hv.kvp = options.kvp;
@@ -45,13 +46,13 @@ fn desugar(options: &RunOptions) -> MachineProfile {
     devices.net = (options.net || options.net_switch) && options.legacy_nic.is_none();
     devices.balloon = options.balloon;
     devices.balloon_target_pages = options.balloon_target_pages;
-    devices.framebuffer = options.framebuffer;
-    devices.extras.gpu = options.gpu;
-    devices.ide_compat = options.ide_compat;
+    devices.framebuffer = options.framebuffer.map(ToSpec::spec);
+    devices.extras.gpu = options.gpu.map(ToSpec::spec);
+    devices.ide_compat = options.ide_compat.spec();
     devices.windows_netvsc = options.netvsc_trailing_pad.is_some();
     devices.netvsc_trailing_pad = options.netvsc_trailing_pad.unwrap_or(0);
 
-    profile.limits.unknown_msr = options.unknown_msr;
+    profile.limits.unknown_msr = options.unknown_msr.spec();
     profile
 }
 

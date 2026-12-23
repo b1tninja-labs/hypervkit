@@ -175,7 +175,137 @@ fn the_built_ins_carry_their_own_names_and_differ() {
     }
     assert_eq!(
         all[2].interface.as_ref().map(|h| h.dialect),
-        Some(GuestDialect::Windows)
+        Some(Dialect::Windows)
     );
     assert!(all[1].interface.is_none() && all[3].interface.is_none());
+}
+
+/// Each built-in's interface and device settings are, in the wire types, the values the built-ins held before the profile
+/// had spec types of its own. The two Windows built-ins cannot reach `VmConfig`, so the round trip does not cover them.
+#[test]
+fn every_built_in_maps_to_the_wire_values() {
+    for name in ProfileName::ALL {
+        let profile = MachineProfile::built_in(name);
+        let windows = name == ProfileName::WindowsHyperV;
+        assert_eq!(
+            profile.interface.is_some(),
+            windows || name == ProfileName::Linux,
+            "{name:?}"
+        );
+        if let Some(hv) = profile.interface {
+            assert_eq!(
+                (
+                    hv.dialect.wire(),
+                    hv.offer_profile.wire(),
+                    hv.hypercall_profile.wire()
+                ),
+                if windows {
+                    (
+                        GuestDialect::Windows,
+                        OfferProfile::WindowsShaped,
+                        HypercallProfile::WindowsShaped,
+                    )
+                } else {
+                    (
+                        GuestDialect::Linux,
+                        OfferProfile::LinuxObserved,
+                        HypercallProfile::LinuxObserved,
+                    )
+                },
+                "{name:?}"
+            );
+            let engine = if windows {
+                EngineConfig::windows_host()
+            } else {
+                EngineConfig::default()
+            };
+            assert_eq!(hv.ic_engine_config.wire(), engine, "{name:?}");
+            assert!(hv.disabled_services.is_empty(), "{name:?}");
+        }
+        let devices = profile.devices;
+        assert_eq!(devices.framebuffer, None, "{name:?}");
+        assert_eq!(devices.extras.wire(), PciExtras::default(), "{name:?}");
+        assert_eq!(devices.ide_compat.wire(), AtaCompat::Strict, "{name:?}");
+        assert_eq!(
+            profile.limits.unknown_msr.wire(),
+            UnknownMsrPolicy::Fault,
+            "{name:?}"
+        );
+    }
+}
+
+/// The spec types repeat constants of the wire crates; they must stay equal, and every variant must map to itself.
+#[test]
+fn the_spec_types_agree_with_the_wire_types() {
+    assert_eq!(Engine::default().wire(), EngineConfig::default());
+    assert_eq!(Engine::windows_host().wire(), EngineConfig::windows_host());
+    assert_eq!(HostSwitches::OFF.wire(), HostPolicy::OFF);
+    assert_eq!(HostSwitches::HOST.wire(), HostPolicy::HOST);
+    assert_eq!(
+        (
+            FRAMEBUFFER_MIN,
+            FRAMEBUFFER_MAX_WIDTH,
+            FRAMEBUFFER_MAX_HEIGHT
+        ),
+        (
+            crate::fb::FB_MIN_DIMENSION,
+            crate::fb::FB_MAX_WIDTH,
+            crate::fb::FB_MAX_HEIGHT
+        )
+    );
+    assert_eq!(
+        (GPU_MAX_WIDTH, GPU_MAX_HEIGHT),
+        (
+            crate::pci_host::GPU_MAX_WIDTH,
+            crate::pci_host::GPU_MAX_HEIGHT
+        )
+    );
+    for (width, height) in [
+        (63, 64),
+        (64, 63),
+        (1921, 64),
+        (64, 1201),
+        (64, 64),
+        (1920, 1200),
+    ] {
+        assert_eq!(
+            Framebuffer::new(width, height).is_some(),
+            FbConfig::new(width, height).is_ok(),
+            "{width}x{height}"
+        );
+    }
+    for kind in [
+        IcKind::Heartbeat,
+        IcKind::TimeSync,
+        IcKind::Shutdown,
+        IcKind::Kvp,
+    ] {
+        assert_eq!(kind.spec().wire(), kind);
+    }
+    for shape in [IcProfile::LinuxObserved, IcProfile::WindowsShaped] {
+        assert_eq!(shape.spec().wire(), shape);
+    }
+    for compat in [AtaCompat::Strict, AtaCompat::Legacy] {
+        assert_eq!(compat.spec().wire(), compat);
+    }
+    for msr in [
+        UnknownMsrPolicy::Fault,
+        UnknownMsrPolicy::ReadZeroWriteIgnore,
+    ] {
+        assert_eq!(msr.spec().wire(), msr);
+    }
+}
+
+/// The profile data is to become a crate with no dependencies (D11): it names no path of this crate or of another one of
+/// the workspace. The file is found where it is before and after that move.
+#[test]
+fn the_profile_data_names_no_crate_path() {
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(here.join("src/machine/data.rs"))
+        .or_else(|_| std::fs::read_to_string(here.join("../hypervkit-machine/src/lib.rs")))
+        .expect("the profile data");
+    assert!(text.contains("pub struct MachineProfile"));
+    for word in ["crate::", "hypervkit_"] {
+        assert!(!text.contains(word), "the profile data names {word}");
+    }
 }

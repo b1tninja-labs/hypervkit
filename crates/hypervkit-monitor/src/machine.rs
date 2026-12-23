@@ -9,308 +9,381 @@
 //! run, bytes queued for the guest, host-side hooks and the run's own timing. RAM, processor count and wall time are not held
 //! either: they are not fields of `VmConfig` (D7, amended: the VM definition is the profile plus the run inputs).
 //!
+//! The data, the built-ins and the spec types they are written in are in `data.rs`, which names nothing of this workspace
+//! (D11, step P1); this module maps the spec types to the types of the crates that write the bytes ([`ToWire`], [`ToSpec`])
+//! and holds the conversions ([`ProfileConversion`]).
+//!
 //! The module is layer L3: no I/O, no WHP, no clock read and no `unsafe` (`tests/layer_check.rs` checks it).
 
 mod convert;
+mod data;
 #[cfg(test)]
 mod tests;
 
-pub use convert::{ConversionError, RunInputs};
+pub use convert::{ConversionError, ProfileConversion, RunInputs};
+pub use data::*;
 
 use crate::fb::FbConfig;
 use crate::hypercall::HypercallProfile;
 use crate::msr::UnknownMsrPolicy;
-use crate::pci_host::PciExtras;
+use crate::pci_host::{GpuConfig, PciExtras};
 use crate::services::IcKind;
 use crate::vm::{AtaCompat, GuestDialect, OfferProfile};
-use hypervkit_hv::ic::engine::EngineConfig;
+use hypervkit_hv::ic::IcProfile;
+use hypervkit_hv::ic::engine::{EngineConfig, HostPolicy};
 
-/// The name of a built-in profile (D5). A profile edited by a flag keeps the name of the built-in it started from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProfileName {
-    /// Today's default run.
-    Linux,
-    /// A Multiboot kernel on a plain PC with the legacy devices. `hurd-i386` is a preset of it, an override set and not a
-    /// fifth name: an IDE disk as a run input, and `ide_compat` legacy only if a run shows the old driver needs it
-    /// (`docs/targets/legacy.md` 12.9).
-    MultibootPc,
-    /// A Windows guest on a Hyper-V generation-2 shaped machine (path E). Cannot be turned into a `VmConfig`: there is no
-    /// firmware loader.
-    WindowsHyperV,
-    /// A Windows guest on a plain PC with no Hyper-V surface (path P). Cannot be turned into a `VmConfig` either.
-    WindowsPc,
+/// A spec type of the profile as the type of the crate that writes the bytes.
+pub trait ToWire {
+    /// The wire type.
+    type Wire;
+    /// The same value in the wire type.
+    fn wire(self) -> Self::Wire;
 }
 
-impl ProfileName {
-    /// Every built-in.
-    pub const ALL: [Self; 4] = [
-        Self::Linux,
-        Self::MultibootPc,
-        Self::WindowsHyperV,
-        Self::WindowsPc,
-    ];
+/// A wire type as the spec type of the profile.
+pub trait ToSpec {
+    /// The spec type.
+    type Spec;
+    /// The same value in the spec type.
+    fn spec(self) -> Self::Spec;
+}
 
-    /// The name as D5 spells it.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
+impl ToWire for Dialect {
+    type Wire = GuestDialect;
+
+    fn wire(self) -> GuestDialect {
         match self {
-            Self::Linux => "linux",
-            Self::MultibootPc => "multiboot-pc",
-            Self::WindowsHyperV => "windows-hyperv",
-            Self::WindowsPc => "windows-pc",
+            Self::Linux => GuestDialect::Linux,
+            Self::Windows => GuestDialect::Windows,
         }
     }
 }
 
-/// How the guest is started.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Boot {
-    /// A Linux bzImage entered directly.
-    LinuxDirect,
-    /// A Multiboot kernel and modules.
-    MultibootDirect,
-    /// Firmware. A legal value that nothing can run yet (blocker W11).
-    Firmware,
-}
+impl ToSpec for GuestDialect {
+    type Spec = Dialect;
 
-/// What machine the guest believes it is on: the legacy and table switches.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)] // independent switches, as in VmConfig
-pub struct Platform {
-    /// `VmConfig::chipset`: I/O APIC, HPET and RTC.
-    pub chipset: bool,
-    /// `VmConfig::legacy_irq`: the 8254, the 8259 pair and a receive-capable COM1.
-    pub legacy_irq: bool,
-    /// `VmConfig::legacy_pc`: the 8042, port 0x92, the DMA and VGA stubs, the CMOS bytes.
-    pub legacy_pc: bool,
-    /// `VmConfig::multiboot_smp_tables`.
-    pub multiboot_smp_tables: bool,
-}
-
-/// The Hyper-V-facing side of a run (D1). The wire-format enums stay in the crates that write the bytes; this selects a
-/// variant of each.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)] // independent switches, as in VmConfig
-pub struct HyperV {
-    /// `VmConfig::dialect`.
-    pub dialect: GuestDialect,
-    /// `VmConfig::offer_profile` (the Windows dialect overrides it).
-    pub offer_profile: OfferProfile,
-    /// `VmConfig::offer_rdv`.
-    pub offer_rdv: bool,
-    /// `VmConfig::disabled_services`.
-    pub disabled_services: Vec<IcKind>,
-    /// `VmConfig::hypercall_profile` (the Windows dialect overrides it).
-    pub hypercall_profile: HypercallProfile,
-    /// `VmConfig::shutdown`.
-    pub shutdown: bool,
-    /// `VmConfig::kvp`.
-    pub kvp: bool,
-    /// `VmConfig::kvp_probe`.
-    pub kvp_probe: bool,
-    /// `VmConfig::ic_engine` (the Windows dialect implies it).
-    pub ic_engine: bool,
-    /// `VmConfig::ic_engine_config`, the host policy included. Its `profile` field is ignored by the monitor.
-    pub ic_engine_config: EngineConfig,
-    /// `VmConfig::windows_frequency_msrs`.
-    pub windows_frequency_msrs: bool,
-    /// `VmConfig::windows_reference_tsc`.
-    pub windows_reference_tsc: bool,
-    /// `VmConfig::tsc_hz`.
-    pub tsc_hz: Option<u64>,
-}
-
-/// The devices. Whether there is a Windows disk or an IDE disk is decided by the run inputs, which carry the backend.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)] // independent switches, as in VmConfig
-pub struct Devices {
-    /// `VmConfig::console`.
-    pub console: bool,
-    /// `VmConfig::net`.
-    pub net: bool,
-    /// `VmConfig::balloon`.
-    pub balloon: bool,
-    /// `VmConfig::balloon_target_pages`.
-    pub balloon_target_pages: Option<u32>,
-    /// `VmConfig::framebuffer`.
-    pub framebuffer: Option<FbConfig>,
-    /// `VmConfig::extras`: the GPU and the network device's MAC address.
-    pub extras: PciExtras,
-    /// `VmConfig::ide_compat`.
-    pub ide_compat: AtaCompat,
-    /// `VmConfig::windows_netvsc`.
-    pub windows_netvsc: bool,
-    /// `VmConfig::netvsc_trailing_pad`.
-    pub netvsc_trailing_pad: usize,
-    /// `VmConfig::netvsc_initial_link`.
-    pub netvsc_initial_link: Option<bool>,
-    /// `VmConfig::windows_display`.
-    pub windows_display: bool,
-}
-
-/// The limits and policies a `VmConfig` carries. RAM, processors and wall time are run values (see the module text).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Limits {
-    /// `VmConfig::unknown_msr`.
-    pub unknown_msr: UnknownMsrPolicy,
-}
-
-/// What a run turns on.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MachineProfile {
-    /// The built-in this profile is, or started from.
-    pub name: ProfileName,
-    /// How the guest is started.
-    pub boot: Boot,
-    /// The machine.
-    pub platform: Platform,
-    /// The Hyper-V-facing side; `None` for a guest that is given none. **The monitor does not act on `None` yet** (it shows
-    /// the Hyper-V leaves to every guest): it converts to the same `VmConfig` fields as [`HyperV::linux`].
-    pub interface: Option<HyperV>,
-    /// The devices.
-    pub devices: Devices,
-    /// The limits.
-    pub limits: Limits,
-}
-
-impl HyperV {
-    /// The interface of today's default run: the bytes the Linux runs recorded, every switch off.
-    #[must_use]
-    pub fn linux() -> Self {
-        Self {
-            dialect: GuestDialect::Linux,
-            offer_profile: OfferProfile::LinuxObserved,
-            offer_rdv: false,
-            disabled_services: Vec::new(),
-            hypercall_profile: HypercallProfile::LinuxObserved,
-            shutdown: false,
-            kvp: false,
-            kvp_probe: false,
-            ic_engine: false,
-            ic_engine_config: EngineConfig::default(),
-            windows_frequency_msrs: false,
-            windows_reference_tsc: false,
-            tsc_hz: None,
+    fn spec(self) -> Dialect {
+        match self {
+            Self::Linux => Dialect::Linux,
+            Self::Windows => Dialect::Windows,
         }
     }
 }
 
-impl Platform {
-    const BARE: Self = Self {
-        chipset: false,
-        legacy_irq: false,
-        legacy_pc: false,
-        multiboot_smp_tables: false,
-    };
-    const LEGACY_PC: Self = Self {
-        chipset: true,
-        legacy_irq: true,
-        legacy_pc: true,
-        multiboot_smp_tables: false,
-    };
-}
+impl ToWire for OfferSet {
+    type Wire = OfferProfile;
 
-impl Devices {
-    /// No optional device.
-    #[must_use]
-    pub fn none() -> Self {
-        Self {
-            console: false,
-            net: false,
-            balloon: false,
-            balloon_target_pages: None,
-            framebuffer: None,
-            extras: PciExtras {
-                gpu: None,
-                net_mac: None,
-            },
-            ide_compat: AtaCompat::Strict,
-            windows_netvsc: false,
-            netvsc_trailing_pad: 0,
-            netvsc_initial_link: None,
-            windows_display: false,
+    fn wire(self) -> OfferProfile {
+        match self {
+            Self::LinuxObserved => OfferProfile::LinuxObserved,
+            Self::WindowsShaped => OfferProfile::WindowsShaped,
         }
     }
 }
 
-const DEFAULT_LIMITS: Limits = Limits {
-    unknown_msr: UnknownMsrPolicy::Fault,
-};
+impl ToSpec for OfferProfile {
+    type Spec = OfferSet;
 
-impl MachineProfile {
-    /// The built-in of that name.
-    #[must_use]
-    pub fn built_in(name: ProfileName) -> Self {
-        match name {
-            ProfileName::Linux => Self::linux(),
-            ProfileName::MultibootPc => Self::multiboot_pc(),
-            ProfileName::WindowsHyperV => Self::windows_hyperv(),
-            ProfileName::WindowsPc => Self::windows_pc(),
+    fn spec(self) -> OfferSet {
+        match self {
+            Self::LinuxObserved => OfferSet::LinuxObserved,
+            Self::WindowsShaped => OfferSet::WindowsShaped,
         }
     }
+}
 
-    /// `linux`: today's default, bit for bit.
-    #[must_use]
-    pub fn linux() -> Self {
-        Self {
-            name: ProfileName::Linux,
-            boot: Boot::LinuxDirect,
-            platform: Platform::BARE,
-            interface: Some(HyperV::linux()),
-            devices: Devices::none(),
-            limits: DEFAULT_LIMITS,
+impl ToWire for HypercallSet {
+    type Wire = HypercallProfile;
+
+    fn wire(self) -> HypercallProfile {
+        match self {
+            Self::LinuxObserved => HypercallProfile::LinuxObserved,
+            Self::WindowsShaped => HypercallProfile::WindowsShaped,
         }
     }
+}
 
-    /// `multiboot-pc`: what `--multiboot-kernel` with `--legacy-irq` turns on. The kernel is a run input.
-    #[must_use]
-    pub fn multiboot_pc() -> Self {
-        Self {
-            name: ProfileName::MultibootPc,
-            boot: Boot::MultibootDirect,
-            platform: Platform::LEGACY_PC,
-            interface: None,
-            devices: Devices::none(),
-            limits: DEFAULT_LIMITS,
+impl ToSpec for HypercallProfile {
+    type Spec = HypercallSet;
+
+    fn spec(self) -> HypercallSet {
+        match self {
+            Self::LinuxObserved => HypercallSet::LinuxObserved,
+            Self::WindowsShaped => HypercallSet::WindowsShaped,
         }
     }
+}
 
-    /// `windows-hyperv`: the settings of `docs/targets/windows.md` 7.5 that a `VmConfig` field exists for. The Windows disk
-    /// is a run input; the clock bits and the RDV channel are opt-ins and stay off. **From decompile or unconfirmed**: no
-    /// Windows guest has run, and the boot has no implementation.
-    #[must_use]
-    pub fn windows_hyperv() -> Self {
-        Self {
-            name: ProfileName::WindowsHyperV,
-            boot: Boot::Firmware,
-            platform: Platform::BARE,
-            interface: Some(HyperV {
-                dialect: GuestDialect::Windows,
-                offer_profile: OfferProfile::WindowsShaped,
-                hypercall_profile: HypercallProfile::WindowsShaped,
-                ic_engine: true,
-                ic_engine_config: EngineConfig::windows_host(),
-                ..HyperV::linux()
-            }),
-            devices: Devices {
-                windows_netvsc: true,
-                windows_display: true,
-                ..Devices::none()
-            },
-            limits: DEFAULT_LIMITS,
+impl ToWire for Service {
+    type Wire = IcKind;
+
+    fn wire(self) -> IcKind {
+        match self {
+            Self::Heartbeat => IcKind::Heartbeat,
+            Self::TimeSync => IcKind::TimeSync,
+            Self::Shutdown => IcKind::Shutdown,
+            Self::Kvp => IcKind::Kvp,
         }
     }
+}
 
-    /// `windows-pc`: firmware, no Hyper-V surface and the legacy PC devices. Its AHCI disk has no model, so it names none.
-    #[must_use]
-    pub fn windows_pc() -> Self {
-        Self {
-            name: ProfileName::WindowsPc,
-            boot: Boot::Firmware,
-            platform: Platform::LEGACY_PC,
-            interface: None,
-            devices: Devices::none(),
-            limits: DEFAULT_LIMITS,
+impl ToSpec for IcKind {
+    type Spec = Service;
+
+    fn spec(self) -> Service {
+        match self {
+            Self::Heartbeat => Service::Heartbeat,
+            Self::TimeSync => Service::TimeSync,
+            Self::Shutdown => Service::Shutdown,
+            Self::Kvp => Service::Kvp,
         }
+    }
+}
+
+impl ToWire for PacketShape {
+    type Wire = IcProfile;
+
+    fn wire(self) -> IcProfile {
+        match self {
+            Self::LinuxObserved => IcProfile::LinuxObserved,
+            Self::WindowsShaped => IcProfile::WindowsShaped,
+        }
+    }
+}
+
+impl ToSpec for IcProfile {
+    type Spec = PacketShape;
+
+    fn spec(self) -> PacketShape {
+        match self {
+            Self::LinuxObserved => PacketShape::LinuxObserved,
+            Self::WindowsShaped => PacketShape::WindowsShaped,
+        }
+    }
+}
+
+impl ToWire for IdeCompat {
+    type Wire = AtaCompat;
+
+    fn wire(self) -> AtaCompat {
+        match self {
+            Self::Strict => AtaCompat::Strict,
+            Self::Legacy => AtaCompat::Legacy,
+        }
+    }
+}
+
+impl ToSpec for AtaCompat {
+    type Spec = IdeCompat;
+
+    fn spec(self) -> IdeCompat {
+        match self {
+            Self::Strict => IdeCompat::Strict,
+            Self::Legacy => IdeCompat::Legacy,
+        }
+    }
+}
+
+impl ToWire for UnknownMsr {
+    type Wire = UnknownMsrPolicy;
+
+    fn wire(self) -> UnknownMsrPolicy {
+        match self {
+            Self::Fault => UnknownMsrPolicy::Fault,
+            Self::ReadZeroWriteIgnore => UnknownMsrPolicy::ReadZeroWriteIgnore,
+        }
+    }
+}
+
+impl ToSpec for UnknownMsrPolicy {
+    type Spec = UnknownMsr;
+
+    fn spec(self) -> UnknownMsr {
+        match self {
+            Self::Fault => UnknownMsr::Fault,
+            Self::ReadZeroWriteIgnore => UnknownMsr::ReadZeroWriteIgnore,
+        }
+    }
+}
+
+impl ToWire for HostSwitches {
+    type Wire = HostPolicy;
+
+    fn wire(self) -> HostPolicy {
+        let Self {
+            heartbeat_backoff,
+            timesync_first_sample_syncs,
+            timesync_below4_samples,
+            kvp_push,
+            kvp_op_timeouts,
+            shutdown_host_shape,
+            strict_receive,
+            txn_from_one,
+            immediate_negotiation,
+        } = self;
+        HostPolicy {
+            heartbeat_backoff,
+            timesync_first_sample_syncs,
+            timesync_below4_samples,
+            kvp_push,
+            kvp_op_timeouts,
+            shutdown_host_shape,
+            strict_receive,
+            txn_from_one,
+            immediate_negotiation,
+        }
+    }
+}
+
+impl ToSpec for HostPolicy {
+    type Spec = HostSwitches;
+
+    fn spec(self) -> HostSwitches {
+        let Self {
+            heartbeat_backoff,
+            timesync_first_sample_syncs,
+            timesync_below4_samples,
+            kvp_push,
+            kvp_op_timeouts,
+            shutdown_host_shape,
+            strict_receive,
+            txn_from_one,
+            immediate_negotiation,
+        } = self;
+        HostSwitches {
+            heartbeat_backoff,
+            timesync_first_sample_syncs,
+            timesync_below4_samples,
+            kvp_push,
+            kvp_op_timeouts,
+            shutdown_host_shape,
+            strict_receive,
+            txn_from_one,
+            immediate_negotiation,
+        }
+    }
+}
+
+impl ToWire for Engine {
+    type Wire = EngineConfig;
+
+    fn wire(self) -> EngineConfig {
+        let Self {
+            profile,
+            heartbeat_interval_ms,
+            heartbeat_miss_limit,
+            timesync_interval_ms,
+            allow_clock_step,
+            kvp_harvest_interval_ms,
+            kvp_reply_timeout_ms,
+            shutdown_timeout_ms,
+            max_events,
+            max_pending_kvp,
+            host_policy,
+        } = self;
+        EngineConfig {
+            profile: profile.wire(),
+            heartbeat_interval_ms,
+            heartbeat_miss_limit,
+            timesync_interval_ms,
+            allow_clock_step,
+            kvp_harvest_interval_ms,
+            kvp_reply_timeout_ms,
+            shutdown_timeout_ms,
+            max_events,
+            max_pending_kvp,
+            host_policy: host_policy.wire(),
+        }
+    }
+}
+
+impl ToSpec for EngineConfig {
+    type Spec = Engine;
+
+    fn spec(self) -> Engine {
+        let Self {
+            profile,
+            heartbeat_interval_ms,
+            heartbeat_miss_limit,
+            timesync_interval_ms,
+            allow_clock_step,
+            kvp_harvest_interval_ms,
+            kvp_reply_timeout_ms,
+            shutdown_timeout_ms,
+            max_events,
+            max_pending_kvp,
+            host_policy,
+        } = self;
+        Engine {
+            profile: profile.spec(),
+            heartbeat_interval_ms,
+            heartbeat_miss_limit,
+            timesync_interval_ms,
+            allow_clock_step,
+            kvp_harvest_interval_ms,
+            kvp_reply_timeout_ms,
+            shutdown_timeout_ms,
+            max_events,
+            max_pending_kvp,
+            host_policy: host_policy.spec(),
+        }
+    }
+}
+
+impl ToWire for Gpu {
+    type Wire = GpuConfig;
+
+    fn wire(self) -> GpuConfig {
+        let Self { width, height } = self;
+        GpuConfig { width, height }
+    }
+}
+
+impl ToSpec for GpuConfig {
+    type Spec = Gpu;
+
+    fn spec(self) -> Gpu {
+        let Self { width, height } = self;
+        Gpu { width, height }
+    }
+}
+
+impl ToWire for Extras {
+    type Wire = PciExtras;
+
+    fn wire(self) -> PciExtras {
+        let Self { gpu, net_mac } = self;
+        PciExtras {
+            gpu: gpu.map(ToWire::wire),
+            net_mac,
+        }
+    }
+}
+
+impl ToSpec for PciExtras {
+    type Spec = Extras;
+
+    fn spec(self) -> Extras {
+        let Self { gpu, net_mac } = self;
+        Extras {
+            gpu: gpu.map(ToSpec::spec),
+            net_mac,
+        }
+    }
+}
+
+impl ToWire for Framebuffer {
+    type Wire = FbConfig;
+
+    fn wire(self) -> FbConfig {
+        FbConfig::new(self.width(), self.height()).expect("the two types have the same bounds")
+    }
+}
+
+impl ToSpec for FbConfig {
+    type Spec = Framebuffer;
+
+    fn spec(self) -> Framebuffer {
+        Framebuffer::new(self.width(), self.height()).expect("the two types have the same bounds")
     }
 }
