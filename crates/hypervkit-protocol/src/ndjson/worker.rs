@@ -14,12 +14,14 @@
 use std::collections::VecDeque;
 use std::fmt;
 
-use crate::PROTOCOL_VERSIONS;
-use crate::console::{Console, ConsoleCounters};
-use crate::frame::{FrameError, LineReader};
-use crate::json::Value;
-use crate::limits::{MAX_EVENTS_PER_SECOND, MAX_PENDING_EVENTS, MAX_SHUTDOWN_WAIT_MS, bump};
-use crate::message::{Capability, ErrorCode, OnTimeout, Op, Request, StartSpec, StopMode};
+use crate::ndjson::PROTOCOL_VERSIONS;
+use crate::ndjson::console::{Console, ConsoleCounters};
+use crate::ndjson::frame::{FrameError, LineReader};
+use crate::ndjson::json::Value;
+use crate::ndjson::limits::{
+    MAX_EVENTS_PER_SECOND, MAX_PENDING_EVENTS, MAX_SHUTDOWN_WAIT_MS, bump,
+};
+use crate::ndjson::message::{Capability, ErrorCode, OnTimeout, Op, Request, StartSpec, StopMode};
 
 /// The per-instance secret the supervisor generates. It is never printed.
 #[derive(Clone)]

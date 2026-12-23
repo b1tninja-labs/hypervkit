@@ -4,7 +4,7 @@
 
 use std::fmt::{self, Write as _};
 
-use crate::limits::{MAX_DEPTH, MAX_LINE, MAX_VALUES};
+use crate::ndjson::limits::{MAX_DEPTH, MAX_LINE, MAX_VALUES};
 
 /// A JSON value. An object keeps its members in order.
 #[derive(Clone, Debug, PartialEq, Eq)]

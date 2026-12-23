@@ -66,7 +66,6 @@ const CRATES: &[(&str, Layer)] = &[
     ("hypervkit-netport", Layer::Adapter),
     ("hypervkit-netpeer", Layer::Adapter),
     ("hypervkit", Layer::FrontEnd),
-    ("hypervkit-proto", Layer::Control),
     ("hypervkit-protocol", Layer::Control),
     ("hypervkit-supervisor", Layer::Control),
     ("hypervkit-broker", Layer::Control),

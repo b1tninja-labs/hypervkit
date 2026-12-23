@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 
-use crate::limits::{MAX_SCROLLBACK, MAX_VIEWER_QUEUE, MAX_VIEWERS, bump};
+use crate::ndjson::limits::{MAX_SCROLLBACK, MAX_VIEWER_QUEUE, MAX_VIEWERS, bump};
 
 /// Saturating counts of what was lost or refused.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

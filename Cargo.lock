@@ -103,10 +103,6 @@ name = "hypervkit-pci"
 version = "0.1.0"
 
 [[package]]
-name = "hypervkit-proto"
-version = "0.1.0"
-
-[[package]]
 name = "hypervkit-protocol"
 version = "0.1.0"
 

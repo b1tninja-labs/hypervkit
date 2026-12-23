@@ -1,11 +1,11 @@
 //! Whole sessions against the fake worker.
 
-use hypervkit_proto::fake::{Fake, values};
-use hypervkit_proto::json::Value;
-use hypervkit_proto::limits::{
+use hypervkit_protocol::ndjson::fake::{Fake, values};
+use hypervkit_protocol::ndjson::json::Value;
+use hypervkit_protocol::ndjson::limits::{
     MAX_LINE, MAX_SCROLLBACK, MAX_SHUTDOWN_WAIT_MS, MAX_VIEWER_QUEUE, MAX_VIEWERS,
 };
-use hypervkit_proto::{Action, Capability, Config, Token};
+use hypervkit_protocol::ndjson::{Action, Capability, Config, Token};
 
 fn config() -> Config {
     Config {

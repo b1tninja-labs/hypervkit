@@ -1,10 +1,10 @@
 //! Hostile bytes against the line reader, the codec and the request reader.
 
-use hypervkit_proto::frame::{FrameError, LineReader};
-use hypervkit_proto::json::{JsonError, Value, parse};
-use hypervkit_proto::limits::{MAX_DEPTH, MAX_ECHO, MAX_LINE, MAX_VALUES};
-use hypervkit_proto::message::{ErrorCode, OnTimeout, StartSpec, StopMode};
-use hypervkit_proto::{Grant, Op, Request};
+use hypervkit_protocol::ndjson::frame::{FrameError, LineReader};
+use hypervkit_protocol::ndjson::json::{JsonError, Value, parse};
+use hypervkit_protocol::ndjson::limits::{MAX_DEPTH, MAX_ECHO, MAX_LINE, MAX_VALUES};
+use hypervkit_protocol::ndjson::message::{ErrorCode, OnTimeout, StartSpec, StopMode};
+use hypervkit_protocol::ndjson::{Grant, Op, Request};
 
 fn drain(reader: &mut LineReader, mut bytes: &[u8]) -> Vec<Result<Vec<u8>, FrameError>> {
     let mut lines = Vec::new();

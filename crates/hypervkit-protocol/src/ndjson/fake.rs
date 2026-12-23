@@ -3,8 +3,8 @@
 //! The fake machine starts at once unless [`Fake::start_error`] is set, obeys a force stop at once, and obeys a
 //! shutdown request only when [`Fake::guest_obeys_shutdown`] is set. Time is what the test says it is.
 
-use crate::json::{Value, parse};
-use crate::worker::{Action, Config, Ending, Output, Worker};
+use crate::ndjson::json::{Value, parse};
+use crate::ndjson::worker::{Action, Config, Ending, Output, Worker};
 
 /// The fake worker.
 #[derive(Debug)]

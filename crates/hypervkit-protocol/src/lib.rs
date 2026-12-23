@@ -6,6 +6,7 @@
 //! * [`message`] holds the P2 requests, replies and events; [`handshake`] the negotiation (version and token).
 //! * [`ops`] is the one `OPS` table of P1 with argument schemas; [`request`] reads and checks P1 lines against it;
 //!   [`capabilities`] builds the `capabilities` reply from it.
+//! * [`ndjson`] is the earlier NDJSON worker protocol (requests, state machine, fake worker), kept as it was.
 //! * [`parity`] is the section 2 parity table as data: hyperward's 53 operations, each classified exactly once.
 //!
 //! Everything received is untrusted. Every bound is the host's choice ([`limits`]), no field name is final, and no
@@ -20,6 +21,7 @@ pub mod handshake;
 pub mod json;
 pub mod limits;
 pub mod message;
+pub mod ndjson;
 pub mod ops;
 pub mod parity;
 pub mod request;

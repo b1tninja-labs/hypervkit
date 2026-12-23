@@ -1,8 +1,8 @@
 //! The bounds that need a look inside: saturation and the event rate.
 
 use super::*;
-use crate::fake::Fake;
-use crate::limits::{MAX_LINE, MAX_SCROLLBACK, MAX_VIEWER_QUEUE, MAX_VIEWERS};
+use crate::ndjson::fake::Fake;
+use crate::ndjson::limits::{MAX_LINE, MAX_SCROLLBACK, MAX_VIEWER_QUEUE, MAX_VIEWERS};
 
 fn fake() -> Fake {
     let mut f = Fake::new(Config {

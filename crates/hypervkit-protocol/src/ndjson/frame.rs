@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::limits::MAX_LINE;
+use crate::ndjson::limits::MAX_LINE;
 
 /// A line that cannot be returned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -9,8 +9,8 @@
 
 use std::fmt;
 
-use crate::json::{Value, parse};
-use crate::limits::MAX_ECHO;
+use crate::ndjson::json::{Value, parse};
+use crate::ndjson::limits::MAX_ECHO;
 
 /// Error codes, named after hyperward's `ErrorCode`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,8 +1,8 @@
-//! `hypervkit-proto`: the control protocol between a supervisor and one hvmkit worker process
+//! `ndjson`: the NDJSON control protocol (folded in from the former `hypervkit-proto` crate), between a supervisor and one hvmkit worker process
 //! (`docs/control-plane-design.md` sections 5, 8, 9 and 10, stage 1; owner decisions O1 to O7 in section 13).
 //!
 //! The control channel is the worker's standard input and output, held by the supervisor: UTF-8 JSON, one object per
-//! line. This crate does no I/O, reads no clock, starts no thread and no partition. A caller feeds it bytes and a
+//! line. This module does no I/O, reads no clock, starts no thread and no partition. A caller feeds it bytes and a
 //! time in milliseconds, writes the lines it returns (each followed by `\n`) and carries out its [`Action`]s.
 //!
 //! * [`frame`] splits a byte stream into lines of at most [`limits::MAX_LINE`] bytes.
@@ -11,7 +11,7 @@
 //! * [`worker`] is the worker-side state machine; [`console`] its scrollback and viewers.
 //! * [`fake`] is a worker with an in-memory virtual machine, for testing a supervisor.
 //!
-//! The console byte stream is not carried on the control channel (design section 9.1). This crate models its ring and
+//! The console byte stream is not carried on the control channel (design section 9.1). This module models its ring and
 //! viewers only; which pipe carries the bytes is not decided.
 //!
 //! Everything received is untrusted. No message echoes the token, and names copied from a request into an error
