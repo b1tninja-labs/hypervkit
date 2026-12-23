@@ -4,10 +4,15 @@
 `crates/`; `mon/` is `hypervkit-monitor/src/`. The vmbus, netvsc and guestlink facts added for the host and guest split
 were read at `4af16ff`. The owner's direction: an independently useful part is a crate that builds
 alone (perhaps with a CLI), otherwise a module; optional parts are Cargo features; the current structure is no reason not
-to move. **Owner, 2026-12-23:** names are Microsoft's where there is a real counterpart, the plain word otherwise, and
-a clear name is left alone; netvsc and storvsc get a host and a guest side in separate crates, with the shared wire
-formats in a third, so the guest side builds on its own. **Owner, later the same day,** after a revision with one crate
-per facility and the sides as features: go back to separate crates.
+to move. Names are Microsoft's where there is a real counterpart, the plain word otherwise, and a clear name is left
+alone. netvsc and storvsc get a host and a guest side.
+
+**Sides are separate crates** (vmbus, netvsc, storvsc), with the shared wire formats in a third. The owner asked for
+this to be decided from research on Rust practice (2026-12-23). The reason: a host device in the worker and a driver
+inside a guest are different programs, with different targets and dependencies. Features would not keep them apart,
+because Cargo takes the union of features across a workspace build. Modules remain the default elsewhere, so `ic` and
+`vmui` stay one crate each until a guest side of ours is written. Projects do not agree on this (some use modules or
+features for two sides), so it is a judgement.
 
 It would supersede D2 of `docs/architecture-layering-2026-12-20.md` ("modules first, no new crate") and the module moves
 of its M5. It keeps D4: **no exit-loop change before the cost of an exit is measured and recorded.**
