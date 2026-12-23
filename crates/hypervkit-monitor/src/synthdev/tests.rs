@@ -5,8 +5,10 @@ use std::collections::BTreeSet;
 use hypervkit_vmbus::probe::{ProbeResponder, Reply};
 use hypervkit_vmbus_protocol::packet::Packet;
 
-use super::hid::MAX_MESSAGE_LEN;
 use super::hid::*;
+use super::proto::hid::MAX_MESSAGE_LEN;
+use super::proto::hid::*;
+use super::proto::video::*;
 use super::video::*;
 
 /// A guest-style packet: type `kind`, offset 2, length `2 + padded/8`, flags `flags`.

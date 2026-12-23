@@ -10,7 +10,10 @@ use hypervkit_ic::{MAX_LOGGED_PACKETS, MAX_PACKET_BYTES, MAX_PACKETS_PER_PASS};
 use hypervkit_monitor::chipset_host::{HPET_BASE, IOAPIC_BASE, RTC_PIN};
 use hypervkit_monitor::storvsc::disk::ReadOnlyDisk;
 use hypervkit_monitor::storvsc::{StorProfile, StorvscResponder};
-use hypervkit_monitor::synthdev::hid::{self, HidIds, HidKind, SynthHid};
+use hypervkit_monitor::synthdev::hid::{HidKind, SynthHid};
+use hypervkit_monitor::synthdev::proto::hid as hid_proto;
+use hypervkit_monitor::synthdev::proto::hid::HidIds;
+use hypervkit_monitor::synthdev::proto::video as video_proto;
 use hypervkit_monitor::synthdev::video::{self, SynthVideo, VideoConfig};
 use hypervkit_monitor::vm::string_io::{
     AddrWidth, MAX_STRING_ELEMENTS, MemFault, StringIoRequest, StringIoStatus, StringMemory,
@@ -80,15 +83,18 @@ fn shape_chunk(part: u8, argb: u8, w: u32, h: u32, data: &[u8]) -> Vec<u8> {
 fn the_video_capacity_constants_are_the_documented_numbers() {
     // video.rs:57 MAX_SHAPE_CHUNK 0x2000 -> 0x2001; :61 MAX_MODE_DIM 8192 -> 8193; :65 MAX_MESSAGE_LEN 0x201a -> 0x201b;
     // :53 MAX_REPLY_LEN 0x18b -> 0x18c (a capacity hint, so only the literal and the reply length can pin it).
-    assert_eq!(video::MAX_SHAPE_CHUNK, 0x2000);
+    assert_eq!(video_proto::MAX_SHAPE_CHUNK, 0x2000);
     assert_eq!(video::MAX_MODE_DIM, 8192);
-    assert_eq!(video::MAX_MESSAGE_LEN, 0x201a);
-    assert_eq!(video::MAX_MESSAGE_LEN, 0x1a + video::MAX_SHAPE_CHUNK);
-    assert_eq!(video::MAX_REPLY_LEN, 0x18b);
+    assert_eq!(video_proto::MAX_MESSAGE_LEN, 0x201a);
+    assert_eq!(
+        video_proto::MAX_MESSAGE_LEN,
+        0x1a + video_proto::MAX_SHAPE_CHUNK
+    );
+    assert_eq!(video_proto::MAX_REPLY_LEN, 0x18b);
     let mut v = negotiated_video();
     let out = v.on_packet(&inband(2, &padded(&vmsg(13, &[4]), 0)));
     assert_eq!(out.len(), 1);
-    assert_eq!(out[0].payload.len(), video::MAX_REPLY_LEN);
+    assert_eq!(out[0].payload.len(), video_proto::MAX_REPLY_LEN);
 }
 
 #[test]
@@ -221,8 +227,8 @@ fn a_mode_of_8192_is_taken_and_of_8193_is_refused_in_each_dimension() {
 fn a_hid_message_of_exactly_the_cap_is_a_known_size_and_one_byte_more_is_malformed() {
     // hid.rs:55 MAX_MESSAGE_LEN 0x240 -> 0x241 and :424 `t <= MAX_MESSAGE_LEN` -> `<`. The header size field excludes the
     // 8 header bytes, so a total of 0x240 has size 0x238. An unknown type shows which check refused or passed it.
-    assert_eq!(hid::MAX_MESSAGE_LEN, 0x240);
-    assert_eq!(hid::MAX_REPORT_LEN, 0x238);
+    assert_eq!(hid_proto::MAX_MESSAGE_LEN, 0x240);
+    assert_eq!(hid_proto::MAX_REPORT_LEN, 0x238);
     let mut h = SynthHid::new(HidKind::Keyboard, HidIds::default());
     let message = |size_field: u32, total: usize| {
         let mut m = vec![0u8; total];

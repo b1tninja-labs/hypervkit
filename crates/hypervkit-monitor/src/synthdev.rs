@@ -28,6 +28,7 @@ use hypervkit_vmbus::probe::Reply;
 use hypervkit_vmbus_protocol::packet::{Packet, PacketKind};
 
 pub mod hid;
+pub mod proto;
 pub mod video;
 
 #[cfg(test)]

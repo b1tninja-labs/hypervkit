@@ -19,14 +19,16 @@
     clippy::doc_markdown
 )]
 
-use hypervkit_monitor::synthdev::hid::{
-    HID_PROTOCOL_VERSION, HidIds, HidKind, InputError, InputStats, KBD_PROTOCOL_VERSION, KeyInfo,
-    SynthHid, SynthKeyboard,
+use hypervkit_monitor::synthdev::hid::{HidKind, InputError, InputStats, SynthHid, SynthKeyboard};
+use hypervkit_monitor::synthdev::proto::hid::{
+    HID_PROTOCOL_VERSION, HidIds, KBD_PROTOCOL_VERSION, KeyInfo,
+};
+use hypervkit_monitor::synthdev::proto::video::{
+    Features, MAX_MESSAGE_LEN as VIDEO_MAX, MAX_RESOLUTIONS, REQUESTED_VERSION,
 };
 use hypervkit_monitor::synthdev::video::{
-    Features, MAX_MESSAGE_LEN as VIDEO_MAX, MAX_RESOLUTIONS, MAX_UNSOLICITED, Mode,
-    PointerPosition, REQUESTED_VERSION, Rect, ShapeInfo, SynthVideo, VideoConfig, VideoConfigError,
-    VideoStats, edid,
+    MAX_UNSOLICITED, Mode, PointerPosition, Rect, ShapeInfo, SynthVideo, VideoConfig,
+    VideoConfigError, VideoStats, edid,
 };
 use hypervkit_vmbus::probe::{ProbeResponder, Reply};
 use hypervkit_vmbus_protocol::packet::Packet;

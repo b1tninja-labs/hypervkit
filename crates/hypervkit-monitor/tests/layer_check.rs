@@ -769,9 +769,16 @@ fn proto_names_no_other_module_of_its_crate() {
         Vec::<String>::new()
     );
 
-    let proto = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hypervkit-ic/src/proto");
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut seen = 0;
-    for entry in std::fs::read_dir(proto).expect("read the proto module") {
+    let dirs = [
+        "hypervkit-ic/src/proto",
+        "hypervkit-monitor/src/synthdev/proto",
+    ];
+    for entry in dirs
+        .iter()
+        .flat_map(|d| std::fs::read_dir(crates.join(d)).expect("read a proto module"))
+    {
         let path = entry.expect("a directory entry").path();
         let file = path.file_name().expect("a file name").to_string_lossy();
         if file == "tests.rs" {

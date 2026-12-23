@@ -44,62 +44,21 @@
 use hypervkit_vmbus::probe::{ProbeMemory, ProbeResponder, Reply};
 use hypervkit_vmbus_protocol::packet::Packet;
 
+#[cfg(doc)]
+use super::proto::video::MAX_REPLY_LEN;
+use super::proto::video::{
+    ACCEPTED, Features, MAX_MESSAGE_LEN, MAX_RESOLUTIONS, MAX_SHAPE_CHUNK, REQUESTED_VERSION,
+    capability_response, context_ack, feature_change_message, msg, resolution_response,
+    unnamed_reply, version_response,
+};
 use super::{bump, completion, guest_waits, inband_payload, u32_at, u64_at, unsolicited};
 
-/// The one version the guest asks for, `(minor << 16) | major` = 3.5 (findings 3.3).
-pub const REQUESTED_VERSION: u32 = 0x0005_0003;
-/// The `is_accepted` byte of an accepted version response. See the module notes (unconfirmed).
-pub const ACCEPTED: u8 = 2;
-/// The largest reply payload: the resolution response (findings 3.2).
-pub const MAX_REPLY_LEN: usize = 0x18b;
-/// The largest number of resolutions a response carries (findings 3.2).
-pub const MAX_RESOLUTIONS: usize = 64;
-/// The largest pixel data of one pointer shape chunk (findings 3.2).
-pub const MAX_SHAPE_CHUNK: usize = 0x2000;
 /// The largest pointer shape width or height the host accepts (the host's choice, not an observed value).
 pub const MAX_SHAPE_DIM: u32 = 256;
 /// The largest width or height of a situation update (the host's choice).
 pub const MAX_MODE_DIM: u32 = 8192;
 /// The most unsolicited packets held for the next poll; further ones are counted and dropped.
 pub const MAX_UNSOLICITED: usize = 4;
-/// The largest packet-level message accepted: a pointer shape chunk, `0x1a + 0x2000`.
-pub const MAX_MESSAGE_LEN: usize = 0x201a;
-
-/// Message type numbers (findings 3.2). The reply numbers other than `VERSION_RESPONSE` are unconfirmed.
-pub mod msg {
-    /// Guest: version request.
-    pub const VERSION_REQUEST: u32 = 1;
-    /// Host: version response (the polled path of the guest requires 2).
-    pub const VERSION_RESPONSE: u32 = 2;
-    /// Guest: VRAM location.
-    pub const VRAM_LOCATION: u32 = 3;
-    /// Host: VRAM acknowledgement (unconfirmed number).
-    pub const VRAM_ACK: u32 = 4;
-    /// Guest: situation update.
-    pub const SITUATION_UPDATE: u32 = 5;
-    /// Host: situation acknowledgement (unconfirmed number).
-    pub const SITUATION_ACK: u32 = 6;
-    /// Guest: pointer position.
-    pub const POINTER_POSITION: u32 = 7;
-    /// Guest: pointer shape.
-    pub const POINTER_SHAPE: u32 = 8;
-    /// Host: feature change.
-    pub const FEATURE_CHANGE: u32 = 9;
-    /// Guest: dirty rectangles.
-    pub const DIRT: u32 = 10;
-    /// Guest: the unnamed request (version above 3.3).
-    pub const UNNAMED_REQUEST: u32 = 11;
-    /// Host: its reply (unconfirmed number).
-    pub const UNNAMED_REPLY: u32 = 12;
-    /// Guest: resolution request (version above 3.3).
-    pub const RESOLUTION_REQUEST: u32 = 13;
-    /// Host: resolution response (unconfirmed number).
-    pub const RESOLUTION_RESPONSE: u32 = 14;
-    /// Guest: capability request (version above 3.4).
-    pub const CAPABILITY_REQUEST: u32 = 15;
-    /// Host: capability response (unconfirmed number).
-    pub const CAPABILITY_RESPONSE: u32 = 16;
-}
 
 /// Why a [`VideoConfig`] was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,20 +118,6 @@ impl VideoConfig {
         }
         Ok(())
     }
-}
-
-/// The four flags of FEATURE_CHANGE (findings 3.2).
-#[allow(clippy::struct_excessive_bools)] // the wire carries these four flags
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Features {
-    /// Dirty rectangles needed.
-    pub dirt: bool,
-    /// Pointer position needed.
-    pub pointer_position: bool,
-    /// Pointer shape needed.
-    pub pointer_shape: bool,
-    /// Situation update needed.
-    pub situation: bool,
 }
 
 /// The mode the guest set with a situation update, output 0.
@@ -350,35 +295,7 @@ pub fn edid() -> [u8; 128] {
 /// The FEATURE_CHANGE message (type 9, size 0xc) as a host-originated packet.
 #[must_use]
 pub fn feature_change(f: Features) -> Reply {
-    let mut p = header(msg::FEATURE_CHANGE, 0xc);
-    p.extend_from_slice(&[
-        u8::from(f.dirt),
-        u8::from(f.pointer_position),
-        u8::from(f.pointer_shape),
-        u8::from(f.situation),
-    ]);
-    unsolicited(p)
-}
-
-fn header(kind: u32, size: u32) -> Vec<u8> {
-    let mut p = Vec::with_capacity(MAX_REPLY_LEN);
-    p.extend_from_slice(&kind.to_le_bytes());
-    p.extend_from_slice(&size.to_le_bytes());
-    p
-}
-
-fn version_response(requested: u32, accepted: u8, max_outputs: u8) -> Vec<u8> {
-    let mut p = header(msg::VERSION_RESPONSE, 0xe);
-    p.extend_from_slice(&requested.to_le_bytes());
-    p.push(accepted);
-    p.push(max_outputs);
-    p
-}
-
-fn context_ack(kind: u32, context: u64) -> Vec<u8> {
-    let mut p = header(kind, 0x10);
-    p.extend_from_slice(&context.to_le_bytes());
-    p
+    unsolicited(feature_change_message(f))
 }
 
 /// The synthetic video responder. See the module notes.
@@ -534,16 +451,12 @@ impl SynthVideo {
             msg::SITUATION_UPDATE => self.situation(m),
             msg::UNNAMED_REQUEST => {
                 bump(&mut self.stats.unnamed_answered);
-                let mut p = header(msg::UNNAMED_REPLY, 0x18);
-                p.resize(0x18, 0);
-                Some(p)
+                Some(unnamed_reply())
             }
             msg::RESOLUTION_REQUEST => self.resolutions(m),
             msg::CAPABILITY_REQUEST => {
                 bump(&mut self.stats.capabilities_sent);
-                let mut p = header(msg::CAPABILITY_RESPONSE, 0x48);
-                p.resize(0x48, 0); // +8 bit 0 = lock on disconnect: not set
-                Some(p)
+                Some(capability_response())
             }
             msg::POINTER_POSITION => self.pointer_position(m).then(Vec::new),
             msg::POINTER_SHAPE => self.pointer_shape(m).then(Vec::new),
@@ -672,16 +585,7 @@ impl SynthVideo {
         let count = list.len().min(max);
         let default = usize::from(self.config.default_index);
         let default = if default < count { default } else { 0 };
-        let mut p = header(msg::RESOLUTION_RESPONSE, 0x18b);
-        p.extend_from_slice(&edid());
-        p.push(u8::try_from(count).ok()?);
-        p.push(u8::try_from(default).ok()?);
-        p.push(1); // is_standard: unconfirmed
-        for &(w, h) in &list[..count] {
-            p.extend_from_slice(&w.to_le_bytes());
-            p.extend_from_slice(&h.to_le_bytes());
-        }
-        p.resize(0x18b, 0);
+        let p = resolution_response(&edid(), &list[..count], u8::try_from(default).ok()?)?;
         bump(&mut self.stats.resolutions_sent);
         Some(p)
     }

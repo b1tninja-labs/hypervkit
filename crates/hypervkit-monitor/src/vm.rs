@@ -37,6 +37,7 @@ mod stop_state;
 pub mod string_io;
 mod synthdev_wiring;
 
+pub use crate::synthdev::proto::{HID_CLASS, KEYBOARD_CLASS, VIDEO_CLASS};
 pub use config::{
     GuestClock, GuestDialect, LOWEST_CHIPSET_MMIO, NetBackendFactory, NetPump,
     ProbeResponderFactory, ProbeSpec, VmConfig, WINDOWS_DISK_ID, WINDOWS_DISK_INSTANCE,
@@ -67,8 +68,8 @@ pub use seam::{
     EndSummary, Event, MAX_PENDING_EVENTS, MAX_RING_BYTES, RunState, StatsSnapshot, StopMode,
 };
 pub use synthdev_wiring::{
-    DisplayInput, HID_CLASS, KEYBOARD_CLASS, MAX_EVENTS_PER_POLL, MAX_QUEUED_EVENTS, VIDEO_CLASS,
-    WINDOWS_HID_INSTANCE, WINDOWS_KEYBOARD_INSTANCE, WINDOWS_VIDEO_INSTANCE,
+    DisplayInput, MAX_EVENTS_PER_POLL, MAX_QUEUED_EVENTS, WINDOWS_HID_INSTANCE,
+    WINDOWS_KEYBOARD_INSTANCE, WINDOWS_VIDEO_INSTANCE,
 };
 
 /// `WHvPartitionPropertyCodeExtendedVmExits`.
