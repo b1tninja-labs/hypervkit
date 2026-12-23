@@ -278,7 +278,7 @@ repository has been moved aside and merged in with its history**, in that order 
 directory, and never rename over the other.
 
 The steps of the layout plan, with its numbering changed where the new name forces a different order (the plan's own order renamed the
-directory first, because the target name was then free; plan step numbers are given for comparison). **None is started:**
+directory first, because the target name was then free; plan step numbers are given for comparison). **Status 2026-12-23: S1 to S6 are done (S3a included; S3 is `291eb60` onward), S7 is dropped, S8 is under assessment, S9 has the directory rename only:**
 
 | Step | Change | Proves | Who |
 |---|---|---|---|
@@ -492,7 +492,7 @@ below. **No step starts a partition.** Any partition run needs the owner's word 
 **Profile track (D11, owner-decided 2026-12-22).** Four steps that make the profile a crate and write its text form. They come
 **before M2 and M3**, change no call path (nothing calls `machine` in production), do not wait for the D4 measurement, and run only on
 a quiet tree (no uncommitted edit under `crates/`), each its own commit with the four gates and `cargo +1.85 check` on a `git archive`
-copy. **Not started;** they wait for the other agent in the tree and for the repository layout plan, which may rename things. The step
+copy. **Done 2026-12-23** (P1 `640756a`, P2 `d8c643d`, P3 `4c19874`, P4 `48b8e19`); the P4 text form awaits the owner's review. The step
 contents are from the review at `D:\temp\claude\s\783438191693\scratchpad\profile-structure-decision.md` (at `df53f0d`, nothing built
 or run there).
 
