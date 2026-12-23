@@ -2,7 +2,8 @@
 //!
 //! Migration step M1 of `docs/architecture-layering-2026-12-20.md` (decisions D1 to D5, sections 3 to 7). **Nothing in the
 //! monitor or the command line calls this module yet**: it holds the data, the four built-ins of D5 and the conversions to and
-//! from [`VmConfig`](crate::vm::VmConfig). There is no validator (M2), no `--machine` flag (M3) and no text form (D3).
+//! from [`VmConfig`](crate::vm::VmConfig). There is no validator (M2) and no
+//! `--machine` flag (M3); the text form (`text`, step P4) is a proposal that nothing here reads or prints.
 //!
 //! A [`MachineProfile`] has one slot each for boot, platform, devices and limits, and a separate one for the Hyper-V-facing
 //! side (D1): `Some(`[`HyperV`]`)` or `None`. What the profile does **not** hold is [`RunInputs`]: the files and images of one

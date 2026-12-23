@@ -1,0 +1,31 @@
+{
+  "hypervkit_profile": 1,
+  "name": "multiboot-pc",
+  "boot": "multiboot-direct",
+  "platform": {
+    "chipset": true,
+    "legacy_irq": true,
+    "legacy_pc": true,
+    "multiboot_smp_tables": false
+  },
+  "interface": null,
+  "devices": {
+    "console": false,
+    "net": false,
+    "balloon": false,
+    "balloon_target_pages": null,
+    "framebuffer": null,
+    "extras": {
+      "gpu": null,
+      "net_mac": null
+    },
+    "ide_compat": "strict",
+    "windows_netvsc": false,
+    "netvsc_trailing_pad": 0,
+    "netvsc_initial_link": null,
+    "windows_display": false
+  },
+  "limits": {
+    "unknown_msr": "fault"
+  }
+}

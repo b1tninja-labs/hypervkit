@@ -1,0 +1,67 @@
+{
+  "hypervkit_profile": 1,
+  "name": "windows-hyperv",
+  "boot": "firmware",
+  "platform": {
+    "chipset": false,
+    "legacy_irq": false,
+    "legacy_pc": false,
+    "multiboot_smp_tables": false
+  },
+  "interface": {
+    "dialect": "windows",
+    "offer_profile": "windows-shaped",
+    "offer_rdv": false,
+    "disabled_services": [],
+    "hypercall_profile": "windows-shaped",
+    "shutdown": false,
+    "kvp": false,
+    "kvp_probe": false,
+    "ic_engine": true,
+    "ic_engine_config": {
+      "profile": "windows-shaped",
+      "heartbeat_interval_ms": 2000,
+      "heartbeat_miss_limit": 5,
+      "timesync_interval_ms": 5000,
+      "allow_clock_step": false,
+      "kvp_harvest_interval_ms": 60000,
+      "kvp_reply_timeout_ms": 5000,
+      "shutdown_timeout_ms": 60000,
+      "max_events": 256,
+      "max_pending_kvp": 16,
+      "host_policy": {
+        "heartbeat_backoff": true,
+        "timesync_first_sample_syncs": true,
+        "timesync_below4_samples": true,
+        "kvp_push": true,
+        "kvp_op_timeouts": true,
+        "shutdown_host_shape": true,
+        "strict_receive": true,
+        "txn_from_one": true,
+        "immediate_negotiation": true
+      }
+    },
+    "windows_frequency_msrs": false,
+    "windows_reference_tsc": false,
+    "tsc_hz": null
+  },
+  "devices": {
+    "console": false,
+    "net": false,
+    "balloon": false,
+    "balloon_target_pages": null,
+    "framebuffer": null,
+    "extras": {
+      "gpu": null,
+      "net_mac": null
+    },
+    "ide_compat": "strict",
+    "windows_netvsc": true,
+    "netvsc_trailing_pad": 0,
+    "netvsc_initial_link": null,
+    "windows_display": true
+  },
+  "limits": {
+    "unknown_msr": "fault"
+  }
+}

@@ -1,8 +1,10 @@
 //! The profile data: the four built-ins of D5 and the spec types they are written in. This file names nothing outside
 //! `std`: the types of the crates that write the bytes are mapped to these one layer up, in the monitor's `machine` module
-//! (D11). [`json`] is the workspace's bounded JSON reader and writer.
+//! (D11). [`json`] is the workspace's bounded JSON reader and writer, and [`text`] the profile's text form (version 1, a
+//! proposal).
 
 pub mod json;
+pub mod text;
 
 /// Which guest the responders are shaped for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

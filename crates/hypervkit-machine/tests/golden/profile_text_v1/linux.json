@@ -1,0 +1,67 @@
+{
+  "hypervkit_profile": 1,
+  "name": "linux",
+  "boot": "linux-direct",
+  "platform": {
+    "chipset": false,
+    "legacy_irq": false,
+    "legacy_pc": false,
+    "multiboot_smp_tables": false
+  },
+  "interface": {
+    "dialect": "linux",
+    "offer_profile": "linux-observed",
+    "offer_rdv": false,
+    "disabled_services": [],
+    "hypercall_profile": "linux-observed",
+    "shutdown": false,
+    "kvp": false,
+    "kvp_probe": false,
+    "ic_engine": false,
+    "ic_engine_config": {
+      "profile": "windows-shaped",
+      "heartbeat_interval_ms": 2000,
+      "heartbeat_miss_limit": 5,
+      "timesync_interval_ms": 30000,
+      "allow_clock_step": false,
+      "kvp_harvest_interval_ms": 60000,
+      "kvp_reply_timeout_ms": 5000,
+      "shutdown_timeout_ms": 60000,
+      "max_events": 256,
+      "max_pending_kvp": 16,
+      "host_policy": {
+        "heartbeat_backoff": false,
+        "timesync_first_sample_syncs": false,
+        "timesync_below4_samples": false,
+        "kvp_push": false,
+        "kvp_op_timeouts": false,
+        "shutdown_host_shape": false,
+        "strict_receive": false,
+        "txn_from_one": false,
+        "immediate_negotiation": false
+      }
+    },
+    "windows_frequency_msrs": false,
+    "windows_reference_tsc": false,
+    "tsc_hz": null
+  },
+  "devices": {
+    "console": false,
+    "net": false,
+    "balloon": false,
+    "balloon_target_pages": null,
+    "framebuffer": null,
+    "extras": {
+      "gpu": null,
+      "net_mac": null
+    },
+    "ide_compat": "strict",
+    "windows_netvsc": false,
+    "netvsc_trailing_pad": 0,
+    "netvsc_initial_link": null,
+    "windows_display": false
+  },
+  "limits": {
+    "unknown_msr": "fault"
+  }
+}

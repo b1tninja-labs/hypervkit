@@ -6,7 +6,9 @@
 
 use super::{ATOMS, Scratch, all_cases, command_line, main_fills, parse_run};
 use hypervkit::cli::{self, RunOptions};
-use hypervkit_monitor::machine::{HyperV, MachineProfile, ProfileConversion, RunInputs, ToSpec};
+use hypervkit_monitor::machine::{
+    HyperV, MachineProfile, ProfileConversion, RunInputs, ToSpec, text as profile_text,
+};
 use hypervkit_monitor::vm::VmConfig;
 
 /// The built-in a command line starts from, with each of its flags applied as an edit.
@@ -127,4 +129,34 @@ fn every_accepted_device_subset_equals_the_conversion_of_its_desugared_profile()
         );
     }
     assert_eq!(accepted, 168);
+}
+
+/// Step P4: the profile of every accepted command line and device subset reads back from its own text.
+#[test]
+fn every_command_line_round_trips_from_profile_to_text_to_profile() {
+    let subsets = (0..1u32 << ATOMS.len()).map(|n| {
+        let mut case: Vec<&str> = vec!["--kernel", "kernel"];
+        for (i, (_, args)) in ATOMS.iter().enumerate() {
+            if n >> i & 1 == 1 {
+                case.extend_from_slice(args);
+            }
+        }
+        command_line(&case)
+    });
+    let cases = all_cases().into_iter().map(|(_, case)| command_line(case));
+    let mut accepted = 0;
+    for args in cases.chain(subsets) {
+        let Ok(options) = parse_run(&args) else {
+            continue;
+        };
+        accepted += 1;
+        let profile = desugar(&options);
+        let written = profile_text::print(&profile);
+        assert_eq!(
+            profile_text::parse(written.as_bytes()),
+            Ok(profile),
+            "{args:?}"
+        );
+    }
+    assert!(accepted > 168 + 40, "{accepted}");
 }

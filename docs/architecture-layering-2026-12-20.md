@@ -233,8 +233,9 @@ whether `hvmkit-proto` survives (**D12 settles the rest: one repository, so the 
 older protocol crate is folded into `hypervkit-protocol` at S5, which makes the re-export of decision 6 temporary, and the order of P3
 against S5 is open, see below**); M2 and M3 themselves, which wait for P4.
 
-**Does not start any code.** This decision records the order below; **P1 to P4 are not started** (another agent is working in the tree
-and the repository layout plan, which may rename things, was undecided when this was written and has since been decided by D12). The crate `hvmkit-vm` was renamed `hvmkit-monitor` in
+**Does not start any code.** This decision recorded the order below, when P1 to P4 were not started. Since then **P1 to P3 are done**
+(640756a, d8c643d, 4c19874) and **P4 is done, but the text form awaits the owner's review** (`docs/profile-text-form-v1.md`, a
+proposal; no flag or run path uses it). The crate `hvmkit-vm` was renamed `hvmkit-monitor` in
 `4d15232` after most of this note was written; where this note says `hvmkit-vm`, read the monitor crate.
 
 ### D12. One repository and one base name, `hypervkit` (owner-decided 2026-12-22)
