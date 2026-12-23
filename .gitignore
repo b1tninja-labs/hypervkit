@@ -4,4 +4,4 @@
 
 # demo boot logs (scripts/demo-boot.ps1)
 /docs/demo/
-/crates/hvmkit-viewer/target
+/crates/hypervkit-viewer/target

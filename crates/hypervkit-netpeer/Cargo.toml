@@ -1,0 +1,20 @@
+[package]
+name = "hypervkit-netpeer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-netpeer: pure protocol peer (ARP, ICMPv4 echo, minimal DHCPv4 server) attached as one more port of the in-process switch; no partition, no sockets, no unsafe"
+publish = false
+
+[dependencies]
+hypervkit-netport = { path = "../hypervkit-netport" }
+
+[dev-dependencies]
+hypervkit-testkit = { path = "../hypervkit-testkit" }
+hypervkit-netswitch = { path = "../hypervkit-netswitch" }
+hypervkit-pci = { path = "../hypervkit-pci" }
+hypervkit-virtio = { path = "../hypervkit-virtio" }
+
+[lints]
+workspace = true

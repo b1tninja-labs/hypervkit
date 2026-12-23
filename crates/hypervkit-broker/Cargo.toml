@@ -1,0 +1,15 @@
+[package]
+name = "hypervkit-broker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-broker: OS-free logic of the hypervkit service (stage H3), tested against fakes; no Windows API, no dependency beyond hypervkit-protocol"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+hypervkit-protocol = { path = "../hypervkit-protocol" }
+hypervkit-supervisor = { path = "../hypervkit-supervisor" }

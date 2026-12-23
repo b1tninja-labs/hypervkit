@@ -1,0 +1,15 @@
+[package]
+name = "hypervkit-guestlink"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-guestlink: GuestChannel/GuestLink traits and a bounded relay between a VsockBackend connection and a loopback TCP stream; std only, no I/O on the monitor thread"
+publish = false
+
+[dependencies]
+hypervkit-virtio = { path = "../hypervkit-virtio" }
+hypervkit-vmbus = { path = "../hypervkit-vmbus" }
+
+[lints]
+workspace = true

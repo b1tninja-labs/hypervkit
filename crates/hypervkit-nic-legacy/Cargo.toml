@@ -1,0 +1,14 @@
+[package]
+name = "hypervkit-nic-legacy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-nic-legacy: pure models of the legacy Ethernet cards a Hurd or Linux guest already has drivers for (an NE2000 PCI and an Intel e1000); no I/O, no unsafe"
+publish = false
+
+[dependencies]
+hypervkit-pci = { path = "../hypervkit-pci" }
+
+[lints]
+workspace = true

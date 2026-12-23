@@ -1,0 +1,22 @@
+[package]
+name = "hypervkit-netport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-netport: wires the in-process Ethernet switch to the virtio-net backend trait and the netvsc frame sink and inject queue; no partition, no I/O, no unsafe"
+publish = false
+
+[dependencies]
+hypervkit-netswitch = { path = "../hypervkit-netswitch" }
+hypervkit-virtio = { path = "../hypervkit-virtio" }
+hypervkit-netvsc = { path = "../hypervkit-netvsc" }
+
+[dev-dependencies]
+hypervkit-testkit = { path = "../hypervkit-testkit" }
+hypervkit-pci = { path = "../hypervkit-pci" }
+hypervkit-sys = { path = "../hypervkit-sys" }
+hypervkit-monitor = { path = "../hypervkit-monitor" }
+
+[lints]
+workspace = true

@@ -3,145 +3,145 @@
 version = 4
 
 [[package]]
-name = "hvkit-broker"
+name = "hypervkit"
 version = "0.1.0"
 dependencies = [
- "hvkit-proto",
- "hvkit-supervisor",
+ "hypervkit-boot",
+ "hypervkit-monitor",
+ "hypervkit-netpeer",
+ "hypervkit-netport",
+ "hypervkit-sys",
 ]
 
 [[package]]
-name = "hvkit-proto"
+name = "hypervkit-boot"
 version = "0.1.0"
 
 [[package]]
-name = "hvkit-supervisor"
+name = "hypervkit-broker"
 version = "0.1.0"
 dependencies = [
- "hvkit-proto",
+ "hypervkit-protocol",
+ "hypervkit-supervisor",
 ]
 
 [[package]]
-name = "hvmkit"
+name = "hypervkit-chipset"
+version = "0.1.0"
+
+[[package]]
+name = "hypervkit-guestlink"
 version = "0.1.0"
 dependencies = [
- "hvmkit-boot",
- "hvmkit-monitor",
- "hvmkit-netpeer",
- "hvmkit-netport",
- "hvmkit-sys",
+ "hypervkit-virtio",
+ "hypervkit-vmbus",
 ]
 
 [[package]]
-name = "hvmkit-boot"
+name = "hypervkit-hv"
 version = "0.1.0"
 
 [[package]]
-name = "hvmkit-chipset"
-version = "0.1.0"
-
-[[package]]
-name = "hvmkit-guestlink"
+name = "hypervkit-monitor"
 version = "0.1.0"
 dependencies = [
- "hvmkit-virtio",
- "hvmkit-vmbus",
+ "hypervkit-boot",
+ "hypervkit-chipset",
+ "hypervkit-hv",
+ "hypervkit-netvsc",
+ "hypervkit-nic-legacy",
+ "hypervkit-pci",
+ "hypervkit-sys",
+ "hypervkit-virtio",
+ "hypervkit-vmbus",
 ]
 
 [[package]]
-name = "hvmkit-hv"
-version = "0.1.0"
-
-[[package]]
-name = "hvmkit-monitor"
+name = "hypervkit-netpeer"
 version = "0.1.0"
 dependencies = [
- "hvmkit-boot",
- "hvmkit-chipset",
- "hvmkit-hv",
- "hvmkit-netvsc",
- "hvmkit-nic-legacy",
- "hvmkit-pci",
- "hvmkit-sys",
- "hvmkit-virtio",
- "hvmkit-vmbus",
+ "hypervkit-netport",
+ "hypervkit-netswitch",
+ "hypervkit-pci",
+ "hypervkit-testkit",
+ "hypervkit-virtio",
 ]
 
 [[package]]
-name = "hvmkit-netpeer"
+name = "hypervkit-netport"
 version = "0.1.0"
 dependencies = [
- "hvmkit-netport",
- "hvmkit-netswitch",
- "hvmkit-pci",
- "hvmkit-testkit",
- "hvmkit-virtio",
+ "hypervkit-monitor",
+ "hypervkit-netswitch",
+ "hypervkit-netvsc",
+ "hypervkit-pci",
+ "hypervkit-sys",
+ "hypervkit-testkit",
+ "hypervkit-virtio",
 ]
 
 [[package]]
-name = "hvmkit-netport"
+name = "hypervkit-netswitch"
+version = "0.1.0"
+
+[[package]]
+name = "hypervkit-netvsc"
 version = "0.1.0"
 dependencies = [
- "hvmkit-monitor",
- "hvmkit-netswitch",
- "hvmkit-netvsc",
- "hvmkit-pci",
- "hvmkit-sys",
- "hvmkit-testkit",
- "hvmkit-virtio",
+ "hypervkit-vmbus",
 ]
 
 [[package]]
-name = "hvmkit-netswitch"
-version = "0.1.0"
-
-[[package]]
-name = "hvmkit-netvsc"
+name = "hypervkit-nic-legacy"
 version = "0.1.0"
 dependencies = [
- "hvmkit-vmbus",
+ "hypervkit-pci",
 ]
 
 [[package]]
-name = "hvmkit-nic-legacy"
+name = "hypervkit-pci"
+version = "0.1.0"
+
+[[package]]
+name = "hypervkit-proto"
+version = "0.1.0"
+
+[[package]]
+name = "hypervkit-protocol"
+version = "0.1.0"
+
+[[package]]
+name = "hypervkit-supervisor"
 version = "0.1.0"
 dependencies = [
- "hvmkit-pci",
+ "hypervkit-protocol",
 ]
 
 [[package]]
-name = "hvmkit-pci"
-version = "0.1.0"
-
-[[package]]
-name = "hvmkit-proto"
-version = "0.1.0"
-
-[[package]]
-name = "hvmkit-sys"
+name = "hypervkit-sys"
 version = "0.1.0"
 dependencies = [
- "hvmkit-boot",
- "hvmkit-hv",
- "hvmkit-vmbus",
+ "hypervkit-boot",
+ "hypervkit-hv",
+ "hypervkit-vmbus",
 ]
 
 [[package]]
-name = "hvmkit-testkit"
+name = "hypervkit-testkit"
 version = "0.1.0"
 dependencies = [
- "hvmkit-pci",
- "hvmkit-virtio",
+ "hypervkit-pci",
+ "hypervkit-virtio",
 ]
 
 [[package]]
-name = "hvmkit-virtio"
+name = "hypervkit-virtio"
 version = "0.1.0"
 dependencies = [
- "hvmkit-pci",
- "hvmkit-testkit",
+ "hypervkit-pci",
+ "hypervkit-testkit",
 ]
 
 [[package]]
-name = "hvmkit-vmbus"
+name = "hypervkit-vmbus"
 version = "0.1.0"

@@ -1,0 +1,22 @@
+[package]
+name = "hypervkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit: a user-mode virtual machine monitor on the Windows Hypervisor Platform (plan only)"
+readme = "../../README.md"
+publish = false # remove once the name is confirmed free: python names.py --crates hvmkit
+
+[lints]
+workspace = true
+
+[dependencies]
+hypervkit-sys = { path = "../hypervkit-sys" }
+hypervkit-monitor = { path = "../hypervkit-monitor" }
+hypervkit-netport = { path = "../hypervkit-netport" }
+hypervkit-netpeer = { path = "../hypervkit-netpeer" }
+
+[dev-dependencies]
+# The device-combination test plans a boot (with the framebuffer reservation) without starting a partition.
+hypervkit-boot = { path = "../hypervkit-boot" }

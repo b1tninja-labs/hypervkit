@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["crates/hvmkit-viewer"]
+exclude = ["crates/hypervkit-viewer"]
 
 [workspace.package]
 version = "0.1.0"

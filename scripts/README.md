@@ -7,16 +7,16 @@ Windows PowerShell 5.1, no modules, no network, no elevation. Run from the repos
 Runs the four gates in order and stops at the first failure: `cargo fmt --check`,
 `cargo clippy --all-targets -- -D warnings`, `cargo test` (non-ignored tests only), and
 `cargo doc --no-deps` with `RUSTDOCFLAGS=-D warnings` set for that child process only. It prints the time per
-step and a summary, and refuses unless the current directory is the hvmkit root (workspace `Cargo.toml`
+step and a summary, and refuses unless the current directory is the hypervkit root (workspace `Cargo.toml`
 and `git rev-parse --show-toplevel` agree).
 
     scripts\gate.ps1
-    scripts\gate.ps1 -Package hvmkit-pci          # restricts every step with -p
-    scripts\gate.ps1 -IncludeViewer                 # also fmt, clippy, test, doc and build of crates/hvmkit-viewer
+    scripts\gate.ps1 -Package hypervkit-pci          # restricts every step with -p
+    scripts\gate.ps1 -IncludeViewer                 # also fmt, clippy, test, doc and build of crates/hypervkit-viewer
 
-`-IncludeViewer` adds five steps for `crates/hvmkit-viewer`, which is excluded from the workspace (own `Cargo.lock`, `unsafe` allowed in
+`-IncludeViewer` adds five steps for `crates/hypervkit-viewer`, which is excluded from the workspace (own `Cargo.lock`, `unsafe` allowed in
 `win32.rs` only) and so is never reached by the workspace steps: the same `fmt --check`, `clippy --all-targets -- -D warnings`, `test`, `doc --no-deps`
-(with `-D warnings`) and `build`, each with `--manifest-path crates/hvmkit-viewer/Cargo.toml`. It is off by default, so the default is still the four gates.
+(with `-D warnings`) and `build`, each with `--manifest-path crates/hypervkit-viewer/Cargo.toml`. It is off by default, so the default is still the four gates.
 The script starts no partition and runs no ignored test. The MSRV check (`cargo +1.85 check --workspace --all-targets`) is not in the script; CI runs it.
 The `-IncludeViewer` path was parse-checked but the script was not run for this change (another agent had uncommitted edits in the tree); the same cargo
 commands each exited 0 on a `git archive HEAD` copy of 45b61ee.
@@ -25,8 +25,8 @@ Exit codes: 0 all passed, 1 a step failed, 2 wrong directory.
 
 ## demo-boot.ps1
 
-Boots the host's WSL2 kernel once under hvmkit and shows the boot as it happens (712c29f): builds `target\release\hvmkit.exe` if it is missing or older than the sources, then runs
-`hvmkit run --kernel wsl --initrd builtin-sleeper --follow --timestamps --mem-mib 256 --cpus 1 --timeout-secs 60 --shutdown-after 30`.
+Boots the host's WSL2 kernel once under hypervkit and shows the boot as it happens (712c29f): builds `target\release\hypervkit.exe` if it is missing or older than the sources, then runs
+`hypervkit run --kernel wsl --initrd builtin-sleeper --follow --timestamps --mem-mib 256 --cpus 1 --timeout-secs 60 --shutdown-after 30`.
 **This starts a hypervisor partition** (256 MiB, 1 vCPU, at most 60 s, no disk, no network), so the script refuses and exits 2 unless
 `-IUnderstand` is given, and only with the owner's word in chat (`AGENTS.md`). Everything printed is also written to
 `docs\demo\boot-<yyyyMMdd-HHmmss>.log` (git-ignored), and the end prints the kernel version line, the `ended:` line, whether the guest
@@ -41,18 +41,18 @@ at 34.99 s and 35.29 s of guest time, `ended: guest powered off` after 43617 exi
 
 ## run-guest-tests.ps1
 
-Runs the `#[ignore]` partition tests of `crates/hvmkit-monitor/tests/linux.rs`, `crates/hvmkit-sys/tests/*.rs` and, since 48c7c0e,
-`crates/hvmkit/tests/real_net_probe.rs` one at a time. These tests create hypervisor partitions on the host, so the script refuses to run unless
+Runs the `#[ignore]` partition tests of `crates/hypervkit-monitor/tests/linux.rs`, `crates/hypervkit-sys/tests/*.rs` and, since 48c7c0e,
+`crates/hypervkit/tests/real_net_probe.rs` one at a time. These tests create hypervisor partitions on the host, so the script refuses to run unless
 `-IKnowThisStartsPartitions` is given, and only with the owner's word in chat for the session (`AGENTS.md`).
 The approved envelope is 1 partition at a time, at most 2 vCPUs, 256 MiB, 60 s, no disk or network; the script has
 no parameter to change it (the limits live in the tests). `real_net_probe.rs` asks for 1 vCPU, 256 MiB and 45 s with `--net-switch --net-peer 10.0.2.2`, an in-process switch and peer with no host network; whether that sits inside "no network" is the owner's call, and the test was not run for this file **(not verified)**.
 
-It scans only those three places, so the ignored tests of `crates/hvmkit-monitor/tests/kvp_linux.rs` (2),
-`crates/hvmkit-monitor/tests/probe_linux.rs` (3), `crates/hvmkit-monitor/tests/storvsc_linux.rs` (2) and
-`crates/hvmkit-monitor/tests/netvsc_linux.rs` (3) are not listed by `-List` and are not run by it: `-List` printed 26
-ignored tests (11 + 15) at 7567e11 and at 712c29f, and 27 (11 + 15 + 1) on 2026-12-19 on a scratch copy of HEAD 1687349 (`(27 ignored tests; nothing was run)`, a static scan), and the workspace holds 37 at 1687349 (`--ignored --list`, 2026-12-19: 1 in `crates/hvmkit/tests/real_net_probe.rs`, 15 in `hvmkit-sys`, 21 in `hvmkit-monitor`; 36 at 712c29f and 66a3610, 34 at f3c4f8d: the two new ones are in `netvsc_linux.rs`). The one ignored test added since 66a3610 is `real_net_probe.rs`, which is why the script gained its third place. `-Filter` matches the test's name, not its file: `-List -Filter net_probe` printed `(0 ignored tests; nothing was run)` at 1687349, and `-Filter the_real_guest` printed the one test.
+It scans only those three places, so the ignored tests of `crates/hypervkit-monitor/tests/kvp_linux.rs` (2),
+`crates/hypervkit-monitor/tests/probe_linux.rs` (3), `crates/hypervkit-monitor/tests/storvsc_linux.rs` (2) and
+`crates/hypervkit-monitor/tests/netvsc_linux.rs` (3) are not listed by `-List` and are not run by it: `-List` printed 26
+ignored tests (11 + 15) at 7567e11 and at 712c29f, and 27 (11 + 15 + 1) on 2026-12-19 on a scratch copy of HEAD 1687349 (`(27 ignored tests; nothing was run)`, a static scan), and the workspace holds 37 at 1687349 (`--ignored --list`, 2026-12-19: 1 in `crates/hypervkit/tests/real_net_probe.rs`, 15 in `hypervkit-sys`, 21 in `hypervkit-monitor`; 36 at 712c29f and 66a3610, 34 at f3c4f8d: the two new ones are in `netvsc_linux.rs`). The one ignored test added since 66a3610 is `real_net_probe.rs`, which is why the script gained its third place. `-Filter` matches the test's name, not its file: `-List -Filter net_probe` printed `(0 ignored tests; nothing was run)` at 1687349, and `-Filter the_real_guest` printed the one test.
 The script was not edited for the ten it omits, so the storvsc (including the stage 2 absent-target test), netvsc, KVP and probe real-guest tests are run by hand,
-with the owner's word in chat, as `cargo test -p hvmkit-monitor --test <name> -- --ignored --nocapture`.
+with the owner's word in chat, as `cargo test -p hypervkit-monitor --test <name> -- --ignored --nocapture`.
 
     scripts\run-guest-tests.ps1 -List                         # names only; runs nothing, needs no switch
     scripts\run-guest-tests.ps1 -List -Filter apic
@@ -62,15 +62,15 @@ with the owner's word in chat, as `cargo test -p hvmkit-monitor --test <name> --
 - Each test binary is built first (`cargo test --no-run`), then started alone with `--ignored --exact <name>`.
   A test that outlives `-TimeoutSeconds` (default 150, range 10-600) is killed; only the process the script
   started is ever killed.
-- A lock file `%TEMP%\hvmkit-guest-tests.lock` stops a second instance (exit 3).
-- Logs go to `%TEMP%\hvmkit-guest-logs-<timestamp>\` (printed at the end), never into the repository.
+- A lock file `%TEMP%\hypervkit-guest-tests.lock` stops a second instance (exit 3).
+- Logs go to `%TEMP%\hypervkit-guest-logs-<timestamp>\` (printed at the end), never into the repository.
 - Before the first run, around each run and after the last, the process ids of `vmwp`, `vmmem`, `vmms` and
   `vmcompute` are compared, and leftover test processes of this repo are looked for. Changes are reported as
   warnings only; nothing is stopped. A `vmmem`/`vmwp` change during a run can be the test's own partition.
 
 ## view-snapshot.ps1 and ppm2png.py
 
-Turns a P6 PPM written by `hvmkit run --fb-snapshot` into an 8-bit RGB PNG, and optionally opens it. Starts no partition and
+Turns a P6 PPM written by `hypervkit run --fb-snapshot` into an 8-bit RGB PNG, and optionally opens it. Starts no partition and
 reads and writes only the two paths given. `ppm2png.py` is Python 3.12+, standard library only (zlib and struct); the script
 calls it with an argument array and `-I`.
 

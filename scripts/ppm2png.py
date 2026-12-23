@@ -1,4 +1,4 @@
-"""Convert a P6 PPM written by ``hvmkit run --fb-snapshot`` into an 8-bit RGB PNG.
+"""Convert a P6 PPM written by ``hypervkit run --fb-snapshot`` into an 8-bit RGB PNG.
 
 Standard library only. The input is the guest's output and untrusted, so the
 header is parsed strictly and every size is bounded before any allocation.
@@ -204,7 +204,7 @@ def watch(
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="Convert an hvmkit P6 PPM snapshot to PNG.")
+    p = argparse.ArgumentParser(description="Convert an hypervkit P6 PPM snapshot to PNG.")
     p.add_argument("input", type=Path)
     p.add_argument("output", type=Path)
     p.add_argument("--force", action="store_true", help="replace an existing output file")

@@ -1,0 +1,22 @@
+[package]
+name = "hypervkit-monitor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-monitor: the reusable virtual machine monitor: port-I/O device models (16550, PIT, CMOS), a hypercall decoder, integration-component exchanges and a Vm runner over hypervkit-sys; contains no unsafe"
+publish = false
+
+[dependencies]
+hypervkit-sys = { path = "../hypervkit-sys" }
+hypervkit-boot = { path = "../hypervkit-boot" }
+hypervkit-hv = { path = "../hypervkit-hv" }
+hypervkit-vmbus = { path = "../hypervkit-vmbus" }
+hypervkit-netvsc = { path = "../hypervkit-netvsc" }
+hypervkit-pci = { path = "../hypervkit-pci" }
+hypervkit-nic-legacy = { path = "../hypervkit-nic-legacy" }
+hypervkit-chipset = { path = "../hypervkit-chipset" }
+hypervkit-virtio = { path = "../hypervkit-virtio" }
+
+[lints]
+workspace = true

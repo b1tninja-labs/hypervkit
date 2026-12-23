@@ -1,0 +1,17 @@
+[package]
+name = "hypervkit-virtio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-virtio: transport-independent virtio-mmio v2 device model, split virtqueues over a GuestMemory trait, an entropy and a console device, and the virtio-pci modern transport over hypervkit-pci; pure Rust, no I/O"
+publish = false
+
+[dependencies]
+hypervkit-pci = { path = "../hypervkit-pci" }
+
+[dev-dependencies]
+hypervkit-testkit = { path = "../hypervkit-testkit" }
+
+[lints]
+workspace = true

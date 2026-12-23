@@ -35,8 +35,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-            crates/hvmkit-viewer/target
-          key: cargo-stable-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/hvmkit-viewer/Cargo.lock') }}
+            crates/hypervkit-viewer/target
+          key: cargo-stable-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/hypervkit-viewer/Cargo.lock') }}
           restore-keys: |
             cargo-stable-${{ runner.os }}-
       - run: cargo fmt --check
@@ -46,12 +46,12 @@ jobs:
       - run: cargo doc --workspace --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
-      # hvmkit-viewer is excluded from the workspace (own Cargo.lock; unsafe allowed in win32.rs only), so the
+      # hypervkit-viewer is excluded from the workspace (own Cargo.lock; unsafe allowed in win32.rs only), so the
       # steps above never touch it. It needs the Win32 API, hence windows-latest.
-      - run: cargo fmt --check --manifest-path crates/hvmkit-viewer/Cargo.toml
-      - run: cargo clippy --manifest-path crates/hvmkit-viewer/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --manifest-path crates/hvmkit-viewer/Cargo.toml
-      - run: cargo build --manifest-path crates/hvmkit-viewer/Cargo.toml
+      - run: cargo fmt --check --manifest-path crates/hypervkit-viewer/Cargo.toml
+      - run: cargo clippy --manifest-path crates/hypervkit-viewer/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --manifest-path crates/hypervkit-viewer/Cargo.toml
+      - run: cargo build --manifest-path crates/hypervkit-viewer/Cargo.toml
   msrv:
     # `cargo check` only: clippy is run on stable only, because clippy 1.85 fails on lints newer code
     # satisfies for newer clippy (and the reverse), so a 1.85 clippy run would test the linter, not the MSRV.
@@ -66,11 +66,11 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-            crates/hvmkit-viewer/target
-          key: cargo-msrv-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/hvmkit-viewer/Cargo.lock') }}
+            crates/hypervkit-viewer/target
+          key: cargo-msrv-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/hypervkit-viewer/Cargo.lock') }}
           restore-keys: |
             cargo-msrv-${{ runner.os }}-
       # `+1.85` is required: rust-toolchain.toml pins `stable`, which overrides the default toolchain the action
       # installs, so a bare `cargo check` here would silently run on stable and test nothing.
       - run: cargo +1.85 check --workspace --all-targets
-      - run: cargo +1.85 check --manifest-path crates/hvmkit-viewer/Cargo.toml --all-targets
+      - run: cargo +1.85 check --manifest-path crates/hypervkit-viewer/Cargo.toml --all-targets
