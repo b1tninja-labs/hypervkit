@@ -19,6 +19,7 @@ mod controls;
 mod error;
 mod exits;
 mod extint;
+mod guest_dump;
 mod handle;
 mod hypervisor;
 mod logs;
@@ -43,6 +44,7 @@ pub use config::{
 };
 pub use controls::{BalloonControl, ConsoleInput, SerialInput, ShutdownControl};
 pub use error::VmError;
+pub use guest_dump::GuestDump;
 pub use handle::{FrameSource, Vm};
 pub use hvmkit_virtio::ata::AtaCompat;
 use hypervisor::Hypervisor;

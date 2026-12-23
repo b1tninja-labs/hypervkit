@@ -266,6 +266,7 @@ impl fmt::Debug for RunOptions {
             ide_disk,
             ide_compat,
             legacy_nic,
+            dump_guest,
         } = self;
         let mut shown = f.debug_struct("RunOptions");
         shown
@@ -313,6 +314,9 @@ impl fmt::Debug for RunOptions {
         // Printed only when given, so that the transcripts of runs without the flag are what they were.
         if legacy_nic.is_some() {
             shown.field("legacy_nic", legacy_nic);
+        }
+        if dump_guest.is_some() {
+            shown.field("dump_guest", &Hidden);
         }
         if *terminal_control != TerminalControl::Auto {
             shown.field("terminal_control", terminal_control);
@@ -429,6 +433,8 @@ pub struct RunOptions {
     /// `--net-switch`, `--net-peer` and `--net-dhcp` are allowed beside a Multiboot kernel and connect the card, not a virtio device.
     /// `None` unless given.
     pub legacy_nic: Option<LegacyNicKind>,
+    /// Write the guest's RAM here, and its registers to `<path>.regs.txt`, when the run ends (`--dump-guest`).
+    pub dump_guest: Option<PathBuf>,
 }
 
 /// A parsed command line.
@@ -858,6 +864,10 @@ RUN OPTIONS:
                             interrupt on IRQ 11. **Unverified**: no guest has run against either. With it --net-switch,
                             --net-peer and --net-dhcp are allowed beside --multiboot-kernel and connect the card. Needs
                             --multiboot-kernel and --legacy-irq
+    --dump-guest <path>     when the run ends, write the guest's RAM, byte for byte from guest-physical 0, to this file
+                            and every processor's registers as text to <path>.regs.txt, for reading a guest that went
+                            quiet without booting it again. The RAM file is as large as --mem-mib. An existing file is
+                            replaced; the path must not be a directory and its directory must exist
     --ide-compat <strict|legacy>
                             how many ATA commands the --ide-disk answers beyond the core set: strict (default) aborts
                             every other command; legacy also completes an older driver's probe commands (RECALIBRATE,
@@ -980,6 +990,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let mut ide_disk = None;
     let mut ide_compat = None;
     let mut legacy_nic = None;
+    let mut dump_guest = None;
     let mut terminal_control = None;
     let mut legacy_irq = false;
     let mut multiboot_smp_tables = false;
@@ -1058,6 +1069,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             | "--ide-disk"
             | "--ide-compat"
             | "--legacy-nic"
+            | "--dump-guest"
             | "--terminal-control" => {
                 let Some(value) = it.next() else {
                     return usage(format!("{flag} needs a value"));
@@ -1089,6 +1101,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--ide-disk" => ide_disk.replace(value).is_some(),
                     "--ide-compat" => ide_compat.replace(value).is_some(),
                     "--legacy-nic" => legacy_nic.replace(value).is_some(),
+                    "--dump-guest" => dump_guest.replace(value).is_some(),
                     "--terminal-control" => terminal_control.replace(value).is_some(),
                     _ => timeout_secs.replace(value).is_some(),
                 };
@@ -1144,6 +1157,11 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         },
     )?;
     let legacy_nic = parse_legacy_nic(legacy_nic, multiboot.is_some(), legacy_irq)?;
+    let dump_guest = match dump_guest {
+        None => None,
+        Some("") => return usage("--dump-guest is empty"),
+        Some(path) => Some(PathBuf::from(path)),
+    };
     let ide_compat = parse_ide_compat(ide_compat, ide_disk.is_some())?;
     if multiboot_smp_tables && multiboot.is_none() {
         return usage("--multiboot-smp-tables needs --multiboot-kernel");
@@ -1493,6 +1511,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         ide_disk,
         ide_compat,
         legacy_nic,
+        dump_guest,
     };
     let limit = ram_limit_mib(&options);
     if options.mem_mib > limit {

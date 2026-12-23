@@ -212,6 +212,7 @@ fn run(options: &RunOptions) -> ExitCode {
             eprint!("{text}");
         }
     }
+    write_guest_dump(&vm, options.dump_guest.as_deref());
     // The windows clock line: empty unless one of the two clock flags is set.
     eprint!("{}", hvmkit_monitor::vm::windows_clock_text(&config));
     eprint!("{}", hvmkit_monitor::vm::windows_tsc_hz_text(&config));
@@ -225,6 +226,30 @@ fn run(options: &RunOptions) -> ExitCode {
         println!("guest reset");
     }
     ExitCode::from(cli::exit_code(&report.ending))
+}
+
+/// `--dump-guest` (a copy of the guest after the run, for reading it offline; not part of the run's verdict): writes the guest's RAM to `path` and its registers to `<path>.regs.txt`. A failure is reported and does
+/// not change the exit code of the run; neither message carries a path.
+fn write_guest_dump(vm: &Vm, path: Option<&std::path::Path>) {
+    let Some(path) = path else {
+        return;
+    };
+    let mut regs_path = path.as_os_str().to_owned();
+    regs_path.push(".regs.txt");
+    let result = std::fs::File::create(path).and_then(|file| {
+        let mut ram = std::io::BufWriter::new(file);
+        let dump = vm.dump_guest(&mut ram)?;
+        ram.into_inner()
+            .map_err(std::io::IntoInnerError::into_error)?;
+        std::fs::write(&regs_path, dump.registers.as_bytes())?;
+        Ok(dump.ram_bytes)
+    });
+    match result {
+        Ok(bytes) => {
+            eprintln!("hvmkit: guest dump: {bytes} bytes of RAM and the registers written");
+        }
+        Err(error) => eprintln!("hvmkit: --dump-guest: {error}"),
+    }
 }
 
 /// Boots what the options name: the Multiboot kernel of `config`, or Linux, with a receiving COM1 for `--serial-stdin`.

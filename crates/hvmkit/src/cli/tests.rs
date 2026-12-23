@@ -2289,3 +2289,43 @@ fn the_help_text_describes_the_card_flag() {
     assert!(help.contains("**Unverified**"));
 }
 // ---- legacy_nic: end ----
+
+// ---- dump_guest: begin ----
+#[test]
+fn there_is_no_guest_dump_unless_asked_for() {
+    let o = run(&["--kernel", "k"]).unwrap();
+    assert_eq!(o.dump_guest, None);
+    assert!(
+        !format!("{o:?}").contains("dump_guest"),
+        "the transcript of a run without it is as before"
+    );
+}
+
+#[test]
+fn the_dump_flag_takes_a_path_for_a_linux_or_a_multiboot_run_and_hides_it() {
+    let o = run(&["--kernel", "k", "--dump-guest", "out/ram.bin"]).unwrap();
+    assert_eq!(o.dump_guest, Some(PathBuf::from("out/ram.bin")));
+    let shown = format!("{o:?}");
+    assert!(shown.contains("dump_guest"), "{shown}");
+    assert!(
+        !shown.contains("ram.bin"),
+        "the path is not printed: {shown}"
+    );
+    let o = run(&["--multiboot-kernel", "k", "--dump-guest", "ram.bin"]).unwrap();
+    assert_eq!(o.dump_guest, Some(PathBuf::from("ram.bin")));
+}
+
+#[test]
+fn the_dump_flag_refuses_an_empty_path_a_missing_value_and_a_second_use() {
+    assert!(err(&["--kernel", "k", "--dump-guest", ""]).contains("--dump-guest is empty"));
+    assert!(err(&["--kernel", "k", "--dump-guest"]).contains("--dump-guest needs a value"));
+    assert!(
+        err(&["--kernel", "k", "--dump-guest", "a", "--dump-guest", "b"]).contains("--dump-guest")
+    );
+}
+
+#[test]
+fn the_dump_flag_is_in_the_help() {
+    assert!(help_text().contains("    --dump-guest <path>"));
+}
+// ---- dump_guest: end ----

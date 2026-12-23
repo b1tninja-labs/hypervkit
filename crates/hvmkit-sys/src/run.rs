@@ -120,6 +120,18 @@ impl GuestMemory {
         }
     }
 
+    /// The size in bytes, as given to [`GuestMemory::new`].
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.size
+    }
+
+    /// Whether the memory is zero bytes long.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.size == 0
+    }
+
     /// Reads `len` bytes from `offset`. Returns `None` if the range does not fit.
     #[must_use]
     pub fn read(&self, offset: usize, len: usize) -> Option<Vec<u8>> {

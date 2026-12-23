@@ -509,6 +509,30 @@ impl Vm {
         )
     }
 
+    /// Writes the guest's RAM from guest-physical 0, byte for byte, to `ram`, and returns that size with every processor's
+    /// registers as text. For reading a guest that went quiet offline. Meant for after [`Vm::run`]: it reads the processors
+    /// and RAM and changes neither, and the bytes are guest data, untrusted. An error means the dump is incomplete.
+    ///
+    /// # Errors
+    /// The write failed, or a piece of RAM could not be read.
+    pub fn dump_guest(
+        &self,
+        ram: &mut dyn std::io::Write,
+    ) -> std::io::Result<super::guest_dump::GuestDump> {
+        let registers = super::guest_dump::registers_text(self.monitor.cpus, |vp, names| {
+            self.partition.get_registers(vp, names).ok()
+        });
+        let ram_bytes = super::guest_dump::write_ram(
+            self.monitor.memory.len(),
+            |at, len| self.monitor.memory.read(at, len),
+            ram,
+        )?;
+        Ok(super::guest_dump::GuestDump {
+            ram_bytes,
+            registers,
+        })
+    }
+
     /// A handle that feeds the legacy COM1 from another thread during [`Vm::run`] (see [`SerialInput`]).
     #[must_use]
     pub fn serial_input(&self) -> SerialInput {
