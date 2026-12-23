@@ -23,8 +23,9 @@ use crate::bootinfo::{
     BOOTLOADER_MAGIC, BootInfo, BootInfoError, LOADER_NAME, LayoutError, MAX_MODULES, ModuleEntry,
     RamKind, RamRegion, available_end_from, validate_layout,
 };
-use crate::elf::{self, ElfError, GuestMemory};
+use crate::elf::{self, BootMemory, ElfError};
 use crate::multiboot::{self, MultibootError};
+use hypervkit_mem::GuestMemory;
 
 /// The alignment of each module and of the information block.
 pub const PAGE: u64 = 4096;
@@ -248,13 +249,13 @@ impl fmt::Display for LoadError {
 impl std::error::Error for LoadError {}
 
 /// Checks every write against the available RAM of the layout; with no inner memory it is a dry run.
-struct Guard<'a, M: GuestMemory + ?Sized> {
+struct Guard<'a, M: BootMemory + ?Sized> {
     layout: &'a [RamRegion],
     size: u64,
     inner: Option<&'a mut M>,
 }
 
-impl<M: GuestMemory + ?Sized> Guard<'_, M> {
+impl<M: BootMemory + ?Sized> Guard<'_, M> {
     fn allowed(&self, addr: u64, len: u64) -> bool {
         let Some(end) = addr.checked_add(len) else {
             return false;
@@ -266,9 +267,9 @@ impl<M: GuestMemory + ?Sized> Guard<'_, M> {
     }
 }
 
-impl<M: GuestMemory + ?Sized> GuestMemory for Guard<'_, M> {
-    fn size(&self) -> u64 {
-        self.size
+impl<M: BootMemory + ?Sized> GuestMemory for Guard<'_, M> {
+    fn read(&self, addr: u64, buf: &mut [u8]) -> bool {
+        self.inner.as_ref().is_some_and(|m| m.read(addr, buf))
     }
     fn write(&mut self, addr: u64, data: &[u8]) -> bool {
         if !self.allowed(addr, data.len() as u64) {
@@ -278,6 +279,12 @@ impl<M: GuestMemory + ?Sized> GuestMemory for Guard<'_, M> {
             Some(m) => m.write(addr, data),
             None => true,
         }
+    }
+}
+
+impl<M: BootMemory + ?Sized> BootMemory for Guard<'_, M> {
+    fn size(&self) -> u64 {
+        self.size
     }
     fn zero(&mut self, addr: u64, len: u64) -> bool {
         if !self.allowed(addr, len) {
@@ -299,7 +306,7 @@ fn align_up(v: u64) -> Option<u64> {
 /// # Errors
 /// [`LoadError`]; on any error before [`LoadError::MemoryRefused`] nothing was written.
 #[allow(clippy::too_many_lines)]
-pub fn load<M: GuestMemory + ?Sized>(
+pub fn load<M: BootMemory + ?Sized>(
     req: &LoadRequest<'_>,
     mem: &mut M,
 ) -> Result<Placement, LoadError> {

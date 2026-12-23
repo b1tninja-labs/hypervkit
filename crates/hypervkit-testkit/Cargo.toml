@@ -8,6 +8,7 @@ description = "hypervkit-testkit: the shared test-only virtio-pci guest driver (
 publish = false
 
 [dependencies]
+hypervkit-mem = { path = "../hypervkit-mem" }
 hypervkit-pci = { path = "../hypervkit-pci" }
 hypervkit-virtio = { path = "../hypervkit-virtio" }
 

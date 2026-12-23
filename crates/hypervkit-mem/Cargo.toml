@@ -1,0 +1,11 @@
+[package]
+name = "hypervkit-mem"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-mem: guest-physical memory as device models see it, a trait with read and write on a buffer; no_std, no dependencies"
+publish = false
+
+[lints]
+workspace = true

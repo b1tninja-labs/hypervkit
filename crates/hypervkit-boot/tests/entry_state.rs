@@ -8,7 +8,7 @@ use hypervkit_boot::bootinfo::{
     INFO_MODS, INFO_VBE, InfoFlagsError, MMAP_TYPE_RESERVED, RamKind, RamRegion,
     SUPPORTED_INFO_FLAGS, check_info_flags,
 };
-use hypervkit_boot::elf::GuestMemory;
+use hypervkit_boot::elf::BootMemory;
 use hypervkit_boot::loader::{
     CODE_ATTRIBUTES, DATA_ATTRIBUTES, ENTRY_CR0, ENTRY_EFLAGS, EntryState, FLAT_LIMIT, LoadRequest,
     SegmentState, TableState, flat_gdt, load,
@@ -16,14 +16,15 @@ use hypervkit_boot::loader::{
 use hypervkit_boot::multiboot::{
     FLAG_ADDRESS_FIELDS, FLAG_MEMORY_INFO, HEADER_MAGIC, checksum_for,
 };
+use hypervkit_mem::GuestMemory;
 
 const MIB: u64 = 1 << 20;
 
 struct Ram(Vec<u8>);
 
 impl GuestMemory for Ram {
-    fn size(&self) -> u64 {
-        self.0.len() as u64
+    fn read(&self, _: u64, _: &mut [u8]) -> bool {
+        false
     }
     fn write(&mut self, addr: u64, data: &[u8]) -> bool {
         let Some(end) = addr.checked_add(data.len() as u64) else {
@@ -36,6 +37,12 @@ impl GuestMemory for Ram {
             }
             None => false,
         }
+    }
+}
+
+impl BootMemory for Ram {
+    fn size(&self) -> u64 {
+        self.0.len() as u64
     }
     fn zero(&mut self, addr: u64, len: u64) -> bool {
         let Some(end) = addr.checked_add(len) else {

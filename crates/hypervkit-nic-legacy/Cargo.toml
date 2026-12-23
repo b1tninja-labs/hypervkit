@@ -8,6 +8,7 @@ description = "hypervkit-nic-legacy: pure models of the legacy Ethernet cards a 
 publish = false
 
 [dependencies]
+hypervkit-mem = { path = "../hypervkit-mem" }
 hypervkit-pci = { path = "../hypervkit-pci" }
 
 [lints]

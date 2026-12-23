@@ -4,21 +4,7 @@
 use super::{
     PM1A_CNT_PORT, PM1A_EVT_PORT, S5_SLP_TYP, SCI_INT, SLEEP_CONTROL_PORT, SLEEP_STATUS_PORT,
 };
-use hypervkit_vmbus::PageMemory;
-use hypervkit_whv::GuestMemory;
-
-/// Guest memory as the VMBus ring code sees it.
-pub(super) struct Mem<'a>(pub(super) &'a mut GuestMemory);
-
-impl PageMemory for Mem<'_> {
-    fn read(&self, gpa: u64, len: usize) -> Option<Vec<u8>> {
-        self.0.read(usize::try_from(gpa).ok()?, len)
-    }
-
-    fn write(&mut self, gpa: u64, bytes: &[u8]) -> bool {
-        usize::try_from(gpa).is_ok_and(|at| self.0.write(at, bytes))
-    }
-}
+pub(super) use crate::memory::Mem;
 
 /// The 16-byte `WHV_SYNTHETIC_PROCESSOR_FEATURES_BANKS` buffer: bank count 1, then bank 0.
 /// The power-management registers every guest of a [`Vm`] is told about.

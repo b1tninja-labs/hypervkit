@@ -8,6 +8,7 @@ description = "hypervkit-monitor: the reusable virtual machine monitor: port-I/O
 publish = false
 
 [dependencies]
+hypervkit-mem = { path = "../hypervkit-mem" }
 hypervkit-whv = { path = "../hypervkit-whv" }
 hypervkit-boot = { path = "../hypervkit-boot" }
 hypervkit-hv = { path = "../hypervkit-hv" }

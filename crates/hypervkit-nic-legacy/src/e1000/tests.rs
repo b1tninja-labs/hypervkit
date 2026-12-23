@@ -1,7 +1,7 @@
 //! Unit tests of the internals the integration tests cannot reach: saturation, the caps, the PHY and EEPROM state.
 
 use super::*;
-use crate::VecMemory;
+use hypervkit_mem::VecMemory;
 
 const MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
 

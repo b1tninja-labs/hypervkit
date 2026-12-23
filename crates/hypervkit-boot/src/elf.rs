@@ -13,6 +13,8 @@
 
 use core::fmt;
 
+use hypervkit_mem::GuestMemory;
+
 /// The most program headers read (guest-image-chosen count; the host's choice).
 pub const MAX_PHNUM: usize = 64;
 /// The most bytes of memory the loadable segments may claim in total (the host's choice): 1 GiB.
@@ -94,34 +96,18 @@ impl fmt::Display for ElfError {
 
 impl std::error::Error for ElfError {}
 
-/// Guest physical memory as the loader sees it. Addresses are guest-physical, from 0.
-pub trait GuestMemory {
+/// Guest physical memory as the loader sees it: [`GuestMemory`] with a size and a fill. Addresses are guest-physical,
+/// from 0.
+pub trait BootMemory: GuestMemory {
     /// The number of bytes of RAM, from address 0.
     fn size(&self) -> u64;
-    /// Copy `data` to `addr`; false if any byte would fall outside memory.
-    fn write(&mut self, addr: u64, data: &[u8]) -> bool;
     /// Zero `len` bytes at `addr`; false if any byte would fall outside memory.
     fn zero(&mut self, addr: u64, len: u64) -> bool;
 }
 
-impl GuestMemory for [u8] {
+impl BootMemory for [u8] {
     fn size(&self) -> u64 {
         self.len() as u64
-    }
-    fn write(&mut self, addr: u64, data: &[u8]) -> bool {
-        let Some(end) = addr.checked_add(data.len() as u64) else {
-            return false;
-        };
-        let (Ok(a), Ok(e)) = (usize::try_from(addr), usize::try_from(end)) else {
-            return false;
-        };
-        match self.get_mut(a..e) {
-            Some(dst) => {
-                dst.copy_from_slice(data);
-                true
-            }
-            None => false,
-        }
     }
     fn zero(&mut self, addr: u64, len: u64) -> bool {
         let Some(end) = addr.checked_add(len) else {
@@ -308,7 +294,7 @@ fn translate_entry(entry: u32, segs: &[Seg]) -> u32 {
 ///
 /// # Errors
 /// An [`ElfError`]; on any error before `MemoryRefused` nothing was written.
-pub fn load<M: GuestMemory + ?Sized>(image: &[u8], mem: &mut M) -> Result<Loaded, ElfError> {
+pub fn load<M: BootMemory + ?Sized>(image: &[u8], mem: &mut M) -> Result<Loaded, ElfError> {
     let (entry, segs) = validate(image, mem.size())?;
     let mut low = u64::MAX;
     let mut high = 0u64;

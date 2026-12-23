@@ -3,8 +3,8 @@
 //! [`crate::pci::VirtioPciDevice`] owns the registers, negotiation and the [`Queue`] objects and calls into this
 //! trait.
 
-use crate::memory::GuestMemory;
 use crate::queue::Queue;
+use hypervkit_mem::GuestMemory;
 
 /// What serving a queue asks of the transport.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

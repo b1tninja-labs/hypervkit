@@ -39,6 +39,7 @@ use std::time::Duration;
 
 use hypervkit_hv::ic::engine::{EngineConfig, GuestState, ShutdownOutcome};
 use hypervkit_hv::ic::{self, IcHeader, IcProfile, IcVersion};
+use hypervkit_mem::GuestMemory;
 use hypervkit_monitor::services::{
     EngineHost, HEARTBEAT_CLASS, IcChannel, IcKind, IcResults, KVP_CLASS, SHUTDOWN_CLASS,
     TIMESYNC_CLASS, pipe_packet,
@@ -55,7 +56,7 @@ use hypervkit_netvsc::{NETWORK_CLASS, NetvscLink, NetvscStats};
 use hypervkit_virtio::blk::{BlkError, BlockBackend, ReadOnlyMemBackend};
 use hypervkit_vmbus::message::{GuestMessage, HostMessage, InitiateContact, Offer, Open};
 use hypervkit_vmbus::probe::{ChannelId, Packet, ProbeMemory, ProbeResponder, Reply};
-use hypervkit_vmbus::{Host, PageMemory, Ring, SparseMemory, message};
+use hypervkit_vmbus::{Host, Ring, SparseMemory, message};
 
 // ---- wire helpers ----------------------------------------------------------------------------------------------------
 

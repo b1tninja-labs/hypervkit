@@ -52,6 +52,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hypervkit_hv::ic::{self, IcHeader, IcVersion};
+use hypervkit_mem::GuestMemory;
 use hypervkit_monitor::bus::{IoAccess, PortBus};
 use hypervkit_monitor::chipset_host::ChipsetHost;
 use hypervkit_monitor::msr::MsrReport;
@@ -69,7 +70,7 @@ use hypervkit_monitor::{
 use hypervkit_netvsc::{NETWORK_CLASS, NetvscResponder, NetvscStats};
 use hypervkit_vmbus::message::{self, InitiateContact, Offer, Open, gpadl_messages};
 use hypervkit_vmbus::probe::{ProbeRecord, ProbeResponder, ProbeStats};
-use hypervkit_vmbus::{Host, HvMessage, PageMemory, Ring, SparseMemory};
+use hypervkit_vmbus::{Host, HvMessage, Ring, SparseMemory};
 
 // ---------------------------------------------------------------------------------------------------------------
 // Transcripts and the golden check

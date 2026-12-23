@@ -14,10 +14,11 @@
     clippy::return_self_not_must_use
 )]
 
+use hypervkit_mem::{GuestMemory, VecMemory};
 use hypervkit_pci::{BarHandler, BarHit, MsixMessage, PciBus, Space};
+use hypervkit_virtio::VirtioDevice;
 use hypervkit_virtio::mmio::{F_VERSION_1, status};
 use hypervkit_virtio::pci::{NO_VECTOR, VirtioPciDevice, cfg_type, common, layout};
-use hypervkit_virtio::{GuestMemory, VecMemory, VirtioDevice};
 
 /// PCI device (slot) number the device under test is attached at.
 pub const SLOT: u8 = 3;

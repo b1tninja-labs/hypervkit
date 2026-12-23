@@ -1,11 +1,12 @@
 //! The virtio-net specific helpers of the netport tests, built on the shared guest driver of `hypervkit-testkit`.
 #![allow(clippy::cast_possible_truncation, dead_code)]
 
+use hypervkit_mem::GuestMemory;
 use hypervkit_testkit::World;
+use hypervkit_virtio::VirtioDevice;
 use hypervkit_virtio::mmio::F_VERSION_1;
 use hypervkit_virtio::net;
 use hypervkit_virtio::queue::DESC_F_WRITE;
-use hypervkit_virtio::{GuestMemory, VirtioDevice};
 
 pub const RX: usize = net::RECEIVEQ as usize;
 pub const TX: usize = net::TRANSMITQ as usize;

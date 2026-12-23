@@ -204,8 +204,9 @@ fn shared_stats_follow_the_responder() {
 
 // ---- Stage 2: RNDIS ----
 
+use hypervkit_mem::GuestMemory;
+use hypervkit_vmbus::SparseMemory;
 use hypervkit_vmbus::probe::ProbeMemory;
-use hypervkit_vmbus::{PageMemory, SparseMemory};
 use std::collections::BTreeMap;
 
 const RECV_HANDLE: u32 = 0xe1e11;

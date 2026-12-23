@@ -489,7 +489,7 @@ fn hostile_ring_contents_stall_without_a_panic_and_are_recorded_once() {
     g.host.drain_probe(g.id);
     // A descriptor whose length field is 0xffff units (past the ring), with a write index that says it is pending.
     let head = g.send.pages()[0] << 12;
-    use hypervkit_vmbus::PageMemory;
+    use hypervkit_mem::GuestMemory;
     let mut d = vec![0u8; 16];
     d[0] = 6;
     d[2] = 2;
@@ -531,8 +531,8 @@ struct Racy {
     switch_at: u32,
 }
 
-impl hypervkit_vmbus::PageMemory for Racy {
-    fn read(&self, gpa: u64, len: usize) -> Option<Vec<u8>> {
+impl hypervkit_mem::GuestMemory for Racy {
+    fn read(&self, gpa: u64, buf: &mut [u8]) -> bool {
         if gpa == self.head {
             self.head_reads.set(self.head_reads.get() + 1);
             if self.head_reads.get() == self.switch_at {
@@ -541,11 +541,11 @@ impl hypervkit_vmbus::PageMemory for Racy {
                 }
             }
         }
-        hypervkit_vmbus::PageMemory::read(&*self.now.borrow(), gpa, len)
+        hypervkit_mem::GuestMemory::read(&*self.now.borrow(), gpa, buf)
     }
 
     fn write(&mut self, gpa: u64, bytes: &[u8]) -> bool {
-        hypervkit_vmbus::PageMemory::write(&mut *self.now.borrow_mut(), gpa, bytes)
+        hypervkit_mem::GuestMemory::write(&mut *self.now.borrow_mut(), gpa, bytes)
     }
 }
 

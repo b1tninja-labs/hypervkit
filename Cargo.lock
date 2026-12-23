@@ -16,6 +16,9 @@ dependencies = [
 [[package]]
 name = "hypervkit-boot"
 version = "0.1.0"
+dependencies = [
+ "hypervkit-mem",
+]
 
 [[package]]
 name = "hypervkit-broker"
@@ -46,6 +49,10 @@ name = "hypervkit-machine"
 version = "0.1.0"
 
 [[package]]
+name = "hypervkit-mem"
+version = "0.1.0"
+
+[[package]]
 name = "hypervkit-monitor"
 version = "0.1.0"
 dependencies = [
@@ -53,6 +60,7 @@ dependencies = [
  "hypervkit-chipset",
  "hypervkit-hv",
  "hypervkit-machine",
+ "hypervkit-mem",
  "hypervkit-netvsc",
  "hypervkit-nic-legacy",
  "hypervkit-pci",
@@ -65,6 +73,7 @@ dependencies = [
 name = "hypervkit-netpeer"
 version = "0.1.0"
 dependencies = [
+ "hypervkit-mem",
  "hypervkit-netport",
  "hypervkit-netswitch",
  "hypervkit-pci",
@@ -76,6 +85,7 @@ dependencies = [
 name = "hypervkit-netport"
 version = "0.1.0"
 dependencies = [
+ "hypervkit-mem",
  "hypervkit-monitor",
  "hypervkit-netswitch",
  "hypervkit-netvsc",
@@ -93,6 +103,7 @@ version = "0.1.0"
 name = "hypervkit-netvsc"
 version = "0.1.0"
 dependencies = [
+ "hypervkit-mem",
  "hypervkit-vmbus",
 ]
 
@@ -100,6 +111,7 @@ dependencies = [
 name = "hypervkit-nic-legacy"
 version = "0.1.0"
 dependencies = [
+ "hypervkit-mem",
  "hypervkit-pci",
 ]
 
@@ -125,6 +137,7 @@ dependencies = [
 name = "hypervkit-testkit"
 version = "0.1.0"
 dependencies = [
+ "hypervkit-mem",
  "hypervkit-pci",
  "hypervkit-virtio",
 ]
@@ -133,6 +146,7 @@ dependencies = [
 name = "hypervkit-virtio"
 version = "0.1.0"
 dependencies = [
+ "hypervkit-mem",
  "hypervkit-pci",
  "hypervkit-testkit",
 ]
@@ -140,6 +154,9 @@ dependencies = [
 [[package]]
 name = "hypervkit-vmbus"
 version = "0.1.0"
+dependencies = [
+ "hypervkit-mem",
+]
 
 [[package]]
 name = "hypervkit-whv"
@@ -147,5 +164,6 @@ version = "0.1.0"
 dependencies = [
  "hypervkit-boot",
  "hypervkit-hv",
+ "hypervkit-mem",
  "hypervkit-vmbus",
 ]

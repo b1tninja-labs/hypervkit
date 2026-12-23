@@ -18,7 +18,8 @@ use hypervkit_hv::ic::engine::{
 };
 use hypervkit_hv::ic::timesync::{self, ClockSource, TimeSample};
 use hypervkit_hv::ic::{self, IcHeader, IcProfile, IcVersion, IcVersions};
-use hypervkit_vmbus::{PageMemory, Ring};
+use hypervkit_mem::GuestMemory;
+use hypervkit_vmbus::Ring;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -396,7 +397,7 @@ impl IcChannel {
     /// raised either way. The engine's own sends go through here.
     pub fn send_ic(
         &mut self,
-        memory: &mut impl PageMemory,
+        memory: &mut impl GuestMemory,
         packet: &[u8],
         log: &mut Vec<String>,
         signal: &mut impl FnMut(u32) -> String,
@@ -494,7 +495,7 @@ impl IcChannel {
     /// prototype's was.
     fn send_request(
         &mut self,
-        memory: &mut impl PageMemory,
+        memory: &mut impl GuestMemory,
         what: &str,
         packet: Option<Vec<u8>>,
         log: &mut Vec<String>,
@@ -522,7 +523,7 @@ impl IcChannel {
     /// the guest's read index at +4. Equal means the guest consumed it and chose not to answer.
     fn diagnose_unanswered(
         &mut self,
-        memory: &mut impl PageMemory,
+        memory: &mut impl GuestMemory,
         now: Duration,
         log: &mut Vec<String>,
     ) {
@@ -531,7 +532,7 @@ impl IcChannel {
             .recv
             .pages()
             .first()
-            .and_then(|pfn| memory.read(pfn << 12, 8));
+            .and_then(|pfn| memory.read_vec(pfn << 12, 8));
         let indices = header.map(|h| {
             (
                 u32::from_le_bytes([h[0], h[1], h[2], h[3]]),
@@ -550,7 +551,7 @@ impl IcChannel {
     /// guest's event flag and returns a line for the log.
     pub fn service(
         &mut self,
-        memory: &mut impl PageMemory,
+        memory: &mut impl GuestMemory,
         now: Duration,
         results: &mut IcResults,
         log: &mut Vec<String>,
@@ -748,7 +749,7 @@ impl IcChannel {
         &mut self,
         header: &IcHeader,
         body: &[u8],
-        memory: &mut impl PageMemory,
+        memory: &mut impl GuestMemory,
         results: &mut IcResults,
         log: &mut Vec<String>,
         signal: &mut impl FnMut(u32) -> String,
@@ -874,7 +875,7 @@ impl IcChannel {
     /// Sends the one request of a negotiated, idle shutdown or KVP channel if the host wants it now.
     fn send_host_request(
         &mut self,
-        memory: &mut impl PageMemory,
+        memory: &mut impl GuestMemory,
         now: Duration,
         log: &mut Vec<String>,
         signal: &mut impl FnMut(u32) -> String,
@@ -1037,7 +1038,7 @@ impl EngineHost {
     pub fn step(
         &mut self,
         channels: &mut [IcChannel],
-        memory: &mut impl PageMemory,
+        memory: &mut impl GuestMemory,
         now: Duration,
         results: &mut IcResults,
         log: &mut Vec<String>,
@@ -1089,7 +1090,7 @@ impl EngineHost {
         event: Event,
         now_ms: u64,
         channels: &mut [IcChannel],
-        memory: &mut impl PageMemory,
+        memory: &mut impl GuestMemory,
         results: &mut IcResults,
         log: &mut Vec<String>,
         signal: &mut impl FnMut(u32) -> String,

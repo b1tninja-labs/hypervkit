@@ -6,7 +6,7 @@
     clippy::cast_possible_truncation
 )]
 
-use hypervkit_nic_legacy::VecMemory;
+use hypervkit_mem::VecMemory;
 use hypervkit_nic_legacy::e1000::{self as e, E1000};
 
 pub const MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];

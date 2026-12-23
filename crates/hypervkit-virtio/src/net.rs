@@ -16,9 +16,9 @@
 use std::collections::VecDeque;
 
 use crate::device::{Served, VirtioDevice};
-use crate::memory::GuestMemory;
 use crate::mmio::{F_EVENT_IDX, F_INDIRECT_DESC};
 use crate::queue::Queue;
+use hypervkit_mem::GuestMemory;
 
 /// Network device ID (`virtio:virtio-1.4§5.1.1`).
 pub const DEVICE_ID: u32 = 1;
@@ -467,8 +467,8 @@ impl<B: NetBackend> VirtioDevice for NetDevice<B> {
 #[allow(clippy::cast_possible_truncation)]
 mod tests {
     use super::*;
-    use crate::memory::VecMemory;
     use crate::queue::{DESC_F_WRITE, QueueLayout};
+    use hypervkit_mem::VecMemory;
 
     const MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];
     const AVAIL: u64 = 0x100;

@@ -8,21 +8,28 @@
 #![allow(clippy::missing_panics_doc, clippy::cast_possible_truncation)]
 
 use hypervkit_boot::bootinfo::{RamKind, RamRegion};
-use hypervkit_boot::elf::GuestMemory;
+use hypervkit_boot::elf::BootMemory;
 use hypervkit_boot::loader::{self, LoadRequest};
 use hypervkit_boot::multiboot::{HEADER_MAGIC, checksum_for};
+use hypervkit_mem::GuestMemory;
 
 const MIB: u64 = 1 << 20;
 
 struct Sparse(u64);
 
 impl GuestMemory for Sparse {
-    fn size(&self) -> u64 {
-        self.0
+    fn read(&self, _: u64, _: &mut [u8]) -> bool {
+        false
     }
     fn write(&mut self, addr: u64, data: &[u8]) -> bool {
         addr.checked_add(data.len() as u64)
             .is_some_and(|e| e <= self.0)
+    }
+}
+
+impl BootMemory for Sparse {
+    fn size(&self) -> u64 {
+        self.0
     }
     fn zero(&mut self, addr: u64, len: u64) -> bool {
         addr.checked_add(len).is_some_and(|e| e <= self.0)

@@ -19,13 +19,14 @@
 
 use std::collections::BTreeMap;
 
+use hypervkit_mem::GuestMemory;
 use hypervkit_netvsc::{
     InjectRefused, MAX_INJECT_FRAME, MAX_INJECT_FRAME_WINDOWS, NetProfile, NetvscLink,
     NetvscResponder, NetvscStats, P5_MIN_TRAILING_PAD, RECV_SECTION_RING, RECV_SECTION_SIZE,
     SEND_SECTION_SIZE, parse_rndis_data,
 };
+use hypervkit_vmbus::SparseMemory;
 use hypervkit_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
-use hypervkit_vmbus::{PageMemory, SparseMemory};
 
 const RECV_HANDLE: u32 = 0xe1e11;
 const RECV_PFN0: u64 = 0x2000;

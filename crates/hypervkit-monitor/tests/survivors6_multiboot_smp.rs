@@ -3,9 +3,10 @@
 //! guest memory that refuses the write is reported rather than ignored. Public API only; no partition is made.
 #![allow(clippy::missing_panics_doc)]
 
-use hypervkit_boot::elf::GuestMemory;
+use hypervkit_boot::elf::BootMemory;
 use hypervkit_boot::multiboot::{HEADER_MAGIC, checksum_for};
 use hypervkit_boot::smp_tables;
+use hypervkit_mem::GuestMemory;
 use hypervkit_monitor::vm::multiboot_boot::{
     MultibootBoot, MultibootBootError, SMP_TABLES_BASE, SMP_TABLES_LIMIT, prepare_with_smp,
     smp_plan,
@@ -55,14 +56,20 @@ struct Refusing {
 }
 
 impl GuestMemory for Refusing {
-    fn size(&self) -> u64 {
-        self.bytes.len() as u64
+    fn read(&self, _: u64, _: &mut [u8]) -> bool {
+        false
     }
     fn write(&mut self, addr: u64, data: &[u8]) -> bool {
         if addr < self.hi && self.lo < addr + data.len() as u64 {
             return false;
         }
         self.bytes.as_mut_slice().write(addr, data)
+    }
+}
+
+impl BootMemory for Refusing {
+    fn size(&self) -> u64 {
+        self.bytes.len() as u64
     }
     fn zero(&mut self, addr: u64, len: u64) -> bool {
         self.bytes.as_mut_slice().zero(addr, len)

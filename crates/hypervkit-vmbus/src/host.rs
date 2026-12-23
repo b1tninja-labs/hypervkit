@@ -6,8 +6,9 @@ use crate::message::{
     self, GPADL_HEADER_PFNS, GpadlHeader, GuestMessage, Offer, Open, VersionResponse,
 };
 use crate::probe::{ChannelId, GpadlLookup, Probe, ProbeRecord, ProbeResponder, ProbeStats};
-use crate::ring::{PageMemory, Ring, split_gpadl};
+use crate::ring::{Ring, split_gpadl};
 use crate::synic::HvMessage;
+use hypervkit_mem::GuestMemory;
 
 /// Protocol versions the host accepts (`vmbusr.sys`), as `major << 16 | minor`.
 pub const SUPPORTED_VERSIONS: [u32; 11] = [
@@ -523,7 +524,7 @@ impl Host {
     /// Reads, from guest memory, every packet the guest has written to each open probe channel's send ring, records
     /// it, and writes the responder's replies (if any) to the guest's receive ring. Returns the packets read. The
     /// caller signals the guest if it wants replies seen; this does not.
-    pub fn poll_probes(&mut self, memory: &mut impl PageMemory) -> usize {
+    pub fn poll_probes(&mut self, memory: &mut impl GuestMemory) -> usize {
         let relids: Vec<u32> = self.probes.keys().copied().collect();
         let mut total = 0;
         for relid in relids {

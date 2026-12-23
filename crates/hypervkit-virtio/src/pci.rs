@@ -29,9 +29,9 @@ use std::fmt;
 use hypervkit_pci::{BarSpec, Function, MsixConfig, MsixMessage, PciError, VirtioCap};
 
 use crate::device::VirtioDevice;
-use crate::memory::GuestMemory;
 use crate::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, MmioDevice, MmioEvent, reg};
 use crate::queue::Queue;
+use hypervkit_mem::GuestMemory;
 
 /// What a BAR write asks of the caller; the same events as the MMIO transport, with `QueueNotify` already
 /// served against the guest memory.

@@ -92,6 +92,7 @@ const ROLES: &[(&str, Role)] = &[
     ("hypervkit-hv", Role::Protocol),
     ("hypervkit-protocol", Role::Protocol),
     ("hypervkit-machine", Role::Common),
+    ("hypervkit-mem", Role::Common),
     ("hypervkit-netswitch", Role::Common),
     ("hypervkit-boot", Role::Host),
     ("hypervkit-broker", Role::Host),
@@ -138,6 +139,7 @@ fn crate_role(name: &str) -> Role {
 /// Every crate of the workspace. `hypervkit-monitor` is split by module (below) and is not here.
 const CRATES: &[(&str, Layer)] = &[
     ("hypervkit-whv", Layer::Core),
+    ("hypervkit-mem", Layer::Core),
     ("hypervkit-netswitch", Layer::Core),
     ("hypervkit-machine", Layer::Profile),
     ("hypervkit-boot", Layer::Platform),
@@ -166,6 +168,7 @@ const MODULES: &[(&str, Layer)] = &[
     ("bus", Layer::Core),
     ("clock", Layer::Core),
     ("follow", Layer::Core),
+    ("memory", Layer::Core),
     ("msr", Layer::Core),
     ("report", Layer::Core),
     ("vm", Layer::Core),

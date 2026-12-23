@@ -4,12 +4,13 @@
 mod common;
 
 use common::guest;
+use hypervkit_mem::GuestMemory;
 use hypervkit_vmbus::probe::{
     MAX_PROBE_MEMORY_BYTES, MAX_PROBE_MEMORY_OPS, MAX_PROBE_POLL_MEMORY_BYTES,
     MAX_PROBE_POLL_MEMORY_OPS, MemoryError,
 };
 use hypervkit_vmbus::{
-    GpadlLookup, Packet, PageMemory, PollBudget, ProbeMemory, ProbeResponder, Reply, SparseMemory,
+    GpadlLookup, Packet, PollBudget, ProbeMemory, ProbeResponder, Reply, SparseMemory,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

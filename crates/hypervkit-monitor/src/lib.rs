@@ -23,6 +23,7 @@ pub mod initrd_net;
 pub mod initrd_tty;
 pub mod legacy_pci;
 pub mod machine;
+pub mod memory;
 pub mod msr;
 pub mod multiboot_entry;
 pub mod pci_host;

@@ -11,6 +11,7 @@ publish = false
 hypervkit-netport = { path = "../hypervkit-netport" }
 
 [dev-dependencies]
+hypervkit-mem = { path = "../hypervkit-mem" }
 hypervkit-testkit = { path = "../hypervkit-testkit" }
 hypervkit-netswitch = { path = "../hypervkit-netswitch" }
 hypervkit-pci = { path = "../hypervkit-pci" }

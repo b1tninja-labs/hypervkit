@@ -1,5 +1,5 @@
 //! VMBus protocol logic, pure and free of I/O: channel messages as observed in Microsoft's binaries
-//! (`docs/vmbus-observed.md`), the SynIC `HV_MESSAGE` wrapper, ring buffers over a [`PageMemory`] and a [`Host`]
+//! (`docs/vmbus-observed.md`), the SynIC `HV_MESSAGE` wrapper, ring buffers over a [`GuestMemory`](hypervkit_mem::GuestMemory) and a [`Host`]
 //! state machine that answers a guest's channel messages. Nothing here touches a partition; a caller owns the
 //! guest memory and posts the messages the host produces.
 //!
@@ -26,5 +26,5 @@ pub use probe::{
     ProbeRecord, ProbeResponder, ProbeStats, Reply,
 };
 pub use probe_spec::{ProbeResponderFactory, ProbeSpec};
-pub use ring::{PageMemory, Ring, SparseMemory, WriteOutcome};
+pub use ring::{Ring, SparseMemory, WriteOutcome};
 pub use synic::HvMessage;

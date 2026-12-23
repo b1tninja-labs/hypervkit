@@ -19,6 +19,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use hypervkit_mem::GuestMemory;
 use hypervkit_monitor::hypercall::LOG_LIMIT;
 use hypervkit_monitor::storvsc::{
     GuestWrite, MAX_DMA_BYTES, StorProfile, StorvscResponder, VSTOR_PACKET_LEN, answer_srb_for, op,
@@ -26,7 +27,7 @@ use hypervkit_monitor::storvsc::{
 use hypervkit_monitor::{Effect, HypercallHandler};
 use hypervkit_vmbus::message::Offer;
 use hypervkit_vmbus::probe::{Packet, ProbeResponder};
-use hypervkit_vmbus::{Host, PageMemory, SparseMemory, synic};
+use hypervkit_vmbus::{Host, SparseMemory, synic};
 
 struct Rng(u64);
 impl Rng {

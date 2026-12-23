@@ -10,7 +10,7 @@
 //! [`place_gdt`] writes [`flat_gdt`] into guest memory at `gdt_base`, which nothing else does.
 
 use hypervkit_boot::bootinfo::{RamKind, RamRegion};
-use hypervkit_boot::elf::GuestMemory;
+use hypervkit_boot::elf::BootMemory;
 use hypervkit_boot::loader::{EntryState, Placement, flat_gdt};
 use hypervkit_whv::{
     CODE_SELECTOR, CODE32_ATTRIBUTES, CR0_PROTECTED, DATA_SELECTOR, DATA32_ATTRIBUTES, Entry32,
@@ -90,7 +90,7 @@ fn overlaps(a: u64, a_end: u64, b: u64, b_end: u64) -> bool {
 ///
 /// # Errors
 /// [`EntryError`]; on any error but [`EntryError::MemoryRefused`] nothing was written.
-pub fn place_gdt<M: GuestMemory + ?Sized>(
+pub fn place_gdt<M: BootMemory + ?Sized>(
     mem: &mut M,
     placement: &Placement,
     layout: &[RamRegion],

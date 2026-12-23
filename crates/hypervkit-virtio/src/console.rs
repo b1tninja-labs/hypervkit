@@ -9,9 +9,9 @@
 use std::collections::VecDeque;
 
 use crate::device::{Budget, Served, VirtioDevice};
-use crate::memory::GuestMemory;
 use crate::mmio::{F_EVENT_IDX, F_INDIRECT_DESC};
 use crate::queue::Queue;
+use hypervkit_mem::GuestMemory;
 
 /// Console device ID (`virtio:virtio-1.4§5.3.1`).
 pub const DEVICE_ID: u32 = 3;
@@ -261,8 +261,8 @@ impl VirtioDevice for ConsoleDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory::VecMemory;
     use crate::queue::{DESC_F_NEXT, QueueLayout};
+    use hypervkit_mem::VecMemory;
 
     fn queue() -> Queue {
         let layout = QueueLayout {

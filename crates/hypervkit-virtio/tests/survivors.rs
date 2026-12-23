@@ -11,6 +11,7 @@
 
 use std::cell::Cell;
 
+use hypervkit_mem::{GuestMemory, VecMemory};
 use hypervkit_virtio::blk::{self, BlkDevice, BlkError, BlockBackend};
 use hypervkit_virtio::net::{
     LoopbackBackend, MAX_BACKEND_QUEUE_BYTES, MAX_BACKEND_QUEUE_FRAMES, NetBackend,
@@ -20,7 +21,7 @@ use hypervkit_virtio::vsock::{
     self, ConnState, HOST_CID, MAX_CONNECTIONS, MAX_PAYLOAD, OP_REQUEST, OP_RW, VsockBackend,
     VsockDevice, VsockError, VsockHdr,
 };
-use hypervkit_virtio::{GuestMemory, Queue, QueueError, QueueLayout, VecMemory, VirtioDevice};
+use hypervkit_virtio::{Queue, QueueError, QueueLayout, VirtioDevice};
 
 const DESC: u64 = 0x0;
 const AVAIL: u64 = 0x1000;

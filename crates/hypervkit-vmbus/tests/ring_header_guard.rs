@@ -12,7 +12,8 @@
     clippy::assert_is_empty
 )]
 
-use hypervkit_vmbus::{PageMemory, Ring, SparseMemory};
+use hypervkit_mem::GuestMemory;
+use hypervkit_vmbus::{Ring, SparseMemory};
 
 const HEAD: u64 = 0x100;
 const SIZE: usize = 8192;

@@ -1,5 +1,5 @@
 //! Transport-independent core of a virtio device model, pure and free of I/O: the virtio-mmio version 2 register
-//! window ([`MmioDevice`]), split virtqueues over a [`GuestMemory`] ([`Queue`]) and one trivial device on top
+//! window ([`MmioDevice`]), split virtqueues over a [`GuestMemory`](hypervkit_mem::GuestMemory) ([`Queue`]) and one trivial device on top
 //! ([`RngDevice`], the entropy device). Nothing here touches a partition; a caller owns the guest memory, routes
 //! MMIO accesses to the device and raises the interrupt line when told to.
 //!
@@ -15,7 +15,6 @@ pub mod blk;
 pub mod console;
 pub mod device;
 pub mod gpu;
-pub mod memory;
 pub mod mmio;
 pub mod net;
 pub mod pci;
@@ -29,7 +28,6 @@ pub use blk::{BlkDevice, BlkError, BlockBackend, MemBackend, ReadOnlyMemBackend}
 pub use console::ConsoleDevice;
 pub use device::{Served, VirtioDevice};
 pub use gpu::GpuDevice;
-pub use memory::{GuestMemory, VecMemory};
 pub use mmio::{MmioDevice, MmioEvent};
 pub use net::{EchoBackend, LoopbackBackend, NetBackend, NetDevice};
 pub use pci::{Interrupts, PciEvent, VirtioPciDevice};

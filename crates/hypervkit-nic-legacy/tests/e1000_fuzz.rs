@@ -13,8 +13,8 @@
 mod e1000_common;
 
 use e1000_common::*;
+use hypervkit_mem::{GuestMemory, VecMemory};
 use hypervkit_nic_legacy::e1000::{self as e, E1000};
-use hypervkit_nic_legacy::{GuestMemory, VecMemory};
 
 /// Every counter value, in declaration order, read from the derived `Debug` output.
 fn counter_values(d: &E1000) -> Vec<u64> {

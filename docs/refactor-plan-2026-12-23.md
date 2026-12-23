@@ -1,6 +1,6 @@
 # Refactoring plan: crates, one device interface, features, names (2026-12-23)
 
-**Proposal, being built: steps 1 and 2 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
+**Proposal, being built: steps 1 to 3 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
 `crates/`; `mon/` is `hypervkit-monitor/src/`. The vmbus, netvsc and guestlink facts added for the host and guest split
 were read at `4af16ff`. The owner's direction: an independently useful part is a crate that builds
 alone (perhaps with a CLI), otherwise a module; optional parts are Cargo features; the current structure is no reason not
@@ -360,7 +360,7 @@ Public API changes are expected, so test `use` lines may change and nothing else
 |---|---|---|---|
 | 1 | roles in LC (today's crates) | a deliberate guest-to-host edge and an unlisted crate each fail | `ROLES` |
 | 2 | sys to whv | `git diff -M` shows renames; `unsafe` still only there | `CRATES`, `L0_DEV_UPWARD`, pure-profile ban list |
-| 3 | `-mem`, `no_std` | one trait; bounds tests (out of range, wrap) fail first when broken | +crate (Core) |
+| 3 | `-mem`, `no_std` (see below the table) | one byte-access trait; bounds tests (out of range, wrap) fail first when broken | +crate (Core, common); +`memory` module |
 | 4 | split out `-vmbus-protocol` (constants, ring, packet descriptor, `guid`, RDV class) | host tests unedited; builds `no_std` | +crate |
 | 5 | netvsc to `-netvsp` and `-netvsc-protocol` (types `NetVsp*`; type 7/9 bodies to `-vmbus-protocol`) | INQUIRY/NVSP golden tests unchanged | `CRATES`, `MODULE_ALLOW` |
 | 6 | new `-ic`: `hv::ic` codec to `proto`; engine, store, clock and `services` beside it | `ic_conformance` moves unedited; `-hv` has no `ic` | +crate; `L0_DEV_UPWARD`; -`services`; row replaced |
@@ -390,15 +390,13 @@ Public API changes are expected, so test `use` lines may change and nothing else
 | 31 | `-storvsc`: init, INQUIRY, capacity, reads | unit tests; builds alone, `no_std` | +crate |
 | 32 | round-trip test in `-storvsp` | init to a disk read; a write is refused | dev edge only |
 
-**Step 3 is not done: it does not work as written** (found 2026-12-23, after step 2). The six traits are not one shape.
-`virtio`'s and `nic-legacy`'s are identical (`read` and `write` on a buffer). `vmbus::PageMemory::read` returns a new
-`Vec`. `boot`'s adds `size` and `zero`. `StringMemory` takes guest-virtual addresses through the page tables and returns
-a fault. `GuestWrite` is write-only, so that a responder gets bounded access and nothing more. Merging the first four
-changes the body of test implementations (at least twelve, in `boot`, `vmbus`, `whv` and `monitor`), which this
-section's "only `use` lines" rule forbids. Proposed instead: `-mem` holds `read` and `write` on a buffer; `virtio`,
-`nic-legacy` and `PageMemory` use it; `boot` extends it with `size` and `zero`; `StringMemory` and `GuestWrite` stay;
-this step may edit test implementations, with the same assertions and test count. Step 4 waits, because the ring code
-it moves uses `PageMemory`.
+**Step 3 as built** (changed from the first draft, which wanted one trait for all six; decided in the session that runs
+this plan, 2026-12-23, not by the owner). `-mem` holds `GuestMemory`, `read` and `write` on a buffer (with `read_vec`,
+overridable, so that a range is refused without allocating), the wrap-checked forms and `VecMemory`. `virtio`,
+`nic-legacy` and the VMBus ring code use it; `boot::elf::BootMemory` extends it with `size` and `zero`. `StringMemory`
+(guest-virtual addresses, a fault) and `GuestWrite` (write-only) stay. The monitor's three adapters are one,
+`memory::Mem`; `SysMemory` stays because it bounds by the mapped size. Test implementations were edited, so this step
+is the exception to "only `use` lines"; assertions and test count are unchanged.
 
 Steps 4 to 9 take the shared formats out before later steps reshape the host code around them. Steps 27 to 32 are the guest drivers; they need steps 4, 5 and 7 (the
 disk round trip also 12) and may run earlier. Each ends by updating the crate map. `-client`, `-worker` and the agents are not steps here: each appears with its

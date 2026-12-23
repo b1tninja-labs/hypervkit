@@ -24,13 +24,14 @@
 
 use std::collections::BTreeSet;
 
+use hypervkit_mem::GuestMemory;
 use hypervkit_virtio::balloon::{self, BalloonDevice};
 use hypervkit_virtio::blk::{self, BlkDevice, MemBackend};
 use hypervkit_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
 use hypervkit_virtio::net::{self, EchoBackend, LoopbackBackend, NetDevice};
 use hypervkit_virtio::queue::DESC_F_WRITE;
 use hypervkit_virtio::rng::MAX_BYTES_PER_REQUEST;
-use hypervkit_virtio::{EntropyDevice, GuestMemory, VirtioDevice};
+use hypervkit_virtio::{EntropyDevice, VirtioDevice};
 
 use hypervkit_testkit::{QSIZE, World};
 

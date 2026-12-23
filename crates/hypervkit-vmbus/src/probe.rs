@@ -37,7 +37,8 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use crate::message::{Offer, Open};
-use crate::ring::{PageMemory, Ring, WriteOutcome};
+use crate::ring::{Ring, WriteOutcome};
+use hypervkit_mem::GuestMemory;
 
 /// Most bytes of packets, replies and stall dumps held undrained.
 pub const MAX_PROBE_BYTES: usize = 1 << 20;
@@ -367,7 +368,7 @@ impl PollBudget {
 /// costs one operation and is counted in `failed` and `failures`. The caller (the guest) chooses every address, so a
 /// responder should prefer [`ProbeMemory::write_gpadl`] for writes: it cannot leave the pages the guest registered.
 pub struct ProbeMemory<'a> {
-    memory: &'a mut dyn PageMemory,
+    memory: &'a mut dyn GuestMemory,
     gpadls: &'a dyn GpadlLookup,
     budget: Option<&'a mut PollBudget>,
     ops: usize,
@@ -379,7 +380,7 @@ pub struct ProbeMemory<'a> {
 
 impl<'a> ProbeMemory<'a> {
     /// Access over `memory`, with `gpadls` for handle lookups, bounded per call only.
-    pub fn new(memory: &'a mut dyn PageMemory, gpadls: &'a dyn GpadlLookup) -> Self {
+    pub fn new(memory: &'a mut dyn GuestMemory, gpadls: &'a dyn GpadlLookup) -> Self {
         Self {
             memory,
             gpadls,
@@ -392,7 +393,7 @@ impl<'a> ProbeMemory<'a> {
 
     /// As [`ProbeMemory::new`], also charging every operation to the poll's `budget`.
     pub fn with_budget(
-        memory: &'a mut dyn PageMemory,
+        memory: &'a mut dyn GuestMemory,
         gpadls: &'a dyn GpadlLookup,
         budget: &'a mut PollBudget,
     ) -> Self {
@@ -458,7 +459,7 @@ impl<'a> ProbeMemory<'a> {
                 .ok()
                 .and_then(|l| gpa.checked_add(l))
                 .ok_or(MemoryError::OutOfRange)?;
-            self.memory.read(gpa, len).ok_or(MemoryError::Unbacked)
+            self.memory.read_vec(gpa, len).ok_or(MemoryError::Unbacked)
         })();
         self.note(r)
     }
@@ -855,7 +856,7 @@ impl Probe {
         &mut self,
         send: &Ring,
         recv: &Ring,
-        memory: &mut impl PageMemory,
+        memory: &mut impl GuestMemory,
         gpadls: &dyn GpadlLookup,
     ) -> usize {
         let size = send.data_size();
@@ -927,7 +928,7 @@ impl Probe {
     fn originate(
         &mut self,
         recv: &Ring,
-        memory: &mut impl PageMemory,
+        memory: &mut impl GuestMemory,
         gpadls: &dyn GpadlLookup,
         budget: &mut PollBudget,
     ) {
@@ -959,7 +960,7 @@ impl Probe {
     }
 
     /// Writes the waiting replies in order; `true` when none is left waiting.
-    fn flush_pending(&mut self, recv: &Ring, memory: &mut impl PageMemory) -> bool {
+    fn flush_pending(&mut self, recv: &Ring, memory: &mut impl GuestMemory) -> bool {
         while let Some(reply) = self.pending.first() {
             let ring_offset = recv.indices(memory).map_or(0, |(w, _)| w);
             let outcome = recv.try_write_packet_at(
@@ -1001,7 +1002,7 @@ impl Probe {
     fn stall(
         &mut self,
         ring: &Ring,
-        memory: &impl PageMemory,
+        memory: &impl GuestMemory,
         write: usize,
         read: usize,
         in_range: bool,
@@ -1032,7 +1033,7 @@ impl Probe {
         &mut self,
         packet: Packet,
         recv: &Ring,
-        memory: &mut impl PageMemory,
+        memory: &mut impl GuestMemory,
         gpadls: &dyn GpadlLookup,
         budget: &mut PollBudget,
     ) {

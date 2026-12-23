@@ -15,7 +15,8 @@
 
 use crate::bus::IoAccess;
 use crate::pci_host::{FIRST_DEVICE_SLOT, HOST_BRIDGE_SLOT, MEM32_BASE, PciHost};
-use hypervkit_nic_legacy::{GuestMemory as NicMemory, VecMemory, e1000::E1000, ne2k::Ne2k};
+use hypervkit_mem::{GuestMemory as NicMemory, VecMemory};
+use hypervkit_nic_legacy::{e1000::E1000, ne2k::Ne2k};
 use hypervkit_pci::{Function, PciBus, PciError, Space};
 use std::sync::Arc;
 
@@ -65,28 +66,6 @@ pub trait LegacyLink: Send {
     fn send(&mut self, frame: &[u8]) -> bool;
     /// The next frame for the card, if any.
     fn take(&mut self) -> Option<Vec<u8>>;
-}
-
-/// The partition's memory block as the NIC models' guest-memory trait.
-pub struct LegacyMem<'a>(pub &'a mut hypervkit_whv::GuestMemory);
-
-impl NicMemory for LegacyMem<'_> {
-    fn read(&self, gpa: u64, buf: &mut [u8]) -> bool {
-        let Ok(at) = usize::try_from(gpa) else {
-            return false;
-        };
-        match self.0.read(at, buf.len()) {
-            Some(bytes) => {
-                buf.copy_from_slice(&bytes);
-                true
-            }
-            None => false,
-        }
-    }
-
-    fn write(&mut self, gpa: u64, buf: &[u8]) -> bool {
-        usize::try_from(gpa).is_ok_and(|at| self.0.write(at, buf))
-    }
 }
 
 /// Makes the card's link when the [`crate::Vm`] is created: a factory rather than the link so that the configuration stays

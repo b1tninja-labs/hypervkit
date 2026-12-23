@@ -5,7 +5,8 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-use hypervkit_vmbus::ring::{PageMemory, Ring, SparseMemory, WriteOutcome};
+use hypervkit_mem::GuestMemory;
+use hypervkit_vmbus::ring::{Ring, SparseMemory, WriteOutcome};
 
 const HEAD_PFN: u64 = 0x100;
 
@@ -37,14 +38,15 @@ struct Scripted {
     script: RefCell<VecDeque<[u8; 8]>>,
 }
 
-impl PageMemory for Scripted {
-    fn read(&self, gpa: u64, len: usize) -> Option<Vec<u8>> {
-        if gpa == HEAD_PFN << 12 && len == 8 {
+impl GuestMemory for Scripted {
+    fn read(&self, gpa: u64, buf: &mut [u8]) -> bool {
+        if gpa == HEAD_PFN << 12 && buf.len() == 8 {
             if let Some(h) = self.script.borrow_mut().pop_front() {
-                return Some(h.to_vec());
+                buf.copy_from_slice(&h);
+                return true;
             }
         }
-        self.inner.read(gpa, len)
+        GuestMemory::read(&self.inner, gpa, buf)
     }
 
     fn write(&mut self, gpa: u64, bytes: &[u8]) -> bool {

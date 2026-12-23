@@ -7,8 +7,9 @@
     clippy::missing_panics_doc
 )]
 
-use hypervkit_boot::elf::{self, ElfError, GuestMemory, MAX_LOAD_BYTES};
+use hypervkit_boot::elf::{self, BootMemory, ElfError, MAX_LOAD_BYTES};
 use hypervkit_boot::multiboot::{self, MultibootError};
+use hypervkit_mem::GuestMemory;
 
 struct Rng(u64);
 impl Rng {
@@ -196,11 +197,17 @@ fn a_late_bad_segment_leaves_memory_untouched() {
 fn the_size_cap_is_enforced() {
     struct Huge;
     impl GuestMemory for Huge {
-        fn size(&self) -> u64 {
-            u64::MAX
+        fn read(&self, _: u64, _: &mut [u8]) -> bool {
+            false
         }
         fn write(&mut self, _: u64, _: &[u8]) -> bool {
             true
+        }
+    }
+
+    impl BootMemory for Huge {
+        fn size(&self) -> u64 {
+            u64::MAX
         }
         fn zero(&mut self, _: u64, _: u64) -> bool {
             true
@@ -225,11 +232,17 @@ fn the_size_cap_is_enforced() {
 fn a_memory_that_refuses_a_write_is_reported() {
     struct Bad;
     impl GuestMemory for Bad {
-        fn size(&self) -> u64 {
-            1 << 24
+        fn read(&self, _: u64, _: &mut [u8]) -> bool {
+            false
         }
         fn write(&mut self, _: u64, _: &[u8]) -> bool {
             false
+        }
+    }
+
+    impl BootMemory for Bad {
+        fn size(&self) -> u64 {
+            1 << 24
         }
         fn zero(&mut self, _: u64, _: u64) -> bool {
             false

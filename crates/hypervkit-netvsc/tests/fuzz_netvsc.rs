@@ -20,13 +20,14 @@
 
 use std::collections::BTreeMap;
 
+use hypervkit_mem::GuestMemory;
 use hypervkit_netvsc::{
     DataError, HOST_TXID_BASE, MAX_FRAME, MIN_FRAME, NETVSC_MAX_PACKET_UNCONFIRMED, NetProfile,
     NetvscResponder, RECV_RING_PAGES, RECV_SECTION_RING, RNDIS_PACKET_HEADER, RNDIS_PACKET_MSG,
     parse_rndis_data,
 };
+use hypervkit_vmbus::SparseMemory;
 use hypervkit_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
-use hypervkit_vmbus::{PageMemory, SparseMemory};
 
 struct Rng(u64);
 impl Rng {

@@ -404,7 +404,7 @@ mod profile {
 mod hostile {
     use super::*;
     use crate::hypercall::{HypercallProfile, status::INVALID_HYPERCALL_CODE};
-    use hypervkit_vmbus::PageMemory;
+    use hypervkit_mem::GuestMemory;
     use std::cell::Cell;
 
     /// A memory that counts writes (there must be none) and delegates reads.
@@ -413,9 +413,9 @@ mod hostile {
         writes: Cell<u32>,
     }
 
-    impl PageMemory for Watched {
-        fn read(&self, gpa: u64, len: usize) -> Option<Vec<u8>> {
-            self.inner.read(gpa, len)
+    impl GuestMemory for Watched {
+        fn read(&self, gpa: u64, buf: &mut [u8]) -> bool {
+            GuestMemory::read(&self.inner, gpa, buf)
         }
         fn write(&mut self, gpa: u64, bytes: &[u8]) -> bool {
             self.writes.set(self.writes.get() + 1);

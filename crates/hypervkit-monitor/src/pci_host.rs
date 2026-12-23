@@ -11,18 +11,20 @@
 //! (`0xFEC0_0000`, `0xFEE0_0000`).
 
 use crate::bus::{IoAccess, merge_read};
+use crate::memory::Mem;
 use hypervkit_boot::acpi::{PciBridge, PciWindows};
+use hypervkit_mem::GuestMemory;
 use hypervkit_pci::{
     BarHandler, BarHit, CONFIG_ADDRESS_PORT, CONFIG_DATA_PORT, Function, MsixMessage, PciBus,
     PciError, Space,
 };
+use hypervkit_virtio::VirtioPciDevice;
 use hypervkit_virtio::balloon::BalloonDevice;
 use hypervkit_virtio::console::ConsoleDevice;
 use hypervkit_virtio::gpu::{GpuDevice, GpuError};
 use hypervkit_virtio::mmio::{MmioEvent, status};
 use hypervkit_virtio::net::{EchoBackend, NetBackend, NetDevice};
 use hypervkit_virtio::pci::PciSetupError;
-use hypervkit_virtio::{GuestMemory, VirtioPciDevice};
 use std::fmt;
 
 /// The slot of the host bridge function on bus 0 (class 0x0600, "host bridge").
@@ -178,28 +180,6 @@ impl fmt::Display for PciHostError {
 
 impl std::error::Error for PciHostError {}
 
-/// Adapts the partition's memory block to the virtio crate's memory trait.
-pub struct VirtioMem<'a>(pub &'a mut hypervkit_whv::GuestMemory);
-
-impl GuestMemory for VirtioMem<'_> {
-    fn read(&self, gpa: u64, buf: &mut [u8]) -> bool {
-        let Ok(at) = usize::try_from(gpa) else {
-            return false;
-        };
-        match self.0.read(at, buf.len()) {
-            Some(bytes) => {
-                buf.copy_from_slice(&bytes);
-                true
-            }
-            None => false,
-        }
-    }
-
-    fn write(&mut self, gpa: u64, buf: &[u8]) -> bool {
-        usize::try_from(gpa).is_ok_and(|at| self.0.write(at, buf))
-    }
-}
-
 type Net = NetDevice<HostNetBackend>;
 
 /// How many times one [`PciHost::pump`] serves a device whose queues stopped at their work budget with work
@@ -304,7 +284,7 @@ impl Device {
 
 struct Handler<'a, 'm> {
     slots: &'a mut [Device],
-    mem: &'a mut VirtioMem<'m>,
+    mem: &'a mut Mem<'m>,
 }
 
 impl BarHandler for Handler<'_, '_> {
@@ -530,7 +510,7 @@ impl PciHost {
     ) -> Option<u64> {
         let mut data = [0u8; 8];
         let data = data.get_mut(..size)?;
-        let mut mem = VirtioMem(memory);
+        let mut mem = Mem(memory);
         let mut handler = Handler {
             slots: &mut self.slots,
             mem: &mut mem,
@@ -556,7 +536,7 @@ impl PciHost {
             return false;
         };
         let before = self.output().len();
-        let mut mem = VirtioMem(memory);
+        let mut mem = Mem(memory);
         let mut handler = Handler {
             slots: &mut self.slots,
             mem: &mut mem,
@@ -586,7 +566,7 @@ impl PciHost {
             self.note(format!("reply of {taken} bytes released to the guest"));
         }
         let pending = self.pending_input();
-        let mut mem = VirtioMem(memory);
+        let mut mem = Mem(memory);
         for slot in &mut self.slots {
             match &mut slot.kind {
                 Kind::Console(d) if pending == 0 && !d.more_work() => {}

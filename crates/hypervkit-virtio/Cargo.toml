@@ -8,6 +8,7 @@ description = "hypervkit-virtio: transport-independent virtio-mmio v2 device mod
 publish = false
 
 [dependencies]
+hypervkit-mem = { path = "../hypervkit-mem" }
 hypervkit-pci = { path = "../hypervkit-pci" }
 
 [dev-dependencies]

@@ -7,5 +7,8 @@ license.workspace = true
 description = "hypervkit-boot: the Linux bzImage setup header and the ACPI tables a guest needs to find its processors and the VMBus device; pure Rust, no OS calls"
 publish = false
 
+[dependencies]
+hypervkit-mem = { path = "../hypervkit-mem" }
+
 [lints]
 workspace = true

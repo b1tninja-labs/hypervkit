@@ -16,9 +16,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::device::{Budget, Served, VirtioDevice};
-use crate::memory::GuestMemory;
 use crate::mmio::{F_EVENT_IDX, F_INDIRECT_DESC};
 use crate::queue::Queue;
+use hypervkit_mem::GuestMemory;
 
 /// Balloon device ID (`virtio:virtio-1.4§5.5.1`).
 pub const DEVICE_ID: u32 = 5;

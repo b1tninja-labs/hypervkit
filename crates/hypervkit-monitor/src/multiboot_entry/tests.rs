@@ -1,5 +1,6 @@
 use super::*;
 use hypervkit_boot::bootinfo::RamRegion;
+use hypervkit_mem::GuestMemory;
 use hypervkit_whv::GDT_LIMIT;
 
 const MIB: u64 = 1 << 20;
@@ -127,11 +128,17 @@ fn memory_smaller_than_the_layout_is_refused() {
 fn a_memory_that_refuses_the_write_is_reported() {
     struct Refuse;
     impl GuestMemory for Refuse {
-        fn size(&self) -> u64 {
-            16 * MIB
+        fn read(&self, _: u64, _: &mut [u8]) -> bool {
+            false
         }
         fn write(&mut self, _: u64, _: &[u8]) -> bool {
             false
+        }
+    }
+
+    impl BootMemory for Refuse {
+        fn size(&self) -> u64 {
+            16 * MIB
         }
         fn zero(&mut self, _: u64, _: u64) -> bool {
             false

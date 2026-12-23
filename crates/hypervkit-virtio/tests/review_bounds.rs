@@ -3,14 +3,15 @@
 //! control packets, and the stale vsock control packet that used to reset a well-behaved device.
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 
+use hypervkit_mem::{GuestMemory, VecMemory};
 use hypervkit_testkit::{World, q_avail, q_used};
 use hypervkit_virtio::mmio::{F_VERSION_1, status};
 use hypervkit_virtio::pci::layout;
 use hypervkit_virtio::queue::{DESC_F_NEXT, DESC_F_WRITE};
 use hypervkit_virtio::vsock::{self, VsockBackend, VsockDevice, VsockHdr};
 use hypervkit_virtio::{
-    BalloonDevice, BlkDevice, ConsoleDevice, EntropyDevice, GuestMemory, MemBackend, VecMemory,
-    VirtioDevice, balloon, console,
+    BalloonDevice, BlkDevice, ConsoleDevice, EntropyDevice, MemBackend, VirtioDevice, balloon,
+    console,
 };
 
 /// How often the racing guest refills before it gives up, so that a device without a budget still returns.

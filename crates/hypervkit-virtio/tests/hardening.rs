@@ -16,12 +16,13 @@
 #![allow(clippy::doc_markdown, clippy::similar_names, clippy::too_many_lines)]
 #![allow(clippy::many_single_char_names)]
 
+use hypervkit_mem::{GuestMemory, VecMemory};
 use hypervkit_pci::PciBus;
 use hypervkit_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
 use hypervkit_virtio::pci::{NO_VECTOR, VirtioPciDevice, common, layout};
 use hypervkit_virtio::{
-    BalloonDevice, BlkDevice, ConsoleDevice, EntropyDevice, GuestMemory, MemBackend, NetDevice,
-    VecMemory, VirtioDevice, VsockDevice, net::LoopbackBackend,
+    BalloonDevice, BlkDevice, ConsoleDevice, EntropyDevice, MemBackend, NetDevice, VirtioDevice,
+    VsockDevice, net::LoopbackBackend,
 };
 
 const MEM: usize = 0x40000;

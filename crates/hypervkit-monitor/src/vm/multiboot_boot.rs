@@ -23,10 +23,11 @@ use crate::multiboot_entry::{DEFAULT_GDT_BASE, EntryError, GDT_BYTES, entry32, p
 use hypervkit_boot::bootinfo::{
     BOOTLOADER_MAGIC, MAX_CMDLINE, MAX_MODULE_STRING, RamKind, RamRegion,
 };
-use hypervkit_boot::elf::{GuestMemory as BootMemory, MAX_LOAD_BYTES};
+use hypervkit_boot::elf::{BootMemory, MAX_LOAD_BYTES};
 use hypervkit_boot::loader::{self, LoadError, LoadRequest, MAX_MODULE_BYTES, ModuleImage};
 use hypervkit_boot::multiboot::{self, MultibootError};
 use hypervkit_boot::smp_tables::{self, AcpiAt, Layout, MpAt, SmpError, SmpParams};
+use hypervkit_mem::GuestMemory;
 use hypervkit_virtio::blk::{BlkError, BlockBackend};
 use hypervkit_whv::{Entry32, HResult, Partition, RegisterValue};
 use std::fmt;
@@ -687,9 +688,17 @@ impl<'a> SysMemory<'a> {
     }
 }
 
-impl BootMemory for SysMemory<'_> {
-    fn size(&self) -> u64 {
-        self.size
+impl GuestMemory for SysMemory<'_> {
+    fn read(&self, addr: u64, buf: &mut [u8]) -> bool {
+        let inside = addr
+            .checked_add(buf.len() as u64)
+            .is_some_and(|end| end <= self.size);
+        let at = usize::try_from(addr).ok().filter(|_| inside);
+        let Some(bytes) = at.and_then(|at| self.mem.read(at, buf.len())) else {
+            return false;
+        };
+        buf.copy_from_slice(&bytes);
+        true
     }
     fn write(&mut self, addr: u64, data: &[u8]) -> bool {
         let Some(end) = addr.checked_add(data.len() as u64) else {
@@ -699,6 +708,12 @@ impl BootMemory for SysMemory<'_> {
             return false;
         }
         usize::try_from(addr).is_ok_and(|a| self.mem.write(a, data))
+    }
+}
+
+impl BootMemory for SysMemory<'_> {
+    fn size(&self) -> u64 {
+        self.size
     }
     fn zero(&mut self, addr: u64, len: u64) -> bool {
         const CHUNK: usize = 1 << 13;

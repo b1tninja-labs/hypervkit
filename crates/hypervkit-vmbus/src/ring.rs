@@ -8,15 +8,9 @@
 use std::collections::HashMap;
 use std::sync::atomic::{Ordering, fence};
 
-/// The guest physical memory a ring lives in. The caller decides what backs it.
-pub trait PageMemory {
-    /// `len` bytes at `gpa`, or `None` if any of them is not backed.
-    fn read(&self, gpa: u64, len: usize) -> Option<Vec<u8>>;
-    /// Writes `bytes` at `gpa`; `false` if any of them is not backed.
-    fn write(&mut self, gpa: u64, bytes: &[u8]) -> bool;
-}
+use hypervkit_mem::GuestMemory;
 
-/// A sparse in-memory [`PageMemory`] of 4 KiB pages, created on first write; reading an unwritten page fails.
+/// A sparse in-memory [`GuestMemory`] of 4 KiB pages, created on first write; reading an unwritten page fails.
 #[derive(Clone, Debug, Default)]
 pub struct SparseMemory {
     pages: HashMap<u64, Box<[u8; 4096]>>,
@@ -33,10 +27,10 @@ impl SparseMemory {
     pub fn map_page(&mut self, pfn: u64) {
         self.pages.entry(pfn).or_insert_with(|| Box::new([0; 4096]));
     }
-}
 
-impl PageMemory for SparseMemory {
-    fn read(&self, gpa: u64, len: usize) -> Option<Vec<u8>> {
+    /// `len` bytes at `gpa`, or `None` if any of them is not backed.
+    #[must_use]
+    pub fn read(&self, gpa: u64, len: usize) -> Option<Vec<u8>> {
         let mut out = Vec::with_capacity(len);
         let mut at = gpa;
         while out.len() < len {
@@ -52,6 +46,20 @@ impl PageMemory for SparseMemory {
             }
         }
         Some(out)
+    }
+}
+
+impl GuestMemory for SparseMemory {
+    fn read(&self, gpa: u64, buf: &mut [u8]) -> bool {
+        let Some(bytes) = SparseMemory::read(self, gpa, buf.len()) else {
+            return false;
+        };
+        buf.copy_from_slice(&bytes);
+        true
+    }
+
+    fn read_vec(&self, gpa: u64, len: usize) -> Option<Vec<u8>> {
+        SparseMemory::read(self, gpa, len)
     }
 
     fn write(&mut self, gpa: u64, bytes: &[u8]) -> bool {
@@ -148,8 +156,8 @@ impl Ring {
     /// The (write, read) indices in the ring's header page, as the guest left them and without checking them against
     /// [`Ring::data_size`]. `None` if the header page is not backed.
     #[must_use]
-    pub fn indices(&self, memory: &impl PageMemory) -> Option<(usize, usize)> {
-        let h = memory.read(self.head(), 8)?;
+    pub fn indices(&self, memory: &impl GuestMemory) -> Option<(usize, usize)> {
+        let h = memory.read_vec(self.head(), 8)?;
         // The peer's index was read above; everything the peer wrote before publishing it is read after this fence.
         fence(Ordering::Acquire);
         let write = u32::from_le_bytes([h[0], h[1], h[2], h[3]]);
@@ -160,18 +168,18 @@ impl Ring {
     /// Bytes `at..at + len` of the data area, wrapping; an unbacked page reads as zeros. `len` is the caller's to
     /// bound.
     #[must_use]
-    pub fn peek(&self, memory: &impl PageMemory, at: usize, len: usize) -> Vec<u8> {
+    pub fn peek(&self, memory: &impl GuestMemory, at: usize, len: usize) -> Vec<u8> {
         self.read_wrapped(memory, at, len)
     }
 
     /// Bytes `at..at + len` of the data area, wrapping; an unbacked page reads as zeros.
-    fn read_wrapped(&self, memory: &impl PageMemory, at: usize, len: usize) -> Vec<u8> {
+    fn read_wrapped(&self, memory: &impl GuestMemory, at: usize, len: usize) -> Vec<u8> {
         let size = self.data_size();
         let mut out = Vec::with_capacity(len);
         while out.len() < len {
             let pos = (at + out.len()) % size;
             let n = (4096 - pos % 4096).min(len - out.len());
-            match memory.read(self.byte_gpa(pos), n) {
+            match memory.read_vec(self.byte_gpa(pos), n) {
                 Some(bytes) => out.extend_from_slice(&bytes),
                 None => out.resize(out.len() + n, 0),
             }
@@ -179,7 +187,7 @@ impl Ring {
         out
     }
 
-    fn write_wrapped(&self, memory: &mut impl PageMemory, at: usize, bytes: &[u8]) -> bool {
+    fn write_wrapped(&self, memory: &mut impl GuestMemory, at: usize, bytes: &[u8]) -> bool {
         let size = self.data_size();
         let mut done = 0;
         let mut ok = true;
@@ -195,14 +203,14 @@ impl Ring {
     /// Writes one inband packet (type 6, transaction id 1, no flags). Returns `false`, writing nothing, when the
     /// header is unreadable, the payload is too long for the length field, a data page is unbacked or fewer than
     /// `total + 1` bytes are free (8 bytes always stay free).
-    pub fn write(&self, memory: &mut impl PageMemory, payload: &[u8]) -> bool {
+    pub fn write(&self, memory: &mut impl GuestMemory, payload: &[u8]) -> bool {
         self.write_packet(memory, 6, 1, 0, payload)
     }
 
     /// Writes one packet of any type, transaction id and flags; otherwise as [`Ring::write`].
     pub fn write_packet(
         &self,
-        memory: &mut impl PageMemory,
+        memory: &mut impl GuestMemory,
         packet_type: u16,
         transaction_id: u64,
         flags: u16,
@@ -215,7 +223,7 @@ impl Ring {
     /// no further than the padded payload, else nothing is written and `false` is returned.
     pub fn write_packet_at(
         &self,
-        memory: &mut impl PageMemory,
+        memory: &mut impl GuestMemory,
         packet_type: u16,
         transaction_id: u64,
         flags: u16,
@@ -237,7 +245,7 @@ impl Ring {
     /// again after the guest has read; every other refusal is [`WriteOutcome::Refused`] and will not change.
     pub fn try_write_packet_at(
         &self,
-        memory: &mut impl PageMemory,
+        memory: &mut impl GuestMemory,
         packet_type: u16,
         transaction_id: u64,
         flags: u16,
@@ -294,7 +302,7 @@ impl Ring {
     /// Reads every packet between the read and write indices, advancing the read index past each (packet length plus
     /// the 8-byte trailer). Each result is the whole packet, header included. Stops on equal or out-of-range indices
     /// or a packet whose length is under 16, over the ring size or short of its own data offset.
-    pub fn read(&self, memory: &mut impl PageMemory) -> Vec<Vec<u8>> {
+    pub fn read(&self, memory: &mut impl GuestMemory) -> Vec<Vec<u8>> {
         self.read_limited(memory, usize::MAX, usize::MAX)
     }
 
@@ -302,7 +310,7 @@ impl Ring {
     /// bytes (header included), leaving it and everything after it unread.
     pub fn read_limited(
         &self,
-        memory: &mut impl PageMemory,
+        memory: &mut impl GuestMemory,
         max_packets: usize,
         max_len: usize,
     ) -> Vec<Vec<u8>> {

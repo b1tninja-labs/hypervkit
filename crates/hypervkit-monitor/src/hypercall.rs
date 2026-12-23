@@ -8,9 +8,10 @@
 use hypervkit_hv::hypercall::{
     HV_POST_MESSAGE, HV_SIGNAL_EVENT, STATUS_INVALID_HYPERCALL_CODE, call_code, is_fast,
 };
+use hypervkit_mem::GuestMemory;
 use hypervkit_vmbus::message::{kind, message_kind};
 use hypervkit_vmbus::synic::MAX_PAYLOAD;
-use hypervkit_vmbus::{Host, HvMessage, PageMemory};
+use hypervkit_vmbus::{Host, HvMessage};
 use std::collections::BTreeMap;
 
 pub mod status;
@@ -157,7 +158,7 @@ impl HypercallHandler {
         &mut self,
         control: u64,
         input_gpa: u64,
-        memory: &impl PageMemory,
+        memory: &impl GuestMemory,
         host: &mut Host,
     ) -> HypercallOutcome {
         let code = call_code(control);
@@ -168,7 +169,7 @@ impl HypercallHandler {
             let input = if fast {
                 Vec::new()
             } else {
-                memory.read(input_gpa, 48).unwrap_or_default()
+                memory.read_vec(input_gpa, 48).unwrap_or_default()
             };
             self.log.push(format!(
                 "control {control:#x} rdx {input_gpa:#x} input {input:02x?}"
@@ -186,7 +187,7 @@ impl HypercallHandler {
                     u32::try_from(input_gpa & 0xffff_ffff).ok()
                 } else {
                     memory
-                        .read(input_gpa, 4)
+                        .read_vec(input_gpa, 4)
                         .and_then(|b| Some(u32::from_le_bytes(b.try_into().ok()?)))
                 },
             },
@@ -218,8 +219,8 @@ impl HypercallHandler {
     }
 }
 
-fn post_message(input_gpa: u64, memory: &impl PageMemory, host: &mut Host) -> Effect {
-    let Some(header) = memory.read(input_gpa, 16) else {
+fn post_message(input_gpa: u64, memory: &impl GuestMemory, host: &mut Host) -> Effect {
+    let Some(header) = memory.read_vec(input_gpa, 16) else {
         return Effect::None;
     };
     let word = |at: usize| {
@@ -231,7 +232,7 @@ fn post_message(input_gpa: u64, memory: &impl PageMemory, host: &mut Host) -> Ef
     let Some(payload_gpa) = input_gpa.checked_add(16) else {
         return Effect::None;
     };
-    let Some(payload) = memory.read(payload_gpa, take) else {
+    let Some(payload) = memory.read_vec(payload_gpa, take) else {
         return Effect::None;
     };
     let payload_kind = message_kind(&payload);

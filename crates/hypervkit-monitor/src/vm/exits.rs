@@ -8,7 +8,6 @@ use super::{EXIT_APIC_EOI, Ending, Hypervisor, Mem, Monitor, Step, next_rip};
 use crate::bus::{IoAccess, PortBus};
 use crate::chipset_host::ChipsetHost;
 use crate::hypercall::Effect;
-use crate::legacy_pci::LegacyMem;
 use crate::msr::MsrOutcome;
 use crate::pci_host::PciHost;
 use hypervkit_whv::{
@@ -137,7 +136,7 @@ impl Monitor {
             return;
         };
         if let Some(nic) = self.bus.legacy_pci_mut() {
-            nic.pump(&mut LegacyMem(&mut self.memory));
+            nic.pump(&mut Mem(&mut self.memory));
             chipset.set_nic_line(nic.irq_asserted());
         }
         for control in chipset.sync() {
@@ -294,7 +293,7 @@ impl Monitor {
             }
         }
         if let Some(nic) = self.bus.legacy_pci_mut() {
-            if nic.mmio_write(gpa, size, value, &mut LegacyMem(&mut self.memory)) {
+            if nic.mmio_write(gpa, size, value, &mut Mem(&mut self.memory)) {
                 return true;
             }
         }

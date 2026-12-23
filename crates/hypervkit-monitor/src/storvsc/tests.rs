@@ -588,7 +588,7 @@ fn without_a_writer_a_gpa_direct_packet_is_still_dropped() {
 
 #[test]
 fn the_absent_target_responder_writes_through_the_probe_memory() {
-    use hypervkit_vmbus::{PageMemory, SparseMemory};
+    use hypervkit_vmbus::SparseMemory;
     use std::collections::BTreeMap;
     let mut ram = SparseMemory::new();
     ram.map_page(0x48ee);
@@ -1311,7 +1311,7 @@ fn a_disk_changes_nothing_under_the_linux_profile() {
 
 #[test]
 fn a_windows_responder_with_a_disk_answers_through_the_probe_memory() {
-    use hypervkit_vmbus::{PageMemory, SparseMemory};
+    use hypervkit_vmbus::SparseMemory;
     let mut ram = SparseMemory::new();
     ram.map_page(0x48ee);
     let gpadls: BTreeMap<u32, Vec<u64>> = BTreeMap::new();

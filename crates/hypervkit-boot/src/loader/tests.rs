@@ -75,12 +75,18 @@ impl Tracked {
 }
 
 impl GuestMemory for Tracked {
-    fn size(&self) -> u64 {
-        self.mem.len() as u64
+    fn read(&self, addr: u64, buf: &mut [u8]) -> bool {
+        self.mem.as_slice().read(addr, buf)
     }
     fn write(&mut self, addr: u64, data: &[u8]) -> bool {
         self.writes.push((addr, data.len() as u64));
         self.mem.as_mut_slice().write(addr, data)
+    }
+}
+
+impl BootMemory for Tracked {
+    fn size(&self) -> u64 {
+        self.mem.len() as u64
     }
     fn zero(&mut self, addr: u64, len: u64) -> bool {
         self.writes.push((addr, len));

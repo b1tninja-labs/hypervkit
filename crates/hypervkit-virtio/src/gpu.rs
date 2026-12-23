@@ -39,9 +39,9 @@
 //! controller, other); none was checked against a driver or the PCI specification.
 
 use crate::device::{Served, VirtioDevice};
-use crate::memory::{GuestMemory, read_checked};
 use crate::mmio::{F_EVENT_IDX, F_INDIRECT_DESC};
 use crate::queue::{Chain, Queue};
+use hypervkit_mem::{GuestMemory, read_checked};
 
 /// GPU device ID (`virtio:virtio-1.4§5.7.1`).
 pub const DEVICE_ID: u32 = 16;
@@ -1242,8 +1242,8 @@ impl VirtioDevice for GpuDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory::VecMemory;
     use crate::{Buffer, QueueLayout};
+    use hypervkit_mem::VecMemory;
 
     fn hdr(ty: u32) -> Vec<u8> {
         let mut v = vec![0u8; HDR_LEN];

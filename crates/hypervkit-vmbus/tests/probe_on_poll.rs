@@ -4,8 +4,9 @@
 mod common;
 
 use common::guest;
+use hypervkit_mem::GuestMemory;
 use hypervkit_vmbus::probe::{MAX_PROBE_MEMORY_BYTES, MAX_REPLIES_PER_PACKET, MemoryError};
-use hypervkit_vmbus::{Packet, PageMemory, ProbeMemory, ProbeResponder, Reply, SparseMemory};
+use hypervkit_vmbus::{Packet, ProbeMemory, ProbeResponder, Reply, SparseMemory};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 

@@ -3,7 +3,7 @@
 //! BAR 2 to [`E1000::io_read`] and [`E1000::io_write`], hands it the Ethernet frames the host has for the guest
 //! ([`E1000::receive`]), drains the frames the guest sent ([`E1000::take_tx`]) and delivers the level interrupt line
 //! [`E1000::irq_asserted`]. The descriptor rings live in guest memory and are reached only through
-//! [`crate::GuestMemory`]; a refused access is counted ([`Counters`]) and never panics.
+//! [`hypervkit_mem::GuestMemory`]; a refused access is counted ([`Counters`]) and never panics.
 //!
 //! # Sources
 //!
@@ -43,7 +43,7 @@ use std::collections::VecDeque;
 
 use hypervkit_pci::{BarSpec, Function, PciError};
 
-use crate::GuestMemory;
+use hypervkit_mem::GuestMemory;
 
 mod eeprom;
 mod phy;

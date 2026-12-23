@@ -6,11 +6,12 @@
 #![allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 #![allow(clippy::assert_is_empty, clippy::doc_markdown, clippy::unused_self)]
 
+use hypervkit_mem::GuestMemory;
+use hypervkit_virtio::VirtioDevice;
 use hypervkit_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
 use hypervkit_virtio::net::{self, EchoBackend, LoopbackBackend, NetDevice};
 use hypervkit_virtio::pci::{NO_VECTOR, common};
 use hypervkit_virtio::queue::DESC_F_WRITE;
-use hypervkit_virtio::{GuestMemory, VirtioDevice};
 
 use hypervkit_testkit::{QSIZE, World, q_avail, q_used};
 

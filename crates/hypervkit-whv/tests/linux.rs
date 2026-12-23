@@ -14,8 +14,9 @@
 
 use hypervkit_boot::boot::{self, BOOT_CS, BOOT_DS};
 use hypervkit_hv::ic::{self, IcHeader, IcVersion};
+use hypervkit_mem::GuestMemory as ByteAccess;
 use hypervkit_vmbus::message::{Offer, message_kind};
-use hypervkit_vmbus::{Host, PageMemory, Ring};
+use hypervkit_vmbus::{Host, Ring};
 use hypervkit_whv::{
     EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, GuestMemory, Partition, RegisterValue, Run,
     hypervisor_present, reg,
@@ -558,8 +559,16 @@ struct Channel {
 /// Guest memory as the ring code sees it.
 struct Mem<'a>(&'a mut GuestMemory);
 
-impl PageMemory for Mem<'_> {
-    fn read(&self, gpa: u64, len: usize) -> Option<Vec<u8>> {
+impl ByteAccess for Mem<'_> {
+    fn read(&self, gpa: u64, buf: &mut [u8]) -> bool {
+        let Some(bytes) = ByteAccess::read_vec(self, gpa, buf.len()) else {
+            return false;
+        };
+        buf.copy_from_slice(&bytes);
+        true
+    }
+
+    fn read_vec(&self, gpa: u64, len: usize) -> Option<Vec<u8>> {
         self.0.read(usize::try_from(gpa).ok()?, len)
     }
 

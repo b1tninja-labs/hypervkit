@@ -10,12 +10,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use hypervkit_mem::GuestMemory;
 use hypervkit_netvsc::{
     MAC, NetProfile, NetvscResponder, RNDIS_MAX_PACKETS, STATUS_BUFFER_TOO_SHORT,
     STATUS_NOT_SUPPORTED,
 };
+use hypervkit_vmbus::SparseMemory;
 use hypervkit_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
-use hypervkit_vmbus::{PageMemory, SparseMemory};
 
 const RECV_HANDLE: u32 = 0xe1e11;
 const RECV_PFN0: u64 = 0x2000;

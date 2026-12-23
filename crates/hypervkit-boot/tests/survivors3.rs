@@ -6,9 +6,10 @@
 use hypervkit_boot::bootinfo::{
     self, BootInfo, BootInfoError, LOADER_NAME, ModuleEntry, RamKind, RamRegion,
 };
-use hypervkit_boot::elf::GuestMemory;
+use hypervkit_boot::elf::BootMemory;
 use hypervkit_boot::loader::{self, LoadError, LoadRequest, MAX_MODULE_BYTES, ModuleImage};
 use hypervkit_boot::multiboot::{HEADER_MAGIC, checksum_for};
+use hypervkit_mem::GuestMemory;
 
 const MIB: u64 = 1 << 20;
 const GIB4: u64 = 1 << 32;
@@ -31,12 +32,18 @@ fn flat(size: u64) -> Vec<RamRegion> {
 struct Sparse(u64);
 
 impl GuestMemory for Sparse {
-    fn size(&self) -> u64 {
-        self.0
+    fn read(&self, _: u64, _: &mut [u8]) -> bool {
+        false
     }
     fn write(&mut self, addr: u64, data: &[u8]) -> bool {
         addr.checked_add(data.len() as u64)
             .is_some_and(|e| e <= self.0)
+    }
+}
+
+impl BootMemory for Sparse {
+    fn size(&self) -> u64 {
+        self.0
     }
     fn zero(&mut self, addr: u64, len: u64) -> bool {
         addr.checked_add(len).is_some_and(|e| e <= self.0)

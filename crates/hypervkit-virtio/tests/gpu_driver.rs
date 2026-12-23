@@ -8,7 +8,7 @@
 #![allow(clippy::assert_is_empty, clippy::doc_markdown, clippy::unused_self)]
 #![allow(clippy::many_single_char_names, clippy::too_many_lines)]
 
-use hypervkit_virtio::GuestMemory;
+use hypervkit_mem::GuestMemory;
 use hypervkit_virtio::gpu::{self, GpuDevice};
 use hypervkit_virtio::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, F_VERSION_1, status};
 use hypervkit_virtio::queue::DESC_F_WRITE;

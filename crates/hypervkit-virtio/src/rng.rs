@@ -2,9 +2,9 @@
 //! (`requestq`, queue 0), no feature bits and no configuration space of its own.
 
 use crate::device::{Budget, Served, VirtioDevice};
-use crate::memory::GuestMemory;
 use crate::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, MmioDevice, MmioEvent};
 use crate::queue::Queue;
+use hypervkit_mem::GuestMemory;
 
 /// Entropy device ID (`virtio:virtio-1.4§5.4.1`, `virtio:virtio-1.4§5` device ID table).
 pub const DEVICE_ID: u32 = 4;

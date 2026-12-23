@@ -20,9 +20,9 @@
 //! things; choosing `DEVICE_NEEDS_RESET` follows the convention of the other models here (unconfirmed for 5.2).
 
 use crate::device::{Budget, Served, VirtioDevice};
-use crate::memory::{GuestMemory, read_checked, write_checked};
 use crate::mmio::{F_EVENT_IDX, F_INDIRECT_DESC};
 use crate::queue::{Buffer, Queue};
+use hypervkit_mem::{GuestMemory, read_checked, write_checked};
 
 /// Block device ID (`virtio:virtio-1.4§5.2.1`).
 pub const DEVICE_ID: u32 = 2;
@@ -587,7 +587,7 @@ impl<B: BlockBackend> VirtioDevice for BlkDevice<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory::VecMemory;
+    use hypervkit_mem::VecMemory;
 
     fn buf(addr: u64, len: u32, write: bool) -> Buffer {
         Buffer { addr, len, write }

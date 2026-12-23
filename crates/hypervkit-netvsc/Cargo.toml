@@ -8,6 +8,7 @@ description = "hypervkit-netvsc: the synthetic network (netvsc) probe responder:
 publish = false
 
 [dependencies]
+hypervkit-mem = { path = "../hypervkit-mem" }
 hypervkit-vmbus = { path = "../hypervkit-vmbus" }
 
 [lints]

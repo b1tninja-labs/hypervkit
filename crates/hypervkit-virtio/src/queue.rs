@@ -8,7 +8,7 @@
 //! | available ring | 2 | `6 + 2 * size` |
 //! | used ring | 4 | `6 + 8 * size` |
 
-use crate::memory::{GuestMemory, read_checked, write_checked};
+use hypervkit_mem::{GuestMemory, read_checked, write_checked};
 use std::fmt;
 use std::sync::atomic::{Ordering, fence};
 
@@ -559,7 +559,7 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory::VecMemory;
+    use hypervkit_mem::VecMemory;
 
     const DESC: u64 = 0x1000;
     const AVAIL: u64 = 0x2000;
