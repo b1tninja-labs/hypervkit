@@ -9,9 +9,8 @@ use hypervkit_vmbus::probe::{
     MAX_PROBE_MEMORY_BYTES, MAX_PROBE_MEMORY_OPS, MAX_PROBE_POLL_MEMORY_BYTES,
     MAX_PROBE_POLL_MEMORY_OPS, MemoryError,
 };
-use hypervkit_vmbus::{
-    GpadlLookup, Packet, PollBudget, ProbeMemory, ProbeResponder, Reply, SparseMemory,
-};
+use hypervkit_vmbus::{GpadlLookup, PollBudget, ProbeMemory, ProbeResponder, Reply};
+use hypervkit_vmbus_protocol::{Packet, SparseMemory};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -150,7 +149,7 @@ fn make_gpadl(g: &mut common::Guest, relid: u32, handle: u32, first_pfn: u64) {
     for p in &pfns {
         g.mem.map_page(*p);
     }
-    for m in hypervkit_vmbus::message::gpadl_messages(relid, handle, &pfns).unwrap() {
+    for m in hypervkit_vmbus_protocol::message::gpadl_messages(relid, handle, &pfns).unwrap() {
         g.host.handle(&m);
     }
     assert!(

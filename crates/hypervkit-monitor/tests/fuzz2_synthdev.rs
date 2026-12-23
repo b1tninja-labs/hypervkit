@@ -28,7 +28,8 @@ use hypervkit_monitor::synthdev::video::{
     PointerPosition, REQUESTED_VERSION, Rect, ShapeInfo, SynthVideo, VideoConfig, VideoConfigError,
     VideoStats, edid,
 };
-use hypervkit_vmbus::probe::{Packet, ProbeResponder, Reply};
+use hypervkit_vmbus::probe::{ProbeResponder, Reply};
+use hypervkit_vmbus_protocol::packet::Packet;
 
 struct Rng(u64);
 impl Rng {

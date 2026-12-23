@@ -9,9 +9,10 @@ use hypervkit_hv::hypercall::{
     HV_POST_MESSAGE, HV_SIGNAL_EVENT, STATUS_INVALID_HYPERCALL_CODE, call_code, is_fast,
 };
 use hypervkit_mem::GuestMemory;
-use hypervkit_vmbus::message::{kind, message_kind};
-use hypervkit_vmbus::synic::MAX_PAYLOAD;
-use hypervkit_vmbus::{Host, HvMessage};
+use hypervkit_vmbus::Host;
+use hypervkit_vmbus_protocol::HvMessage;
+use hypervkit_vmbus_protocol::message::{kind, message_kind};
+use hypervkit_vmbus_protocol::synic::MAX_PAYLOAD;
 use std::collections::BTreeMap;
 
 pub mod status;

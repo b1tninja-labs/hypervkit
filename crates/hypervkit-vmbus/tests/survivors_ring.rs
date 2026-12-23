@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 
 use hypervkit_mem::GuestMemory;
-use hypervkit_vmbus::ring::{Ring, SparseMemory, WriteOutcome};
+use hypervkit_vmbus_protocol::ring::{Ring, SparseMemory, WriteOutcome};
 
 const HEAD_PFN: u64 = 0x100;
 

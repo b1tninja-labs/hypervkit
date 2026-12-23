@@ -10,6 +10,7 @@ dependencies = [
  "hypervkit-monitor",
  "hypervkit-netpeer",
  "hypervkit-netport",
+ "hypervkit-vmbus-protocol",
  "hypervkit-whv",
 ]
 
@@ -37,7 +38,7 @@ name = "hypervkit-guestlink"
 version = "0.1.0"
 dependencies = [
  "hypervkit-virtio",
- "hypervkit-vmbus",
+ "hypervkit-vmbus-protocol",
 ]
 
 [[package]]
@@ -66,6 +67,7 @@ dependencies = [
  "hypervkit-pci",
  "hypervkit-virtio",
  "hypervkit-vmbus",
+ "hypervkit-vmbus-protocol",
  "hypervkit-whv",
 ]
 
@@ -105,6 +107,7 @@ version = "0.1.0"
 dependencies = [
  "hypervkit-mem",
  "hypervkit-vmbus",
+ "hypervkit-vmbus-protocol",
 ]
 
 [[package]]
@@ -156,6 +159,14 @@ name = "hypervkit-vmbus"
 version = "0.1.0"
 dependencies = [
  "hypervkit-mem",
+ "hypervkit-vmbus-protocol",
+]
+
+[[package]]
+name = "hypervkit-vmbus-protocol"
+version = "0.1.0"
+dependencies = [
+ "hypervkit-mem",
 ]
 
 [[package]]
@@ -166,4 +177,5 @@ dependencies = [
  "hypervkit-hv",
  "hypervkit-mem",
  "hypervkit-vmbus",
+ "hypervkit-vmbus-protocol",
 ]

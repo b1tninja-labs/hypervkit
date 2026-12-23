@@ -1,6 +1,6 @@
 use super::*;
-use hypervkit_vmbus::SparseMemory;
-use hypervkit_vmbus::message::{self, InitiateContact, Offer, VersionResponse};
+use hypervkit_vmbus_protocol::SparseMemory;
+use hypervkit_vmbus_protocol::message::{self, InitiateContact, Offer, VersionResponse};
 
 const SLOW_POST: u64 = HV_POST_MESSAGE as u64;
 const FAST_SIGNAL: u64 = HV_SIGNAL_EVENT as u64 | 1 << 16;

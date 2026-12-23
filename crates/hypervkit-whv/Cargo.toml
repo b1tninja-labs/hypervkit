@@ -17,6 +17,7 @@ all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 
 [dev-dependencies]
+hypervkit-vmbus-protocol = { path = "../hypervkit-vmbus-protocol" }
 hypervkit-mem = { path = "../hypervkit-mem" }
 hypervkit-boot = { path = "../hypervkit-boot" }
 hypervkit-hv = { path = "../hypervkit-hv" }

@@ -2,7 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use hypervkit_vmbus::probe::{Packet, ProbeResponder, Reply};
+use hypervkit_vmbus::probe::{ProbeResponder, Reply};
+use hypervkit_vmbus_protocol::packet::Packet;
 
 use super::hid::MAX_MESSAGE_LEN;
 use super::hid::*;

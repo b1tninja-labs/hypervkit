@@ -54,9 +54,11 @@ use hypervkit_monitor::vm::{
 };
 use hypervkit_netvsc::{NETWORK_CLASS, NetvscLink, NetvscStats};
 use hypervkit_virtio::blk::{BlkError, BlockBackend, ReadOnlyMemBackend};
-use hypervkit_vmbus::message::{GuestMessage, HostMessage, InitiateContact, Offer, Open};
-use hypervkit_vmbus::probe::{ChannelId, Packet, ProbeMemory, ProbeResponder, Reply};
-use hypervkit_vmbus::{Host, Ring, SparseMemory, message};
+use hypervkit_vmbus::Host;
+use hypervkit_vmbus::probe::{ChannelId, ProbeMemory, ProbeResponder, Reply};
+use hypervkit_vmbus_protocol::message::{GuestMessage, HostMessage, InitiateContact, Offer, Open};
+use hypervkit_vmbus_protocol::packet::Packet;
+use hypervkit_vmbus_protocol::{Ring, SparseMemory, message};
 
 // ---- wire helpers ----------------------------------------------------------------------------------------------------
 
@@ -2010,7 +2012,7 @@ fn only_the_windows_dialect_carries_a_version_ceiling_and_the_other_offers_are_r
         let replies = rig.post(&Rig::open_message(relid, gpadl, 16));
         assert_eq!(
             Rig::open_status(&replies, relid),
-            hypervkit_vmbus::host::OPEN_REFUSED
+            hypervkit_vmbus_protocol::message::OPEN_REFUSED
         );
     }
     assert!(rig.host.channels().is_empty());

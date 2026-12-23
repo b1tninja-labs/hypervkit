@@ -25,9 +25,11 @@ use hypervkit_monitor::storvsc::{
     GuestWrite, MAX_DMA_BYTES, StorProfile, StorvscResponder, VSTOR_PACKET_LEN, answer_srb_for, op,
 };
 use hypervkit_monitor::{Effect, HypercallHandler};
-use hypervkit_vmbus::message::Offer;
-use hypervkit_vmbus::probe::{Packet, ProbeResponder};
-use hypervkit_vmbus::{Host, SparseMemory, synic};
+use hypervkit_vmbus::Host;
+use hypervkit_vmbus::probe::ProbeResponder;
+use hypervkit_vmbus_protocol::message::Offer;
+use hypervkit_vmbus_protocol::packet::Packet;
+use hypervkit_vmbus_protocol::{SparseMemory, synic};
 
 struct Rng(u64);
 impl Rng {

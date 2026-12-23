@@ -10,11 +10,12 @@
 
 use std::collections::BTreeMap;
 
-use hypervkit_vmbus::host::{GPADL_FAILED, MAX_GPADL_BYTES, MAX_GPADLS};
-use hypervkit_vmbus::message::{self, gpadl_messages};
+use hypervkit_vmbus::host::{MAX_GPADL_BYTES, MAX_GPADLS};
 use hypervkit_vmbus::{
     GpadlLimits, GpadlStats, Host, MAX_INCOMPLETE_GPADL_AGE, MAX_INCOMPLETE_GPADLS,
 };
+use hypervkit_vmbus_protocol::message::GPADL_FAILED;
+use hypervkit_vmbus_protocol::message::{self, gpadl_messages};
 
 const RELID: u32 = 1;
 

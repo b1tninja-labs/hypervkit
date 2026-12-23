@@ -18,7 +18,8 @@ use hypervkit_monitor::vm::string_io::{
 };
 use hypervkit_monitor::{ChipsetHost, ManualClock};
 use hypervkit_virtio::blk::ReadOnlyMemBackend;
-use hypervkit_vmbus::probe::{Packet, ProbeResponder};
+use hypervkit_vmbus::probe::ProbeResponder;
+use hypervkit_vmbus_protocol::packet::Packet;
 
 // ---- packets ------------------------------------------------------------------------------------------------------
 

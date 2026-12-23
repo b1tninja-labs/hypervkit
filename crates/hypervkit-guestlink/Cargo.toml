@@ -8,8 +8,8 @@ description = "hypervkit-guestlink: GuestChannel/GuestLink traits and a bounded 
 publish = false
 
 [dependencies]
+hypervkit-vmbus-protocol = { path = "../hypervkit-vmbus-protocol" }
 hypervkit-virtio = { path = "../hypervkit-virtio" }
-hypervkit-vmbus = { path = "../hypervkit-vmbus" }
 
 [lints]
 workspace = true

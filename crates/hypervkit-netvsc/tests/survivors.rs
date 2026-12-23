@@ -9,8 +9,9 @@ use hypervkit_mem::GuestMemory;
 use hypervkit_netvsc::{
     MAX_RANGE_PAGES, MAX_RANGES, MAX_RNDIS_REQUEST, NetvscLink, NetvscResponder, SEND_SECTION_SIZE,
 };
-use hypervkit_vmbus::SparseMemory;
-use hypervkit_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
+use hypervkit_vmbus::probe::{ProbeMemory, ProbeResponder, Reply};
+use hypervkit_vmbus_protocol::SparseMemory;
+use hypervkit_vmbus_protocol::packet::Packet;
 
 const RECV_HANDLE: u32 = 0xe1e11;
 const SEND_HANDLE: u32 = 0x5e0d;

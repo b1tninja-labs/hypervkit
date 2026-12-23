@@ -15,13 +15,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hypervkit_vmbus::message::{
+use hypervkit_vmbus::Host;
+use hypervkit_vmbus_protocol::HvMessage;
+use hypervkit_vmbus_protocol::message::{
     self, GuestMessage, HVSOCK_CONNECT_REQUEST_SIZE, HVSOCK_CONNECT_RESULT_SIZE, HostMessage,
     HvsockConnectRequest, HvsockConnectResult, HvsockError, InitiateContact,
     OFFER_FLAG_HVSOCK_PROVIDER, OFFER_FLAG_PIPE_MODE, OFFER_SIZE, Offer, Open, VersionResponse,
     gpadl_messages, kind,
 };
-use hypervkit_vmbus::{Host, HvMessage};
 
 const CLASS: [u8; 16] = [0x39; 16];
 
@@ -312,7 +313,7 @@ fn a_ceiling_refuses_every_version_above_it_and_accepts_the_ones_at_or_below() {
     for (major, minor) in [(6u16, 0u16), (5, 3), (5, 1), (4, 0), (1, 1)] {
         let ceiling = u32::from(major) << 16 | u32::from(minor);
         let mut h = Host::new(Vec::new()).with_version_ceiling(major, minor);
-        for v in hypervkit_vmbus::host::SUPPORTED_VERSIONS {
+        for v in hypervkit_vmbus_protocol::message::SUPPORTED_VERSIONS {
             let out = h.handle(
                 &InitiateContact {
                     version: v,
@@ -395,7 +396,7 @@ fn connection_state_nonzero_is_not_retried() {
 
     // The host never relies on a retry: for every version it accepts, the reply carries state 0.
     let mut h = Host::new(Vec::new());
-    for v in hypervkit_vmbus::host::SUPPORTED_VERSIONS {
+    for v in hypervkit_vmbus_protocol::message::SUPPORTED_VERSIONS {
         let out = h.handle(
             &InitiateContact {
                 version: v,

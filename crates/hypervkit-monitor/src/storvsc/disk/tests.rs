@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use hypervkit_virtio::blk::{BlkError, ReadOnlyMemBackend};
-use hypervkit_vmbus::probe::{Packet, ProbeResponder};
+use hypervkit_vmbus::probe::ProbeResponder;
+use hypervkit_vmbus_protocol::packet::Packet;
 
 use super::*;
 use crate::storvsc::{StorvscResponder, check_condition_completion};

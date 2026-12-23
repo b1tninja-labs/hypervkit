@@ -2,8 +2,9 @@
 //! `HypercallHandler` (`hypercall.rs:19`, `:199`, `:200`, lines of `0ce67e9`).
 
 use hypervkit_monitor::hypercall::{HypercallHandler, HypercallProfile, LOG_LIMIT};
-use hypervkit_vmbus::message::Offer;
-use hypervkit_vmbus::{Host, SparseMemory};
+use hypervkit_vmbus::Host;
+use hypervkit_vmbus_protocol::SparseMemory;
+use hypervkit_vmbus_protocol::message::Offer;
 
 fn is_unknown_line(line: &str) -> bool {
     line.starts_with("unknown hypercall code") || line.starts_with("expected hypercall code")

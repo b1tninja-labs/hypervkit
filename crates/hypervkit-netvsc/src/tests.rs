@@ -4,8 +4,9 @@
     clippy::range_plus_one
 )]
 use super::*;
-use hypervkit_vmbus::probe::{Packet, ProbeResponder, Reply};
+use hypervkit_vmbus::probe::{ProbeResponder, Reply};
 use hypervkit_vmbus::probe_spec::ProbeSpec;
+use hypervkit_vmbus_protocol::packet::Packet;
 use std::sync::{Arc, Mutex};
 
 fn packet(kind: u16, txid: u64, payload: &[u8]) -> Packet {
@@ -205,8 +206,8 @@ fn shared_stats_follow_the_responder() {
 // ---- Stage 2: RNDIS ----
 
 use hypervkit_mem::GuestMemory;
-use hypervkit_vmbus::SparseMemory;
 use hypervkit_vmbus::probe::ProbeMemory;
+use hypervkit_vmbus_protocol::SparseMemory;
 use std::collections::BTreeMap;
 
 const RECV_HANDLE: u32 = 0xe1e11;
@@ -1921,8 +1922,9 @@ fn data_and_injection_garbage_never_panics_and_counters_stay_consistent() {
 
 mod host_scope {
     use super::*;
-    use hypervkit_vmbus::message::{self, InitiateContact, Offer, Open, gpadl_messages};
-    use hypervkit_vmbus::{Host, SparseMemory};
+    use hypervkit_vmbus::Host;
+    use hypervkit_vmbus_protocol::SparseMemory;
+    use hypervkit_vmbus_protocol::message::{self, InitiateContact, Offer, Open, gpadl_messages};
 
     const RING_HANDLE: u32 = 0xe100;
     const OWN_HANDLE: u32 = 0xe200;

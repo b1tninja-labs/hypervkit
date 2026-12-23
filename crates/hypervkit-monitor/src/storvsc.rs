@@ -114,7 +114,8 @@
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use hypervkit_vmbus::probe::{Packet, PacketKind, ProbeMemory, ProbeResponder, Reply};
+use hypervkit_vmbus::probe::{ProbeMemory, ProbeResponder, Reply};
+use hypervkit_vmbus_protocol::packet::{Packet, PacketKind};
 
 pub mod disk;
 

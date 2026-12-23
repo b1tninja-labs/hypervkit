@@ -20,11 +20,11 @@
 use std::collections::BTreeMap;
 
 use hypervkit_mem::GuestMemory;
-use hypervkit_vmbus::SparseMemory;
 use hypervkit_vmbus::probe::{
     MAX_PROBE_MEMORY_BYTES, MAX_PROBE_MEMORY_OPS, MAX_PROBE_POLL_MEMORY_BYTES,
     MAX_PROBE_POLL_MEMORY_OPS, MemoryError, PollBudget, ProbeMemory,
 };
+use hypervkit_vmbus_protocol::SparseMemory;
 
 struct Rng(u64);
 impl Rng {

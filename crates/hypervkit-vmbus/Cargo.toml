@@ -8,6 +8,7 @@ description = "hypervkit-vmbus: VMBus channel messages, SynIC message wrapper, r
 publish = false
 
 [dependencies]
+hypervkit-vmbus-protocol = { path = "../hypervkit-vmbus-protocol" }
 hypervkit-mem = { path = "../hypervkit-mem" }
 
 [lints]

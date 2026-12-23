@@ -30,7 +30,7 @@ impl fmt::Debug for ProbeResponderFactory {
     }
 }
 
-/// One probe channel to offer: any class and instance GUID (mixed-endian bytes, as in [`crate::message::Offer`]), a
+/// One probe channel to offer: any class and instance GUID (mixed-endian bytes, as in [`hypervkit_vmbus_protocol::message::Offer`]), a
 /// name for the log, and optionally scripted replies.
 #[derive(Clone, Debug)]
 pub struct ProbeSpec {

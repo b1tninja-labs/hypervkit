@@ -2,40 +2,19 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::message::{
-    self, GPADL_HEADER_PFNS, GpadlHeader, GuestMessage, Offer, Open, VersionResponse,
-};
 use crate::probe::{ChannelId, GpadlLookup, Probe, ProbeRecord, ProbeResponder, ProbeStats};
-use crate::ring::{Ring, split_gpadl};
-use crate::synic::HvMessage;
 use hypervkit_mem::GuestMemory;
-
-/// Protocol versions the host accepts (`vmbusr.sys`), as `major << 16 | minor`.
-pub const SUPPORTED_VERSIONS: [u32; 11] = [
-    6 << 16,
-    5 << 16 | 3,
-    5 << 16 | 2,
-    5 << 16 | 1,
-    5 << 16,
-    4 << 16 | 1,
-    4 << 16,
-    3 << 16,
-    2 << 16 | 4,
-    1 << 16 | 1,
-    13,
-];
+use hypervkit_vmbus_protocol::message::{
+    self, GPADL_FAILED, GPADL_HEADER_PFNS, GpadlHeader, GuestMessage, OPEN_REFUSED, Offer, Open,
+    SUPPORTED_VERSIONS, VersionResponse,
+};
+use hypervkit_vmbus_protocol::ring::{Ring, split_gpadl};
+use hypervkit_vmbus_protocol::synic::HvMessage;
 
 /// `major << 16 | minor`, the wire form of a version.
 const fn pack(major: u16, minor: u16) -> u32 {
     (major as u32) << 16 | minor as u32
 }
-
-/// Status in a GPADL_CREATED for a GPADL whose ranges did not parse. The host's choice; not observed.
-pub const GPADL_FAILED: u32 = u32::MAX;
-
-/// Status in an OPEN_RESULT for an OPEN the host refused because it already tracks [`MAX_CHANNELS`] channels. The
-/// host's choice; not observed.
-pub const OPEN_REFUSED: u32 = u32::MAX;
 
 /// Most GPADLs the host tracks at once. A guest chooses GPADL handles freely, so without a bound it could make the
 /// host hold up to 64 KiB of range bytes per handle for ever. A header for a new handle beyond this is answered with
@@ -867,8 +846,8 @@ const _: () = assert!(GPADL_HEADER_PFNS == 0x14 + 8);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::{HostMessage, InitiateContact, gpadl_messages};
-    use crate::ring::SparseMemory;
+    use hypervkit_vmbus_protocol::message::{HostMessage, InitiateContact, gpadl_messages};
+    use hypervkit_vmbus_protocol::ring::SparseMemory;
 
     const CLASS: [u8; 16] = [
         0x39, 0x4f, 0x16, 0x57, 0x15, 0x91, 0x78, 0x4e, 0xab, 0x55, 0x38, 0x2f, 0x3b, 0xd5, 0x42,

@@ -8,11 +8,11 @@
     clippy::assert_is_empty
 )]
 
-use hypervkit_vmbus::message::{self, GuestMessage, HostMessage, InitiateContact, Offer, Open};
-use hypervkit_vmbus::{
-    Host, HvMessage, LateOfferError, MAX_OFFERS, MAX_PENDING_HOST_MESSAGES, RescindError,
-    SparseMemory,
+use hypervkit_vmbus::{Host, LateOfferError, MAX_OFFERS, MAX_PENDING_HOST_MESSAGES, RescindError};
+use hypervkit_vmbus_protocol::message::{
+    self, GuestMessage, HostMessage, InitiateContact, Offer, Open,
 };
+use hypervkit_vmbus_protocol::{HvMessage, SparseMemory};
 
 const CLASS: [u8; 16] = [0x39; 16];
 

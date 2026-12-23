@@ -18,11 +18,13 @@
 mod common;
 
 use common::{INSTANCE, SCSI_LIKE, guest};
-use hypervkit_vmbus::message::{self, Offer};
 use hypervkit_vmbus::probe::{
-    MAX_PROBE_BYTES, MAX_PROBE_PACKETS, MAX_REPLIES_PER_PACKET, PacketKind, ProbeEvent,
+    MAX_PROBE_BYTES, MAX_PROBE_PACKETS, MAX_REPLIES_PER_PACKET, ProbeEvent,
 };
-use hypervkit_vmbus::{Host, Packet, ProbeResponder, Reply};
+use hypervkit_vmbus::{Host, ProbeResponder, Reply};
+use hypervkit_vmbus_protocol::Packet;
+use hypervkit_vmbus_protocol::message::{self, Offer};
+use hypervkit_vmbus_protocol::packet::PacketKind;
 
 fn packets(records: &[hypervkit_vmbus::ProbeRecord]) -> Vec<&Packet> {
     records
@@ -524,8 +526,8 @@ fn hostile_ring_contents_stall_without_a_panic_and_are_recorded_once() {
 /// A memory whose contents become `future` at the `switch_at`-th read of the send ring's header page: the guest writing
 /// while the host reads.
 struct Racy {
-    now: std::cell::RefCell<hypervkit_vmbus::SparseMemory>,
-    future: std::cell::RefCell<Option<hypervkit_vmbus::SparseMemory>>,
+    now: std::cell::RefCell<hypervkit_vmbus_protocol::SparseMemory>,
+    future: std::cell::RefCell<Option<hypervkit_vmbus_protocol::SparseMemory>>,
     head: u64,
     head_reads: std::cell::Cell<u32>,
     switch_at: u32,

@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 
 use hypervkit_mem::GuestMemory;
 use hypervkit_netvsc::NetvscResponder;
-use hypervkit_vmbus::SparseMemory;
-use hypervkit_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
+use hypervkit_vmbus::probe::{ProbeMemory, ProbeResponder, Reply};
+use hypervkit_vmbus_protocol::SparseMemory;
+use hypervkit_vmbus_protocol::packet::Packet;
 
 const RECV_HANDLE: u32 = 0xe1e11;
 const REQ_PFN: u64 = 0x100;

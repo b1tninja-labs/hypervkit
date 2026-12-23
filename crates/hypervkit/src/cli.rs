@@ -115,7 +115,7 @@ pub enum InitrdSource {
 /// One `--probe`: a `VMBus` channel that offers any device class and says nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeOption {
-    /// Class GUID bytes, mixed-endian (as `hypervkit_vmbus::message::Offer` holds them).
+    /// Class GUID bytes, mixed-endian (as `hypervkit_vmbus_protocol::message::Offer` holds them).
     pub class: [u8; 16],
     /// Instance GUID bytes, mixed-endian.
     pub instance: [u8; 16],

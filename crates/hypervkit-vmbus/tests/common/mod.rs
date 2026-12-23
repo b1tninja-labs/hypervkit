@@ -2,8 +2,9 @@
 //! writes packets to its send ring and reads its receive ring through the same [`Ring`] type the host uses.
 #![allow(dead_code, clippy::missing_panics_doc, clippy::doc_markdown)]
 
-use hypervkit_vmbus::message::{self, InitiateContact, Offer, Open, gpadl_messages};
-use hypervkit_vmbus::{ChannelId, Host, Ring, SparseMemory};
+use hypervkit_vmbus::{ChannelId, Host};
+use hypervkit_vmbus_protocol::message::{self, InitiateContact, Offer, Open, gpadl_messages};
+use hypervkit_vmbus_protocol::{Ring, SparseMemory};
 
 pub const SCSI_LIKE: [u8; 16] = [
     0xd9, 0xbd, 0x4a, 0xba, 0x01, 0x5b, 0x5d, 0x4c, 0xb9, 0x05, 0x51, 0x2e, 0x4a, 0x3b, 0x9e, 0x01,

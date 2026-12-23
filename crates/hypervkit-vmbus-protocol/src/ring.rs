@@ -5,15 +5,17 @@
 //! bytes (type u16, data offset u16 and length u16 in 8-byte units, flags u16, transaction id u64), the payload padded
 //! to 8 bytes and an 8-byte trailer holding the old write index shifted left by 32.
 
-use std::collections::HashMap;
-use std::sync::atomic::{Ordering, fence};
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+use core::sync::atomic::{Ordering, fence};
 
 use hypervkit_mem::GuestMemory;
 
 /// A sparse in-memory [`GuestMemory`] of 4 KiB pages, created on first write; reading an unwritten page fails.
 #[derive(Clone, Debug, Default)]
 pub struct SparseMemory {
-    pages: HashMap<u64, Box<[u8; 4096]>>,
+    pages: BTreeMap<u64, Box<[u8; 4096]>>,
 }
 
 impl SparseMemory {

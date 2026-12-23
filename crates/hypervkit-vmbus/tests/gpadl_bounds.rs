@@ -2,8 +2,9 @@
 //! whose ranges do not parse is answered and not kept, and the table as a whole is held to `MAX_GPADL_BYTES`.
 
 use hypervkit_vmbus::Host;
-use hypervkit_vmbus::host::{GPADL_FAILED, MAX_GPADL_BYTES, MAX_GPADLS};
-use hypervkit_vmbus::message::{self, gpadl_messages};
+use hypervkit_vmbus::host::{MAX_GPADL_BYTES, MAX_GPADLS};
+use hypervkit_vmbus_protocol::message::GPADL_FAILED;
+use hypervkit_vmbus_protocol::message::{self, gpadl_messages};
 
 const RELID: u32 = 1;
 /// The most frame numbers one GPADL can carry: `range_len` is a u16 and 8 bytes of it are the range header.

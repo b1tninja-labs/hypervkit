@@ -13,7 +13,7 @@
 )]
 
 use hypervkit_mem::GuestMemory;
-use hypervkit_vmbus::{Ring, SparseMemory};
+use hypervkit_vmbus_protocol::{Ring, SparseMemory};
 
 const HEAD: u64 = 0x100;
 const SIZE: usize = 8192;

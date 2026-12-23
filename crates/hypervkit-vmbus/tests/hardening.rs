@@ -7,12 +7,12 @@
 #![allow(clippy::range_plus_one, clippy::many_single_char_names)]
 
 use hypervkit_mem::GuestMemory;
-use hypervkit_vmbus::host::{
-    GPADL_FAILED, MAX_CHANNELS, MAX_GPADLS, OPEN_REFUSED, SUPPORTED_VERSIONS,
-};
-use hypervkit_vmbus::message::{self, InitiateContact, Open, gpadl_messages};
-use hypervkit_vmbus::ring::split_gpadl;
-use hypervkit_vmbus::{GuestMessage, Host, HostMessage, HvMessage, Ring, SparseMemory};
+use hypervkit_vmbus::Host;
+use hypervkit_vmbus::host::{MAX_CHANNELS, MAX_GPADLS};
+use hypervkit_vmbus_protocol::message::{self, InitiateContact, Open, gpadl_messages};
+use hypervkit_vmbus_protocol::message::{GPADL_FAILED, OPEN_REFUSED, SUPPORTED_VERSIONS};
+use hypervkit_vmbus_protocol::ring::split_gpadl;
+use hypervkit_vmbus_protocol::{GuestMessage, HostMessage, HvMessage, Ring, SparseMemory};
 
 /// xorshift64*: small, fixed-seed, good enough to wander the input space.
 struct Rng(u64);

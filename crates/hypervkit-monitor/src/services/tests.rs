@@ -1,6 +1,6 @@
 use super::*;
 use hypervkit_hv::ic::timesync::{self, ClockSource, TimeSample};
-use hypervkit_vmbus::SparseMemory;
+use hypervkit_vmbus_protocol::SparseMemory;
 
 /// A channel over two four-page rings in sparse memory.
 fn channel(kind: IcKind) -> (IcChannel, SparseMemory, Ring, Ring) {

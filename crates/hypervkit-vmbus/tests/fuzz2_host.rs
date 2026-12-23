@@ -20,15 +20,14 @@
     clippy::assert_is_empty
 )]
 
-use hypervkit_vmbus::host::{
-    GPADL_FAILED, MAX_CHANNELS, MAX_GPADL_BYTES, MAX_GPADLS, SUPPORTED_VERSIONS,
-};
-use hypervkit_vmbus::message::{self, InitiateContact, Offer, Open, gpadl_messages};
-use hypervkit_vmbus::synic::MAX_PAYLOAD;
+use hypervkit_vmbus::host::{MAX_CHANNELS, MAX_GPADL_BYTES, MAX_GPADLS};
 use hypervkit_vmbus::{
-    GpadlLimits, GpadlStats, GuestMessage, Host, HostMessage, LateStats, MAX_OFFERS,
-    MAX_PENDING_HOST_MESSAGES,
+    GpadlLimits, GpadlStats, Host, LateStats, MAX_OFFERS, MAX_PENDING_HOST_MESSAGES,
 };
+use hypervkit_vmbus_protocol::message::{self, InitiateContact, Offer, Open, gpadl_messages};
+use hypervkit_vmbus_protocol::message::{GPADL_FAILED, SUPPORTED_VERSIONS};
+use hypervkit_vmbus_protocol::synic::MAX_PAYLOAD;
+use hypervkit_vmbus_protocol::{GuestMessage, HostMessage};
 
 struct Rng(u64);
 impl Rng {
@@ -57,7 +56,7 @@ impl Rng {
     }
 }
 
-fn parse_all(out: &[hypervkit_vmbus::HvMessage]) -> Vec<HostMessage> {
+fn parse_all(out: &[hypervkit_vmbus_protocol::HvMessage]) -> Vec<HostMessage> {
     out.iter()
         .map(|m| {
             assert!(m.payload.len() <= MAX_PAYLOAD);
@@ -444,7 +443,7 @@ impl Session {
                     );
                 } else {
                     totals.opens_refused += 1;
-                    assert_eq!(r.status, hypervkit_vmbus::host::OPEN_REFUSED);
+                    assert_eq!(r.status, hypervkit_vmbus_protocol::message::OPEN_REFUSED);
                     assert_eq!(
                         self.host.channels().len(),
                         was,

@@ -68,9 +68,10 @@ use hypervkit_monitor::{
     ChipsetReport, Ending, ManualClock, RunReport, WakeCounts, probe_report_text,
 };
 use hypervkit_netvsc::{NETWORK_CLASS, NetvscResponder, NetvscStats};
-use hypervkit_vmbus::message::{self, InitiateContact, Offer, Open, gpadl_messages};
+use hypervkit_vmbus::Host;
 use hypervkit_vmbus::probe::{ProbeRecord, ProbeResponder, ProbeStats};
-use hypervkit_vmbus::{Host, HvMessage, Ring, SparseMemory};
+use hypervkit_vmbus_protocol::message::{self, InitiateContact, Offer, Open, gpadl_messages};
+use hypervkit_vmbus_protocol::{HvMessage, Ring, SparseMemory};
 
 // ---------------------------------------------------------------------------------------------------------------
 // Transcripts and the golden check

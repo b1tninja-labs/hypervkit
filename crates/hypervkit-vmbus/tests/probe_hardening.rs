@@ -22,12 +22,14 @@ mod common;
 
 use common::{INSTANCE, SCSI_LIKE, guest};
 use hypervkit_mem::GuestMemory;
-use hypervkit_vmbus::host::{GPADL_FAILED, MAX_GPADLS};
-use hypervkit_vmbus::message::{self, Open};
+use hypervkit_vmbus::host::MAX_GPADLS;
 use hypervkit_vmbus::probe::{
     MAX_PROBE_BYTES, MAX_PROBE_EVENTS, MAX_PROBE_PACKETS, MAX_PROBE_PACKETS_PER_POLL, ProbeEvent,
 };
-use hypervkit_vmbus::{Host, Packet, ProbeResponder, Reply, SparseMemory};
+use hypervkit_vmbus::{Host, ProbeResponder, Reply};
+use hypervkit_vmbus_protocol::message::GPADL_FAILED;
+use hypervkit_vmbus_protocol::message::{self, Open};
+use hypervkit_vmbus_protocol::{Packet, SparseMemory};
 
 struct Rng(u64);
 

@@ -26,8 +26,9 @@ use hypervkit_netvsc::{
     NetvscResponder, RECV_RING_PAGES, RECV_SECTION_RING, RNDIS_PACKET_HEADER, RNDIS_PACKET_MSG,
     parse_rndis_data,
 };
-use hypervkit_vmbus::SparseMemory;
-use hypervkit_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
+use hypervkit_vmbus::probe::{ProbeMemory, ProbeResponder, Reply};
+use hypervkit_vmbus_protocol::SparseMemory;
+use hypervkit_vmbus_protocol::packet::Packet;
 
 struct Rng(u64);
 impl Rng {

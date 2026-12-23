@@ -30,7 +30,8 @@ use std::sync::{Arc, Mutex};
 use hypervkit_monitor::storvsc::disk::{DiskStats, ReadOnlyDisk};
 use hypervkit_monitor::storvsc::{StorProfile, StorvscResponder};
 use hypervkit_virtio::blk::{BlkError, BlockBackend};
-use hypervkit_vmbus::probe::{Packet, ProbeResponder};
+use hypervkit_vmbus::probe::ProbeResponder;
+use hypervkit_vmbus_protocol::packet::Packet;
 
 struct Rng(u64);
 impl Rng {

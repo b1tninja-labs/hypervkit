@@ -1,8 +1,7 @@
 use std::sync::{Arc, Mutex};
 
-use hypervkit_vmbus::probe::{
-    MAX_REPLIES_PER_PACKET, Packet, PacketKind, ProbeMemory, ProbeResponder, Reply,
-};
+use hypervkit_vmbus::probe::{MAX_REPLIES_PER_PACKET, ProbeMemory, ProbeResponder, Reply};
+use hypervkit_vmbus_protocol::packet::{Packet, PacketKind};
 
 use super::data::{DataError, parse_rndis_data, rndis_packet_msg};
 use super::messages::{completion, init_c, keepalive_c, media_indicate, query_c, reset_c, set_c};

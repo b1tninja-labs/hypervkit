@@ -3,7 +3,7 @@
 //! [`HvSockPeer::accept`] or [`HvSockPeer::refuse`], that is [`Event::ConnectRequest`] and
 //! [`Event::ConnectResult`] of the connection's [`crate::hvsock::HvConn`].
 //!
-//! The layouts are `hypervkit_vmbus::message::HvsockConnectRequest` and `HvsockConnectResult`
+//! The layouts are `hypervkit_vmbus_protocol::message::HvsockConnectRequest` and `HvsockConnectResult`
 //! (`docs/ghidra-vmbus-guest-findings.md` section 4). Pure and in process: no channel is opened, no ring is
 //! touched, nothing here starts a partition. The caller moves the bytes ([`HvSockWire::next_outbound`] gives the
 //! message to send, [`HvSockWire::on_message`] takes the one received).
@@ -31,10 +31,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use hypervkit_vmbus::message::{
+use hypervkit_vmbus_protocol::message::{
     HVSOCK_THIRD_GUID_AFTER, HvsockConnectRequest, HvsockConnectResult, HvsockError,
 };
-use hypervkit_vmbus::synic::MAX_PAYLOAD;
+use hypervkit_vmbus_protocol::synic::MAX_PAYLOAD;
 
 use crate::hvsock::{Cause, Event, ServiceId, State};
 use crate::hvsock_link::{ConnId, HvSockError, HvSockPeer, MAX_HVSOCK_CONNECTIONS, PeerEvent};

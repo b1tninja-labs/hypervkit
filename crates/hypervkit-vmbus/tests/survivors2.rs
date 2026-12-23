@@ -3,8 +3,9 @@
 #![allow(clippy::missing_panics_doc, clippy::assert_is_empty)]
 
 use hypervkit_vmbus::host::{MAX_CHANNELS, MAX_GPADLS};
-use hypervkit_vmbus::message::{self, HostMessage, HvsockError, InitiateContact, Offer};
-use hypervkit_vmbus::{Host, HvMessage, MAX_PENDING_HOST_MESSAGES, RescindError};
+use hypervkit_vmbus::{Host, MAX_PENDING_HOST_MESSAGES, RescindError};
+use hypervkit_vmbus_protocol::HvMessage;
+use hypervkit_vmbus_protocol::message::{self, HostMessage, HvsockError, InitiateContact, Offer};
 
 const CLASS: [u8; 16] = [0x39; 16];
 

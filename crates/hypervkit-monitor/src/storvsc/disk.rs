@@ -61,7 +61,8 @@
 //! 64 bytes. The guest's page-frame array is read only inside the packet. No input panics.
 
 use hypervkit_virtio::blk::BlockBackend;
-use hypervkit_vmbus::probe::{PacketKind, Reply};
+use hypervkit_vmbus::probe::Reply;
+use hypervkit_vmbus_protocol::packet::PacketKind;
 
 use super::{
     GuestWrite, PAGE, SRB_SUCCESS, StorProfile, answer_srb_for, check_condition_reply, completion,

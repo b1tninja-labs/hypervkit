@@ -91,6 +91,7 @@ impl Role {
 const ROLES: &[(&str, Role)] = &[
     ("hypervkit-hv", Role::Protocol),
     ("hypervkit-protocol", Role::Protocol),
+    ("hypervkit-vmbus-protocol", Role::Protocol),
     ("hypervkit-machine", Role::Common),
     ("hypervkit-mem", Role::Common),
     ("hypervkit-netswitch", Role::Common),
@@ -148,6 +149,7 @@ const CRATES: &[(&str, Layer)] = &[
     ("hypervkit-nic-legacy", Layer::Platform),
     ("hypervkit-hv", Layer::HyperV),
     ("hypervkit-vmbus", Layer::HyperV),
+    ("hypervkit-vmbus-protocol", Layer::HyperV),
     ("hypervkit-netvsc", Layer::HyperV),
     ("hypervkit-guestlink", Layer::HyperV),
     ("hypervkit-virtio", Layer::Virtio),
@@ -212,6 +214,7 @@ const L0_DEV_UPWARD: &[(&str, &str)] = &[
     ("hypervkit-whv", "hypervkit-boot"),
     ("hypervkit-whv", "hypervkit-hv"),
     ("hypervkit-whv", "hypervkit-vmbus"),
+    ("hypervkit-whv", "hypervkit-vmbus-protocol"),
 ];
 
 /// Module edges of `hypervkit-monitor` that break a rule, listed 2026-12-21. The monitor (`vm`) is the one assembly point (D2), so
@@ -232,6 +235,8 @@ const MODULE_ALLOW: &[(&str, &str)] = &[
     ("vm", "hypervkit-netvsc"),
     ("vm", "hypervkit-virtio"),
     ("vm", "hypervkit-vmbus"),
+    // 2026-12-23: the VMBus wire formats left `-vmbus` for a crate of their own (refactor step 4).
+    ("vm", "hypervkit-vmbus-protocol"),
     ("vm", "hypercall"),
     // 2026-12-21: the monitor reaches the legacy card through memory and interrupt paths (docs/targets/legacy.md 16.34).
     ("vm", "legacy_pci"),

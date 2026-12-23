@@ -325,7 +325,7 @@ fn the_rdv_offer_is_a_pipe_mode_offer_carrying_its_instance_in_the_user_data() {
 
 #[test]
 fn a_user_data_of_121_bytes_is_refused_and_120_is_not() {
-    use hypervkit_vmbus::message::HvsockError;
+    use hypervkit_vmbus_protocol::message::HvsockError;
     assert_eq!(
         Offer::pipe_mode(RDV_CLASS, RDV_INSTANCE, RDV_RELID, &[0; 121]),
         Err(HvsockError::UserDataTooLong { got: 121 })
@@ -335,7 +335,7 @@ fn a_user_data_of_121_bytes_is_refused_and_120_is_not() {
 }
 
 fn contact(version: u32) -> Vec<u8> {
-    hypervkit_vmbus::message::InitiateContact {
+    hypervkit_vmbus_protocol::message::InitiateContact {
         version,
         target_vcpu: 0,
         interrupt_page: 0,

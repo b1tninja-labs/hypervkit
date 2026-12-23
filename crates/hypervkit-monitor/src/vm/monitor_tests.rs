@@ -9,9 +9,9 @@ use crate::chipset_host::ChipsetHost;
 use crate::clock::{Clock, ManualClock, SystemClock};
 use crate::pci_host::{PciDevices, PciHost};
 use crate::services::{IcChannel, IcKind};
-use hypervkit_vmbus::HvMessage;
-use hypervkit_vmbus::message::{self, InitiateContact, Open};
 use hypervkit_vmbus::probe::{ChannelId, ProbeEvent, ProbeResponder};
+use hypervkit_vmbus_protocol::HvMessage;
+use hypervkit_vmbus_protocol::message::{self, InitiateContact, Open};
 use hypervkit_whv::{
     EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, EXIT_MSR_ACCESS, ExitContext, GuestMemory, HResult,
     InterruptControl, REG_PENDING_EVENT, RegisterValue, Run, reg,
@@ -659,7 +659,8 @@ fn print_line(monitor: &mut Monitor, line: &str) {
 }
 
 fn a_shutdown_channel(monitor: &mut Monitor) {
-    let ring = |first: u64| hypervkit_vmbus::Ring::new((first..first + 4).collect()).unwrap();
+    let ring =
+        |first: u64| hypervkit_vmbus_protocol::Ring::new((first..first + 4).collect()).unwrap();
     monitor.channels.push(IcChannel::new(
         3,
         IcKind::Shutdown,
@@ -924,9 +925,10 @@ fn an_apic_eoi_exit_reaches_the_chipset_when_there_is_one_and_ends_the_run_when_
 
 // ---- VMBus probe channels (VmConfig::probe) ----
 
+use hypervkit_vmbus::Reply;
 use hypervkit_vmbus::probe::{MAX_PROBE_BYTES, MAX_PROBE_EVENTS, MAX_PROBE_PACKETS};
-use hypervkit_vmbus::ring::{Ring, split_gpadl};
-use hypervkit_vmbus::{Packet, Reply};
+use hypervkit_vmbus_protocol::Packet;
+use hypervkit_vmbus_protocol::ring::{Ring, split_gpadl};
 
 /// A class GUID no integration component uses (the storage candidate of `docs/vmbus-storage-plan.md`, typed as bytes).
 const PROBE_CLASS: [u8; 16] = [
@@ -1978,8 +1980,8 @@ mod dialect {
     use crate::vm::GuestDialect;
     use hypervkit_hv::ic::{self, IcHeader, IcProfile, IcVersion};
     use hypervkit_netvsc::NetProfile;
-    use hypervkit_vmbus::Ring;
-    use hypervkit_vmbus::message::{InitiateContact, kind};
+    use hypervkit_vmbus_protocol::Ring;
+    use hypervkit_vmbus_protocol::message::{InitiateContact, kind};
 
     const V6_0: u32 = 6 << 16;
     const V5_3: u32 = 5 << 16 | 3;
@@ -2430,7 +2432,7 @@ mod dialect {
 
     /// A 48-byte storage packet offering protocol version `version` (`QUERY_PROTOCOL_VERSION`, operation 9) as an in-band
     /// guest packet.
-    fn stor_version_query(version: u16) -> hypervkit_vmbus::probe::Packet {
+    fn stor_version_query(version: u16) -> hypervkit_vmbus_protocol::packet::Packet {
         let mut payload = vec![0u8; 48];
         payload[0..4].copy_from_slice(&9u32.to_le_bytes());
         payload[4..8].copy_from_slice(&1u32.to_le_bytes());
@@ -2442,7 +2444,7 @@ mod dialect {
         bytes[6..8].copy_from_slice(&1u16.to_le_bytes());
         bytes[8..16].copy_from_slice(&1u64.to_le_bytes());
         bytes[16..].copy_from_slice(&payload);
-        hypervkit_vmbus::probe::Packet::from_bytes(0, bytes).unwrap()
+        hypervkit_vmbus_protocol::packet::Packet::from_bytes(0, bytes).unwrap()
     }
 
     #[test]
@@ -2474,8 +2476,8 @@ mod engine_wiring {
     use hypervkit_hv::ic::engine::{EngineConfig, GuestState, ShutdownOutcome};
     use hypervkit_hv::ic::timesync::{self, FixedClock};
     use hypervkit_hv::ic::{self, IcHeader, IcProfile, IcVersion};
-    use hypervkit_vmbus::Ring;
-    use hypervkit_vmbus::message::InitiateContact;
+    use hypervkit_vmbus_protocol::Ring;
+    use hypervkit_vmbus_protocol::message::InitiateContact;
     use std::collections::BTreeMap;
 
     const HB: u32 = 1;
@@ -4404,7 +4406,7 @@ mod ic_channel_close {
     use crate::vm::GuestDialect;
     use hypervkit_hv::ic::engine::EngineConfig;
     use hypervkit_hv::ic::{self, IcHeader};
-    use hypervkit_vmbus::Ring;
+    use hypervkit_vmbus_protocol::Ring;
 
     const HB: u32 = 1;
     const MS: fn(u64) -> Duration = Duration::from_millis;

@@ -143,8 +143,8 @@ mod tests {
     use crate::clock::SystemClock;
     use crate::msr::MsrReport;
     use crate::services::{IcKind, IcResults};
-    use hypervkit_vmbus::HvMessage;
     use hypervkit_vmbus::probe::ProbeStats;
+    use hypervkit_vmbus_protocol::HvMessage;
     use hypervkit_whv::HResult;
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -159,7 +159,7 @@ mod tests {
 
     #[test]
     fn a_slot_names_its_channel_message_type() {
-        let slot = HvMessage::channel(hypervkit_vmbus::message::request_offers())
+        let slot = HvMessage::channel(hypervkit_vmbus_protocol::message::request_offers())
             .unwrap()
             .to_bytes();
         assert_eq!(slot_kind(&slot), 3);

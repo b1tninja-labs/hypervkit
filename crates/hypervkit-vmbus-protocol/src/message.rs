@@ -3,6 +3,32 @@
 //! A channel message is a u32 type at +0, four unread bytes, and the body from +8. Builders return the message
 //! (the payload of an `HvPostMessage` or of a SynIC slot); wrap it with [`crate::HvMessage::channel`].
 
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use core::fmt;
+
+/// Protocol versions the Windows host accepts (`vmbusr.sys`), as `major << 16 | minor`.
+pub const SUPPORTED_VERSIONS: [u32; 11] = [
+    6 << 16,
+    5 << 16 | 3,
+    5 << 16 | 2,
+    5 << 16 | 1,
+    5 << 16,
+    4 << 16 | 1,
+    4 << 16,
+    3 << 16,
+    2 << 16 | 4,
+    1 << 16 | 1,
+    13,
+];
+
+/// Status in a GPADL_CREATED for a GPADL whose ranges did not parse. The host's choice; not observed.
+pub const GPADL_FAILED: u32 = u32::MAX;
+
+/// Status in an OPEN_RESULT for an OPEN the host refused because it already tracks `MAX_CHANNELS` (in `hypervkit-vmbus`) channels. The
+/// host's choice; not observed.
+pub const OPEN_REFUSED: u32 = u32::MAX;
+
 /// Channel message type numbers.
 pub mod kind {
     /// Host to guest: offer.
@@ -86,8 +112,8 @@ pub enum HvsockError {
     },
 }
 
-impl std::fmt::Display for HvsockError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for HvsockError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::WrongType { found } => write!(f, "message type {found} is not the expected one"),
             Self::TooShort { need, got } => write!(f, "{got} bytes where {need} are needed"),
@@ -99,7 +125,7 @@ impl std::fmt::Display for HvsockError {
     }
 }
 
-impl std::error::Error for HvsockError {}
+impl core::error::Error for HvsockError {}
 
 fn guid_at(m: &[u8], at: usize) -> Option<[u8; 16]> {
     m.get(at..at + 16)?.try_into().ok()

@@ -3,8 +3,9 @@
 
 use super::{Hypervisor, MAX_OUTBOX, MAX_REFUSAL_LINES, Mem, Monitor, SINT, slot_kind};
 use crate::services::{IcChannel, IcKind};
+use hypervkit_vmbus::Host;
 use hypervkit_vmbus::probe::ChannelId;
-use hypervkit_vmbus::{Host, HvMessage};
+use hypervkit_vmbus_protocol::HvMessage;
 use std::fmt::Write as _;
 use std::sync::atomic::Ordering;
 

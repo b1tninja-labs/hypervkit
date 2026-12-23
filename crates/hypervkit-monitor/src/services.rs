@@ -19,7 +19,7 @@ use hypervkit_hv::ic::engine::{
 use hypervkit_hv::ic::timesync::{self, ClockSource, TimeSample};
 use hypervkit_hv::ic::{self, IcHeader, IcProfile, IcVersion, IcVersions};
 use hypervkit_mem::GuestMemory;
-use hypervkit_vmbus::Ring;
+use hypervkit_vmbus_protocol::Ring;
 use std::sync::Arc;
 use std::time::Duration;
 

@@ -15,8 +15,9 @@
 use hypervkit_boot::boot::{self, BOOT_CS, BOOT_DS};
 use hypervkit_hv::ic::{self, IcHeader, IcVersion};
 use hypervkit_mem::GuestMemory as ByteAccess;
-use hypervkit_vmbus::message::{Offer, message_kind};
-use hypervkit_vmbus::{Host, Ring};
+use hypervkit_vmbus::Host;
+use hypervkit_vmbus_protocol::Ring;
+use hypervkit_vmbus_protocol::message::{Offer, message_kind};
 use hypervkit_whv::{
     EXIT_HALT, EXIT_HYPERCALL, EXIT_IO_PORT, GuestMemory, Partition, RegisterValue, Run,
     hypervisor_present, reg,

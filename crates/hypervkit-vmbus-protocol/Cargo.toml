@@ -1,0 +1,14 @@
+[package]
+name = "hypervkit-vmbus-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-vmbus-protocol: what the two ends of VMBus agree on (channel messages, the SynIC message wrapper, rings, the packet descriptor, GUID bytes); no_std, no I/O"
+publish = false
+
+[dependencies]
+hypervkit-mem = { path = "../hypervkit-mem" }
+
+[lints]
+workspace = true

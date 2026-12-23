@@ -22,10 +22,13 @@
 use std::collections::VecDeque;
 
 use hypervkit_mem::GuestMemory;
-use hypervkit_vmbus::message::{self, GuestMessage, HostMessage, Offer, Open, gpadl_messages};
-use hypervkit_vmbus::ring::{WriteOutcome, split_gpadl};
-use hypervkit_vmbus::synic::{MAX_PAYLOAD, SLOT_SIZE};
-use hypervkit_vmbus::{Host, HvMessage, Ring, SparseMemory};
+use hypervkit_vmbus::Host;
+use hypervkit_vmbus_protocol::message::{
+    self, GuestMessage, HostMessage, Offer, Open, gpadl_messages,
+};
+use hypervkit_vmbus_protocol::ring::{WriteOutcome, split_gpadl};
+use hypervkit_vmbus_protocol::synic::{MAX_PAYLOAD, SLOT_SIZE};
+use hypervkit_vmbus_protocol::{HvMessage, Ring, SparseMemory};
 
 struct Rng(u64);
 

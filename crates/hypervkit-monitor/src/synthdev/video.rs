@@ -41,7 +41,8 @@
 //! request gets **no reply**, so a guest that sends one waits as it would for a silent host; that is the host's choice
 //! for hostile input, not an observed behaviour.
 
-use hypervkit_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
+use hypervkit_vmbus::probe::{ProbeMemory, ProbeResponder, Reply};
+use hypervkit_vmbus_protocol::packet::Packet;
 
 use super::{bump, completion, guest_waits, inband_payload, u32_at, u64_at, unsolicited};
 

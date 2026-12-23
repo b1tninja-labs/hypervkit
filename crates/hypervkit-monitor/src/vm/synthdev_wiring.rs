@@ -11,7 +11,6 @@
 use super::Vm;
 #[cfg(doc)]
 use super::VmConfig;
-use super::offers::guid;
 use super::run_report::DisplayReport;
 use super::{Request, WakeReason};
 use crate::synthdev::hid::InputStats;
@@ -20,7 +19,9 @@ use crate::synthdev::hid::{
     pointer_report,
 };
 use crate::synthdev::video::{Mode, SynthVideo, VideoConfig, VideoStats};
-use hypervkit_vmbus::probe::{Packet, ProbeMemory, ProbeResponder, Reply};
+use hypervkit_vmbus::probe::{ProbeMemory, ProbeResponder, Reply};
+use hypervkit_vmbus_protocol::guid::guid;
+use hypervkit_vmbus_protocol::packet::Packet;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 

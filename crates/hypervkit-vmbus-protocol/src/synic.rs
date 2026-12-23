@@ -1,5 +1,7 @@
 //! The SynIC `HV_MESSAGE` slot: 256 bytes, message type u32 at +0, payload size u8 at +4, payload from +16.
 
+use alloc::vec::Vec;
+
 /// Size of one SynIC message slot.
 pub const SLOT_SIZE: usize = 256;
 /// Offset of the payload inside a slot.
