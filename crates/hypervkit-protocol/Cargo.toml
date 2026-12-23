@@ -4,8 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "hypervkit-protocol: the hypervkit control protocols (P2 frame codec, bounded JSON, message types, the operation table and the hyperward parity table); std only, no I/O, no threads"
+description = "hypervkit-protocol: the hypervkit control protocols (P2 frame codec, bounded JSON, message types, the operation table and the hyperward parity table); std and hypervkit-machine only, no I/O, no threads"
 publish = false
+
+[dependencies]
+hypervkit-machine = { path = "../hypervkit-machine" }
 
 [lints]
 workspace = true

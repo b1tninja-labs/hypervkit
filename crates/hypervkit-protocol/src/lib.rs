@@ -1,5 +1,6 @@
 //! `hypervkit-protocol`: the control protocols of hypervkit, stage H1 of `hvworker/docs/hypervkit-design.md`. Pure: no I/O,
-//! no clock, no thread, no partition, no dependency beyond `std`.
+//! no clock, no thread, no partition, no dependency beyond `std`
+//! and the std-only `hypervkit-machine` (the bounded JSON reader).
 //!
 //! * [`frame`] is P2's frame codec: channels multiplexed over the one pipe pair between supervisor and worker.
 //! * [`json`] is a bounded, hand-written JSON reader and writer; [`schema`] checks objects against argument schemas.

@@ -110,6 +110,9 @@ version = "0.1.0"
 [[package]]
 name = "hypervkit-protocol"
 version = "0.1.0"
+dependencies = [
+ "hypervkit-machine",
+]
 
 [[package]]
 name = "hypervkit-supervisor"
