@@ -8,6 +8,7 @@
 
 // The docs cite spec names and hex literals in running prose.
 #![allow(clippy::doc_markdown)]
+#![cfg_attr(test, allow(clippy::assert_is_empty))]
 
 pub mod acpi;
 pub mod boot;
@@ -15,5 +16,6 @@ pub mod bootinfo;
 pub mod elf;
 pub mod loader;
 pub mod multiboot;
+pub mod multiboot_layout;
 pub mod setup;
 pub mod smp_tables;

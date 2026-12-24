@@ -1,6 +1,6 @@
 # Refactoring plan: crates, one device interface, features, names (2026-12-23)
 
-**Proposal, being built: steps 1 to 15 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
+**Proposal, being built: steps 1 to 16 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
 `crates/`; `mon/` is `hypervkit-monitor/src/`. The vmbus, netvsc and guestlink facts added for the host and guest split
 were read at `4af16ff`. The owner's direction: an independently useful part is a crate that builds
 alone (perhaps with a CLI), otherwise a module; optional parts are Cargo features; the current structure is no reason not
@@ -441,6 +441,8 @@ Core.
 **Step 14 as built** (decided in the session that runs this plan, 2026-12-23, not by the owner): `console_mode` is `hypervkit-winsys`; the two filters are `hypervkit_term::output` and `::input`, and the pump that reads standard input stays in the program's `serial_attach`. The unsafe rule is now a test (`layer_check`, `only_whv_and_winsys_may_hold_unsafe`): every other crate takes the workspace lints. `final_path` stays in `-whv`, as decided at step 11.
 
 **Step 15 as built** (decided in the session that runs this plan, 2026-12-23, not by the owner): `hypercall` and `status` are `hypervkit_vmbus::hypercall`, with their tests and `survivors5_hypercall` and `survivors6_status`. The monitor re-exports, at its root, the types its own API names (`Disposition`, `Effect`, `HypercallHandler`, `HypercallOutcome`, `HypercallProfile`).
+
+**Step 16 as built** (decided in the session that runs this plan, 2026-12-23, not by the owner): the pure half is `hypervkit_boot::multiboot_layout`; it returns the loader's `EntryState` and the GDT address, and takes the I/O APIC base as an argument. `entry32`, `Prepared`, `RegisterWriter` and the guest-memory adapter stay in the monitor, so its row `multiboot_entry` stays. `EntryError` moved whole, its `StateMismatch` variant included. `hypervkit-boot inspect <kernel> [--ram-mib <n>] [--cpus <n>]` reads the file with the standard library (a size cap, no other path policy), so that `-boot` does not depend on `-blk`.
 
 Steps 4 to 9 take the shared formats out before later steps reshape the host code around them. Steps 27 to 32 are the guest drivers; they need steps 4, 5 and 7 (the
 disk round trip also 12) and may run earlier. Each ends by updating the crate map. `-client`, `-worker` and the agents are not steps here: each appears with its
