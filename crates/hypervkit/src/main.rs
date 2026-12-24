@@ -1,4 +1,4 @@
-//! The `hvmkit` program. See [`hypervkit::cli`] for the arguments and exit codes.
+//! The `hypervkit` program. See [`hypervkit::cli`] for the arguments and exit codes.
 
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -27,7 +27,7 @@ fn main() -> ExitCode {
         if let Ok(text) = arg.into_string() {
             args.push(text);
         } else {
-            eprintln!("hvmkit: argument {} is not valid Unicode", i + 1);
+            eprintln!("hypervkit: argument {} is not valid Unicode", i + 1);
             return ExitCode::from(cli::EXIT_USAGE);
         }
     }
@@ -42,14 +42,14 @@ fn main() -> ExitCode {
         }
         Ok(Command::Run(options)) => run(&options),
         Err(error) => {
-            eprintln!("hvmkit: {error}");
+            eprintln!("hypervkit: {error}");
             ExitCode::from(cli::EXIT_USAGE)
         }
     }
 }
 
 fn info() {
-    println!("hvmkit {}", env!("CARGO_PKG_VERSION"));
+    println!("hypervkit {}", env!("CARGO_PKG_VERSION"));
     match hypervkit_whv::hypervisor_present() {
         Ok(true) => println!("Windows Hypervisor Platform: present"),
         Ok(false) => println!("Windows Hypervisor Platform: not present"),
@@ -61,7 +61,7 @@ fn info() {
 }
 
 fn usage_failure(error: &cli::UsageError) -> ExitCode {
-    eprintln!("hvmkit: {error}");
+    eprintln!("hypervkit: {error}");
     ExitCode::from(cli::EXIT_USAGE)
 }
 
@@ -183,7 +183,7 @@ fn run(options: &RunOptions) -> ExitCode {
     let mut vm = match booted {
         Ok(vm) => vm,
         Err(error) => {
-            eprintln!("hvmkit: boot failed: {error}");
+            eprintln!("hypervkit: boot failed: {error}");
             return ExitCode::from(cli::EXIT_BOOT);
         }
     };
@@ -264,9 +264,9 @@ fn write_guest_dump(vm: &Vm, path: Option<&std::path::Path>) {
     });
     match result {
         Ok(bytes) => {
-            eprintln!("hvmkit: guest dump: {bytes} bytes of RAM and the registers written");
+            eprintln!("hypervkit: guest dump: {bytes} bytes of RAM and the registers written");
         }
-        Err(error) => eprintln!("hvmkit: --dump-guest: {error}"),
+        Err(error) => eprintln!("hypervkit: --dump-guest: {error}"),
     }
 }
 
@@ -300,13 +300,13 @@ fn boot(
 fn start_serial_stdin(vm: &Vm) -> Option<RawConsole> {
     let (terminal, zero) = match RawConsole::enter() {
         Ok(terminal) => {
-            eprintln!("hvmkit: serial stdin: raw terminal; Ctrl-] . ends the run");
+            eprintln!("hypervkit: serial stdin: raw terminal; Ctrl-] . ends the run");
             (Some(terminal), ZeroRead::CtrlZ)
         }
         Err(RawModeError::NotAConsole) => (None, ZeroRead::Eof),
         Err(error) => {
             eprintln!(
-                "hvmkit: serial stdin: {error}; input is passed through as the console gives it"
+                "hypervkit: serial stdin: {error}; input is passed through as the console gives it"
             );
             (None, ZeroRead::Eof)
         }
@@ -323,7 +323,7 @@ fn start_serial_stdin(vm: &Vm) -> Option<RawConsole> {
             PumpEnd::Eof => hypervkit_winsys::restore_now(),
             PumpEnd::Failed(why) => {
                 hypervkit_winsys::restore_now();
-                eprintln!("hvmkit: serial stdin: reading failed: {why}");
+                eprintln!("hypervkit: serial stdin: reading failed: {why}");
             }
         }
     });
@@ -443,7 +443,7 @@ fn start_screen(options: &RunOptions) -> Option<VtConsole> {
         Ok(screen) => Some(screen),
         Err(RawModeError::NotAConsole) => None,
         Err(error) => {
-            eprintln!("hvmkit: serial stdin: standard output: {error}");
+            eprintln!("hypervkit: serial stdin: standard output: {error}");
             None
         }
     }
@@ -481,7 +481,7 @@ fn run_with_snapshots(vm: &mut Vm, options: &RunOptions) -> hypervkit_monitor::R
 fn write_snapshot(vm: &Vm, path: &Path) {
     let Some((frame, source)) = vm.snapshot_frame() else {
         eprintln!(
-            "hvmkit: no framebuffer to snapshot (no flushed GPU scanout, no boot framebuffer)"
+            "hypervkit: no framebuffer to snapshot (no flushed GPU scanout, no boot framebuffer)"
         );
         return;
     };
@@ -491,13 +491,13 @@ fn write_snapshot(vm: &Vm, path: &Path) {
     };
     match hypervkit_monitor::fb::write_ppm(path, &frame) {
         Ok(()) => eprintln!(
-            "hvmkit: {from} {}x{} written to {} ({} non-black pixels)",
+            "hypervkit: {from} {}x{} written to {} ({} non-black pixels)",
             frame.width(),
             frame.height(),
             path.display(),
             frame.non_black_pixels()
         ),
-        Err(error) => eprintln!("hvmkit: framebuffer snapshot failed: {error}"),
+        Err(error) => eprintln!("hypervkit: framebuffer snapshot failed: {error}"),
     }
 }
 

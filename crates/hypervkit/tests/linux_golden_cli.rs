@@ -2,9 +2,10 @@
 //! is given.
 //!
 //! `OLD_HELP` is `hvmkit --help` (`cli::help_text()`) of `git archive 4f875d9`, captured by running this same file
-//! there; `DEFAULTS` is the transcript of the default options of the same tree. Both pass on 4f875d9 and on HEAD.
+//! there; `DEFAULTS` is the transcript of the default options of the same tree. Both passed on 4f875d9 and on HEAD.
+//! Since then the program was renamed, and the four name lines of `OLD_HELP` say `hypervkit` where 4f875d9 said `hvmkit`.
 //!
-//! | `hvmkit --help` | 4f875d9 | HEAD |
+//! | `hypervkit --help` | 4f875d9 | HEAD |
 //! |---|---|---|
 //! | `--guest-dialect <windows\|linux>` and its 3 continuation lines | absent | added (default `linux`) |
 //! | `--ic-engine` and its 2 continuation lines | absent | added |
@@ -213,12 +214,12 @@ fn every_old_help_line_is_still_there_verbatim_and_in_order() {
 }
 
 const OLD_HELP: &str = r"
-hvmkit 0.1.0: a user-mode virtual machine monitor on the Windows Hypervisor Platform
+hypervkit 0.1.0: a user-mode virtual machine monitor on the Windows Hypervisor Platform
 
 USAGE:
-    hvmkit run --kernel <path|wsl> [OPTIONS]
-    hvmkit info
-    hvmkit --help
+    hypervkit run --kernel <path|wsl> [OPTIONS]
+    hypervkit info
+    hypervkit --help
 
 RUN OPTIONS:
     --kernel <path|wsl>     bzImage to boot (required); 'wsl' uses the first existing of:

@@ -934,7 +934,7 @@ fn the_help_text_describes_every_flag_the_parser_accepts() {
     for flag in parser_flags() {
         if flag == "--help" {
             // Listed in USAGE rather than among the run options.
-            assert!(help.contains("hvmkit --help"), "usage lacks --help");
+            assert!(help.contains("hypervkit --help"), "usage lacks --help");
             continue;
         }
         // Each run option has its own entry: a line that begins with the flag, indented.
@@ -946,7 +946,7 @@ fn the_help_text_describes_every_flag_the_parser_accepts() {
             "--help has no entry for {flag}"
         );
     }
-    for subcommand in ["hvmkit run --kernel", "hvmkit info"] {
+    for subcommand in ["hypervkit run --kernel", "hypervkit info"] {
         assert!(help.contains(subcommand), "usage lacks {subcommand}");
     }
 }

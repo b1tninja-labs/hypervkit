@@ -113,7 +113,7 @@ fn a_note_ends_an_open_line_and_is_sanitised() {
     let mut sink = TerminalFollow::new(shared.clone(), Arc::new(ManualClock::new()), false);
     sink.chunk(Stream::Serial, b"x");
     sink.note("cap\x1b");
-    assert_eq!(shared.text(), "x\n[hvmkit: cap.]\n");
+    assert_eq!(shared.text(), "x\n[hypervkit: cap.]\n");
 }
 
 #[test]

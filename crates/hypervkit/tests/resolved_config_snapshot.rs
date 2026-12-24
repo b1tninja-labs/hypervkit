@@ -1136,7 +1136,7 @@ fn render_matrix(scratch: &Scratch) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "# Resolved configuration of {} command lines (hvmkit run). Generated; see docs/targets/migration-m0-2026-12-20.md.\n",
+        "# Resolved configuration of {} command lines (hypervkit run). Generated; see docs/targets/migration-m0-2026-12-20.md.\n",
         all_cases().len()
     );
     for (name, case) in all_cases() {

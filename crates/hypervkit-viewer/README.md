@@ -1,6 +1,6 @@
 # hypervkit-viewer
 
-An optional Win32 window that shows the P6 PPM written by `hvmkit run --fb-snapshot`. It exists because the owner approved a
+An optional Win32 window that shows the P6 PPM written by `hypervkit run --fb-snapshot`. It exists because the owner approved a
 viewer that uses `unsafe` outside the default build (`docs/graphics-plan.md`, question 4, option H1).
 
 ## Why it is outside the workspace

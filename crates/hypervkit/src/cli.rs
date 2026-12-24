@@ -1,4 +1,4 @@
-//! Argument parsing and validation for the `hvmkit` program. Everything here is pure: no file is opened and no
+//! Argument parsing and validation for the `hypervkit` program. Everything here is pure: no file is opened and no
 //! partition is made, so it is all unit-tested.
 //!
 //! # Exit codes
@@ -70,7 +70,7 @@ pub const CMDLINE_HVC0_RECORD: &str = "earlycon=uart8250,io,0x3f8,115200 keep_bo
 /// (`docs/exit-count-2026-12-23.md`).
 pub const CMDLINE_HVC0_ONLY: &str = "console=hvc0 8250.nr_uarts=0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000 loglevel=8 rdinit=/init";
 /// What `hvc0-replay` says when the initrd is not a built-in one.
-pub const REPLAY_NOTE: &str = "hvmkit: --console-of-record hvc0-replay: only a built-in initrd copies the early log; yours must run `dmesg > /dev/hvc0` to get it (lines already shown on hvc0 then appear twice)";
+pub const REPLAY_NOTE: &str = "hypervkit: --console-of-record hvc0-replay: only a built-in initrd copies the early log; yours must run `dmesg > /dev/hvc0` to get it (lines already shown on hvc0 then appear twice)";
 
 /// The initrd to boot for `preset`: `initrd` as it is, except that `hvc0-replay` gives a built-in one the `/init` that
 /// copies the early kernel log to `/dev/hvc0` ([`hypervkit_initrd::replay`]). With any other initrd the copy is the
@@ -364,7 +364,7 @@ impl fmt::Debug for RunOptions {
     }
 }
 
-/// The options of `hvmkit run`.
+/// The options of `hypervkit run`.
 #[derive(Clone, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)] // independent on/off switches for independent devices, not a state machine
 pub struct RunOptions {
@@ -755,7 +755,7 @@ pub fn with_framebuffer_console(cmdline: &str) -> String {
     }
 }
 
-/// The exit-code table at the end of `hvmkit --help`.
+/// The exit-code table at the end of `hypervkit --help`.
 const HELP_EXIT_CODES: &str = "
 EXIT CODES:
     0  ok (deadline reached, guest halted or guest powered off; info and --help)
@@ -764,18 +764,18 @@ EXIT CODES:
     4  run ended with a failed call or an exit the monitor does not handle
 ";
 
-/// The text of `hvmkit --help`.
+/// The text of `hypervkit --help`.
 #[must_use]
 #[allow(clippy::too_many_lines)] // one entry per flag, in one literal
 pub fn help_text() -> String {
     let options = format!(
-        "hvmkit {version}: a user-mode virtual machine monitor on the Windows Hypervisor Platform
+        "hypervkit {version}: a user-mode virtual machine monitor on the Windows Hypervisor Platform
 
 USAGE:
-    hvmkit run --kernel <path|wsl> [OPTIONS]
-    hvmkit run --multiboot-kernel <path> [OPTIONS]
-    hvmkit info
-    hvmkit --help
+    hypervkit run --kernel <path|wsl> [OPTIONS]
+    hypervkit run --multiboot-kernel <path> [OPTIONS]
+    hypervkit info
+    hypervkit --help
 
 RUN OPTIONS:
     --kernel <path|wsl>     bzImage to boot (required); 'wsl' uses the first existing of:
@@ -888,7 +888,7 @@ RUN OPTIONS:
                             --windows-frequency-msrs
     --multiboot-kernel <path>
                             boot a Multiboot (version 1) kernel, ELF32, instead of a Linux bzImage, entered in 32-bit
-                            protected mode with its modules and information structure placed by hvmkit. Opt-in and
+                            protected mode with its modules and information structure placed by hypervkit. Opt-in and
                             **unverified**: no partition has run it, and whether the hypervisor accepts its entry
                             registers is not known. Not with --kernel or any Linux, PCI, framebuffer, VMBus-service or
                             Windows option. The file is opened read-only, at most 1 GiB; its path is not printed

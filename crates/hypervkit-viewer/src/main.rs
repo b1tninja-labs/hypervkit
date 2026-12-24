@@ -1,5 +1,5 @@
 //! `hypervkit-viewer <file.ppm> [--watch ms] [--exit-after-ms ms]` and `hypervkit-viewer --self-test`: an optional Win32
-//! window for the P6 PPM that `hvmkit run --fb-snapshot` writes. Not part of the hvmkit workspace (see `README.md`).
+//! window for the P6 PPM that `hypervkit run --fb-snapshot` writes. Not part of the hypervkit workspace (see `README.md`).
 //!
 //! Exit codes: 0 normal, 2 usage or an unreadable first picture, 3 the window could not be made (or, for `--self-test`,
 //! was never painted).
