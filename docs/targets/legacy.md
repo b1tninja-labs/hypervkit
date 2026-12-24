@@ -1826,3 +1826,14 @@ One partition run on the owner's word typed in this chat ("Run it"), the same bu
 **Corrections.** 16.61's "a missing table alone does not explain a wait" is wrong: the missing RSDP explains it, through the restart. 16.63's "`/hurd/acpi` never finishes starting" should read "exits after starting and is started again". 16.59 and 16.60 call `settrans -p` a read-only query; a subagent's reading of the binary is that `-p` means `--passive` and changes the node (**not re-checked**), so do not type it.
 
 **Next, needs the owner's word (one partition run).** Give the guest ACPI tables and type nothing: `--cpus 2 --multiboot-smp-tables` writes an RSDP, RSDT, XSDT and MADT with no FADT. Expected, **unconfirmed**: `acpi` builds its tree and stays up, and `netdde` drives the card. Risk: this gnumach has not run with two processors. If it works, the lasting fix is to offer the tables with one processor, which needs a code change.
+
+### 16.65 With ACPI tables the installer brings up the network by itself and reaches the mirror choice (2026-12-23, one partition, owner's word in chat)
+
+One partition run on the owner's word typed in this chat ("Run it"), release build of 69b36e0, the arguments of 16.64 with `--cpus 2 --multiboot-smp-tables` and **nothing typed in a shell**; only Enter on settled dialogs (`r34_run.py`, scratchpad). 1024 MiB, 420 s, the in-process switch, no disk. Exit 0, 309,897 exits, six Enters.
+
+- **The card was driven with no help in the guest:** `io 1388`, `config reads 67 writes 29`, `tx 14 rx 2`; the peer answered `dhcp offer 1 ack 1`.
+- **The installer got further than in any run:** name servers, hostname, domain name, then **"Choose a mirror of the Debian archive"** at the deadline.
+- **The second processor did nothing:** `exits per vp: [309897, 0]`. This gnumach runs on one.
+- **What this supports:** 16.64's cause. With an RSDP the lookup of `/servers/acpi` no longer blocks `netdde`. That `acpi` itself stayed running was not looked at (**inferred**).
+
+**What stops it next (inference).** The mirror step needs a host outside the guest; the switch has only the peer (ARP, ICMP echo, DHCP), and this target has no external network. **Next, code:** `--multiboot-smp-tables` is refused with one processor, so a plain Hurd run still hangs on `netcfg`. Allowing it with `--cpus 1` (the tables list one processor) is the smallest change; no run with one-processor tables has been made.
