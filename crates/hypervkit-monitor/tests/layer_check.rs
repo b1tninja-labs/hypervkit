@@ -935,3 +935,21 @@ fn the_device_type_scan_finds_implementors_and_whole_words_only() {
     assert_eq!(named_in("let h: PciHost;", &types).len(), 1);
     assert!(named_in("let h: PciHostConfig; pci_host();", &types).is_empty());
 }
+
+/// The guest link's loopback listeners admit any process on the host (finding F2, `docs/security-review-2026-12-20.md`), so no
+/// crate may ship with it: dev-dependencies are allowed, the TCP relay being for tests (Q7 in `docs/control/plan.md`). Remove
+/// this when the listeners have access control.
+#[test]
+fn no_crate_ships_the_unguarded_guest_link_relay() {
+    let (names, edges) = workspace_edges();
+    assert!(names.contains("hypervkit-guestlink"));
+    let users: Vec<&str> = edges
+        .iter()
+        .filter(|(_, to, dev)| !*dev && to == "hypervkit-guestlink")
+        .map(|(from, _, _)| from.as_str())
+        .collect();
+    assert!(
+        users.is_empty(),
+        "F2 is open and these depend on the relay: {users:?}"
+    );
+}
