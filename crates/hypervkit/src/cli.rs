@@ -68,6 +68,29 @@ pub const CMDLINE_HVC0_RECORD: &str = "earlycon=uart8250,io,0x3f8,115200 keep_bo
 /// output costs no port exits. What the kernel logs before the virtio console registers is not written out anywhere
 /// (`docs/exit-count-2026-12-23.md`).
 pub const CMDLINE_HVC0_ONLY: &str = "console=hvc0 8250.nr_uarts=0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000 loglevel=8 rdinit=/init";
+/// What `hvc0-replay` says when the initrd is not a built-in one.
+pub const REPLAY_NOTE: &str = "hvmkit: --console-of-record hvc0-replay: only a built-in initrd copies the early log; yours must run `dmesg > /dev/hvc0` to get it (lines already shown on hvc0 then appear twice)";
+
+/// The initrd to boot for `preset`: `initrd` as it is, except that `hvc0-replay` gives a built-in one the `/init` that
+/// copies the early kernel log to `/dev/hvc0` ([`hypervkit_initrd::replay`]). With any other initrd the copy is the
+/// initrd's to make, and the second value is the note to print.
+#[must_use]
+pub fn preset_initrd(
+    preset: Option<ConsoleOfRecord>,
+    source: &InitrdSource,
+    initrd: Vec<u8>,
+) -> (Vec<u8>, Option<&'static str>) {
+    if preset != Some(ConsoleOfRecord::Hvc0Replay) {
+        return (initrd, None);
+    }
+    if matches!(source, InitrdSource::None | InitrdSource::Path(_)) {
+        return (initrd, Some(REPLAY_NOTE));
+    }
+    match hypervkit_initrd::replay::with_log_replay(&initrd) {
+        Some(replaying) => (replaying, None),
+        None => (initrd, Some(REPLAY_NOTE)),
+    }
+}
 /// Largest `--netvsc-trailing-pad`: the receive section a frame and its pad must fit
 /// (`hypervkit_netvsp::RECV_SECTION_SIZE`).
 pub const MAX_NETVSC_TRAILING_PAD: usize = hypervkit_monitor::netvsp::RECV_SECTION_SIZE as usize;
@@ -155,6 +178,8 @@ pub enum ConsoleOfRecord {
     Hvc0,
     /// The virtio console is the only console: [`CMDLINE_HVC0_ONLY`].
     Hvc0Only,
+    /// As `Hvc0Only`, and the guest copies the earlier kernel log to the console: [`preset_initrd`].
+    Hvc0Replay,
 }
 
 /// `--terminal-control`: whether the followed serial output of a `--serial-stdin` run keeps its terminal controls
@@ -783,6 +808,10 @@ RUN OPTIONS:
     --console-of-record hvc0-only
                             as hvc0 without the serial port: far fewer exits, and nothing the kernel logs before the
                             virtio console registers is shown; needs --console; not with --cmdline
+    --console-of-record hvc0-replay
+                            as hvc0-only, and a built-in initrd copies the earlier kernel log to hvc0 once it runs
+                            (after the lines already there). Your own initrd must run `dmesg > /dev/hvc0` itself.
+                            A guest that dies before /init shows nothing: the default, on the serial port, shows it
     --net                   put the virtio network device (an echo peer) on the PCI host
     --balloon               put the virtio memory balloon on the PCI host
     --balloon-target-pages <N>
@@ -1150,7 +1179,10 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         check_serial_stdin(
             stdin_console,
             mb_kernel.is_some() && !legacy_irq,
-            matches!(console_of_record, Some("hvc0" | "hvc0-only")),
+            matches!(
+                console_of_record,
+                Some("hvc0" | "hvc0-only" | "hvc0-replay")
+            ),
         )?;
     }
     let terminal_control = parse_terminal_control(terminal_control, serial_stdin, timestamps)?;
@@ -1332,9 +1364,10 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         None => None,
         Some("hvc0") => Some(ConsoleOfRecord::Hvc0),
         Some("hvc0-only") => Some(ConsoleOfRecord::Hvc0Only),
+        Some("hvc0-replay") => Some(ConsoleOfRecord::Hvc0Replay),
         Some(other) => {
             return usage(format!(
-                "--console-of-record: {other:?} is not a preset (hvc0 or hvc0-only)"
+                "--console-of-record: {other:?} is not a preset (hvc0, hvc0-only or hvc0-replay)"
             ));
         }
     };
@@ -1352,7 +1385,9 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         (Some(""), _) => return usage("--cmdline is empty"),
         (Some(c), _) => c.to_owned(),
         (None, Some(ConsoleOfRecord::Hvc0)) => CMDLINE_HVC0_RECORD.to_owned(),
-        (None, Some(ConsoleOfRecord::Hvc0Only)) => CMDLINE_HVC0_ONLY.to_owned(),
+        (None, Some(ConsoleOfRecord::Hvc0Only | ConsoleOfRecord::Hvc0Replay)) => {
+            CMDLINE_HVC0_ONLY.to_owned()
+        }
         (None, None) => DEFAULT_CMDLINE.to_owned(),
     };
     if framebuffer.is_some() && !explicit_cmdline {

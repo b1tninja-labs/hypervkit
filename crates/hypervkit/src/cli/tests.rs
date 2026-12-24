@@ -564,6 +564,51 @@ fn console_of_record_hvc0_only_leaves_the_serial_port_out() {
 }
 
 #[test]
+fn hvc0_replay_has_the_command_line_of_hvc0_only_and_changes_only_a_built_in_initrd() {
+    let replay = run(&[
+        "--kernel",
+        "k",
+        "--console",
+        "--console-of-record",
+        "hvc0-replay",
+    ])
+    .unwrap();
+    assert_eq!(replay.console_of_record, Some(ConsoleOfRecord::Hvc0Replay));
+    assert_eq!(replay.cmdline, CMDLINE_HVC0_ONLY);
+    assert!(
+        err(&["--kernel", "k", "--console-of-record", "hvc0-replay"]).contains("needs --console")
+    );
+    let plain = hypervkit_initrd::net::net_probe_initrd();
+    let built_in = InitrdSource::BuiltinNetProbe;
+    let own = InitrdSource::Path(PathBuf::from("own.cpio"));
+    for preset in [
+        None,
+        Some(ConsoleOfRecord::Hvc0),
+        Some(ConsoleOfRecord::Hvc0Only),
+    ] {
+        for source in [&built_in, &own, &InitrdSource::None] {
+            assert_eq!(
+                preset_initrd(preset, source, plain.clone()),
+                (plain.clone(), None)
+            );
+        }
+    }
+    let preset = Some(ConsoleOfRecord::Hvc0Replay);
+    let (changed, note) = preset_initrd(preset, &built_in, plain.clone());
+    assert_eq!(note, None);
+    assert_eq!(
+        Some(changed),
+        hypervkit_initrd::replay::with_log_replay(&plain)
+    );
+    for source in [&own, &InitrdSource::None] {
+        assert_eq!(
+            preset_initrd(preset, source, plain.clone()),
+            (plain.clone(), Some(REPLAY_NOTE))
+        );
+    }
+}
+
+#[test]
 fn console_of_record_preset() {
     let o = run(&["--kernel", "k", "--console", "--console-of-record", "hvc0"]).unwrap();
     assert_eq!(o.console_of_record, Some(ConsoleOfRecord::Hvc0));

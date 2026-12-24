@@ -1,6 +1,6 @@
 //! Small initramfs archives (newc cpio), built in memory, whose `/init` is a hand-assembled static program: a sleeper,
 //! writers and probes for the console, the network and KVP. This module holds the sleeper, the console writer, the raw
-//! frame sender, the shutdown helpers and the KVP daemon; [`net`] the network probe, [`tty`] the serial echo, and
+//! frame sender, the shutdown helpers and the KVP daemon; [`net`] the network probe, [`tty`] the serial echo, [`replay`] the early-log copy, and
 //! [`catalog`] names them all for the `hypervkit-initrd` tool.
 
 #![allow(clippy::doc_markdown)] // port numbers and register names are prose, not code
@@ -8,6 +8,7 @@
 
 pub mod catalog;
 pub mod net;
+pub mod replay;
 pub mod tty;
 
 /// The code at the entry point: `mov eax, 34` (`pause`), `syscall`, `jmp` back.

@@ -376,6 +376,10 @@ fn read_linux_inputs(options: &RunOptions) -> Result<(Vec<u8>, Vec<u8>), ExitCod
             Err(error) => return Err(usage_failure(&error)),
         },
     };
+    let (initrd, note) = cli::preset_initrd(options.console_of_record, &options.initrd, initrd);
+    if let Some(note) = note {
+        eprintln!("{note}");
+    }
     Ok((kernel, initrd))
 }
 

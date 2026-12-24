@@ -59,6 +59,31 @@ The boot makes no memory-mapped exit at all.
 line, the `hvc0` preset and the goldens are unchanged. Measured with the build that has it, five runs each in turn:
 default 40,941 exits and 3.50 s; `hvc0-only` 1,416 exits and 2.93 s.
 
+## `hvc0-replay`: the early log, copied once the guest is up
+
+`--console-of-record hvc0-replay` is the `hvc0-only` command line, and a built-in initrd's `/init` first reads the
+kernel log (`syslog(2)`), drops each line's priority, writes it to `/dev/hvc0` up to the line
+`printk: console [hvc0] enabled`, and runs the initrd's own `/init` (`hypervkit_initrd::replay`). Every other setting
+boots the same initrd bytes and command line as before. Five runs, in turn with five default ones:
+
+| | Exits (median) | Elapsed, s | `/init` runs at, s |
+|---|---:|---:|---:|
+| default | 40,947 | 3.36 | 0.70 |
+| `hvc0-replay` | 1,932 | 2.94 | 0.22 |
+
+- **The early log arrives.** Each of the five runs shows `Linux version` and the `BIOS-e820` memory map on `hvc0`; the
+  console received 20,833 bytes (3,771 without the copy) in 785 notifications, about 520 more exits than `hvc0-only`
+  and no more time that shows.
+- **Against the default serial log** (timestamps removed, one run of each): every line that differs comes from the
+  differing command line, initrd size, ACPI table and devices (the PCI console and its bus on one side, the serial
+  port and `earlycon` on the other). No other message is missing.
+- **No line is shown twice** in these runs: the copy stops at the console's registration line. The copy comes after the
+  lines that reached the console live, between two marker lines, so the console does not read in time order.
+- **A guest that dies before `/init` shows nothing.** For an early failure, use the default.
+- **Your own initrd** has to copy the log itself (`dmesg > /dev/hvc0`); the program says so when it starts. `dmesg`
+  writes the whole log, so lines already on `hvc0` then appear twice.
+- One run with `builtin-kvp-daemon` also showed the copy and then the daemon's own lines.
+
 ## What is left in the 1,416
 
 | Source | Exits |
@@ -73,7 +98,7 @@ Nothing here is per byte, and none of it is worth batching at this size.
 
 ## Options not built
 
-- **The early log without its cost.** It needs the messages before the virtio console to reach the host some other way:
+- **The early log as it happens.** `hvc0-replay` brings it late, and not at all from a guest that dies first. Seeing it as it is logged needs the messages before the virtio console to reach the host some other way:
   an early console on a device that takes many bytes per exit (a new device and a guest that has a driver for it at that
   point), or finding why the kernel does not use the UART FIFO, which would cut the serial line-status reads for the part
   of the log written after the port is identified.
