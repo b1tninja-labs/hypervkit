@@ -12,7 +12,7 @@
 //!
 //! # Unconfirmed, and what this module does about it
 //!
-//! - The config word `0x100` that selects the 5.0/4.0 list is not decoded in the doc: [`vss::host_versions`] takes a plain
+//! - The config word `0x100` that selects the 5.0/4.0 list is not decoded in the doc: `host_versions` takes a plain
 //!   `legacy` flag and does not name the word.
 //! - Operations 0, 1 and anything above 8 are unnamed: strict decode refuses them ([`IcError::Invalid`]), lenient decode
 //!   reports [`IcError::Unsupported`].
