@@ -787,6 +787,14 @@ impl Ne2k {
         pages < usize::from(self.pstop - self.pstart) && pages >= self.rx_free_pages()
     }
 
+    /// Raise the receive interrupt again for frames still unread in a full ring, for a caller that is holding a frame
+    /// back. A driver may read only some of the ring on one interrupt and wait for the next arrival to read on
+    /// (unconfirmed (from memory): `ei_receive` stops after a fixed number of frames), and no arrival can happen while
+    /// the caller waits for room.
+    pub fn rx_remind(&mut self) {
+        self.isr |= isr::PRX;
+    }
+
     /// Ring pages a frame of `len` bytes takes: `1 + (count >> 8)`, the figure `ei_receive` recomputes to check the
     /// next-page byte (unconfirmed (from memory); it differs from a plain round-up only when `count` is a multiple of 256).
     fn rx_pages(len: usize) -> usize {

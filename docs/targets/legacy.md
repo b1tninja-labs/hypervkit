@@ -1863,3 +1863,9 @@ The setup of 16.68 with `--serial-stdin`, a script typing on the console (`run2.
 **Observed.** `login:` after 150 s; `root` gets a shell with no password. `/etc/resolv.conf` names 10.0.2.3 (the NAT). `wget http://deb.debian.org/debian/README` returns 1197/1197 bytes: **the guest reaches the internet.** `apt-get update` starts `InRelease` (67.9 kB) from `debian-ports` and stalls at "Waiting for headers" until the deadline. `getent hosts deb.debian.org` exited 2 (not found) although `wget` resolved the same name; not investigated. The card: `rx 90 (dropped 354)`; the NAT: `frames out 444`, `tcp retransmits 13`, `timeouts 2`, 116,961 bytes to the guest. The disk overlay: 9,112 sectors, 0 refused.
 
 **Reading** (not tested): the NAT sends TCP data faster than the guest empties the NE2000's receive ring, and the model drops what does not fit, so the transfer spends its time in retransmission. The likely repair is to leave a frame queued at the switch port while the ring has no room for it.
+
+### 16.70 With frames held, nothing is dropped and `apt-get update` still stalls (2026-12-24, one partition, owner's word in chat)
+
+The script of 16.69 (`run3.py`) on the release build of ed64935, on the owner's word typed in this chat ("Run it"). Exit 0 at the deadline, 511,198 exits. `apt-get update` again stopped at 11.1 kB of 67.9 kB. The card: `rx 41 (dropped 0)`. The switch: the guest's port had taken 42 frames, 385,314 bytes were still queued for it and 156 more had been refused at the full queue. So the card took 41, held one and never had room again.
+
+**Reading** (from memory, not confirmed against the driver): the driver reads a limited number of frames for one receive interrupt and reads the rest after the next arrival, and holding frames meant no arrival, so the ring stayed full. The model now raises the receive interrupt again while a frame is held for room (`Ne2k::rx_remind`). Not yet run.

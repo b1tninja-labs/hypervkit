@@ -153,6 +153,11 @@ fn would_overflow_is_true_exactly_while_the_ring_has_no_room() {
     }
     assert_eq!(accepted, 8);
     assert_eq!(d.nic.counters().rx_overflow, 0, "asking changes nothing");
+    // A driver that acknowledged the receive interrupt with frames still unread gets it again on request.
+    d.out(7, 0xff);
+    assert!(!d.nic.irq_asserted());
+    d.nic.rx_remind();
+    assert!(d.nic.irq_asserted());
     assert_eq!(d.rx_poll().len(), 8);
     assert!(!d.nic.rx_would_overflow(f.len()));
     // A frame no drain would make room for, or that is dropped for another reason, is not worth keeping.

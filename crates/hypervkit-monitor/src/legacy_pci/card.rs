@@ -352,8 +352,14 @@ impl LegacyPci {
             let Some(frame) = next else {
                 break;
             };
-            let no_room = match &self.nic {
-                Nic::Ne2k(n) => n.rx_would_overflow(frame.len()),
+            let no_room = match &mut self.nic {
+                Nic::Ne2k(n) => {
+                    let full = n.rx_would_overflow(frame.len());
+                    if full {
+                        n.rx_remind();
+                    }
+                    full
+                }
                 Nic::E1000(n) => n.rx_full(),
             };
             if no_room {
