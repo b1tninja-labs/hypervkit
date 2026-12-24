@@ -2,7 +2,9 @@
 //! tables. No partition. A test that shows a finding is `#[ignore = "finding Fnn: ..."]` and fails with `--ignored`.
 
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
 
 use hypervkit_monitor::assemble::VmConfig;
 use hypervkit_monitor::assemble::multiboot_boot::{

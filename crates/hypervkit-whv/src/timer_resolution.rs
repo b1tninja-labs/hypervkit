@@ -87,13 +87,13 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::TimerResolution;
-    use std::sync::mpsc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     /// The mean wake interval of 1 ms timeouts over `window`, in milliseconds.
+    #[cfg(windows)]
     fn mean_wake_ms(window: Duration) -> f64 {
-        let (_keep, rx) = mpsc::channel::<()>();
-        let start = Instant::now();
+        let (_keep, rx) = std::sync::mpsc::channel::<()>();
+        let start = std::time::Instant::now();
         let mut wakes = 0u32;
         while start.elapsed() < window {
             let _ = rx.recv_timeout(Duration::from_millis(1));
