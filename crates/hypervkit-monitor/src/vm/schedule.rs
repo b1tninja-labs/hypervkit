@@ -6,7 +6,6 @@ use super::{
     Hypervisor, Monitor, NET_POLL, OUTBOX_RETRY, POWER_OFF_GRACE, POWER_OFF_LINES, REPLY_POLL,
     WakeReason,
 };
-use crate::chipset_host::ChipsetHost;
 use crate::pci_host::PciHost;
 use hypervkit_ic::IcChannel;
 use std::time::{Duration, Instant};
@@ -107,13 +106,18 @@ impl Monitor {
         if self.channels.iter().any(IcChannel::awaiting_reply) || self.watching_for_power_off() {
             consider(self.last_service + REPLY_POLL, WakeReason::Poll);
         }
-        if let Some(at) = self.chipset.as_ref().and_then(ChipsetHost::next_due) {
+        if let Some(at) = self.chipset.as_ref().and_then(|c| c.next_due()) {
             consider(at, WakeReason::Timer);
         }
-        if let Some(chipset) = self.chipset.as_ref().filter(|c| c.peek_extint().is_some()) {
+        if let Some(extint) = self
+            .chipset
+            .as_ref()
+            .and_then(|c| c.extint())
+            .filter(|e| e.peek().is_some())
+        {
             // A PIC vector waits for processor 0 to be parked; the cancel that should park it may have been missed, and a
             // processor halted after an interrupt-window request never gets its exit.
-            let every = if chipset.extint_window_armed() {
+            let every = if extint.window_armed() {
                 EXTINT_ARMED_RECHECK
             } else {
                 EXTINT_RETRY

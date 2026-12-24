@@ -9,8 +9,8 @@ use super::{
 #[cfg(doc)]
 use crate::assemble::VmConfig;
 use crate::bus::PortBus;
-use crate::chipset_host::ChipsetHost;
 use crate::clock::Clock;
+use crate::device::InterruptController;
 use crate::msr::MsrHandler;
 use crate::pci_host::PciHost;
 use hypervkit_ic::proto::IcProfile;
@@ -80,7 +80,7 @@ pub(crate) struct Monitor {
     /// The PCI bus and its console, when the VM was configured with one.
     pub(crate) pci: Option<PciHost>,
     /// The I/O APIC, HPET and RTC, when [`VmConfig::chipset`] asked for them.
-    pub(crate) chipset: Option<ChipsetHost>,
+    pub(crate) chipset: Option<Box<dyn InterruptController>>,
     /// The MSRs the monitor answers itself (`crate::msr`).
     pub(crate) msrs: MsrHandler,
     /// Where processor threads and wakers send; the monitor holds the sender so that it can hand out [`Waker`]s.
@@ -267,10 +267,10 @@ impl Monitor {
             return;
         };
         if !bytes.is_empty() {
-            chipset.push_com1_input(&bytes);
+            chipset.push_serial_input(&bytes);
         }
         self.serial_backlog
-            .store(chipset.com1_queued_input(), Ordering::Release);
+            .store(chipset.serial_input_queued(), Ordering::Release);
     }
 
     /// Moves what [`ConsoleInput::push`] queued into the console.

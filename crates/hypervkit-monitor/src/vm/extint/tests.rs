@@ -159,18 +159,19 @@ fn monitor_with_pit(vectors: usize, control: u8) -> (Monitor, Arc<ManualClock>) 
         clock.advance(Duration::from_micros(1500));
         assert!(host.sync().is_empty());
     }
-    m.chipset = Some(host);
+    m.chipset = Some(Box::new(host));
     (m, clock)
 }
 
 fn queued(m: &Monitor) -> Option<u8> {
-    m.chipset.as_ref().unwrap().peek_extint()
+    m.chipset.as_ref().unwrap().host().peek_extint()
 }
 
 fn counts(m: &Monitor) -> crate::ExtIntReport {
     m.chipset
         .as_ref()
         .unwrap()
+        .host()
         .report()
         .legacy
         .unwrap()
@@ -254,7 +255,10 @@ fn a_processor_that_cannot_take_it_gets_one_interrupt_window_request_and_the_vec
             "{label}"
         );
         assert_eq!(queued(&m), Some(0x20), "{label}: the vector waits");
-        assert!(m.chipset.as_ref().unwrap().extint_window_armed(), "{label}");
+        assert!(
+            m.chipset.as_ref().unwrap().host().extint_window_armed(),
+            "{label}"
+        );
         let c = counts(&m);
         assert_eq!((c.injected, c.deferred), (0, 1), "{label}");
         // Asked for once: another pass while the request is armed writes nothing.
@@ -270,7 +274,7 @@ fn the_interrupt_window_exit_clears_the_request_and_injects_when_the_processor_c
     let (mut m, _) = monitor_with(1);
     let hv = Fake::new(2); // IF clear
     m.deliver_extint(&hv, Some(0));
-    assert!(m.chipset.as_ref().unwrap().extint_window_armed());
+    assert!(m.chipset.as_ref().unwrap().host().extint_window_armed());
     *hv.rflags.lock().unwrap() = IF | 2; // the guest executed sti
     let mut words = [0u64; 28];
     words[0] = u64::from(EXIT_INTERRUPT_WINDOW);
@@ -281,7 +285,7 @@ fn the_interrupt_window_exit_clears_the_request_and_injects_when_the_processor_c
     let step = m.handle_exit(&hv, 0, &ExitContext::from_bytes(&bytes));
     assert!(matches!(step, Step::Continue));
     assert_eq!(queued(&m), None);
-    assert!(!m.chipset.as_ref().unwrap().extint_window_armed());
+    assert!(!m.chipset.as_ref().unwrap().host().extint_window_armed());
     let c = counts(&m);
     assert_eq!((c.injected, c.deferred, c.window_exits), (1, 1, 1));
     assert_eq!(
@@ -308,7 +312,7 @@ fn an_interrupt_window_exit_without_a_chipset_is_not_answered() {
 fn a_second_vector_is_asked_for_through_a_window_after_the_first_is_injected() {
     let (mut m, _) = monitor_with(2);
     assert_eq!(queued(&m), Some(0x24));
-    assert!(m.chipset.as_ref().unwrap().extint_backlog());
+    assert!(m.chipset.as_ref().unwrap().host().extint_backlog());
     let hv = Fake::new(IF | 2);
     m.deliver_extint(&hv, Some(0));
     assert_eq!(
@@ -350,7 +354,7 @@ fn with_a_window_armed_the_cancel_is_repeated_only_every_armed_recheck() {
     let (mut m, clock) = monitor_with(1);
     let hv = Fake::new(2);
     m.deliver_extint(&hv, Some(0));
-    assert!(m.chipset.as_ref().unwrap().extint_window_armed());
+    assert!(m.chipset.as_ref().unwrap().host().extint_window_armed());
     m.deliver_extint(&hv, None);
     assert_eq!(hv.cancels(), [0], "the first one is not rate limited");
     clock.advance(
@@ -377,19 +381,19 @@ fn an_injection_spends_the_window_request_so_the_next_vector_is_not_throttled() 
     let (mut m, clock) = monitor_with(1);
     let hv = Fake::new(2); // IF clear: the window is requested
     m.deliver_extint(&hv, Some(0));
-    assert!(m.chipset.as_ref().unwrap().extint_window_armed());
+    assert!(m.chipset.as_ref().unwrap().host().extint_window_armed());
     *hv.rflags.lock().unwrap() = IF | 2; // the guest executed sti; the periodic cancel finds it parked
     m.service_parked(&hv, WakeReason::Cancelled, Some(0));
     assert_eq!(queued(&m), None);
     assert_eq!(counts(&m).injected, 1);
     assert!(
-        !m.chipset.as_ref().unwrap().extint_window_armed(),
+        !m.chipset.as_ref().unwrap().host().extint_window_armed(),
         "the injection spent the request"
     );
     // The guest's handler ends with an EOI; the next PIT period ends: a new vector waits, and the processor is cancelled at once, twice, with no wait.
-    out(m.chipset.as_mut().unwrap(), 0x20, 0x20);
+    out(m.chipset.as_mut().unwrap().host_mut(), 0x20, 0x20);
     clock.advance(Duration::from_millis(11));
-    assert!(m.chipset.as_mut().unwrap().sync().is_empty());
+    assert!(m.chipset.as_mut().unwrap().host_mut().sync().is_empty());
     assert_eq!(queued(&m), Some(0x20));
     m.deliver_extint(&hv, None);
     m.deliver_extint(&hv, None);
@@ -408,7 +412,9 @@ fn nothing_happens_without_a_waiting_vector_or_without_the_route() {
     let clock = Arc::new(ManualClock::new());
     let mut plain = Monitor::new(GuestMemory::new(1 << 16).unwrap(), clock.clone(), 1);
     plain.deliver_extint(&hv, Some(0));
-    plain.chipset = Some(ChipsetHost::new(clock, 1_800_000_000).with_legacy(None, &[]));
+    plain.chipset = Some(Box::new(
+        ChipsetHost::new(clock, 1_800_000_000).with_legacy(None, &[]),
+    ));
     plain.deliver_extint(&hv, None);
     assert!(hv.writes().is_empty() && hv.cancels().is_empty());
 }
@@ -432,10 +438,10 @@ fn a_failed_read_or_write_is_counted_logged_and_the_vector_stays_queued() {
     let c = counts(&m);
     assert_eq!((c.failures, c.deferred, c.injected), (3, 0, 0));
     assert!(
-        !m.chipset.as_ref().unwrap().extint_window_armed(),
+        !m.chipset.as_ref().unwrap().host().extint_window_armed(),
         "not armed: it will be asked again"
     );
-    let log = m.chipset.as_ref().unwrap().report().log;
+    let log = m.chipset.as_ref().unwrap().host().report().log;
     assert!(
         log.iter()
             .any(|l| l.contains("reading the interrupt state")),
@@ -528,13 +534,13 @@ fn monitor_with_ide() -> Monitor {
         .with_legacy(Some(ide), &[])
         .with_extint_delivery();
     init_pic(&mut host);
-    m.chipset = Some(host);
+    m.chipset = Some(Box::new(host));
     m
 }
 
 /// A port write the way the monitor serves an `out` exit: the access, then the sync that follows every exit.
 fn out_sync(m: &mut Monitor, port: u16, value: u8) {
-    let host = m.chipset.as_mut().unwrap();
+    let host = m.chipset.as_mut().unwrap().host_mut();
     out(host, port, value);
     assert!(
         host.sync().is_empty(),
@@ -569,7 +575,7 @@ fn an_ide_command_completion_is_injected_as_vector_0x2e_into_a_parked_processor_
     );
     assert_eq!(queued(&m), None);
     // The guest's handler: status read (the acknowledge), data, the two EOIs.
-    let host = m.chipset.as_mut().unwrap();
+    let host = m.chipset.as_mut().unwrap().host_mut();
     let read = IoAccess {
         write: false,
         size: 1,

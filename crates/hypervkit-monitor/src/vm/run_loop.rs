@@ -1,7 +1,6 @@
 //! The processor threads and the monitor's loop over them: what a thread sends, what the monitor answers, and [`run_vps`].
 
 use super::{Ending, Hypervisor, Monitor, Step, WakeReason};
-use crate::chipset_host::ChipsetHost;
 use hypervkit_whv::{ExitContext, Run, TimerResolution};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -23,7 +22,7 @@ fn wants_fine_timer(monitor: &Monitor) -> bool {
     monitor
         .chipset
         .as_ref()
-        .is_some_and(ChipsetHost::has_legacy)
+        .is_some_and(|c| c.wants_fine_timer())
 }
 
 /// A message to the monitor: from a processor thread, or from a [`ConsoleInput`].
@@ -323,7 +322,7 @@ mod timer_tests {
     fn monitor(chipset: Option<fn(Arc<ManualClock>) -> ChipsetHost>) -> Monitor {
         let clock = Arc::new(ManualClock::new());
         let mut m = Monitor::new(GuestMemory::new(1 << 16).unwrap(), clock.clone(), 1);
-        m.chipset = chipset.map(|make| make(clock));
+        m.chipset = chipset.map(|make| Box::new(make(clock)) as _);
         m
     }
 

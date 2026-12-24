@@ -795,7 +795,7 @@ fn in_byte(port: u16, rax: u64, rip: u64) -> ExitContext {
 
 fn chipset_monitor(cpus: u32) -> (Monitor, Arc<ManualClock>) {
     let (mut m, clock) = monitor(cpus);
-    m.chipset = Some(ChipsetHost::new(clock.clone(), 1_800_000_000));
+    m.chipset = Some(Box::new(ChipsetHost::new(clock.clone(), 1_800_000_000)));
     (m, clock)
 }
 
@@ -828,7 +828,7 @@ fn with_a_chipset_the_rtc_ports_reach_the_clock_chip_and_are_counted() {
     );
     assert_eq!(m.bus.counts().get(&0x70), Some(&1));
     assert_eq!(m.bus.counts().get(&0x71), Some(&1));
-    assert_eq!(m.chipset.as_ref().unwrap().report().rtc_accesses, 2);
+    assert_eq!(m.chipset.as_ref().unwrap().host().report().rtc_accesses, 2);
 }
 
 #[test]
@@ -845,7 +845,7 @@ fn the_chipset_pages_are_served_through_the_memory_path_and_hostile_sizes_are_re
     // Any other address is still nobody's.
     assert_eq!(m.mmio_load(0xFEE0_0000, 4), None);
     assert!(!m.mmio_store(0x1000, 4, 0));
-    assert_eq!(m.chipset.as_ref().unwrap().report().refused, 10);
+    assert_eq!(m.chipset.as_ref().unwrap().host().report().refused, 10);
 }
 
 #[test]
@@ -905,7 +905,7 @@ fn an_interrupt_the_platform_refuses_is_counted_not_fatal() {
     assert!(m.mmio_store(HPET_BASE + 0x108, 8, 10));
     clock.advance(Duration::from_millis(1));
     assert!(m.wake_if_due(&hv));
-    let report = m.chipset.as_ref().unwrap().report();
+    let report = m.chipset.as_ref().unwrap().host().report();
     assert_eq!(report.request_failures, 1);
 }
 
@@ -915,7 +915,7 @@ fn an_apic_eoi_exit_reaches_the_chipset_when_there_is_one_and_ends_the_run_when_
     let hv = Fake::new(1);
     let eoi = with_word(exit(EXIT_APIC_EOI, 0x300), 0, 0x60);
     assert_eq!(m.handle_exit(&hv, 0, &eoi), Step::Continue);
-    assert_eq!(m.chipset.as_ref().unwrap().report().eois, 1);
+    assert_eq!(m.chipset.as_ref().unwrap().host().report().eois, 1);
     assert!(
         hv.answers.lock().unwrap().is_empty(),
         "no register was written for it"
@@ -3380,7 +3380,9 @@ mod serial_merge {
 
     fn legacy_monitor(follow: Option<&Seen>) -> (Monitor, Arc<ManualClock>) {
         let (mut m, clock) = monitor(1);
-        m.chipset = Some(ChipsetHost::new(clock.clone(), 1_800_000_000).with_legacy(None, &[]));
+        m.chipset = Some(Box::new(
+            ChipsetHost::new(clock.clone(), 1_800_000_000).with_legacy(None, &[]),
+        ));
         if let Some(seen) = follow {
             m.configure_services(&VmConfig {
                 follow: Some(FollowHandle::new(seen.clone())),
@@ -3522,7 +3524,7 @@ mod serial_merge {
             ..VmConfig::default()
         });
         let (mut chipset, clock) = monitor(1);
-        chipset.chipset = Some(ChipsetHost::new(clock, 1_800_000_000)); // no with_legacy
+        chipset.chipset = Some(Box::new(ChipsetHost::new(clock, 1_800_000_000))); // no with_legacy
         chipset.configure_services(&VmConfig {
             follow: Some(FollowHandle::new(seen_chipset.clone())),
             ..VmConfig::default()
@@ -3581,7 +3583,7 @@ mod serial_merge {
     fn the_serial_cap_applies_to_com1_bytes_counts_the_rest_and_tells_the_sink_once() {
         let seen = Seen::default();
         let (mut m, _) = legacy_monitor(Some(&seen));
-        let chipset = m.chipset.as_mut().unwrap();
+        let chipset = m.chipset.as_mut().unwrap().host_mut();
         let access = IoAccess {
             write: true,
             size: 1,
@@ -4877,11 +4879,11 @@ mod legacy_nic {
 
     fn setup() -> (Monitor, Arc<Mutex<Wire>>) {
         let (mut m, clock) = monitor(1);
-        m.chipset = Some(
+        m.chipset = Some(Box::new(
             ChipsetHost::new(clock, 1_800_000_000)
                 .with_legacy(None, &[])
                 .with_nic_irq(11),
-        );
+        ));
         let mut pci =
             LegacyPci::new(LegacyNicKind::E1000, [0x52, 0x54, 0, 0x12, 0x34, 0x56]).unwrap();
         let wire = Arc::new(Mutex::new(Wire::default()));
@@ -4892,7 +4894,7 @@ mod legacy_nic {
             write: true,
             size: 1,
         };
-        let chipset = m.chipset.as_mut().unwrap();
+        let chipset = m.chipset.as_mut().unwrap().host_mut();
         for (port, value) in [
             (0x20u16, 0x11u64),
             (0x21, 0x20),
@@ -4970,7 +4972,7 @@ mod legacy_nic {
             m.mmio_load(E1000_MEM_BASE + u64::from(e::ICR), 4).unwrap() & u64::from(e::INT_RXT0),
             0
         );
-        let chipset = m.chipset.as_mut().unwrap();
+        let chipset = m.chipset.as_mut().unwrap().host_mut();
         chipset.port_io(
             0xa0,
             IoAccess {
@@ -5017,7 +5019,9 @@ mod legacy_nic {
             "{log:?}"
         );
         let (mut bare, clock) = monitor(1);
-        bare.chipset = Some(ChipsetHost::new(clock, 1_800_000_000).with_legacy(None, &[]));
+        bare.chipset = Some(Box::new(
+            ChipsetHost::new(clock, 1_800_000_000).with_legacy(None, &[]),
+        ));
         let log = bare
             .report(Ending::Deadline, Duration::ZERO)
             .chipset

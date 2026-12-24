@@ -14,6 +14,7 @@ pub mod assemble;
 pub mod bus;
 pub mod chipset_host;
 pub mod clock;
+pub mod device;
 pub mod devices;
 pub mod empty_pci;
 pub mod fb;

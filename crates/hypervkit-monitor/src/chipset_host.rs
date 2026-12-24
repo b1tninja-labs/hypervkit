@@ -67,6 +67,7 @@
 
 use crate::bus::{IoAccess, PortBus, merge_read};
 use crate::clock::Clock;
+use crate::device::{self, Device, InterruptController, InterruptSink};
 use crate::devices::Uart16550;
 use hypervkit_chipset::cmos_map;
 use hypervkit_chipset::hpet::{self, Hpet, HpetConfig, Route};
@@ -79,7 +80,8 @@ use hypervkit_chipset::uart::Uart16550Rx;
 use hypervkit_chipset::{Clock as ChipsetClock, TimeSource};
 use hypervkit_virtio::ata::{self, AtaCompat, AtaDisk, AtaStats};
 use hypervkit_virtio::blk::{BlkError, BlockBackend};
-use hypervkit_whv::{DestinationMode, InterruptControl, InterruptType, TriggerMode};
+use hypervkit_whv::{DestinationMode, GuestMemory, InterruptControl, InterruptType, TriggerMode};
+use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1300,6 +1302,130 @@ pub fn to_control(delivery: &Delivery) -> Option<InterruptControl> {
         destination: u32::from(delivery.dest),
         vector: u32::from(delivery.vector),
     })
+}
+
+impl Device for ChipsetHost {
+    fn answers_port(&mut self, port: u16) -> bool {
+        self.claims_port_here(port)
+    }
+
+    fn access_port(&mut self, port: u16, access: IoAccess, rax: u64, bus: &mut PortBus) -> u64 {
+        self.serve_port(bus, port, access, rax)
+    }
+
+    // The chipset answers every access in its pages, a refused one with all ones, so being asked first it has them.
+    fn load(&mut self, gpa: u64, size: usize, _memory: &mut GuestMemory) -> Option<u64> {
+        self.mmio_read(gpa, size)
+    }
+
+    fn store(&mut self, gpa: u64, size: usize, value: u64, _memory: &mut GuestMemory) -> bool {
+        self.mmio_write(gpa, size, value)
+    }
+}
+
+impl InterruptController for ChipsetHost {
+    fn as_device(&mut self) -> &mut dyn Device {
+        self
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn sync(&mut self, out: &mut dyn InterruptSink) {
+        // The inherent `sync` returns what is due; a refusal goes back into the chipset's own count and log.
+        for control in Self::sync(self) {
+            if let Err(error) = out.fixed(control) {
+                self.request_failed(&control, &error.0);
+            }
+        }
+    }
+
+    fn eoi(&mut self, vector: u8) {
+        Self::eoi(self, vector);
+    }
+
+    fn extint(&self) -> Option<&dyn device::ExtInt> {
+        Some(self)
+    }
+
+    fn extint_mut(&mut self) -> Option<&mut dyn device::ExtInt> {
+        Some(self)
+    }
+
+    fn claims_mmio(&self, gpa: u64) -> bool {
+        Self::claims_mmio(gpa)
+    }
+
+    fn next_due(&self) -> Option<Duration> {
+        Self::next_due(self)
+    }
+
+    fn wants_fine_timer(&self) -> bool {
+        self.has_legacy()
+    }
+
+    fn reset_requested(&self) -> bool {
+        self.pc_reset_requested()
+    }
+
+    fn set_nic_line(&mut self, level: bool) {
+        Self::set_nic_line(self, level);
+    }
+
+    fn push_serial_input(&mut self, bytes: &[u8]) {
+        self.push_com1_input(bytes);
+    }
+
+    fn serial_input_queued(&self) -> usize {
+        self.com1_queued_input()
+    }
+}
+
+/// The monitor's tests built the chipset themselves and look into it; the monitor itself cannot.
+#[cfg(test)]
+impl dyn InterruptController {
+    pub(crate) fn host(&self) -> &ChipsetHost {
+        self.as_any().downcast_ref().expect("the chipset host")
+    }
+
+    pub(crate) fn host_mut(&mut self) -> &mut ChipsetHost {
+        self.as_any_mut().downcast_mut().expect("the chipset host")
+    }
+}
+
+impl device::ExtInt for ChipsetHost {
+    fn peek(&self) -> Option<u8> {
+        self.peek_extint()
+    }
+
+    fn window_armed(&self) -> bool {
+        self.extint_window_armed()
+    }
+
+    fn injected(&mut self) {
+        self.extint_injected();
+    }
+
+    fn deferred(&mut self) {
+        self.extint_deferred();
+    }
+
+    fn window_exit(&mut self) {
+        self.extint_window_exit();
+    }
+
+    fn stop_requested(&mut self) {
+        self.extint_stop_requested();
+    }
+
+    fn failed(&mut self, why: &str) {
+        self.extint_failed(why);
+    }
 }
 
 #[cfg(test)]

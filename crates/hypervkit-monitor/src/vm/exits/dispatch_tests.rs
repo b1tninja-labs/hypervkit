@@ -108,7 +108,7 @@ fn monitor(cpus: u32) -> (Monitor, Arc<ManualClock>) {
 
 fn chipset_monitor(cpus: u32) -> (Monitor, Arc<ManualClock>) {
     let (mut m, clock) = monitor(cpus);
-    m.chipset = Some(ChipsetHost::new(clock.clone(), 1_800_000_000));
+    m.chipset = Some(Box::new(ChipsetHost::new(clock.clone(), 1_800_000_000)));
     (m, clock)
 }
 
@@ -629,11 +629,11 @@ fn a_target_equal_to_the_cpu_count_is_out_of_range() {
 
 fn legacy_pc_monitor() -> Monitor {
     let (mut m, clock) = monitor(1);
-    m.chipset = Some(
+    m.chipset = Some(Box::new(
         ChipsetHost::new(clock, 1_800_000_000)
             .with_legacy(None, &[])
             .with_legacy_pc(64 << 20),
-    );
+    ));
     m
 }
 

@@ -7,7 +7,7 @@ use super::route::Route;
 use super::string_io::{StringMemory, StringPort, answer_string_io};
 use super::{EXIT_APIC_EOI, Ending, Hypervisor, Mem, Monitor, Step, next_rip};
 use crate::bus::IoAccess;
-use crate::chipset_host::ChipsetHost;
+use crate::device::{DeliveryError, InterruptSink};
 use crate::msr::MsrOutcome;
 use hypervkit_vmbus::hypercall::Effect;
 use hypervkit_whv::{
@@ -81,8 +81,8 @@ impl Monitor {
             EXIT_INTERRUPT_WINDOW if self.chipset.is_some() => {
                 // The processor can take the external interrupt the monitor asked to be told about: the request is spent
                 // and the delivery below injects the waiting vector (`vm::extint`).
-                if let Some(chipset) = self.chipset.as_mut() {
-                    chipset.extint_window_exit();
+                if let Some(extint) = self.chipset.as_mut().and_then(|c| c.extint_mut()) {
+                    extint.window_exit();
                 }
                 Ok(())
             }
@@ -114,11 +114,7 @@ impl Monitor {
         }
         // The 8042 command 0xFE and port 0x92 bit 0 are I/O port writes, so the exit that wrote one is the one to end on.
         // `pc_reset_requested` is false without the legacy PC devices: Linux and every other path never gets here.
-        if exit.reason == EXIT_IO_PORT
-            && self
-                .chipset
-                .as_ref()
-                .is_some_and(ChipsetHost::pc_reset_requested)
+        if exit.reason == EXIT_IO_PORT && self.chipset.as_ref().is_some_and(|c| c.reset_requested())
         {
             return Step::End(Ending::GuestReset);
         }
@@ -139,11 +135,7 @@ impl Monitor {
             nic.pump(&mut Mem(&mut self.memory));
             chipset.set_nic_line(nic.irq_asserted());
         }
-        for control in chipset.sync() {
-            if let Err(error) = hv.request_interrupt(control) {
-                chipset.request_failed(&control, &format!("{error:?}"));
-            }
-        }
+        chipset.sync(&mut PlatformSink(hv));
     }
 
     /// Injects the MSI-X messages the console has raised (or that the guest's unmasking released). A message that does
@@ -191,7 +183,10 @@ impl Monitor {
         let access = exit
             .memory_access()
             .ok_or_else(|| "memory exit without detail".to_string())?;
-        let chipset_hit = self.chipset.is_some() && ChipsetHost::claims_mmio(access.gpa);
+        let chipset_hit = self
+            .chipset
+            .as_ref()
+            .is_some_and(|c| c.claims_mmio(access.gpa));
         if !chipset_hit && self.pci.is_none() && self.bus.legacy_pci().is_none() {
             return Err(format!(
                 "memory access at {:#x} with no PCI host",
@@ -270,7 +265,7 @@ impl Monitor {
     /// The devices, in the order they are asked ([`Route`]).
     pub(crate) fn route(&mut self) -> (Route<'_>, &mut GuestMemory) {
         let route = Route {
-            chipset: self.chipset.as_mut(),
+            chipset: self.chipset.as_deref_mut().map(|c| c as _),
             pci: self.pci.as_mut(),
             bus: &mut self.bus,
         };
@@ -441,6 +436,17 @@ impl StringMemory for GuestStringMemory<'_> {
         } else {
             Err(super::string_io::MemFault)
         }
+    }
+}
+
+/// The platform as the chipset's sink.
+struct PlatformSink<'a, H>(&'a H);
+
+impl<H: Hypervisor> InterruptSink for PlatformSink<'_, H> {
+    fn fixed(&mut self, control: InterruptControl) -> Result<(), DeliveryError> {
+        self.0
+            .request_interrupt(control)
+            .map_err(|error| DeliveryError(format!("{error:?}")))
     }
 }
 

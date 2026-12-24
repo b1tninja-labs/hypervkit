@@ -3,6 +3,7 @@
 use super::config::{GuestDialect, VmConfig, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE};
 use super::offers::{build_host, configured_services};
 use super::run_report::{ChannelSummary, RunReport, WindowsDiskReport};
+use crate::chipset_host::ChipsetHost;
 use crate::pci_host::PciHost;
 use crate::vm::{Ending, Monitor, Request, WakeReason};
 use hypervkit_ic::EngineHost;
@@ -126,14 +127,18 @@ impl Monitor {
 
     /// The chipset's report, with one more line for a legacy network card when there is one (so the default report is as it was).
     fn chipset_report(&self) -> Option<crate::chipset_host::ChipsetReport> {
-        self.chipset.as_ref().map(|c| {
-            let mut report = c.report();
-            if let Some(card) = self.bus.legacy_pci() {
-                report.log.push(card.report_line());
-                report.log.push(card.trace_line());
-            }
-            report
-        })
+        self.chipset
+            .as_ref()?
+            .as_any()
+            .downcast_ref()
+            .map(|c: &ChipsetHost| {
+                let mut report = c.report();
+                if let Some(card) = self.bus.legacy_pci() {
+                    report.log.push(card.report_line());
+                    report.log.push(card.trace_line());
+                }
+                report
+            })
     }
 
     pub(crate) fn report(&self, ending: Ending, elapsed: Duration) -> RunReport {

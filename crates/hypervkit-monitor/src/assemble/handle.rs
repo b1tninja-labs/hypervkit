@@ -450,7 +450,7 @@ impl Vm {
             }
         });
         let mut monitor = Monitor::new(memory, clock, u32::from(cpus));
-        monitor.chipset = chipset;
+        monitor.chipset = chipset.map(|host| Box::new(host) as _);
         monitor.bus.set_sleep_regs(SleepRegs::new(
             SLEEP_CONTROL_PORT,
             SLEEP_STATUS_PORT,

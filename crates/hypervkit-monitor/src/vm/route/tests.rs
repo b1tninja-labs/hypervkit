@@ -39,7 +39,7 @@ fn card() -> LegacyPci {
 #[test]
 fn a_bar_over_the_chipset_does_not_take_its_pages() {
     let mut m = monitor();
-    m.chipset = Some(ChipsetHost::new(Arc::new(ManualClock::new()), 0));
+    m.chipset = Some(Box::new(ChipsetHost::new(Arc::new(ManualClock::new()), 0)));
     m.set_pci(Some(balloon_at(IOAPIC_BASE)));
     assert!(m.mmio_store(IOAPIC_BASE, 4, 1));
     // The I/O APIC's version register, and all ones for an access it refuses.

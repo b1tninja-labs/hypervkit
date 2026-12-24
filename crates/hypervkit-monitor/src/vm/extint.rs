@@ -35,7 +35,7 @@
 //! the request.
 //!
 //! Only processor 0 receives them (the PIC is wired to the boot processor). Everything here is inert unless
-//! [`ChipsetHost::with_extint_delivery`] was used, which `VmConfig::legacy_irq` does.
+//! [`crate::chipset_host::ChipsetHost::with_extint_delivery`] was used, which `VmConfig::legacy_irq` does.
 
 use super::{Hypervisor, Monitor};
 use hypervkit_whv::{
@@ -79,10 +79,10 @@ impl Monitor {
     /// - Processor 0 not parked: it is cancelled so that it parks (at most every [`EXTINT_ARMED_RECHECK`] while a window is
     ///   armed).
     pub(crate) fn deliver_extint(&mut self, hv: &impl Hypervisor, parked: Option<u32>) {
-        let Some(chipset) = self.chipset.as_mut() else {
+        let Some(extint) = self.chipset.as_mut().and_then(|c| c.extint_mut()) else {
             return;
         };
-        let Some(vector) = chipset.peek_extint() else {
+        let Some(vector) = extint.peek() else {
             return;
         };
         if parked != Some(0) {
@@ -91,13 +91,13 @@ impl Monitor {
             // existed, and `sti; pause` reported `window exits 0`), so the
             // cancel is repeated at a slow rate: [`EXTINT_ARMED_RECHECK`].
             let now = self.clock.now();
-            let due = !chipset.extint_window_armed()
+            let due = !extint.window_armed()
                 || self
                     .extint_last_stop
                     .is_none_or(|at| now.saturating_sub(at) >= EXTINT_ARMED_RECHECK);
             if due {
                 self.extint_last_stop = Some(now);
-                chipset.extint_stop_requested();
+                extint.stop_requested();
                 hv.cancel(0);
             }
             return;
@@ -114,11 +114,11 @@ impl Monitor {
         let [rflags, interrupt_state, pending, activity] = match state.as_deref() {
             Ok([a, b, c, d]) => [a.as_u64(), b.as_u64(), c.as_u64(), d.as_u64()],
             Ok(other) => {
-                chipset.extint_failed(&format!("{} registers read back", other.len()));
+                extint.failed(&format!("{} registers read back", other.len()));
                 return;
             }
             Err(error) => {
-                chipset.extint_failed(&format!("reading the interrupt state: {error:?}"));
+                extint.failed(&format!("reading the interrupt state: {error:?}"));
                 return;
             }
         };
@@ -136,19 +136,19 @@ impl Monitor {
             }
             match hv.set_registers(0, &writes) {
                 Ok(()) => {
-                    chipset.extint_injected();
-                    if chipset.peek_extint().is_none() {
+                    extint.injected();
+                    if extint.peek().is_none() {
                         return;
                     }
                     // More vectors wait, and one interruption is pending now: ask to be told when the next can go.
                 }
                 Err(error) => {
-                    chipset.extint_failed(&format!("writing the pending interruption: {error:?}"));
+                    extint.failed(&format!("writing the pending interruption: {error:?}"));
                     return;
                 }
             }
         }
-        if chipset.extint_window_armed() {
+        if extint.window_armed() {
             return;
         }
         let ask = hv.set_registers(
@@ -159,9 +159,9 @@ impl Monitor {
             )],
         );
         match ask {
-            Ok(()) => chipset.extint_deferred(),
+            Ok(()) => extint.deferred(),
             Err(error) => {
-                chipset.extint_failed(&format!("asking for an interrupt window: {error:?}"));
+                extint.failed(&format!("asking for an interrupt window: {error:?}"));
             }
         }
     }

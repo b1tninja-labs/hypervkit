@@ -187,6 +187,7 @@ const ASSEMBLY: &str = "hypervkit-monitor";
 const MODULES: &[(&str, Layer)] = &[
     ("bus", Layer::Core),
     ("clock", Layer::Core),
+    ("device", Layer::Core),
     ("follow", Layer::Core),
     ("memory", Layer::Core),
     ("msr", Layer::Core),
@@ -238,7 +239,6 @@ const MODULE_ALLOW: &[(&str, &str)] = &[
     ("bus", "legacy_pci"),
     ("chipset_host", "hypervkit-virtio"),
     ("pci_host", "hypervkit-virtio"),
-    ("vm", "chipset_host"),
     ("vm", "hypervkit-boot"),
     ("vm", "hypervkit-netvsp"),
     ("vm", "hypervkit-vmbus"),

@@ -73,7 +73,7 @@ fn monitor() -> Monitor {
     let clock = Arc::new(ManualClock::new());
     let memory = GuestMemory::new(1 << 20).expect("guest memory");
     let mut m = Monitor::new(memory, clock.clone(), 1);
-    m.chipset = Some(ChipsetHost::new(clock, 1_800_000_000));
+    m.chipset = Some(Box::new(ChipsetHost::new(clock, 1_800_000_000)));
     m
 }
 
@@ -128,7 +128,7 @@ fn ended(step: &Step) -> &str {
 
 /// The chipset's whole report and the refusal counters: what a refused access must leave unchanged.
 fn device_state(m: &Monitor) -> String {
-    format!("{:?}", m.chipset.as_ref().unwrap().report())
+    format!("{:?}", m.chipset.as_ref().unwrap().host().report())
 }
 
 fn selecting_version(m: &mut Monitor) {
@@ -358,7 +358,10 @@ fn a_32_bit_guest_uses_the_moffs_forms_and_the_address_size_prefix() {
         ),
     );
     assert_eq!(hv.writes(), vec![vec![(reg::RIP, 0x3105)]]);
-    assert_eq!(m.chipset.as_ref().unwrap().report().ioapic_accesses, 5);
+    assert_eq!(
+        m.chipset.as_ref().unwrap().host().report().ioapic_accesses,
+        5
+    );
     // 0x67 with `mov eax, [bx]` (16-bit addressing in a 32-bit segment): three bytes, a dword load.
     hv.writes.lock().unwrap().clear();
     selecting_version(&mut m);
