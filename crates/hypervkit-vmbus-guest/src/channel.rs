@@ -1,6 +1,7 @@
 //! A channel's two rings in guest pages, and packets through them.
 
 use alloc::vec::Vec;
+use core::sync::atomic::{Ordering, fence};
 
 use hypervkit_mem::GuestMemory;
 use hypervkit_vmbus_protocol::{Packet, Ring, WriteOutcome};
@@ -22,9 +23,22 @@ pub struct Outgoing {
     pub payload: Vec<u8>,
 }
 
+/// Where a ring header keeps the bytes its writer is waiting for.
+const PENDING_SEND_SIZE: u64 = 0xc;
+
+/// What [`ChannelRings::receive`] took.
+#[derive(Debug)]
+pub struct Received {
+    /// The packets, oldest first.
+    pub packets: Vec<Packet>,
+    /// The host was waiting for this room in the receive ring: signal the channel.
+    pub signal_host: bool,
+}
+
 /// The pages of one channel: the guest's send ring followed by its receive ring, each a header page and data pages.
 /// Give [`ChannelRings::pages`] to [`crate::Connection::create_gpadl`] and [`ChannelRings::downstream_offset`] to
-/// [`crate::Connection::open`]. The ring's interrupt mask and pending send size are not kept.
+/// [`crate::Connection::open`]. The interrupt mask is not kept, the send ring's pending send size is not set and no
+/// ring feature bit is: what bit 0 at +0x40 means is **unconfirmed** (`docs/vmbus-observed.md`).
 #[derive(Clone, Debug)]
 pub struct ChannelRings {
     pages: Vec<u64>,
@@ -106,11 +120,14 @@ impl ChannelRings {
         )
     }
 
-    /// Takes up to `max` packets from the receive ring.
-    pub fn receive(&self, memory: &mut impl GuestMemory, max: usize) -> Vec<Packet> {
+    /// Takes up to `max` packets from the receive ring. When [`Received::signal_host`] is set the caller signals the
+    /// channel, as after a send.
+    pub fn receive(&self, memory: &mut impl GuestMemory, max: usize) -> Received {
         let size = self.receive.data_size();
-        let mut at = self.receive.indices(memory).map_or(0, |(_, read)| read);
-        self.receive
+        let start = self.receive.indices(memory).map_or(0, |(_, read)| read);
+        let mut at = start;
+        let packets = self
+            .receive
             .read_limited(memory, max, size)
             .into_iter()
             .filter_map(|bytes| {
@@ -119,6 +136,74 @@ impl ChannelRings {
                 at = (at + bytes.len() + 8) % size;
                 Packet::from_bytes(offset, bytes)
             })
-            .collect()
+            .collect();
+        Received {
+            packets,
+            signal_host: self.made_room_for_host(memory, start),
+        }
+    }
+
+    /// Whether moving the receive ring's read index on from `start` took the free space past the pending send size the
+    /// host left in the header (`docs/vmbus-observed.md`, "Rings and packets"). 0 means the host waits for nothing.
+    fn made_room_for_host(&self, memory: &impl GuestMemory, start: usize) -> bool {
+        let size = self.receive.data_size();
+        // The read index is published before the pending size is read, so a host that sets the size after this look
+        // sees the new index when it checks for room again.
+        fence(Ordering::SeqCst);
+        let header = self.receive.pages()[0].wrapping_mul(4096);
+        let mut pending = [0; 4];
+        if !memory.read(header.wrapping_add(PENDING_SEND_SIZE), &mut pending) {
+            return false;
+        }
+        let pending = u32::from_le_bytes(pending) as usize;
+        let Some((write, read)) = self.receive.indices(memory) else {
+            return false;
+        };
+        if pending == 0 || start >= size || write >= size || read >= size {
+            return false;
+        }
+        let free = size - (write + size - read) % size;
+        let taken = (read + size - start) % size;
+        free > pending && free.saturating_sub(taken) <= pending
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hypervkit_vmbus_protocol::SparseMemory;
+
+    /// The rings, their memory and the host's view of the guest's receive ring, holding two 1528-byte packets of its
+    /// 4096 bytes and waiting for `pending`.
+    fn blocked(pending: u32) -> (ChannelRings, SparseMemory) {
+        let mut memory = SparseMemory::new();
+        (16..20).for_each(|pfn| memory.map_page(pfn));
+        let mut pages = PageAllocator::new(16, 4).unwrap();
+        let rings = ChannelRings::allocate(&mut pages, &mut memory, 1, 1).unwrap();
+        let host = Ring::new(rings.pages()[2..].to_vec()).unwrap();
+        assert!(host.write(&mut memory, &[1; 1500]));
+        assert!(host.write(&mut memory, &[2; 1500]));
+        let at = rings.pages()[2] * 4096 + PENDING_SEND_SIZE;
+        assert!(GuestMemory::write(&mut memory, at, &pending.to_le_bytes()));
+        (rings, memory)
+    }
+
+    /// The signal of each of two one-packet reads.
+    fn signals(pending: u32) -> [bool; 2] {
+        let (rings, mut memory) = blocked(pending);
+        [(); 2].map(|()| {
+            let got = rings.receive(&mut memory, 1);
+            assert_eq!(got.packets.len(), 1);
+            got.signal_host
+        })
+    }
+
+    #[test]
+    fn a_waiting_host_is_signalled_once_when_the_room_it_wants_appears() {
+        assert_eq!(signals(0), [false, false], "nobody waits");
+        assert_eq!(signals(1528), [true, false]);
+        assert_eq!(signals(3000), [false, true]);
+        assert_eq!(signals(100), [false, false], "it already had the room");
+        assert_eq!(signals(4096), [false, false], "never enough");
     }
 }

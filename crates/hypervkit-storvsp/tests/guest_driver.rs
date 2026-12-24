@@ -100,7 +100,7 @@ impl Machine {
                 assert_eq!(written, WriteOutcome::Written, "{packet:?}");
             }
             self.host.poll_probes(&mut self.memory);
-            let received = self.rings.receive(&mut self.memory, 64);
+            let received = self.rings.receive(&mut self.memory, 64).packets;
             if received.is_empty() {
                 return events;
             }

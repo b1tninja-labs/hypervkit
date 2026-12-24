@@ -235,6 +235,8 @@ fn packets_go_both_ways_over_an_opened_channel_and_it_closes() {
         assert_eq!(sent, WriteOutcome::Written);
         assert_eq!(host.poll_probes(&mut memory), 1);
         let got = rings.receive(&mut memory, 16);
+        assert!(!got.signal_host, "our host leaves no pending send size");
+        let got = got.packets;
         assert_eq!(got.len(), 1);
         assert_eq!(
             (got[0].packet_type, got[0].transaction_id),
