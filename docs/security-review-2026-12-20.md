@@ -72,6 +72,7 @@ run was made; **speculation** is labelled.
 
 **Update 2026-12-20 (39bc014): F2 is still open.** Nothing was added: the owner decides on a per-listener token or a named pipe with an ACL before any caller allows a port. The bind is still loopback only, the allow-list still empty by default, and the aggregate memory caps (`RELAY_TOTAL_MEMORY_CAP`) limit what one local client can hold but do not keep a local principal out.
 
+**Update 2026-12-23 (read at 6dbd533): F2 still holds, latent.** Both listeners (`crates/hypervkit-guestlink/src/hvsock_relay.rs`, `HvSockRelay::serve_on`; `relay.rs`, `LinkHandle::serve_loopback`) admit any loopback peer. No crate in this workspace depends on `hypervkit-guestlink`, so no binary here opens either port. The empty allow-list guards only the Hyper-V socket relay: `serve_loopback` has none and serves every client the guest port its caller named. The owner's answer to Q7 (`docs/control/plan.md`) is that the product carries guest traffic on a `guest` channel of P2 and the TCP relay stays library-only for tests. Securing the TCP relay itself changes who may connect or how (a token line, a named pipe, or a same-user check on the peer), so nothing was built.
 
 ### F3 (Low, by reading): unchecked `rip + length` in the memory-access exit
 
