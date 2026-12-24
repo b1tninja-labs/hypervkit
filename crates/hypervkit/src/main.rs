@@ -209,9 +209,7 @@ fn run(options: &RunOptions) -> ExitCode {
     );
     // Where a Multiboot kernel was when the run ended; a Linux run has none.
     if options.verbose {
-        if let Some(text) = vm.stop_state_text() {
-            eprint!("{text}");
-        }
+        print_verbose_extras(&vm);
     }
     write_guest_dump(&vm, options.dump_guest.as_deref());
     // The windows clock line: empty unless one of the two clock flags is set.
@@ -227,6 +225,14 @@ fn run(options: &RunOptions) -> ExitCode {
         println!("guest reset");
     }
     ExitCode::from(cli::exit_code(&report.ending))
+}
+
+/// What `--verbose` prints besides the report: where a Multiboot guest stood, and the exit counts.
+fn print_verbose_extras(vm: &Vm) {
+    if let Some(text) = vm.stop_state_text() {
+        eprint!("{text}");
+    }
+    eprint!("{}", vm.exit_tally().text());
 }
 
 /// `--dump-guest` (a copy of the guest after the run, for reading it offline; not part of the run's verdict): writes the guest's RAM to `path` and its registers to `<path>.regs.txt`. A failure is reported and does

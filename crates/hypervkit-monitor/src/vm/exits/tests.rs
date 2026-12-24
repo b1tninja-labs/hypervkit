@@ -1245,3 +1245,15 @@ fn a_string_store_from_guest_ram_delivers_the_bytes_and_a_source_past_ram_is_ref
     assert_eq!(device_state(&m), fresh);
 }
 // ---- END round 5 survivors ----
+
+#[test]
+fn every_exit_is_tallied_by_kind_and_a_memory_exit_by_its_address() {
+    let mut m = monitor();
+    let mut hv = Hv::new();
+    hv.regs[3] = IOAPIC_BASE;
+    let load = exit(CodeMode::Bits32, 0x1000, &[0x8b, 0x03], false, IOAPIC_BASE);
+    m.handle_exit(&hv, 0, &load);
+    m.handle_exit(&hv, 0, &load);
+    assert_eq!((m.tally.memory, m.tally.port_io, m.tally.other), (2, 0, 0));
+    assert_eq!(m.tally.memory_addresses[&IOAPIC_BASE], 2);
+}

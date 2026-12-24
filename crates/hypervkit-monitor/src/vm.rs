@@ -35,6 +35,7 @@ mod schedule;
 pub(crate) mod seam;
 pub(crate) mod stop_state;
 pub mod string_io;
+mod tally;
 
 pub use controls::{BalloonControl, ConsoleInput, SerialInput, ShutdownControl};
 pub use ending::{Ending, WakeCounts};
@@ -54,6 +55,7 @@ pub use seam::{
     Command, ConsoleCursor, ControlConfig, ControlHandle, ControlStats, DEFAULT_RING_BYTES,
     EndSummary, Event, MAX_PENDING_EVENTS, MAX_RING_BYTES, RunState, StatsSnapshot, StopMode,
 };
+pub use tally::{ExitTally, MAX_TALLIED_ADDRESSES};
 
 /// `WHvPartitionPropertyCodeExtendedVmExits`.
 pub(crate) const EXTENDED_VM_EXITS: u32 = 0x0000_0001;

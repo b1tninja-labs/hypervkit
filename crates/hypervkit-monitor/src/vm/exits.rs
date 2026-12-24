@@ -30,6 +30,7 @@ impl Monitor {
         {
             *count = count.saturating_add(1);
         }
+        self.tally_exit(exit.reason);
         self.post_next(hv, vp, "");
         // The instruction pointer the guest resumes at. A value the processor could not have (past 2^64, or an MSR
         // instruction whose length is not that of `rdmsr`/`wrmsr` with prefixes) ends the run instead of wrapping, panicking
@@ -125,6 +126,21 @@ impl Monitor {
         Step::Continue
     }
 
+    fn tally_exit(&mut self, reason: u32) {
+        let tally = &mut self.tally;
+        let count = match reason {
+            EXIT_IO_PORT => &mut tally.port_io,
+            EXIT_MEMORY_ACCESS => &mut tally.memory,
+            EXIT_HYPERCALL => &mut tally.hypercall,
+            EXIT_MSR_ACCESS => &mut tally.msr,
+            EXIT_APIC_EOI => &mut tally.apic_eoi,
+            EXIT_INTERRUPT_WINDOW => &mut tally.interrupt_window,
+            EXIT_HALT => &mut tally.halt,
+            _ => &mut tally.other,
+        };
+        *count = count.saturating_add(1);
+    }
+
     /// Runs the chipset's timers and lines to the clock's time and asks the platform to deliver what the I/O APIC and the
     /// HPET have to send. A request the platform refuses is counted and logged, and the interrupt is lost.
     pub(crate) fn deliver_chipset(&mut self, hv: &impl Hypervisor) {
@@ -183,6 +199,7 @@ impl Monitor {
         let access = exit
             .memory_access()
             .ok_or_else(|| "memory exit without detail".to_string())?;
+        self.tally.address(access.gpa);
         let chipset_hit = self
             .chipset
             .as_ref()

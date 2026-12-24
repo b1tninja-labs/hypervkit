@@ -2,6 +2,7 @@
 
 use super::logs::{ProbeLog, VmbusLog};
 use super::offers::default_services;
+use super::tally::ExitTally;
 use super::{
     BalloonControl, ConsoleInput, Ending, NetPump, Request, SerialInput, ShutdownControl,
     WakeCounts,
@@ -66,6 +67,8 @@ pub(crate) struct Monitor {
     /// Channels whose open was logged as having no service, so that it is said once per relid.
     pub(crate) unserved_noted: std::collections::BTreeSet<u32>,
     pub(crate) vp_exits: Vec<u32>,
+    /// The same exits by kind.
+    pub(crate) tally: ExitTally,
     pub(crate) wake_counts: WakeCounts,
     pub(crate) cancels: u32,
     /// Clock time of the last servicing pass, from an exit or a wake-up; the retry and poll intervals run from it.
@@ -175,6 +178,7 @@ impl Monitor {
             vmbus_log: VmbusLog::default(),
             unserved_noted: std::collections::BTreeSet::new(),
             vp_exits: vec![0; count],
+            tally: ExitTally::default(),
             wake_counts: WakeCounts::default(),
             cancels: 0,
             last_service: Duration::ZERO,

@@ -8,6 +8,7 @@ use crate::chipset_host::ChipsetHost;
 use crate::clock::{Clock, SystemClock};
 use crate::devices::SleepRegs;
 use crate::pci_host::PciHost;
+use crate::vm::ExitTally;
 use crate::vm::Monitor;
 use crate::vm::platform::{features_buffer, power_management, wall_seconds};
 use crate::vm::run_loop::run_vps_limited;
@@ -500,6 +501,12 @@ impl Vm {
                 .and_then(PciHost::gpu_flushed_frame),
             self.framebuffer(),
         )
+    }
+
+    /// The exits so far by kind, and the addresses of the memory-access ones.
+    #[must_use]
+    pub fn exit_tally(&self) -> &ExitTally {
+        &self.monitor.tally
     }
 
     /// What the VM has seen so far, ending as `ending`.
