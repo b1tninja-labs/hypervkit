@@ -163,10 +163,15 @@ fn an_image_already_open_for_writing_is_refused_with_an_io_error() {
     assert!(WindowsDisk::from_file(&path).is_ok());
 }
 
-/// Makes a file symlink, or `None` when the account may not (Windows needs a privilege or developer mode).
+/// Makes a symlink, or `None` when the account may not (Windows needs a privilege or developer mode).
 fn symlink(target: &Path, link: &Path) -> Option<()> {
+    // Windows will not open a file link that points at a directory, so the link's type has to match its target.
     #[cfg(windows)]
-    let made = std::os::windows::fs::symlink_file(target, link);
+    let made = if target.is_dir() {
+        std::os::windows::fs::symlink_dir(target, link)
+    } else {
+        std::os::windows::fs::symlink_file(target, link)
+    };
     #[cfg(unix)]
     let made = std::os::unix::fs::symlink(target, link);
     #[cfg(not(any(windows, unix)))]
