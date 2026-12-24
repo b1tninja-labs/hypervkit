@@ -91,6 +91,8 @@ pub struct Connection {
     contact: InitiateContact,
     newest: u32,
     state: State,
+    /// From the accepted VERSION_RESPONSE; read through [`Connection::message_connection_id`].
+    message_connection_id: u32,
     offers: BTreeMap<u32, Offer>,
     rescinded: BTreeSet<u32>,
     all_offers_delivered: bool,
@@ -116,6 +118,7 @@ impl Connection {
             contact,
             newest,
             state: State::Idle,
+            message_connection_id: 0,
             offers: BTreeMap::new(),
             rescinded: BTreeSet::new(),
             all_offers_delivered: false,
@@ -132,6 +135,18 @@ impl Connection {
         match self.state {
             State::Connected(v) => Some(v),
             _ => None,
+        }
+    }
+
+    /// The message connection id of the accepted VERSION_RESPONSE, from then until the unload is answered: the
+    /// REQUEST_OFFERS of that step and every later message are posted to it (`HvPostMessage`). The observed Windows
+    /// guest posts to id 1; whether it takes this field from version 6.0 is **unconfirmed**
+    /// (`docs/ghidra-vmbus-guest-findings.md` section 2), so the caller chooses.
+    #[must_use]
+    pub fn message_connection_id(&self) -> Option<u32> {
+        match self.state {
+            State::Connected(_) | State::Unloading => Some(self.message_connection_id),
+            State::Idle | State::Contacting(_) => None,
         }
     }
 
@@ -183,6 +198,7 @@ impl Connection {
                 if r.accepted {
                     let version = SUPPORTED_VERSIONS[index];
                     self.state = State::Connected(version);
+                    self.message_connection_id = r.message_connection_id;
                     return Step {
                         send: alloc::vec![request_offers()],
                         event: Some(Event::VersionAccepted(version)),
@@ -397,6 +413,21 @@ mod tests {
             Step::default(),
             "no offers before a version"
         );
+    }
+
+    #[test]
+    fn the_message_connection_id_of_the_response_is_the_callers() {
+        let mut c = Connection::new(InitiateContact::default());
+        assert!(c.connect().is_some());
+        assert_eq!(c.message_connection_id(), None);
+        let mut response = VersionResponse::new(true);
+        response.message_connection_id = 0x1234;
+        c.handle(&response.to_message());
+        assert_eq!(c.message_connection_id(), Some(0x1234));
+        assert!(c.unload().is_some());
+        assert_eq!(c.message_connection_id(), Some(0x1234), "UNLOAD goes there");
+        c.handle(&message::unload_response());
+        assert_eq!(c.message_connection_id(), None);
     }
 
     #[test]
