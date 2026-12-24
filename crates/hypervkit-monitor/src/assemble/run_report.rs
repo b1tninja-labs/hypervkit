@@ -650,6 +650,21 @@ impl RunReport {
                 }
             }
             // ---- ide_compat: end ----
+            if let Some(cd) = chipset.legacy.as_ref().and_then(|l| l.ide_cdrom) {
+                let _ = writeln!(
+                    out,
+                    "chipset ide cdrom: commands {} (ignored {}) packets {} errors {} blocks read {} data words {} (stray {}) writes ignored {} resets {}",
+                    cd.commands,
+                    cd.ignored_commands,
+                    cd.packets,
+                    cd.errors,
+                    cd.blocks_read,
+                    cd.data_words,
+                    cd.stray_data,
+                    cd.ignored_writes,
+                    cd.resets
+                );
+            }
             for line in &chipset.log {
                 let _ = writeln!(out, "chipset: {line}");
             }

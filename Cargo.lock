@@ -9,6 +9,7 @@ dependencies = [
  "hypervkit-boot",
  "hypervkit-initrd",
  "hypervkit-monitor",
+ "hypervkit-netnat",
  "hypervkit-netpeer",
  "hypervkit-netport",
  "hypervkit-term",

@@ -50,6 +50,7 @@ fn everything() -> VmConfig {
         com1_input: vec![5],
         ide: Some(IdeFactory::new(|| IdeBackend::new(MemBackend::new(1)))),
         ide_compat: AtaCompat::Legacy,
+        ide_cdrom: Some(IdeFactory::new(|| IdeBackend::new(MemBackend::new(4)))),
         probe: vec![ProbeSpec::new([6; 16], [7; 16], "p")],
         follow: Some(FollowHandle::new(TerminalFollow::new(
             std::io::sink(),

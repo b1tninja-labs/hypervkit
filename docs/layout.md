@@ -31,11 +31,11 @@ and does no I/O. Host crates may dev-depend on guest crates for round trips; not
 | host | `monitor` | runs a guest: `assemble` builds the devices, `vm/` drives them through the `Device` and `VmbusPlugin` traits and names no device type |
 | host | `vmbus`, `netvsp`, `storvsp`, `vmui`, `ic` | the VMBus host and hypercall decoder; network, storage, display and input, integration components |
 | host | `boot`, `blk`, `pci`, `virtio`, `chipset`, `nic-legacy` | loaders and ACPI; block backends; bus and device models |
-| host | `netport`, `netpeer`, `netnat`, `guestlink`, `broker`, `hypervkit` | switch ports, the peer and the user-mode NAT (outbound guest traffic over host sockets; not wired into the command line yet); vsock relay; broker and supervisor logic; the command line |
+| host | `netport`, `netpeer`, `netnat`, `guestlink`, `broker`, `hypervkit` | switch ports, the peer and the user-mode NAT (outbound guest traffic over host sockets, `--net-nat`; the peer's package mirror is `--net-mirror`, its directory in `hypervkit`'s `netsim/mirror_dir.rs`); vsock relay; broker and supervisor logic; the command line |
 | test | `testkit` | the shared virtio-pci test driver |
 
 Features (all but `file` on by default) only drop a dependency: monitor `legacy-nic` (`nic-legacy`), the command
-line's `test-net` (`netport`, `netpeer`), `netport`'s `virtio` and `netvsp`, `blk`'s `file` (`winsys`). Configuration
+line's `test-net` (`netport`, `netpeer`, `netnat`), `netport`'s `virtio` and `netvsp`, `blk`'s `file` (`winsys`). Configuration
 and report types are the same in every build; a build without a feature refuses the setting by name.
 
 ## Crate map (2026-12-19)

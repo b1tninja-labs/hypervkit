@@ -267,6 +267,32 @@ fn the_legacy_line_appears_only_when_the_legacy_devices_were_attached() {
 }
 
 #[test]
+fn the_cdrom_line_appears_only_when_a_cdrom_was_attached() {
+    let mut r = sample();
+    let report = |ide_cdrom| crate::ChipsetReport {
+        legacy: Some(crate::LegacyReport {
+            ide_cdrom,
+            ..crate::LegacyReport::default()
+        }),
+        ..crate::ChipsetReport::default()
+    };
+    r.chipset = Some(report(None));
+    assert!(!r.diagnostics().contains("cdrom"));
+    r.chipset = Some(report(Some(hypervkit_virtio::atapi::AtapiStats {
+        packets: 7,
+        blocks_read: 5,
+        ..hypervkit_virtio::atapi::AtapiStats::default()
+    })));
+    let text = r.diagnostics();
+    assert!(
+        text.contains(
+            "chipset ide cdrom: commands 0 (ignored 0) packets 7 errors 0 blocks read 5 "
+        ),
+        "{text}"
+    );
+}
+
+#[test]
 fn the_legacy_line_counts_the_com1_bytes_merged_into_the_serial_output_and_those_the_cap_refused() {
     let mut r = sample();
     r.chipset = Some(crate::ChipsetReport {

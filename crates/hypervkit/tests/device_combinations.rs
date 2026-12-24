@@ -898,6 +898,13 @@ const FLAGS: &[&str] = &[
     "--ide-disk",
     "--ide-compat",
     "--ide-write",
+    "--ide-cdrom",
+    "--net-mirror",
+    "--net-mirror-name",
+    "--net-mirror-port",
+    "--net-nat",
+    "--net-nat-allow-private",
+    "--net-nat-dns",
     "--legacy-nic",
     "--dump-guest",
 ];

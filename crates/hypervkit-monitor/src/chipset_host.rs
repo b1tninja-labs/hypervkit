@@ -79,7 +79,9 @@ use hypervkit_chipset::rtc::Rtc;
 use hypervkit_chipset::uart::Uart16550Rx;
 use hypervkit_chipset::{Clock as ChipsetClock, TimeSource};
 use hypervkit_virtio::ata::{self, AtaCompat, AtaDisk, AtaStats};
+use hypervkit_virtio::atapi::{AtapiCdrom, AtapiStats};
 use hypervkit_virtio::blk::{BlkError, BlockBackend};
+use hypervkit_virtio::ide::IdeChannel;
 use hypervkit_whv::{DestinationMode, GuestMemory, InterruptControl, InterruptType, TriggerMode};
 use std::any::Any;
 use std::fmt;
@@ -311,6 +313,8 @@ pub struct LegacyReport {
     pub com1_input_dropped: u64,
     /// The IDE model's counters; `None` when no disk is attached.
     pub ide: Option<AtaStats>,
+    /// The CD-ROM model's counters; `None` when none is attached.
+    pub ide_cdrom: Option<AtapiStats>,
     /// The [`AtaCompat`] level the IDE disk was built with; `AtaCompat::Strict` (the default) when there is none.
     pub ide_compat: AtaCompat,
     /// What the external-interrupt route did; `None` unless [`ChipsetHost::with_extint_delivery`] was used.
@@ -387,7 +391,8 @@ struct Legacy {
     pic: Pic8259,
     pit: Pit8254,
     uart: Uart16550Rx,
-    ide: Option<AtaDisk<IdeBackend>>,
+    /// The primary IDE channel: the disk (device 0) and the CD-ROM (device 1). `None` when there is neither.
+    ide: Option<IdeChannel<IdeBackend, IdeBackend>>,
     /// The small PC platform devices (8042, port 0x92, DMA and VGA register stubs); see [`ChipsetHost::with_legacy_pc`].
     pc: Option<LegacyPc>,
     /// The compatibility level the disk was built with (for the report).
@@ -483,11 +488,34 @@ impl ChipsetHost {
     /// uses; the level has no effect without a disk).
     #[must_use]
     pub fn with_legacy_compat(
-        mut self,
+        self,
         ide: Option<IdeBackend>,
         com1_input: &[u8],
         ide_compat: AtaCompat,
     ) -> Self {
+        self.with_legacy_ide(ide, None, com1_input, ide_compat)
+    }
+
+    /// [`ChipsetHost::with_legacy_compat`] with an ATAPI CD-ROM over `cdrom` as device 1 of the primary channel
+    /// ([`IdeChannel`], whose behaviour is **unconfirmed**). With neither a disk nor a CD-ROM the IDE ports are not
+    /// claimed; with no CD-ROM the disk behaves exactly as it does alone.
+    #[must_use]
+    pub fn with_legacy_ide(
+        mut self,
+        ide: Option<IdeBackend>,
+        cdrom: Option<IdeBackend>,
+        com1_input: &[u8],
+        ide_compat: AtaCompat,
+    ) -> Self {
+        let disk = ide.map(|backend| AtaDisk::with_compat(backend, ide_compat));
+        let cdrom = cdrom.map(AtapiCdrom::new);
+        // The level of a disk that is not there is the default, so that the report does not claim one.
+        let ide_compat = if disk.is_some() {
+            ide_compat
+        } else {
+            AtaCompat::Strict
+        };
+        let channel = (disk.is_some() || cdrom.is_some()).then(|| IdeChannel::new(disk, cdrom));
         let model_clock: Arc<dyn ChipsetClock> = Arc::new(ModelClock(self.clock.clone()));
         let mut uart = Uart16550Rx::new();
         uart.push_input_slice(com1_input);
@@ -495,7 +523,7 @@ impl ChipsetHost {
             pic: Pic8259::new(),
             pit: Pit8254::new(model_clock),
             uart,
-            ide: ide.map(|backend| AtaDisk::with_compat(backend, ide_compat)),
+            ide: channel,
             pc: None,
             ide_compat,
             ide_line: false,
@@ -987,17 +1015,17 @@ impl ChipsetHost {
             } else {
                 u32::from(pc.read(port).unwrap_or(0xff))
             }
-        } else if let Some(disk) = l.ide.as_mut() {
+        } else if let Some(channel) = l.ide.as_mut() {
             l.counts.ide_accesses = l.counts.ide_accesses.saturating_add(1);
             if access.write {
-                disk.port_write(
+                channel.port_write(
                     port,
                     access.size,
                     u32::try_from(rax & u64::from(access.mask())).unwrap_or(0),
                 );
                 0
             } else {
-                disk.port_read(port, access.size)
+                channel.port_read(port, access.size)
             }
         } else {
             0xff
@@ -1123,8 +1151,8 @@ impl ChipsetHost {
         };
         l.pit.poll_into(&mut l.pic);
         l.uart.sync_irq(&mut l.pic);
-        if let Some(disk) = l.ide.as_ref() {
-            let level = disk.irq_pending();
+        if let Some(channel) = l.ide.as_ref() {
+            let level = channel.irq_pending();
             if level {
                 l.pic.raise_irq(IDE_IRQ);
             } else {
@@ -1269,7 +1297,16 @@ impl ChipsetHost {
             r.com1_output_dropped = l.out_dropped.saturating_add(l.uart.tx_dropped());
             r.com1_input_accepted = l.uart.input_accepted();
             r.com1_input_dropped = l.uart.input_dropped();
-            r.ide = l.ide.as_ref().map(AtaDisk::stats);
+            r.ide = l
+                .ide
+                .as_ref()
+                .and_then(IdeChannel::disk)
+                .map(AtaDisk::stats);
+            r.ide_cdrom = l
+                .ide
+                .as_ref()
+                .and_then(IdeChannel::cdrom)
+                .map(AtapiCdrom::stats);
             r.ide_compat = l.ide_compat;
             r.extint = l.extint.as_ref().map(|e| e.counts);
             r

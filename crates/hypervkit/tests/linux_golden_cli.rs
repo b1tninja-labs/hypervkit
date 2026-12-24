@@ -210,7 +210,7 @@ fn every_old_help_line_is_still_there_verbatim_and_in_order() {
     }
     // @head-end
     // On the old tree nothing is added.
-    assert!(added.len() <= 13 + 78);
+    assert!(added.len() <= 13 + 101);
 }
 
 const OLD_HELP: &str = r"

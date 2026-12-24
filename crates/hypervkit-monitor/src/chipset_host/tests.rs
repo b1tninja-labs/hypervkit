@@ -1188,6 +1188,102 @@ fn the_guest_driven_counters_saturate_instead_of_wrapping() {
 }
 
 // ---- ide_compat: begin ----
+mod ide_channel {
+    use super::*;
+    use hypervkit_virtio::blk::MemBackend;
+
+    fn access(write: bool, size: u8) -> IoAccess {
+        IoAccess { write, size }
+    }
+
+    fn outb(h: &mut ChipsetHost, port: u16, value: u8) {
+        h.port_io(port, access(true, 1), u64::from(value));
+    }
+
+    fn inb(h: &mut ChipsetHost, port: u16) -> u8 {
+        (h.port_io(port, access(false, 1), 0) & 0xff) as u8
+    }
+
+    fn host(disk: bool, cd: bool, compat: AtaCompat) -> ChipsetHost {
+        let mut h = ChipsetHost::new(Arc::new(ManualClock::new()), 1_800_000_000).with_legacy_ide(
+            disk.then(|| IdeBackend::new(MemBackend::new(8))),
+            cd.then(|| IdeBackend::new(MemBackend::new(16))),
+            &[],
+            compat,
+        );
+        for (port, value) in [
+            (0x20, 0x11),
+            (0x21, 0x20),
+            (0x21, 0x04),
+            (0x21, 0x01),
+            (0xa0, 0x11),
+            (0xa1, 0x28),
+            (0xa1, 0x02),
+            (0xa1, 0x01),
+            (0x21, 0x00),
+            (0xa1, 0x00),
+        ] {
+            outb(&mut h, port, value);
+        }
+        h
+    }
+
+    /// Device 1 answers `IDENTIFY PACKET DEVICE` with 512 bytes and IRQ 14; returns word 0.
+    fn identify_packet(h: &mut ChipsetHost) -> u16 {
+        outb(h, 0x3f6, 0x00);
+        outb(h, 0x1f6, 0xb0);
+        assert_eq!(
+            (inb(h, 0x1f4), inb(h, 0x1f5)),
+            (0x14, 0xeb),
+            "ATAPI signature"
+        );
+        outb(h, 0x1f7, 0xa1);
+        let vectors: Vec<u32> = h.sync().iter().map(|c| c.vector).collect();
+        assert_eq!(vectors, [0x2e], "the CD drives IRQ 14 while selected");
+        let first = h.port_io(0x1f0, access(false, 2), 0);
+        for _ in 1..256 {
+            h.port_io(0x1f0, access(false, 2), 0);
+        }
+        u16::try_from(first).unwrap()
+    }
+
+    #[test]
+    fn the_cdrom_is_device_1_beside_the_disk_and_the_disk_still_answers_as_device_0() {
+        let mut h = host(true, true, AtaCompat::Legacy);
+        assert_eq!(identify_packet(&mut h), 0x8580);
+        outb(&mut h, 0x1f6, 0xa0);
+        outb(&mut h, 0x1f7, 0xec);
+        assert_eq!(inb(&mut h, 0x1f7) & 0x08, 0x08, "the disk identifies");
+        let report = h.report().legacy.unwrap();
+        assert_eq!(report.ide_compat, AtaCompat::Legacy);
+        assert_eq!(report.ide_cdrom.map(|c| c.data_words), Some(256));
+        assert!(report.ide.is_some());
+    }
+
+    #[test]
+    fn a_cdrom_alone_claims_the_ports_and_reports_no_disk() {
+        let mut h = host(false, true, AtaCompat::Legacy);
+        for port in [0x1f0, 0x1f7, 0x3f6] {
+            assert!(h.claims_port_here(port), "{port:#x}");
+        }
+        assert_eq!(inb(&mut h, 0x1f7), 0, "no device 0");
+        assert_eq!(identify_packet(&mut h), 0x8580);
+        let report = h.report().legacy.unwrap();
+        assert_eq!(report.ide, None);
+        assert_eq!(report.ide_compat, AtaCompat::Strict, "there is no disk");
+        assert!(report.ide_cdrom.is_some());
+    }
+
+    #[test]
+    fn without_a_cdrom_device_1_is_the_disk_as_before_and_none_is_reported() {
+        let mut h = host(true, false, AtaCompat::Strict);
+        outb(&mut h, 0x1f6, 0xb0);
+        assert_ne!((inb(&mut h, 0x1f4), inb(&mut h, 0x1f5)), (0x14, 0xeb));
+        assert_eq!(h.report().legacy.unwrap().ide_cdrom, None);
+        assert!(!host(false, false, AtaCompat::Strict).claims_port_here(0x1f0));
+    }
+}
+
 mod ide_compat {
     use super::*;
     use hypervkit_virtio::blk::MemBackend;

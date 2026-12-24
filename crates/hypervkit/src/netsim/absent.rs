@@ -6,7 +6,7 @@ use std::convert::Infallible;
 use hypervkit_monitor::legacy_pci::LegacyLinkFactory;
 use hypervkit_monitor::{NetBackendFactory, NetPump};
 
-use super::PeerOption;
+use super::{MirrorOption, NatOption, PeerOption};
 
 const REFUSED: &str =
     "this build has no in-process switch (feature `test-net` is off): --net-switch is refused";
@@ -37,6 +37,20 @@ pub fn build(_peer: Option<&PeerOption>) -> Result<NetSim, String> {
 pub fn build_with_guest_mac(
     _peer: Option<&PeerOption>,
     _guest_mac: [u8; 6],
+) -> Result<NetSim, String> {
+    Err(REFUSED.to_owned())
+}
+
+/// Refuses.
+///
+/// # Errors
+///
+/// Always.
+pub fn build_with_services(
+    _peer: Option<&PeerOption>,
+    _guest_mac: [u8; 6],
+    _mirror: Option<&MirrorOption>,
+    _nat: Option<&NatOption>,
 ) -> Result<NetSim, String> {
     Err(REFUSED.to_owned())
 }

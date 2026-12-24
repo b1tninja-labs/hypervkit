@@ -144,14 +144,32 @@ impl Monitor {
     /// Runs the chipset's timers and lines to the clock's time and asks the platform to deliver what the I/O APIC and the
     /// HPET have to send. A request the platform refuses is counted and logged, and the interrupt is lost.
     pub(crate) fn deliver_chipset(&mut self, hv: &impl Hypervisor) {
+        if self.chipset.is_none() {
+            return;
+        }
+        if self.pump_legacy_nic() && self.net_pump.is_some() {
+            // The card gave the switch frames on this pass: move them, and whatever answers at once, now rather than at
+            // the next idle poll. A card on port I/O raises no memory exit, which is the other place the hook runs.
+            self.pump_net();
+            self.pump_legacy_nic();
+        }
         let Some(chipset) = self.chipset.as_mut() else {
             return;
         };
         if let Some(nic) = self.bus.legacy_pci_mut() {
-            nic.pump(&mut Mem(&mut self.memory));
             chipset.set_nic_line(nic.irq_asserted());
         }
         chipset.sync(&mut PlatformSink(hv));
+    }
+
+    /// Moves the legacy card's frames; whether it handed any to its link.
+    fn pump_legacy_nic(&mut self) -> bool {
+        let Some(nic) = self.bus.legacy_pci_mut() else {
+            return false;
+        };
+        let before = nic.counters().tx_frames;
+        nic.pump(&mut Mem(&mut self.memory));
+        nic.counters().tx_frames != before
     }
 
     /// Injects the MSI-X messages the console has raised (or that the guest's unmasking released). A message that does

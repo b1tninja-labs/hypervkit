@@ -1953,13 +1953,17 @@ fn ide_write_is_read_only_unless_ram_is_given() {
         assert_eq!(run(&args).unwrap().ide_write, want, "{value}");
     }
     let mut bad = base.to_vec();
-    bad.extend(["--ide-write", "file"]);
-    assert!(err(&bad).contains("--ide-write: \"file\" is not a policy"));
+    bad.extend(["--ide-write", "disk"]);
+    assert!(err(&bad).contains("--ide-write: \"disk\" is not a policy"));
+    let mut file = base.to_vec();
+    file.extend(["--ide-write", "file"]);
+    assert_eq!(run(&file).unwrap().ide_write, IdeWrite::File);
     assert_eq!(
         err(&["--kernel", "k", "--ide-write", "ram"]),
         "--ide-write needs --ide-disk"
     );
-    assert!(help_text().contains("    --ide-write <ro|ram>"));
+    assert!(help_text().contains("    --ide-write <ro|ram|file>"));
+    assert!(help_text().contains("THIS MODIFIES THE HOST IMAGE"));
 }
 
 // ---- multiboot_smp_tables: begin ----
@@ -2439,3 +2443,187 @@ fn the_linux_disk_flag_needs_the_linux_dialect() {
     let refused = err(&["--kernel", "k", "--linux-disk", "d.img", "--probe", &clash]);
     assert!(refused.contains("Linux disk"), "{refused}");
 }
+
+// ---- ide_cdrom, net_mirror, net_nat: begin ----
+const LEGACY: [&str; 3] = ["--multiboot-kernel", "k", "--legacy-irq"];
+
+#[test]
+fn ide_cdrom_parses_with_or_without_a_disk_and_hides_its_path() {
+    let o = run(&with(&LEGACY, &["--ide-cdrom", "secret.iso"])).unwrap();
+    assert_eq!(o.ide_cdrom, Some(PathBuf::from("secret.iso")));
+    assert_eq!(o.ide_disk, None);
+    let shown = format!("{o:?}");
+    assert!(
+        shown.contains("ide_cdrom: <path>") && !shown.contains("secret"),
+        "{shown}"
+    );
+    let both = with(&LEGACY, &["--ide-cdrom", "c", "--ide-disk", "d"]);
+    assert!(run(&both).unwrap().ide_disk.is_some());
+    let plain = format!("{:?}", run(&LEGACY).unwrap());
+    for field in ["ide_cdrom", "net_mirror", "net_nat"] {
+        assert!(!plain.contains(field), "{field}: {plain}");
+    }
+}
+
+#[test]
+fn ide_cdrom_usage_errors() {
+    assert_eq!(
+        err(&["--kernel", "k", "--ide-cdrom", "c"]),
+        "--ide-cdrom needs --multiboot-kernel and --legacy-irq"
+    );
+    assert!(err(&["--multiboot-kernel", "k", "--ide-cdrom", "c"]).contains("needs --legacy-irq"));
+    assert_eq!(
+        err(&with(&LEGACY, &["--ide-cdrom", ""])),
+        "--ide-cdrom is empty"
+    );
+    assert_eq!(
+        err(&with(&LEGACY, &["--ide-cdrom", "c", "--ide-cdrom", "c"])),
+        "--ide-cdrom given twice"
+    );
+    // The disk's own flags still need the disk.
+    for flag in [["--ide-compat", "legacy"], ["--ide-write", "file"]] {
+        let message = err(&with(&LEGACY, &["--ide-cdrom", "c", flag[0], flag[1]]));
+        assert_eq!(message, format!("{} needs --ide-disk", flag[0]));
+    }
+}
+
+const PEER: [&str; 5] = ["--kernel", "k", "--net-switch", "--net-peer", "10.0.2.2"];
+
+#[test]
+fn net_mirror_parses_with_names_and_a_port() {
+    let o = run(&with(&PEER, &["--net-mirror", "secret-dir"])).unwrap();
+    let m = o.net_mirror.clone().unwrap();
+    assert_eq!((m.port, m.names.len()), (80, 0));
+    assert!(!format!("{o:?}").contains("secret"));
+    let o = run(&with(
+        &PEER,
+        &[
+            "--net-mirror-name",
+            "a.example",
+            "--net-mirror",
+            "d",
+            "--net-mirror-name",
+            "b.example",
+            "--net-mirror-port",
+            "8080",
+        ],
+    ))
+    .unwrap();
+    let m = o.net_mirror.unwrap();
+    assert_eq!(m.names, ["a.example", "b.example"]);
+    assert_eq!((m.port, m.dir), (8080, PathBuf::from("d")));
+}
+
+#[test]
+fn net_mirror_usage_errors() {
+    for flag in ["--net-mirror", "--net-mirror-name", "--net-mirror-port"] {
+        let message = err(&["--kernel", "k", "--net-switch", flag, "1"]);
+        assert_eq!(message, format!("{flag} needs --net-peer"));
+    }
+    for flag in ["--net-mirror-name", "--net-mirror-port"] {
+        let message = err(&with(&PEER, &[flag, "1"]));
+        assert_eq!(message, format!("{flag} needs --net-mirror"));
+    }
+    assert_eq!(
+        err(&with(&PEER, &["--net-mirror", ""])),
+        "--net-mirror is empty"
+    );
+    for port in ["0", "65536", "x"] {
+        let mut args = with(&PEER, &["--net-mirror", "d", "--net-mirror-port"]);
+        args.push(port);
+        assert!(err(&args).starts_with("--net-mirror-port: "), "{port}");
+    }
+    let mut args = with(&PEER, &["--net-mirror", "d"]);
+    for _ in 0..16 {
+        args.extend(["--net-mirror-name", "a"]);
+    }
+    assert_eq!(run(&args).unwrap().net_mirror.unwrap().names.len(), 16);
+    args.extend(["--net-mirror-name", "a"]);
+    assert_eq!(err(&args), "--net-mirror-name given more than 16 times");
+}
+
+const SWITCH: [&str; 3] = ["--kernel", "k", "--net-switch"];
+
+#[test]
+fn net_nat_parses_with_its_policy_and_server() {
+    let o = run(&with(&SWITCH, &["--net-nat"])).unwrap();
+    let nat = o.net_nat.unwrap();
+    assert_eq!((nat.allow_private, nat.dns), (false, None));
+    for (value, want) in [
+        ("192.0.2.1", "192.0.2.1:53"),
+        ("192.0.2.1:5353", "192.0.2.1:5353"),
+    ] {
+        let o = run(&with(
+            &SWITCH,
+            &[
+                "--net-nat",
+                "--net-nat-allow-private",
+                "--net-nat-dns",
+                value,
+            ],
+        ))
+        .unwrap();
+        let nat = o.net_nat.unwrap();
+        assert!(nat.allow_private);
+        assert_eq!(nat.dns.map(|a| a.to_string()).as_deref(), Some(want));
+    }
+}
+
+#[test]
+fn net_nat_usage_errors() {
+    assert_eq!(
+        err(&["--kernel", "k", "--net-nat"]),
+        "--net-nat needs --net-switch"
+    );
+    for flags in [
+        &["--net-nat-allow-private"][..],
+        &["--net-nat-dns", "192.0.2.1"],
+    ] {
+        let message = err(&with(&SWITCH, flags));
+        assert_eq!(message, format!("{} needs --net-nat", flags[0]));
+    }
+    for flags in [["--net-peer", "10.0.2.2"], ["--net-dhcp", "off"]] {
+        let message = err(&with(&SWITCH, &["--net-nat", flags[0], flags[1]]));
+        assert!(
+            message.starts_with(&format!("--net-nat cannot be combined with {}", flags[0])),
+            "{message}"
+        );
+    }
+    for value in [
+        "",
+        "host",
+        "192.0.2.1:0",
+        "0.0.0.0",
+        "224.0.0.1",
+        "255.255.255.255",
+        "::1",
+    ] {
+        let mut args = with(&SWITCH, &["--net-nat", "--net-nat-dns"]);
+        args.push(value);
+        assert!(err(&args).starts_with("--net-nat-dns: "), "{value}");
+    }
+    assert_eq!(
+        err(&with(&SWITCH, &["--net-nat", "--net-nat"])),
+        "--net-nat given twice"
+    );
+}
+
+#[test]
+fn net_nat_and_net_mirror_work_beside_a_multiboot_kernel_with_a_legacy_card() {
+    let card = with(&LEGACY, &["--legacy-nic", "ne2000", "--net-switch"]);
+    let o = run(&with(&card, &["--net-nat"])).unwrap();
+    assert!(o.net_nat.is_some() && o.net_switch);
+    let o = run(&with(
+        &card,
+        &["--net-peer", "10.0.2.2", "--net-mirror", "d"],
+    ))
+    .unwrap();
+    assert!(o.net_mirror.is_some());
+    // Without a card the switch is refused as before.
+    let message = err(&with(&LEGACY, &["--net-switch", "--net-nat"]));
+    assert!(
+        message.contains("cannot be combined with --multiboot-kernel"),
+        "{message}"
+    );
+}
+// ---- ide_cdrom, net_mirror, net_nat: end ----

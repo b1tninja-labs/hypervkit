@@ -22,6 +22,7 @@ use crate::multiboot_entry::entry32;
 pub use hypervkit_blk::file::{
     ReadCapError, check_input_path, read_capped, read_file_capped, read_files_within,
 };
+use hypervkit_blk::file::{ReadOnlyFile, ReadWriteFile};
 use hypervkit_blk::overlay::OverlayBackend;
 pub use hypervkit_blk::overlay::OverlayCounters;
 use hypervkit_blk::{BlkError, BlockBackend};
@@ -246,6 +247,56 @@ pub fn ide_factory_from_file(
     Ok(crate::chipset_host::IdeFactory::new(move || {
         crate::chipset_host::IdeBackend::new(Boxed(disk.backend()))
     }))
+}
+
+/// A CD-ROM factory over the image at `path`, on the read-only file backend: the same path policy as the disks, opened
+/// read-only, never written, the path not kept and not in the error. The image must be a whole number of 512-byte
+/// sectors. Every CD-ROM the factory makes shares the one open handle.
+///
+/// # Errors
+///
+/// [`super::WindowsDiskError`].
+pub fn ide_cdrom_factory_from_file(
+    path: &Path,
+) -> Result<crate::chipset_host::IdeFactory, super::WindowsDiskError> {
+    let image = ReadOnlyFile::open(path)?;
+    Ok(crate::chipset_host::IdeFactory::new(move || {
+        crate::chipset_host::IdeBackend::new(image.clone())
+    }))
+}
+
+/// Makes what was written to a disk of [`ide_factory_from_file_writable`] stable. It holds the same open file.
+#[derive(Clone, Debug)]
+pub struct IdeFlush(ReadWriteFile);
+
+impl IdeFlush {
+    /// Flushes the host file. Nothing flushes on drop, and a guest may never ask (with `AtaCompat::Strict` FLUSH CACHE
+    /// is aborted), so whoever ran the guest calls this when the run has ended.
+    ///
+    /// # Errors
+    ///
+    /// The backend's [`BlkError`].
+    pub fn flush(&mut self) -> Result<(), BlkError> {
+        self.0.flush()
+    }
+}
+
+/// An IDE disk factory over the file at `path` whose writes **change the file** ([`ReadWriteFile`]: the path policy of
+/// the read-only disk, never created, truncated or grown), and the handle that flushes it. Every disk the factory makes
+/// shares the one open file.
+///
+/// # Errors
+///
+/// [`super::WindowsDiskError`].
+pub fn ide_factory_from_file_writable(
+    path: &Path,
+) -> Result<(crate::chipset_host::IdeFactory, IdeFlush), super::WindowsDiskError> {
+    let file = ReadWriteFile::open(path)?;
+    let flush = IdeFlush(file.clone());
+    let factory = crate::chipset_host::IdeFactory::new(move || {
+        crate::chipset_host::IdeBackend::new(file.clone())
+    });
+    Ok((factory, flush))
 }
 
 /// The disk of [`ide_factory_from_file`], writable: writes are kept in at most `cap_sectors` sectors of memory

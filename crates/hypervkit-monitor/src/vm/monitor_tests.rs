@@ -5047,6 +5047,52 @@ mod legacy_nic {
         assert_eq!(hv.interrupts.lock().unwrap().len(), 1);
     }
 
+    /// A frame the card transmits runs the network pump on the same pass, and what the pump answers with reaches the
+    /// card's ring before the pass ends; a pass with nothing sent does not run it.
+    #[test]
+    fn a_transmitted_frame_runs_the_network_pump_at_once_and_an_idle_pass_does_not() {
+        let (mut m, wire) = setup();
+        let hv = Fake::new(1);
+        let calls = Arc::new(Mutex::new(0u32));
+        m.net_pump = Some(crate::vm::NetPump::new({
+            let (calls, wire) = (calls.clone(), wire.clone());
+            move |_| {
+                *calls.lock().unwrap() += 1;
+                wire.lock().unwrap().inbox.push_back(frame(9));
+            }
+        }));
+        for slot in 0..8u64 {
+            let mut r = [0u8; 16];
+            r[..8].copy_from_slice(&(0x2_0000 + slot * 0x800).to_le_bytes());
+            assert!(
+                m.memory
+                    .write(0x2000 + usize::try_from(slot).unwrap() * 16, &r)
+            );
+        }
+        wr(&mut m, e::RDBAL, 0x2000);
+        wr(&mut m, e::RDLEN, 8 * 16);
+        wr(&mut m, e::RCTL, e::RCTL_EN | e::RCTL_BAM);
+        wr(&mut m, e::RDT, 7);
+        m.deliver_chipset(&hv);
+        assert_eq!(*calls.lock().unwrap(), 0, "nothing was sent");
+        let f = frame(1);
+        assert!(m.memory.write(0x1_0000, &f));
+        let mut d = [0u8; 16];
+        d[..8].copy_from_slice(&0x1_0000u64.to_le_bytes());
+        d[8..10].copy_from_slice(&u16::try_from(f.len()).unwrap().to_le_bytes());
+        d[11] = e::CMD_EOP | e::CMD_IFCS | e::CMD_RS;
+        assert!(m.memory.write(0x1000, &d));
+        wr(&mut m, e::TDBAL, 0x1000);
+        wr(&mut m, e::TDLEN, 8 * 16);
+        wr(&mut m, e::TCTL, e::TCTL_EN);
+        wr(&mut m, e::TDT, 1);
+        m.deliver_chipset(&hv);
+        assert_eq!(*calls.lock().unwrap(), 1);
+        assert_eq!(wire.lock().unwrap().sent, vec![f]);
+        let got = m.memory.read(0x2_0000, 60).expect("guest memory");
+        assert_eq!(got.clone(), frame(9), "the answer arrived on the same pass");
+    }
+
     #[test]
     fn a_memory_access_the_card_does_not_decode_is_still_refused() {
         let (mut m, _) = setup();

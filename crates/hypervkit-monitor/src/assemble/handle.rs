@@ -425,9 +425,13 @@ impl Vm {
                 // The 8259's vectors go to processor 0 as external interrupts (`vm::extint`): a guest on the 8259 normally
                 // never enables its local APIC, which drops a fixed request.
                 let host = host
-                    .with_legacy_compat(
+                    .with_legacy_ide(
                         config
                             .ide
+                            .as_ref()
+                            .map(crate::chipset_host::IdeFactory::make),
+                        config
+                            .ide_cdrom
                             .as_ref()
                             .map(crate::chipset_host::IdeFactory::make),
                         &config.com1_input,

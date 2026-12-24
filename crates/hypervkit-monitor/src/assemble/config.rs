@@ -54,8 +54,110 @@ pub(crate) fn check_ram(ram: u64, config: &VmConfig) -> Result<(), VmError> {
     Ok(())
 }
 
+impl fmt::Debug for VmConfig {
+    /// Every field in declaration order, as the derived form prints them, except that `ide_cdrom` is printed only when
+    /// it is set: the recorded transcripts of runs without it stay what they were. The destructuring has no `..`.
+    #[allow(clippy::too_many_lines)] // one line per field
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            console,
+            console_input,
+            console_reply,
+            net,
+            balloon,
+            balloon_target_pages,
+            offer_profile,
+            offer_rdv,
+            disabled_services,
+            dialect,
+            shutdown,
+            shutdown_after,
+            kvp,
+            kvp_probe,
+            chipset,
+            legacy_irq,
+            legacy_pc,
+            com1_input,
+            ide,
+            ide_compat,
+            ide_cdrom,
+            probe,
+            follow,
+            framebuffer,
+            extras,
+            net_backend,
+            net_pump,
+            unknown_msr,
+            ic_engine,
+            ic_engine_config,
+            guest_clock,
+            windows_disk,
+            windows_netvsc,
+            netvsc_trailing_pad,
+            netvsc_initial_link,
+            windows_display,
+            windows_frequency_msrs,
+            windows_reference_tsc,
+            tsc_hz,
+            multiboot,
+            multiboot_smp_tables,
+            legacy_nic,
+            hypercall_profile,
+        } = self;
+        let mut shown = f.debug_struct("VmConfig");
+        shown
+            .field("console", console)
+            .field("console_input", console_input)
+            .field("console_reply", console_reply)
+            .field("net", net)
+            .field("balloon", balloon)
+            .field("balloon_target_pages", balloon_target_pages)
+            .field("offer_profile", offer_profile)
+            .field("offer_rdv", offer_rdv)
+            .field("disabled_services", disabled_services)
+            .field("dialect", dialect)
+            .field("shutdown", shutdown)
+            .field("shutdown_after", shutdown_after)
+            .field("kvp", kvp)
+            .field("kvp_probe", kvp_probe)
+            .field("chipset", chipset)
+            .field("legacy_irq", legacy_irq)
+            .field("legacy_pc", legacy_pc)
+            .field("com1_input", com1_input)
+            .field("ide", ide)
+            .field("ide_compat", ide_compat);
+        if ide_cdrom.is_some() {
+            shown.field("ide_cdrom", ide_cdrom);
+        }
+        shown
+            .field("probe", probe)
+            .field("follow", follow)
+            .field("framebuffer", framebuffer)
+            .field("extras", extras)
+            .field("net_backend", net_backend)
+            .field("net_pump", net_pump)
+            .field("unknown_msr", unknown_msr)
+            .field("ic_engine", ic_engine)
+            .field("ic_engine_config", ic_engine_config)
+            .field("guest_clock", guest_clock)
+            .field("windows_disk", windows_disk)
+            .field("windows_netvsc", windows_netvsc)
+            .field("netvsc_trailing_pad", netvsc_trailing_pad)
+            .field("netvsc_initial_link", netvsc_initial_link)
+            .field("windows_display", windows_display)
+            .field("windows_frequency_msrs", windows_frequency_msrs)
+            .field("windows_reference_tsc", windows_reference_tsc)
+            .field("tsc_hz", tsc_hz)
+            .field("multiboot", multiboot)
+            .field("multiboot_smp_tables", multiboot_smp_tables)
+            .field("legacy_nic", legacy_nic)
+            .field("hypercall_profile", hypercall_profile)
+            .finish()
+    }
+}
+
 /// The devices a [`Vm`] is built with, beyond the always-present serial port, PIT, CMOS and `VMBus` services.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 #[allow(clippy::struct_excessive_bools)] // independent on/off switches for independent devices, not a state machine
 pub struct VmConfig {
     /// Declare a PCI host bridge and put one virtio console (modern virtio-pci, MSI-X) on it. The PCI devices
@@ -131,6 +233,10 @@ pub struct VmConfig {
     /// default) aborts every command outside the core set, as before this field existed; `Legacy` also completes an older
     /// driver's probe commands. Needs [`VmConfig::ide`] when it is `Legacy`.
     pub ide_compat: AtaCompat,
+    /// Attach a read-only ATAPI CD-ROM as device 1 of the legacy primary IDE channel, beside [`VmConfig::ide`] or alone,
+    /// over the image the factory makes. **Needs [`VmConfig::legacy_irq`]**. `None` (the default) leaves the channel as
+    /// it was. The model and the channel are **unconfirmed** ([`hypervkit_virtio::ide`]).
+    pub ide_cdrom: Option<IdeFactory>,
     /// VMBus probe channels to offer, after the integration components (relids from the next free one up, in this order).
     /// Each is a channel the host accepts and records and, without a responder, never writes to
     /// (`hypervkit_vmbus::probe`). Empty by default; empty, the offers and every other behaviour are as before.
@@ -546,6 +652,11 @@ impl VmConfig {
         if self.ide.is_some() && !self.legacy_irq {
             return Err(
                 "an ide disk needs legacy_irq (its interrupt goes through the 8259)".to_owned(),
+            );
+        }
+        if self.ide_cdrom.is_some() && !self.legacy_irq {
+            return Err(
+                "an ide cd-rom needs legacy_irq (its interrupt goes through the 8259)".to_owned(),
             );
         }
         if self.ide_compat != AtaCompat::Strict && self.ide.is_none() {

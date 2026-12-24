@@ -641,3 +641,36 @@ fn a_kernel_linked_into_the_bios_area_is_refused_by_the_loader_before_the_tables
 }
 
 // ---- END multiboot SMP tables ----
+
+#[test]
+fn the_writable_disk_changes_the_file_and_the_cdrom_and_read_only_disk_do_not() {
+    use super::{
+        ide_cdrom_factory_from_file, ide_factory_from_file, ide_factory_from_file_writable,
+    };
+    use hypervkit_blk::BlockBackend;
+    let path = std::env::temp_dir().join(format!("hvk-ide-write-{}.img", std::process::id()));
+    std::fs::write(&path, [1u8; 1024]).unwrap();
+    for factory in [
+        ide_factory_from_file(&path).unwrap(),
+        ide_cdrom_factory_from_file(&path).unwrap(),
+    ] {
+        let mut backend = factory.make();
+        assert!(backend.read_only());
+        assert!(backend.write(1, &[9; 512]).is_err());
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), [1u8; 1024]);
+    let (factory, mut flush) = ide_factory_from_file_writable(&path).unwrap();
+    let mut backend = factory.make();
+    assert!(!backend.read_only());
+    backend.write(1, &[9; 512]).unwrap();
+    assert!(
+        backend.write(2, &[9; 512]).is_err(),
+        "the file is never grown"
+    );
+    flush.flush().unwrap();
+    drop((backend, factory, flush));
+    let after = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(after.len(), 1024);
+    assert_eq!((after[0], after[512]), (1, 9));
+}

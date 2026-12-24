@@ -13,7 +13,8 @@ use hypervkit_initrd::{
     KVP_DAEMON_SECONDS, hvc_writer_initrd, kvp_daemon_initrd_for, sleeper_initrd,
 };
 use hypervkit_monitor::assemble::multiboot_boot::{
-    OverlayCounters, ide_factory_from_file, ide_factory_from_file_with_overlay,
+    IdeFlush, OverlayCounters, ide_cdrom_factory_from_file, ide_factory_from_file,
+    ide_factory_from_file_with_overlay, ide_factory_from_file_writable,
 };
 use hypervkit_monitor::assemble::{windows_clock_text, windows_tsc_hz_text};
 use hypervkit_monitor::{
@@ -111,14 +112,17 @@ fn multiboot_boot(
 
 /// The in-process switch for `--net-switch`; a legacy card has its own MAC, which the peer must not share.
 fn build_sim(options: &RunOptions) -> Result<netsim::NetSim, String> {
-    if options.legacy_nic.is_some() {
-        netsim::build_with_guest_mac(
-            options.net_peer.as_ref(),
-            hypervkit_monitor::legacy_pci::CARD_MAC,
-        )
+    let guest_mac = if options.legacy_nic.is_some() {
+        hypervkit_monitor::legacy_pci::CARD_MAC
     } else {
-        netsim::build(options.net_peer.as_ref())
-    }
+        hypervkit_monitor::pci_host::NET_MAC
+    };
+    netsim::build_with_services(
+        options.net_peer.as_ref(),
+        guest_mac,
+        options.net_mirror.as_ref(),
+        options.net_nat.as_ref(),
+    )
 }
 
 /// Opens the files of `--windows-disk` and `--linux-disk`, read-only here and nowhere else; the error names the kind of
@@ -175,8 +179,8 @@ fn run(options: &RunOptions) -> ExitCode {
             Err(error) => return usage_failure(&error),
         }
     }
-    let ide_overlay = match attach_ide(options, &mut config) {
-        Ok(counters) => counters,
+    let ide = match attach_ide(options, &mut config) {
+        Ok(ide) => ide,
         Err(error) => return usage_failure(&error),
     };
     let booted = boot(options, &kernel, &initrd, &config);
@@ -222,7 +226,9 @@ fn run(options: &RunOptions) -> ExitCode {
     if options.verbose {
         print_verbose_extras(&vm);
     }
-    print_ide_overlay(ide_overlay.as_deref());
+    print_ide_overlay(ide.overlay.as_deref());
+    // Every processor has stopped: what the guest wrote to the image is made stable before the verdict.
+    let flushed = flush_ide(ide.flush);
     write_guest_dump(&vm, options.dump_guest.as_deref());
     // The windows clock line: empty unless one of the two clock flags is set.
     eprint!("{}", windows_clock_text(&config));
@@ -236,29 +242,68 @@ fn run(options: &RunOptions) -> ExitCode {
     if report.ending == Ending::GuestReset {
         println!("guest reset");
     }
-    ExitCode::from(cli::exit_code(&report.ending))
+    let code = cli::exit_code(&report.ending);
+    ExitCode::from(if flushed || code != cli::EXIT_OK {
+        code
+    } else {
+        cli::EXIT_UNHANDLED
+    })
 }
 
-/// `--ide-disk`: puts the disk into `config`. With `--ide-write ram` the counters of the overlay are returned.
-fn attach_ide(
-    options: &RunOptions,
-    config: &mut VmConfig,
-) -> Result<Option<Arc<OverlayCounters>>, cli::UsageError> {
-    let Some(path) = &options.ide_disk else {
-        return Ok(None);
+/// What the IDE devices leave for the end of the run.
+#[derive(Default)]
+struct IdeKept {
+    /// The counters of `--ide-write ram`.
+    overlay: Option<Arc<OverlayCounters>>,
+    /// The image of `--ide-write file`, to be flushed.
+    flush: Option<IdeFlush>,
+}
+
+/// `--ide-disk` and `--ide-cdrom`: puts the devices into `config`.
+fn attach_ide(options: &RunOptions, config: &mut VmConfig) -> Result<IdeKept, cli::UsageError> {
+    let mut kept = IdeKept::default();
+    // Only `--ide-write file` opens anything for writing, and the error names the kind of failure, not the path.
+    if let Some(path) = &options.ide_disk {
+        let made = match options.ide_write {
+            cli::IdeWrite::ReadOnly => ide_factory_from_file(path),
+            cli::IdeWrite::Ram => {
+                ide_factory_from_file_with_overlay(path, cli::IDE_OVERLAY_CAP_SECTORS).map(
+                    |(factory, counters)| {
+                        kept.overlay = Some(counters);
+                        factory
+                    },
+                )
+            }
+            cli::IdeWrite::File => ide_factory_from_file_writable(path).map(|(factory, flush)| {
+                kept.flush = Some(flush);
+                factory
+            }),
+        };
+        config.ide = Some(made.map_err(|error| cli::UsageError(format!("--ide-disk: {error}")))?);
+    }
+    if let Some(path) = &options.ide_cdrom {
+        config.ide_cdrom = Some(
+            ide_cdrom_factory_from_file(path)
+                .map_err(|error| cli::UsageError(format!("--ide-cdrom: {error}")))?,
+        );
+    }
+    Ok(kept)
+}
+
+/// Flushes the image of `--ide-write file`; `false`, having said so, when that failed and writes may be lost.
+fn flush_ide(flush: Option<IdeFlush>) -> bool {
+    let Some(mut flush) = flush else {
+        return true;
     };
-    // The file is opened read-only either way, and the error names the kind of failure, not the path.
-    let made = match options.ide_write {
-        cli::IdeWrite::ReadOnly => ide_factory_from_file(path).map(|factory| (factory, None)),
-        cli::IdeWrite::Ram => {
-            ide_factory_from_file_with_overlay(path, cli::IDE_OVERLAY_CAP_SECTORS)
-                .map(|(factory, counters)| (factory, Some(counters)))
+    match flush.flush() {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!(
+                "hypervkit: --ide-write file: flushing the image failed ({error:?}): writes may be lost"
+            );
+            false
         }
-    };
-    let (factory, counters) =
-        made.map_err(|error| cli::UsageError(format!("--ide-disk: {error}")))?;
-    config.ide = Some(factory);
-    Ok(counters)
+    }
 }
 
 /// What the `--ide-write ram` overlay held and refused; nothing without one.

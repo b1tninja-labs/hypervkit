@@ -13,8 +13,9 @@ workspace = true
 
 [features]
 default = ["test-net"]
-# The in-process Ethernet switch and its protocol peer (`--net-switch`, `--net-peer`, `--net-dhcp`).
-test-net = ["dep:hypervkit-netport", "dep:hypervkit-netpeer"]
+# The in-process Ethernet switch and its protocol peer (`--net-switch`, `--net-peer`, `--net-dhcp`, `--net-mirror`) and the
+# user-mode NAT (`--net-nat`).
+test-net = ["dep:hypervkit-netport", "dep:hypervkit-netpeer", "dep:hypervkit-netnat"]
 
 [dependencies]
 hypervkit-vmbus-protocol = { path = "../hypervkit-vmbus-protocol" }
@@ -25,6 +26,7 @@ hypervkit-monitor = { path = "../hypervkit-monitor" }
 hypervkit-initrd = { path = "../hypervkit-initrd" }
 hypervkit-netport = { path = "../hypervkit-netport", optional = true }
 hypervkit-netpeer = { path = "../hypervkit-netpeer", optional = true }
+hypervkit-netnat = { path = "../hypervkit-netnat", optional = true }
 
 [dev-dependencies]
 # The device-combination test plans a boot (with the framebuffer reservation) without starting a partition.

@@ -5,10 +5,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use hypervkit_monitor::legacy_pci::{LegacyLink, LegacyLinkFactory};
 use hypervkit_monitor::{NetBackendFactory, NetPump};
-use hypervkit_netpeer::{DhcpConfig, Peer, PeerConfig};
+use hypervkit_netnat::{Counters, Dns, NatConfig, NatPort, Policy};
+use hypervkit_netpeer::{DhcpConfig, MirrorConfig, Peer, PeerConfig};
 use hypervkit_netport::{SwitchBackend, SwitchHandle, SwitchPort};
 
-use super::{LEASE_SECS, PEER_MAC, PUMP_BUDGET, PeerOption};
+use super::{
+    DirectorySource, LEASE_SECS, MirrorOption, NatOption, PEER_MAC, PUMP_BUDGET, PeerOption,
+};
 
 /// The pieces of one `--net-switch` run.
 pub struct NetSim {
@@ -18,6 +21,8 @@ pub struct NetSim {
     pub guest_port: SwitchPort,
     /// The peer, when there is one (shared with the pump hook).
     pub peer: Option<Arc<Mutex<Peer>>>,
+    /// The NAT, when there is one (shared with the pump hook).
+    pub nat: Option<Arc<Mutex<NatPort>>>,
     /// Makes the guest's virtio-net backend (a clone of the guest port).
     pub backend: NetBackendFactory,
     /// The hook for [`hypervkit_monitor::VmConfig::net_pump`].
@@ -43,6 +48,25 @@ pub fn build_with_guest_mac(
     peer: Option<&PeerOption>,
     guest_mac: [u8; 6],
 ) -> Result<NetSim, String> {
+    build_with_services(peer, guest_mac, None, None)
+}
+
+/// [`build_with_guest_mac`] with a package mirror on the peer (`--net-mirror`) and a user-mode NAT on a further port
+/// (`--net-nat`). Building the NAT opens no socket; it does when the guest sends something.
+///
+/// # Errors
+///
+/// As [`build_with_guest_mac`], and when the mirror has no peer, its directory or names are refused, or the switch has no
+/// port for the NAT. No message carries a path.
+pub fn build_with_services(
+    peer: Option<&PeerOption>,
+    guest_mac: [u8; 6],
+    mirror: Option<&MirrorOption>,
+    nat: Option<&NatOption>,
+) -> Result<NetSim, String> {
+    if mirror.is_some() && peer.is_none() {
+        return Err("a mirror needs a net peer".to_owned());
+    }
     if peer.is_some() && guest_mac == PEER_MAC {
         return Err(format!(
             "the guest NIC MAC {guest_mac:02x?} is the net peer's MAC: pick another guest MAC"
@@ -68,9 +92,33 @@ pub fn build_with_guest_mac(
                     lease_secs: LEASE_SECS,
                 }),
             };
-            Some(Arc::new(Mutex::new(
-                Peer::new(cfg, port).map_err(|e| format!("net peer: {e:?}"))?,
-            )))
+            let mut peer = Peer::new(cfg, port).map_err(|e| format!("net peer: {e:?}"))?;
+            if let Some(mirror) = mirror {
+                let source =
+                    DirectorySource::new(&mirror.dir).map_err(|e| format!("--net-mirror: {e}"))?;
+                let cfg = MirrorConfig {
+                    names: mirror.names.clone(),
+                    http_port: mirror.port,
+                };
+                peer.enable_mirror(cfg, Box::new(source))
+                    .map_err(|e| format!("net mirror: {e:?}"))?;
+            }
+            Some(Arc::new(Mutex::new(peer)))
+        }
+    };
+    let nat = match nat {
+        None => None,
+        Some(option) => {
+            let config = NatConfig {
+                policy: if option.allow_private {
+                    Policy::with_private()
+                } else {
+                    Policy::public_only()
+                },
+                dns: option.dns.map_or(Dns::HostResolver, Dns::Forward),
+            };
+            let nat = NatPort::attach(&handle, config).map_err(|e| format!("net nat: {e}"))?;
+            Some(Arc::new(Mutex::new(nat)))
         }
     };
     let backend_port = guest_port.clone();
@@ -79,6 +127,7 @@ pub fn build_with_guest_mac(
     let pump = NetPump::new({
         let handle = handle.clone();
         let peer = peer.clone();
+        let nat = nat.clone();
         move |millis| {
             let secs = millis / 1000;
             // Guest frames to the peer, the peer's answers, and those to the guest's egress queue.
@@ -89,12 +138,20 @@ pub fn build_with_guest_mac(
                     .poll(secs);
                 let _ = handle.pump(secs, PUMP_BUDGET);
             }
+            if let Some(nat) = &nat {
+                // The NAT's clock is in milliseconds, unlike the switch's.
+                nat.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .poll(millis);
+                let _ = handle.pump(secs, PUMP_BUDGET);
+            }
         }
     });
     Ok(NetSim {
         handle,
         guest_port,
         peer,
+        nat,
         backend,
         pump,
     })
@@ -177,8 +234,87 @@ impl NetSim {
             if verbose {
                 let _ = writeln!(out, "net peer: counters {c:?} leases {:?}", peer.leases());
             }
+            write_mirror(&mut out, &peer, verbose);
+        }
+        if let Some(nat) = &self.nat {
+            write_nat(
+                &mut out,
+                &nat.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .nat()
+                    .counters(),
+                verbose,
+            );
         }
         out
+    }
+}
+
+/// The mirror's report line; nothing while there is no mirror.
+fn write_mirror(out: &mut String, peer: &Peer, verbose: bool) {
+    if let Some(m) = peer.mirror_counters() {
+        let _ = writeln!(
+            out,
+            "net mirror: frames {} dns (address {} no data {} nxdomain {} errors {} dropped {}) tcp (opened {} resets sent {} retransmits {} table full {}) http (requests {} ok {} partial {} not found {} rejected {}) body bytes {} read failures {}",
+            m.frames,
+            m.dns_addresses,
+            m.dns_no_data,
+            m.dns_nxdomain,
+            m.dns_errors,
+            m.drop_dns,
+            m.tcp_opened,
+            m.tcp_resets_sent,
+            m.tcp_retransmits,
+            m.drop_tcp_table_full,
+            m.http_requests,
+            m.http_ok,
+            m.http_partial,
+            m.http_not_found,
+            m.http_rejected,
+            m.body_bytes,
+            m.content_read_failures
+        );
+        if verbose {
+            let _ = writeln!(out, "net mirror: counters {m:?}");
+        }
+    }
+}
+
+/// The NAT's two report lines.
+fn write_nat(out: &mut String, c: &Counters, verbose: bool) {
+    let _ = writeln!(
+        out,
+        "net nat: frames in {} out {} (arp {} echo {} dhcp {}) dns {} answered {} udp flows {} datagrams out {} in {} tcp connects {} established {} failed {} timeouts {} bytes out {} in {}",
+        c.rx_frames,
+        c.tx_frames,
+        c.arp_replies,
+        c.echo_replies,
+        c.dhcp_replies,
+        c.dns_queries,
+        c.dns_replies,
+        c.udp_flows,
+        c.udp_from_guest,
+        c.udp_to_guest,
+        c.tcp_connects,
+        c.tcp_established,
+        c.tcp_connect_failed,
+        c.tcp_timeouts,
+        c.tcp_bytes_from_guest,
+        c.tcp_bytes_to_guest
+    );
+    let _ = writeln!(
+        out,
+        "net nat: refused (destination {} private {} tcp flow limit {}) dropped (udp flow limit {} dns busy {} output full {} switch refused {})",
+        c.refused_destination,
+        c.refused_private,
+        c.refused_tcp_flow_limit,
+        c.drop_udp_flow_limit,
+        c.drop_dns_busy,
+        c.drop_output_full,
+        c.drop_switch_refused
+    );
+    if verbose {
+        let _ = writeln!(out, "net nat: counters {c:?}");
     }
 }
 
@@ -208,9 +344,112 @@ mod tests {
         f
     }
 
+    /// A DNS query for `name` from the guest's address to the peer; the UDP checksum is zero (none).
+    fn dns_query(name: &str) -> Vec<u8> {
+        let mut dns = vec![0x12, 0x34, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        for label in name.split('.') {
+            dns.push(u8::try_from(label.len()).unwrap());
+            dns.extend_from_slice(label.as_bytes());
+        }
+        dns.extend_from_slice(&[0, 0, 1, 0, 1]);
+        let udp_len = u16::try_from(8 + dns.len()).unwrap();
+        let mut ip = vec![0x45, 0];
+        ip.extend_from_slice(&(20 + udp_len).to_be_bytes());
+        ip.extend_from_slice(&[0, 1, 0, 0, 64, 17, 0, 0, 10, 0, 2, 15]);
+        ip.extend_from_slice(&PEER_IP);
+        let sum = hypervkit_netpeer::checksum(&ip);
+        ip[10..12].copy_from_slice(&sum.to_be_bytes());
+        let mut f = PEER_MAC.to_vec();
+        f.extend_from_slice(&NET_MAC);
+        f.extend_from_slice(&[0x08, 0x00]);
+        f.extend_from_slice(&ip);
+        f.extend_from_slice(&[0x9c, 0x40, 0, 53]);
+        f.extend_from_slice(&udp_len.to_be_bytes());
+        f.extend_from_slice(&[0, 0]);
+        f.extend_from_slice(&dns);
+        f
+    }
+
+    #[test]
+    fn the_mirror_answers_its_name_and_reports_only_when_it_is_on() {
+        let mirror = MirrorOption {
+            dir: std::env::temp_dir(),
+            names: vec!["deb.example".to_owned()],
+            port: 80,
+        };
+        let sim = build_with_services(Some(&option()), NET_MAC, Some(&mirror), None).unwrap();
+        sim.guest_port.send(&dns_query("deb.example")).unwrap();
+        sim.pump.call(0);
+        let reply = sim.guest_port.take().expect("a DNS answer");
+        assert_eq!(&reply[reply.len() - 4..], PEER_IP, "the A record");
+        let s = sim.summary(false);
+        assert!(s.contains("net mirror: frames 1 dns (address 1 "), "{s}");
+        let without = build(Some(&option())).unwrap();
+        without.guest_port.send(&dns_query("deb.example")).unwrap();
+        without.pump.call(0);
+        assert!(without.guest_port.take().is_none());
+        assert!(!without.summary(true).contains("net mirror"));
+    }
+
+    #[test]
+    fn a_mirror_without_a_peer_or_with_a_bad_name_or_directory_is_refused_without_the_path() {
+        let mirror = MirrorOption {
+            dir: std::env::temp_dir().join("no-such-secret-dir"),
+            names: Vec::new(),
+            port: 80,
+        };
+        let err = |r: Result<NetSim, String>| r.err().expect("refused");
+        let e = err(build_with_services(None, NET_MAC, Some(&mirror), None));
+        assert!(e.contains("needs a net peer"), "{e}");
+        let e = err(build_with_services(
+            Some(&option()),
+            NET_MAC,
+            Some(&mirror),
+            None,
+        ));
+        assert!(
+            e.starts_with("--net-mirror: ") && !e.contains("secret"),
+            "{e}"
+        );
+        let bad = MirrorOption {
+            dir: std::env::temp_dir(),
+            names: vec!["not a name".to_owned()],
+            port: 80,
+        };
+        let e = err(build_with_services(
+            Some(&option()),
+            NET_MAC,
+            Some(&bad),
+            None,
+        ));
+        assert!(e.contains("BadName"), "{e}");
+    }
+
+    /// Only ARP is sent: the NAT answers it itself and opens no socket.
+    #[test]
+    fn the_hook_lets_the_nat_answer_an_arp_request_for_the_gateway_and_reports_it() {
+        let nat = NatOption {
+            allow_private: false,
+            dns: None,
+        };
+        let sim = build_with_services(None, NET_MAC, None, Some(&nat)).unwrap();
+        let gateway = hypervkit_netnat::GATEWAY_IP.octets();
+        sim.guest_port
+            .send(&arp_request(NET_MAC, [10, 0, 2, 15], gateway))
+            .unwrap();
+        sim.pump.call(1000);
+        let reply = sim.guest_port.take().expect("an ARP reply");
+        assert_eq!(&reply[..6], NET_MAC);
+        assert_eq!(&reply[6..12], hypervkit_netnat::GATEWAY_MAC);
+        let s = sim.summary(false);
+        assert!(s.contains("net nat: frames in 1 out 1 (arp 1 "), "{s}");
+        assert!(!build(None).unwrap().summary(true).contains("net nat"));
+    }
+
     #[test]
     fn the_pool_limit_is_the_peers() {
         assert_eq!(MAX_LEASES, hypervkit_netpeer::MAX_LEASES);
+        assert_eq!(super::super::MAX_MIRROR_NAMES, hypervkit_netpeer::MAX_NAMES);
     }
 
     #[test]

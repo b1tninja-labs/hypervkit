@@ -44,7 +44,8 @@ impl Monitor {
     }
 
     /// Calls the network pump hook once, if there is one, with the monitor's clock in milliseconds. Called at most once per
-    /// servicing pass and once per memory exit (a device register or queue kick): one call is a switch poll of at most 64
+    /// servicing pass, once per memory exit (a device register or queue kick) and once per pass in which the legacy card
+    /// transmitted: one call is a switch poll of at most 64
     /// frames and a peer poll of at most 64, so the work per pass is bounded. It runs before [`Monitor::pump_console`],
     /// whose device pass then takes what the hook delivered to the guest's port.
     pub(crate) fn pump_net(&mut self) {

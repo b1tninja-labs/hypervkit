@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex};
 /// with `millis / 1000` first (`hypervkit::netsim` does).
 ///
 /// The closure gets the monitor clock in milliseconds since the [`Vm`] was created (the clock of [`Vm::boot_linux_with_clock`], monotonic). It is
-/// called once per servicing pass (a wake-up with no exit, which with a hook installed happens at least every 50 ms) and once
-/// per memory-access exit, never in a loop, so the work per pass is the closure's own bound. Clones share the one closure.
+/// called once per servicing pass (a wake-up with no exit, which with a hook installed happens at least every 50 ms), once
+/// per memory-access exit and once more on an exit after which a legacy network card handed its link a frame, never in a loop, so the work per pass is the closure's own bound. Clones share the one closure.
 #[derive(Clone)]
 pub struct NetPump(Arc<Mutex<PumpFn>>);
 

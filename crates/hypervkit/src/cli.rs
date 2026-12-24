@@ -11,9 +11,12 @@
 //! | 4 | the run ended in a failed run call or an exit the monitor does not handle |
 
 use std::fmt;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 
-use crate::netsim::{DEFAULT_POOL, PeerOption};
+use crate::netsim::{
+    DEFAULT_MIRROR_PORT, DEFAULT_POOL, MAX_MIRROR_NAMES, MirrorOption, NatOption, PeerOption,
+};
 use hypervkit_monitor::UnknownMsrPolicy;
 use hypervkit_monitor::assemble::AtaCompat;
 use hypervkit_monitor::assemble::multiboot_boot::{
@@ -244,13 +247,15 @@ impl fmt::Debug for MultibootModule {
 /// The most sectors `--ide-write ram` keeps in memory: 64 MiB of 512-byte sectors (`docs/hurd-plan.md` 6.2).
 pub const IDE_OVERLAY_CAP_SECTORS: u64 = 64 * 1024 * 1024 / 512;
 
-/// What a write to the `--ide-disk` does. The file is never written.
+/// What a write to the `--ide-disk` does. Only [`IdeWrite::File`] writes the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdeWrite {
     /// The disk is read-only: a write command aborts.
     ReadOnly,
     /// Writes are kept in memory, up to [`IDE_OVERLAY_CAP_SECTORS`], and discarded when the run ends.
     Ram,
+    /// Writes go to the image file: **the host file is modified.**
+    File,
 }
 
 impl fmt::Debug for MultibootOptions {
@@ -264,7 +269,7 @@ impl fmt::Debug for MultibootOptions {
 }
 
 impl fmt::Debug for RunOptions {
-    /// Every field, with the file paths (`--fb-snapshot`, `--windows-disk`, `--ide-disk`, and those inside the kernel,
+    /// Every field, with the file paths (`--fb-snapshot`, `--windows-disk`, `--ide-disk`, `--ide-cdrom`, and those inside the kernel,
     /// initrd and Multiboot fields) printed as `<path>`. The destructuring has no `..`: a new field fails to compile
     /// here until it is placed.
     #[allow(clippy::too_many_lines)] // one line per field
@@ -314,6 +319,9 @@ impl fmt::Debug for RunOptions {
             ide_disk,
             ide_compat,
             ide_write,
+            ide_cdrom,
+            net_mirror,
+            net_nat,
             legacy_nic,
             dump_guest,
         } = self;
@@ -367,6 +375,15 @@ impl fmt::Debug for RunOptions {
         // Printed only when given, so that the transcripts of runs without the flag are what they were.
         if linux_disk.is_some() {
             shown.field("linux_disk", &Hidden);
+        }
+        if ide_cdrom.is_some() {
+            shown.field("ide_cdrom", &Hidden);
+        }
+        if net_mirror.is_some() {
+            shown.field("net_mirror", net_mirror);
+        }
+        if net_nat.is_some() {
+            shown.field("net_nat", net_nat);
         }
         if legacy_nic.is_some() {
             shown.field("legacy_nic", legacy_nic);
@@ -487,9 +504,16 @@ pub struct RunOptions {
     /// The ATA compatibility level of the IDE disk (`--ide-compat`); [`AtaCompat::Strict`] unless `legacy` is given; needs
     /// `--ide-disk`.
     pub ide_compat: AtaCompat,
-    /// What a write to the IDE disk does (`--ide-write`); [`IdeWrite::ReadOnly`] unless `ram` is given; needs
+    /// What a write to the IDE disk does (`--ide-write`); [`IdeWrite::ReadOnly`] unless `ram` or `file` is given; needs
     /// `--ide-disk`.
     pub ide_write: IdeWrite,
+    /// A read-only image in an ATAPI CD-ROM, device 1 of the legacy IDE channel (`--ide-cdrom`); needs `--legacy-irq`.
+    /// Opened by `main`; the path appears in no report.
+    pub ide_cdrom: Option<PathBuf>,
+    /// A directory the net peer serves as a package mirror (`--net-mirror` and its two companions); needs `net_peer`.
+    pub net_mirror: Option<MirrorOption>,
+    /// A user-mode NAT on the switch (`--net-nat` and its two companions); needs `net_switch`, never with `net_peer`.
+    pub net_nat: Option<NatOption>,
     /// A network card on the legacy PCI bus (`--legacy-nic <ne2000|e1000>`); needs `--multiboot-kernel` and `--legacy-irq`. With it
     /// `--net-switch`, `--net-peer` and `--net-dhcp` are allowed beside a Multiboot kernel and connect the card, not a virtio device.
     /// `None` unless given.
@@ -871,6 +895,22 @@ RUN OPTIONS:
     --net-dhcp <first>:<size>|off
                             the DHCP pool as the last octet of the first address and the count (1 to 16), or no DHCP;
                             needs --net-peer
+    --net-mirror <dir>      the peer also serves the files under this directory over HTTP, read-only, and answers DNS for
+                            the --net-mirror-name names with its own address; a link that leaves the directory is
+                            refused and the path is not printed. No traffic leaves the process. Needs --net-peer
+    --net-mirror-name <name>
+                            a name the peer resolves to itself, repeatable, at most {max_names}; every other name does
+                            not exist. Needs --net-mirror and --net-peer
+    --net-mirror-port <n>   the mirror's TCP port, 1 to 65535; default {mirror_port}. Needs --net-mirror and --net-peer
+    --net-nat               give the guest outbound networking through a user-mode NAT on the switch (DHCP, DNS, ICMP to
+                            the gateway, UDP, outbound TCP over ordinary host sockets; 10.0.2.0/24, gateway 10.0.2.2,
+                            name server 10.0.2.3). **This reaches the network.** The host's loopback and addresses and
+                            the private LAN are refused. Needs --net-switch; not with --net-peer or --net-dhcp
+    --net-nat-allow-private let the NAT reach private and shared address space (the local network); the host's own
+                            addresses stay refused. Needs --net-nat
+    --net-nat-dns <ip[:port]>
+                            forward the guest's DNS to this server (port 53 by default) instead of asking the host's
+                            resolver; the destination policy does not judge it. Needs --net-nat
     --unknown-msr <fault|read-zero-write-ignore>
                             what to do with an MSR access the monitor's table does not cover: fault injects #GP
                             (default); read-zero-write-ignore reads 0 and ignores writes, which can change the
@@ -930,14 +970,21 @@ RUN OPTIONS:
     --ide-disk <path>       a read-only ATA PIO disk at the legacy primary IDE ports; the file is opened read-only, must
                             be a regular file of a whole number of 512-byte sectors, is never written, and its path is
                             not printed. Needs --legacy-irq
-    --ide-write <ro|ram>    what a write to the --ide-disk does: ro (default) aborts it; ram keeps it in memory, at most
+    --ide-write <ro|ram|file>
+                            what a write to the --ide-disk does: ro (default) aborts it; ram keeps it in memory, at most
                             64 MiB of distinct sectors (further writes are aborted), discarded when the run ends; the
-                            file is not written either way. Needs --ide-disk
+                            file is not written by either. file writes it to the image: THIS MODIFIES THE HOST IMAGE
+                            FILE (never grown, flushed when the run ends; a failed flush is reported and exits 4). A
+                            run that is killed leaves the image partly written. Needs --ide-disk
+    --ide-cdrom <path>      a read-only ATAPI CD-ROM (an ISO image, say) as device 1 of the legacy primary IDE channel,
+                            with or without --ide-disk; the file is opened read-only, must be a regular file of a whole
+                            number of 512-byte sectors, is never written, and its path is not printed. **Unconfirmed**:
+                            no real driver has run against it. Needs --multiboot-kernel and --legacy-irq
     --legacy-nic <ne2000|e1000>
                             put a network card on a legacy PCI bus: an NE2000 (RealTek RTL-8029) or an Intel e1000, with its
                             interrupt on IRQ 11. **Unverified**: no guest has run against either. With it --net-switch,
-                            --net-peer and --net-dhcp are allowed beside --multiboot-kernel and connect the card. Needs
-                            --multiboot-kernel and --legacy-irq
+                            --net-peer and --net-dhcp are allowed beside --multiboot-kernel and connect the card (so are
+                            the --net-mirror and --net-nat flags). Needs --multiboot-kernel and --legacy-irq
     --dump-guest <path>     when the run ends, write the guest's RAM, byte for byte from guest-physical 0, to this file
                             and every processor's registers as text to <path>.regs.txt, for reading a guest that went
                             quiet without booting it again. The RAM file is as large as --mem-mib. An existing file is
@@ -973,6 +1020,8 @@ RUN OPTIONS:
         fb_max_h = hypervkit_monitor::fb::FB_MAX_HEIGHT,
         fb_periodic = MAX_SNAPSHOT_FILES - 1,
         max_pad = MAX_NETVSC_TRAILING_PAD,
+        max_names = MAX_MIRROR_NAMES,
+        mirror_port = DEFAULT_MIRROR_PORT,
         max_modules = MAX_BOOT_MODULES,
         max_mstr = MAX_BOOT_MODULE_STRING,
         max_mcmd = MAX_BOOT_CMDLINE,
@@ -1065,6 +1114,13 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let mut ide_disk = None;
     let mut ide_compat = None;
     let mut ide_write = None;
+    let mut ide_cdrom = None;
+    let mut net_mirror = None;
+    let mut net_mirror_port = None;
+    let mut mirror_names: Vec<&str> = Vec::new();
+    let mut net_nat = false;
+    let mut net_nat_allow_private = false;
+    let mut net_nat_dns = None;
     let mut legacy_nic = None;
     let mut dump_guest = None;
     let mut terminal_control = None;
@@ -1093,7 +1149,9 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             | "--legacy-irq"
             | "--multiboot-smp-tables"
             | "--windows-frequency-msrs"
-            | "--windows-reference-tsc" => {
+            | "--windows-reference-tsc"
+            | "--net-nat"
+            | "--net-nat-allow-private" => {
                 let slot = match flag {
                     "--console" => &mut console,
                     "--stdin-console" => &mut stdin_console,
@@ -1111,6 +1169,8 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--multiboot-smp-tables" => &mut multiboot_smp_tables,
                     "--windows-frequency-msrs" => &mut windows_frequency_msrs,
                     "--windows-reference-tsc" => &mut windows_reference_tsc,
+                    "--net-nat" => &mut net_nat,
+                    "--net-nat-allow-private" => &mut net_nat_allow_private,
                     _ => &mut kvp,
                 };
                 if *slot {
@@ -1146,6 +1206,10 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             | "--ide-disk"
             | "--ide-compat"
             | "--ide-write"
+            | "--ide-cdrom"
+            | "--net-mirror"
+            | "--net-mirror-port"
+            | "--net-nat-dns"
             | "--legacy-nic"
             | "--dump-guest"
             | "--terminal-control" => {
@@ -1180,6 +1244,10 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--ide-disk" => ide_disk.replace(value).is_some(),
                     "--ide-compat" => ide_compat.replace(value).is_some(),
                     "--ide-write" => ide_write.replace(value).is_some(),
+                    "--ide-cdrom" => ide_cdrom.replace(value).is_some(),
+                    "--net-mirror" => net_mirror.replace(value).is_some(),
+                    "--net-mirror-port" => net_mirror_port.replace(value).is_some(),
+                    "--net-nat-dns" => net_nat_dns.replace(value).is_some(),
                     "--legacy-nic" => legacy_nic.replace(value).is_some(),
                     "--dump-guest" => dump_guest.replace(value).is_some(),
                     "--terminal-control" => terminal_control.replace(value).is_some(),
@@ -1199,6 +1267,17 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     ));
                 }
                 mb_modules.push(value);
+            }
+            "--net-mirror-name" => {
+                let Some(value) = it.next() else {
+                    return usage("--net-mirror-name needs a value");
+                };
+                if mirror_names.len() == MAX_MIRROR_NAMES {
+                    return usage(format!(
+                        "--net-mirror-name given more than {MAX_MIRROR_NAMES} times"
+                    ));
+                }
+                mirror_names.push(value);
             }
             "--probe" => {
                 let Some(value) = it.next() else {
@@ -1228,7 +1307,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let terminal_control = parse_terminal_control(terminal_control, serial_stdin, timestamps)?;
     // The serial output is the other half of the terminal.
     let follow = follow || serial_stdin;
-    let (multiboot, ide_disk) = parse_multiboot(
+    let (multiboot, ide_disk, ide_cdrom) = parse_multiboot(
         &seen,
         &MultibootFlags {
             kernel: mb_kernel,
@@ -1236,6 +1315,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             modules: &mb_modules,
             legacy_irq,
             ide_disk,
+            ide_cdrom,
             legacy_nic: legacy_nic.is_some(),
         },
     )?;
@@ -1481,6 +1561,14 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             "--net-switch and --net are alternatives: --net is the echo peer, --net-switch the in-process switch (it adds the virtio network device itself)",
         );
     }
+    let net_nat = parse_net_nat(&NatFlags {
+        on: net_nat,
+        allow_private: net_nat_allow_private,
+        dns: net_nat_dns,
+        net_switch,
+        peer: net_peer.is_some(),
+        dhcp: net_dhcp.is_some(),
+    })?;
     let peer_ip = net_peer.map(|v| parse_ipv4("--net-peer", v)).transpose()?;
     if peer_ip.is_some() && !net_switch {
         return usage("--net-peer needs --net-switch");
@@ -1510,6 +1598,12 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             Some(PeerOption { ip, dhcp })
         }
     };
+    let net_mirror = parse_net_mirror(
+        net_mirror,
+        &mirror_names,
+        net_mirror_port,
+        net_peer.is_some(),
+    )?;
     let fb_snapshot = match fb_snapshot {
         None => None,
         Some(_) if framebuffer.is_none() && gpu.is_none() => {
@@ -1611,6 +1705,9 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         ide_disk,
         ide_compat,
         ide_write,
+        ide_cdrom,
+        net_mirror,
+        net_nat,
         legacy_nic,
         dump_guest,
     };
@@ -1705,6 +1802,103 @@ fn parse_legacy_nic(
     }
 }
 
+/// The `--net-nat` family as the parser collected it.
+#[allow(clippy::struct_excessive_bools)] // which flags were seen
+struct NatFlags<'a> {
+    on: bool,
+    allow_private: bool,
+    dns: Option<&'a str>,
+    net_switch: bool,
+    peer: bool,
+    dhcp: bool,
+}
+
+/// The NAT options: they need `--net-nat`, which needs the switch and excludes the peer and its DHCP server.
+fn parse_net_nat(flags: &NatFlags<'_>) -> Result<Option<NatOption>, UsageError> {
+    if !flags.on {
+        if flags.allow_private {
+            return usage("--net-nat-allow-private needs --net-nat");
+        }
+        if flags.dns.is_some() {
+            return usage("--net-nat-dns needs --net-nat");
+        }
+        return Ok(None);
+    }
+    if !flags.net_switch {
+        return usage("--net-nat needs --net-switch");
+    }
+    for (given, flag) in [(flags.peer, "--net-peer"), (flags.dhcp, "--net-dhcp")] {
+        if given {
+            return usage(format!(
+                "--net-nat cannot be combined with {flag}: the NAT and the peer would both serve DHCP and ARP"
+            ));
+        }
+    }
+    Ok(Some(NatOption {
+        allow_private: flags.allow_private,
+        dns: flags.dns.map(parse_nat_dns).transpose()?,
+    }))
+}
+
+/// The `--net-nat-dns` value, `<ip>[:<port>]`.
+fn parse_nat_dns(value: &str) -> Result<SocketAddrV4, UsageError> {
+    let parsed = value.parse::<SocketAddrV4>().ok().or_else(|| {
+        value
+            .parse::<Ipv4Addr>()
+            .ok()
+            .map(|ip| SocketAddrV4::new(ip, 53))
+    });
+    match parsed {
+        Some(a)
+            if a.port() != 0
+                && !a.ip().is_unspecified()
+                && !a.ip().is_multicast()
+                && !a.ip().is_broadcast() =>
+        {
+            Ok(a)
+        }
+        _ => usage(format!(
+            "--net-nat-dns: {value:?} is not <ipv4> or <ipv4>:<port> of a server"
+        )),
+    }
+}
+
+/// The `--net-mirror` family: all need `--net-peer`, and the name and port need `--net-mirror`.
+fn parse_net_mirror(
+    dir: Option<&str>,
+    names: &[&str],
+    port: Option<&str>,
+    has_peer: bool,
+) -> Result<Option<MirrorOption>, UsageError> {
+    let given = [
+        (dir.is_some(), "--net-mirror"),
+        (!names.is_empty(), "--net-mirror-name"),
+        (port.is_some(), "--net-mirror-port"),
+    ];
+    let Some((_, first)) = given.into_iter().find(|(given, _)| *given) else {
+        return Ok(None);
+    };
+    if !has_peer {
+        return usage(format!("{first} needs --net-peer"));
+    }
+    let Some(dir) = dir else {
+        return usage(format!("{first} needs --net-mirror"));
+    };
+    if dir.is_empty() {
+        return usage("--net-mirror is empty");
+    }
+    let port = match port {
+        None => DEFAULT_MIRROR_PORT,
+        Some(v) => u16::try_from(number("--net-mirror-port", v, 1, u64::from(u16::MAX))?)
+            .unwrap_or(DEFAULT_MIRROR_PORT),
+    };
+    Ok(Some(MirrorOption {
+        dir: PathBuf::from(dir),
+        names: names.iter().map(|n| (*n).to_owned()).collect(),
+        port,
+    }))
+}
+
 /// The `--ide-compat` value: `strict` (the default) or `legacy`, and only with `--ide-disk`.
 fn parse_ide_compat(value: Option<&str>, has_disk: bool) -> Result<AtaCompat, UsageError> {
     let Some(value) = value else {
@@ -1724,7 +1918,7 @@ fn parse_ide_compat(value: Option<&str>, has_disk: bool) -> Result<AtaCompat, Us
     }
 }
 
-/// The `--ide-write` value: `ro` (the default) or `ram`, and only with `--ide-disk`.
+/// The `--ide-write` value: `ro` (the default), `ram` or `file`, and only with `--ide-disk`.
 fn parse_ide_write(value: Option<&str>, has_disk: bool) -> Result<IdeWrite, UsageError> {
     let Some(value) = value else {
         return Ok(IdeWrite::ReadOnly);
@@ -1736,9 +1930,11 @@ fn parse_ide_write(value: Option<&str>, has_disk: bool) -> Result<IdeWrite, Usag
         Ok(IdeWrite::ReadOnly)
     } else if value.eq_ignore_ascii_case("ram") {
         Ok(IdeWrite::Ram)
+    } else if value.eq_ignore_ascii_case("file") {
+        Ok(IdeWrite::File)
     } else {
         usage(format!(
-            "--ide-write: {value:?} is not a policy (accepted values: ro, ram)"
+            "--ide-write: {value:?} is not a policy (accepted values: ro, ram, file)"
         ))
     }
 }
@@ -1750,6 +1946,7 @@ struct MultibootFlags<'a> {
     modules: &'a [&'a str],
     legacy_irq: bool,
     ide_disk: Option<&'a str>,
+    ide_cdrom: Option<&'a str>,
     /// `--legacy-nic` was given: the switch flags are then allowed.
     legacy_nic: bool,
 }
@@ -1835,12 +2032,15 @@ pub fn parse_multiboot_module(value: &str, index: usize) -> Result<MultibootModu
     Ok(MultibootModule { path, string })
 }
 
-/// The Multiboot options and the IDE disk path from the flags; refuses a combination with a Linux, PCI, framebuffer,
+/// The Multiboot options, the IDE disk path and the CD-ROM image path.
+type MultibootParsed = (Option<MultibootOptions>, Option<PathBuf>, Option<PathBuf>);
+
+/// The Multiboot options and the IDE paths from the flags; refuses a combination with a Linux, PCI, framebuffer,
 /// `VMBus` or Windows option and a flag whose prerequisite is missing.
 fn parse_multiboot(
     seen: &[&str],
     flags: &MultibootFlags<'_>,
-) -> Result<(Option<MultibootOptions>, Option<PathBuf>), UsageError> {
+) -> Result<MultibootParsed, UsageError> {
     let Some(kernel) = flags.kernel else {
         if !flags.modules.is_empty() {
             return usage("--multiboot-module needs --multiboot-kernel");
@@ -1854,7 +2054,10 @@ fn parse_multiboot(
         if flags.ide_disk.is_some() {
             return usage("--ide-disk needs --multiboot-kernel and --legacy-irq");
         }
-        return Ok((None, None));
+        if flags.ide_cdrom.is_some() {
+            return usage("--ide-cdrom needs --multiboot-kernel and --legacy-irq");
+        }
+        return Ok((None, None, None));
     };
     if kernel.is_empty() {
         return usage("--multiboot-kernel is empty");
@@ -1875,6 +2078,14 @@ fn parse_multiboot(
             return usage("--ide-disk needs --legacy-irq (its interrupt goes through the 8259)");
         }
         Some("") => return usage("--ide-disk is empty"),
+        Some(path) => Some(PathBuf::from(path)),
+    };
+    let ide_cdrom = match flags.ide_cdrom {
+        None => None,
+        Some(_) if !flags.legacy_irq => {
+            return usage("--ide-cdrom needs --legacy-irq (its interrupt goes through the 8259)");
+        }
+        Some("") => return usage("--ide-cdrom is empty"),
         Some(path) => Some(PathBuf::from(path)),
     };
     let cmdline = match flags.cmdline {
@@ -1900,6 +2111,7 @@ fn parse_multiboot(
             cmdline,
         }),
         ide_disk,
+        ide_cdrom,
     ))
 }
 

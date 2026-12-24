@@ -37,6 +37,8 @@ pub struct RunInputs {
     pub windows_disk: Option<WindowsDisk>,
     /// `VmConfig::ide`.
     pub ide: Option<IdeFactory>,
+    /// `VmConfig::ide_cdrom`.
+    pub ide_cdrom: Option<IdeFactory>,
     /// `VmConfig::multiboot`: the kernel, modules and command line. Goes with [`Boot::MultibootDirect`] and no other.
     pub multiboot: Option<MultibootBoot>,
     /// `VmConfig::legacy_nic`: the card, with the factory of its link.
@@ -154,6 +156,7 @@ impl ProfileConversion for MachineProfile {
             guest_clock,
             windows_disk,
             ide,
+            ide_cdrom,
             multiboot,
             legacy_nic,
         } = inputs;
@@ -177,6 +180,7 @@ impl ProfileConversion for MachineProfile {
             legacy_pc,
             com1_input,
             ide,
+            ide_cdrom,
             ide_compat: ide_compat.wire(),
             probe,
             follow,
@@ -225,6 +229,7 @@ impl ProfileConversion for MachineProfile {
             legacy_pc,
             com1_input,
             ide,
+            ide_cdrom,
             ide_compat,
             probe,
             follow,
@@ -312,6 +317,7 @@ impl ProfileConversion for MachineProfile {
             guest_clock,
             windows_disk,
             ide,
+            ide_cdrom,
             multiboot,
             legacy_nic,
         };
