@@ -26,6 +26,13 @@ pub struct Outgoing {
 /// Where a ring header keeps the bytes its writer is waiting for.
 const PENDING_SEND_SIZE: u64 = 0xc;
 
+/// Where a ring header keeps its feature bits.
+const FEATURE_BITS: u64 = 0x40;
+
+/// Feature bit 0: the end that owns it uses the pending send size. The guest owns the one of its send ring: it
+/// signals a host waiting for room, and a zero size means it waits for none itself (`docs/sources.md` S13).
+const FEATURE_PENDING_SEND_SIZE: u32 = 1;
+
 /// What [`ChannelRings::receive`] took.
 #[derive(Debug)]
 pub struct Received {
@@ -37,8 +44,10 @@ pub struct Received {
 
 /// The pages of one channel: the guest's send ring followed by its receive ring, each a header page and data pages.
 /// Give [`ChannelRings::pages`] to [`crate::Connection::create_gpadl`] and [`ChannelRings::downstream_offset`] to
-/// [`crate::Connection::open`]. The interrupt mask is not kept, the send ring's pending send size is not set and no
-/// ring feature bit is: what bit 0 at +0x40 means is **unconfirmed** (`docs/vmbus-observed.md`).
+/// [`crate::Connection::open`]. The send ring's header announces the pending send size feature (bit 0 at +0x40), and
+/// [`ChannelRings::receive`] says when a waiting host is to be signalled. The guest leaves its own pending send size
+/// at 0, so no signal tells it that a full send ring has room: a driver that got [`WriteOutcome::Full`] tries again by
+/// itself. The interrupt mask is not kept.
 #[derive(Clone, Debug)]
 pub struct ChannelRings {
     pages: Vec<u64>,
@@ -48,8 +57,9 @@ pub struct ChannelRings {
 }
 
 impl ChannelRings {
-    /// Takes `send_data + receive_data + 2` pages and zeroes the two header pages. `None` with no data page on a
-    /// side, too few pages, or pages `memory` does not back; nothing stays allocated then.
+    /// Takes `send_data + receive_data + 2` pages, zeroes the two header pages and sets the send ring's feature bit.
+    /// `None` with no data page on a side, too few pages, or pages `memory` does not back; nothing stays allocated
+    /// then.
     pub fn allocate(
         pages: &mut PageAllocator,
         memory: &mut impl GuestMemory,
@@ -66,7 +76,11 @@ impl ChannelRings {
         let zero = [0u8; 4096];
         let zeroed = [frames[0], frames[offset]]
             .into_iter()
-            .all(|pfn| memory.write(pfn * 4096, &zero));
+            .all(|pfn| memory.write(pfn * 4096, &zero))
+            && memory.write(
+                frames[0] * 4096 + FEATURE_BITS,
+                &FEATURE_PENDING_SEND_SIZE.to_le_bytes(),
+            );
         let rings = zeroed
             .then(|| Ring::new(frames[..offset].to_vec()).zip(Ring::new(frames[offset..].to_vec())))
             .flatten();
@@ -196,6 +210,17 @@ mod tests {
             assert_eq!(got.packets.len(), 1);
             got.signal_host
         })
+    }
+
+    #[test]
+    fn the_send_ring_announces_the_pending_send_size_feature() {
+        let (rings, memory) = blocked(0);
+        let header = |pfn: u64| memory.read(pfn * 4096, 0x44).unwrap();
+        let send = header(rings.pages()[0]);
+        assert_eq!(send[0x40..], 1u32.to_le_bytes());
+        assert_eq!(send[..0x40], [0; 0x40], "nothing else is set");
+        // The receive ring's bit is the host's to set.
+        assert_eq!(header(rings.pages()[2])[0x40..], [0; 4]);
     }
 
     #[test]

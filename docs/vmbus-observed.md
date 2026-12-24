@@ -77,7 +77,8 @@ IOCTL struct of `vmbuspiper.dll`, not the wire message.
   connection id (0x11 for relid 1 in the test, offer connection id `0x10 + relid`); one signal per reply. Monitor pages were not used (the offer
   had a dedicated interrupt). The flag number register was not logged.
 - How the host interrupt reaches the guest's handler; the SIMP, SIEFP and SCONTROL writes.
-- Meaning of ring feature bit 0, of the u32 at +0x7c, and of flags beyond bit 0; whether +0x78 is a VP index.
+- (Ring feature bit 0 is the pending-send-size feature: `docs/sources.md` S13, read from Linux, not from these binaries.)
+- Meaning of the u32 at +0x7c, and of flags beyond bit 0; whether +0x78 is a VP index.
 - The device class GUID values: most were found by searching for remembered values, so treat them as medium
   confidence at best (see the hyperward note).
 
