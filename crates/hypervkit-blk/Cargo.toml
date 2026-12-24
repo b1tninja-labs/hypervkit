@@ -8,11 +8,11 @@ description = "hypervkit-blk: the backend trait behind a block device, memory ba
 publish = false
 
 [features]
-# Read-only disk images and capped input reads. It pulls in `hypervkit-whv` for the final path of an open handle.
-file = ["dep:hypervkit-whv"]
+# Read-only disk images and capped input reads. It pulls in `hypervkit-winsys` for the final path of an open handle.
+file = ["dep:hypervkit-winsys"]
 
 [dependencies]
-hypervkit-whv = { path = "../hypervkit-whv", optional = true }
+hypervkit-winsys = { path = "../hypervkit-winsys", optional = true }
 
 [lints]
 workspace = true

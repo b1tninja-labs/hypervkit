@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "hypervkit-winsys: Win32 calls that need no Hypervisor Platform (the console's modes); one of the two crates of hypervkit that may use unsafe"
+description = "hypervkit-winsys: Win32 calls that need no Hypervisor Platform (the console's modes, the final path of an open file); one of the two crates of hypervkit that may use unsafe"
 publish = false
 
 # Not `workspace = true`: the workspace forbids unsafe_code and this crate and hypervkit-whv are where it is allowed.

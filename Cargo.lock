@@ -25,7 +25,7 @@ version = "0.1.0"
 name = "hypervkit-blk"
 version = "0.1.0"
 dependencies = [
- "hypervkit-whv",
+ "hypervkit-winsys",
 ]
 
 [[package]]

@@ -167,7 +167,7 @@ fn open_judged(path: &Path) -> Result<std::fs::File, DiskImageError> {
             });
         }
     };
-    match hypervkit_whv::final_path_of_file(&file) {
+    match hypervkit_winsys::final_path_of_file(&file) {
         Ok(resolved) => path_policy(&resolved)?,
         Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {}
         Err(e) => return Err(DiskImageError::Io(e.kind())),
@@ -366,11 +366,11 @@ pub fn check_input_path(path: &Path) -> Result<(), ReadCapError> {
 /// Opens the input file `path` under the policy of [`read_file_capped`].
 ///
 /// A link whose own data names a network path is refused **before** the open that would follow it, so that Windows never
-/// contacts that server ([`hypervkit_whv::link_points_to_network`]: the link is read, not followed). Anything that check
+/// contacts that server ([`hypervkit_winsys::link_points_to_network`]: the link is read, not followed). Anything that check
 /// cannot answer (a missing file, no right to read the link) is left to the open, which reports it as before.
 fn open_input(path: &Path) -> Result<std::fs::File, ReadCapError> {
     path_policy(path).map_err(ReadCapError::from)?;
-    if hypervkit_whv::link_points_to_network(path).unwrap_or(false) {
+    if hypervkit_winsys::link_points_to_network(path).unwrap_or(false) {
         return Err(ReadCapError::NetworkPath);
     }
     open_judged(path).map_err(ReadCapError::from)

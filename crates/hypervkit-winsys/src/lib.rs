@@ -1,3 +1,8 @@
+//! Win32 calls that need no Hypervisor Platform: the console's modes, below, and the final path of an open file
+//! ([`final_path_of_file`], [`link_points_to_network`]).
+//!
+//! # The console
+//!
 //! The host terminal's raw input mode, held for as long as a guard lives (`--serial-stdin`, `docs/console-attach-2026-12-20.md`).
 //!
 //! A Windows console in its default mode gives a program whole lines (`ENABLE_LINE_INPUT`), shows each key itself
@@ -23,6 +28,9 @@
 //! The logic is generic over [`ModeSource`] so that the tests drive it with a fake console. What no test here has seen is a
 //! real console: the Win32 calls (`GetStdHandle`, `GetConsoleMode`, `SetConsoleMode`, `SetConsoleCtrlHandler`) are declared
 //! from their documented signatures and are **unconfirmed on a real conhost or Windows Terminal window**.
+
+mod final_path;
+pub use final_path::{final_path_of_file, link_points_to_network, reparse_data_names_network_path};
 
 /// `ENABLE_PROCESSED_INPUT`: Ctrl-C is a signal and not a character.
 pub const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
