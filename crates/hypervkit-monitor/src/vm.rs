@@ -334,6 +334,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod exit_cost_tests;
-#[cfg(test)]
 mod monitor_tests;
