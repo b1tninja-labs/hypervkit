@@ -376,10 +376,10 @@ Public API changes are expected, so test `use` lines may change and nothing else
 | 16 | multiboot layout into `-boot`; `-boot` CLI | `multiboot_boot/tests` split, same count; entry registers equal | row `multiboot_entry` stays or goes |
 | 17 | switch handle into netswitch | netpeer builds without virtio (`cargo tree`) | none; netpeer edge changes |
 | 18 | supervisor into broker | `no_os.rs` covers both | -supervisor |
-| 19 | **measure exit cost** on the recording `Hypervisor`; dated doc; owner sets the margin | the baseline exists | none |
-| 20 | `Device` trait; adapters for stubs, PCI, legacy NIC (exit loop) | `exits/dispatch_tests` record identical call order; cost within margin | new module `assemble` |
+| 19 | **measure exit cost on a real partition** (`crates/hypervkit/tests/exit_cost_real.rs`): before step 20 and again after step 22; no simulated figure gates anything (1) | a dated doc with the figures of both runs; the second read against the first | none |
+| 20 | `Device` trait; adapters for stubs, PCI, legacy NIC (exit loop) | `exits/dispatch_tests` record identical call order; step 19's first run is recorded before it starts | new module `assemble` |
 | 21 | `InterruptController`, chipset behind it | `ide_irq`, `extint/tests` unedited | -(`vm`,`chipset_host`) |
-| 22 | `VmbusPlugin` for storage, net, display | report text byte-identical on the fake run | -`vm` to device-crate rows |
+| 22 | `VmbusPlugin` for storage, net, display | report text byte-identical on the fake run; then step 19's second run | -`vm` to device-crate rows |
 | 23 | LC test: `vm/` names no device type outside `assemble` | fails when one is added | allow-list shrinks |
 | 24-25 | one feature per commit (`legacy-nic`, `test-net`) | the matrix of section 6; a refusal test per absent feature | none |
 | 26 | docs: `layout.md`, `AGENTS.md` (no heading deleted), architecture note | stale-path grep | none |
@@ -476,12 +476,14 @@ are the other kind of guest code (Sides) and do not wait for this.
 - A round trip between our two sides can agree on the same wrong layout (section 3).
 - Agents need `unsafe` or a binding crate and a Linux target; the workspace forbids the first and gates on Windows only.
 
+(1) Step 19 was decided by the session running this plan, on 2026-12-23, after the user said of a first version timed against a recording `Hypervisor`: "we need real measurements not fake simulations". That version is reverted. The owner approved the partition runs the same day ("dont ask just run"). The test covers port I/O and chipset and legacy-NIC MMIO from a Multiboot stub. It does not cover virtio PCI devices (a Multiboot guest is given none) or the VMBus post and signal paths that step 22 moves (the guest would need long mode, the hypercall page, a `SynIC` and the channel handshake).
+
 ## 9. Open decisions for the owner
 
 1. Accept the corrections of section 1 (no netpeer fold; MSR stays; `ic` a crate apart from `hv`)?
 2. Features: `legacy-nic` and `test-net` on by default (plan), or off?
 3. "Types always, behaviour gated" (plan), or gate the fields and accept different `RunReport` shapes?
-4. Margin for the exit-cost measurement, and may one partition run follow step 22?
+4. What difference between the two runs of step 19 counts as a regression? (The owner approved the runs themselves on 2026-12-23.)
 5. Which CLI tools: initrd and boot (plan)?
 6. Does "guest" mean agents, our own drivers (Hurd, test guests), or both? If drivers for the Hurd, is building Rust into gnumach or its drivers to be examined?
 7. Which clients: the control-protocol library and CLI only, or also a console viewer for Microsoft-run VMs (rdpkit), Windows' own management APIs (reverses D:601)

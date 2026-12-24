@@ -2,7 +2,8 @@
 .SYNOPSIS
   Runs the ignored hypervisor-partition tests one at a time, with a timeout and host checks.
 .DESCRIPTION
-  Covers crates/hypervkit-monitor/tests/linux.rs, crates/hypervkit-whv/tests/*.rs and crates/hypervkit/tests/real_net_probe.rs.
+  Covers crates/hypervkit-monitor/tests/linux.rs, crates/hypervkit-whv/tests/*.rs and the test files under crates/hypervkit/tests
+  that are listed below. A target named *_cost_real is built with --release; its figures are in its log.
   Each test is built first (cargo test --no-run), then its test executable is started alone with
   --ignored --exact <name> --nocapture, output to a log under $env:TEMP, and killed only if it
   exceeds -TimeoutSeconds. A lock file stops two instances running together.
@@ -37,7 +38,8 @@ $files = @(Get-Item (Join-Path $root 'crates\hypervkit-monitor\tests\linux.rs') 
          @(Get-Item (Join-Path $root 'crates\hypervkit\tests\ide_irq_real.rs') -ErrorAction SilentlyContinue) +
          @(Get-Item (Join-Path $root 'crates\hypervkit\tests\serial_stdin_real.rs') -ErrorAction SilentlyContinue) +
          @(Get-Item (Join-Path $root 'crates\hypervkit\tests\multiboot_smp_real.rs') -ErrorAction SilentlyContinue) +
-         @(Get-Item (Join-Path $root 'crates\hypervkit\tests\hurd_rehearsal_real.rs') -ErrorAction SilentlyContinue)
+         @(Get-Item (Join-Path $root 'crates\hypervkit\tests\hurd_rehearsal_real.rs') -ErrorAction SilentlyContinue) +
+         @(Get-Item (Join-Path $root 'crates\hypervkit\tests\exit_cost_real.rs') -ErrorAction SilentlyContinue)
 $tests = @()
 foreach ($f in $files) {
     $pkg = if ($f.FullName -match '\\crates\\([^\\]+)\\tests\\') { $Matches[1] } else { continue }
@@ -102,7 +104,9 @@ try {
         if (-not $built.ContainsKey($key)) {
             Write-Host "== building $key"
             $ErrorActionPreference = 'Continue'
-            $json = & cargo test -p $t.Package --test $t.Target --no-run --message-format=json 2> (Join-Path $logDir "build-$($t.Package)-$($t.Target).log")
+            # A measurement of the monitor is of a release build; the test refuses any other.
+            $profileArgs = @(if ($t.Target -like '*_cost_real') { '--release' })
+            $json = & cargo test $profileArgs -p $t.Package --test $t.Target --no-run --message-format=json 2> (Join-Path $logDir "build-$($t.Package)-$($t.Target).log")
             $code = $LASTEXITCODE
             $ErrorActionPreference = 'Stop'
             $exe = $null
