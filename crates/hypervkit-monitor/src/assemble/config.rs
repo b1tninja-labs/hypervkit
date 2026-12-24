@@ -2,14 +2,15 @@
 
 #[cfg(doc)]
 use super::Vm;
-use super::VmError;
 use super::multiboot_boot::MultibootBoot;
-use super::offers::OfferProfile;
 use crate::chipset_host::IdeFactory;
 use crate::msr::UnknownMsrPolicy;
 #[cfg(doc)]
 use crate::pci_host::PciHost;
 use crate::pci_host::{BoxedNetBackend, PciDevices, PciExtras};
+use crate::vm::NetPump;
+use crate::vm::OfferProfile;
+use crate::vm::VmError;
 pub use hypervkit_blk::file::DiskImageError as WindowsDiskError;
 use hypervkit_blk::file::{ReadOnlyFile, check_image_len};
 use hypervkit_blk::{BlockBackend, ReadOnlyMemBackend};
@@ -44,7 +45,7 @@ pub fn ram_limit(config: &VmConfig) -> u64 {
     }
 }
 
-pub(super) fn check_ram(ram: u64, config: &VmConfig) -> Result<(), VmError> {
+pub(crate) fn check_ram(ram: u64, config: &VmConfig) -> Result<(), VmError> {
     let limit = ram_limit(config);
     if ram > limit {
         return Err(VmError::RamOverlapsMmio { ram, limit });
@@ -189,7 +190,7 @@ pub struct VmConfig {
     // ---- windows_display: end ----
     // ---- windows_clock: begin (own block) ----
     /// Offer the frequency registers to the guest: sets synthetic feature bit 11 (`AccessFrequencyRegs`) in the partition
-    /// mask ([`crate::vm::clock_mask::synthetic_mask`]). **Needs [`GuestDialect::Windows`]**. Off by default: the mask is
+    /// mask ([`super::clock_mask::synthetic_mask`]). **Needs [`GuestDialect::Windows`]**. Off by default: the mask is
     /// the constant it always was. **From decompile, unconfirmed against a running partition**: the Windows kernel reads
     /// MSRs `0x4000_0022` and `0x4000_0023` only if leaf `0x4000_0003` EDX bit 8 is set (K22); that this bit makes WHP set
     /// it, and what values WHP then serves, are predictions.
@@ -399,7 +400,7 @@ impl GuestDialect {
 /// Makes the [`BoxedNetBackend`] of a [`VmConfig`] when the [`Vm`] is created: a factory rather than the backend so that
 /// [`VmConfig`] stays `Clone` (every clone builds its own port).
 #[derive(Clone)]
-pub struct NetBackendFactory(pub(super) Arc<dyn Fn() -> BoxedNetBackend + Send + Sync>);
+pub struct NetBackendFactory(pub(crate) Arc<dyn Fn() -> BoxedNetBackend + Send + Sync>);
 
 impl NetBackendFactory {
     /// A factory from a closure that makes a fresh backend each time.
@@ -414,49 +415,10 @@ impl fmt::Debug for NetBackendFactory {
     }
 }
 
-/// The hook that drives what a network backend is attached to, from the monitor's own thread and on its existing wake
-/// cadence (no thread is started for it). `hypervkit-monitor` cannot depend on the switch crate, so the caller closes over its own
-/// `SwitchHandle` and peer and does the work in the closure: typically `handle.pump(secs, budget)`, `peer.poll(secs)`,
-/// `handle.pump(secs, budget)`.
-///
-/// **Unit.** The closure is given *milliseconds*. The switch's ageing (300 ticks) and move hold-down (10 ticks) are tuned for
-/// seconds, so a closure that passes the argument to `SwitchHandle::pump` unchanged ages a MAC out after 300 ms: convert
-/// with `millis / 1000` first (`hypervkit::netsim` does).
-///
-/// The closure gets the monitor clock in milliseconds since the [`Vm`] was created (the clock of [`Vm::boot_linux_with_clock`], monotonic). It is
-/// called once per servicing pass (a wake-up with no exit, which with a hook installed happens at least every 50 ms) and once
-/// per memory-access exit, never in a loop, so the work per pass is the closure's own bound. Clones share the one closure.
-#[derive(Clone)]
-pub struct NetPump(Arc<Mutex<PumpFn>>);
-
-type PumpFn = Box<dyn FnMut(u64) + Send>;
-
-impl NetPump {
-    /// A pump hook from a closure.
-    pub fn new(hook: impl FnMut(u64) + Send + 'static) -> Self {
-        Self(Arc::new(Mutex::new(Box::new(hook))))
-    }
-
-    /// Calls the hook once with `millis`. The monitor does this; a test or another driver may too.
-    pub fn call(&self, millis: u64) {
-        let mut hook = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (*hook)(millis);
-    }
-}
-
-impl fmt::Debug for NetPump {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("NetPump")
-    }
-}
-
 // --- multiboot boot mode ---
 impl WindowsDisk {
     /// One backend over the disk, for a user other than the Windows responder (the legacy IDE channel of the multiboot mode).
-    pub(super) fn backend(&self) -> Box<dyn BlockBackend + Send> {
+    pub(crate) fn backend(&self) -> Box<dyn BlockBackend + Send> {
         (self.make)()
     }
 }

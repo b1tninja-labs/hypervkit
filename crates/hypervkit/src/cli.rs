@@ -15,17 +15,17 @@ use std::path::{Path, PathBuf};
 
 use crate::netsim::{DEFAULT_POOL, PeerOption};
 use hypervkit_monitor::UnknownMsrPolicy;
+use hypervkit_monitor::assemble::AtaCompat;
+use hypervkit_monitor::assemble::multiboot_boot::{
+    MAX_BOOT_CMDLINE, MAX_BOOT_MODULE_STRING, MAX_BOOT_MODULES,
+};
+use hypervkit_monitor::assemble::{
+    GuestDialect, VmConfig, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, ram_limit,
+};
 use hypervkit_monitor::fb::{FbConfig, MAX_SNAPSHOT_FILES};
 use hypervkit_monitor::legacy_pci::{CARD_MAC, LegacyNic, LegacyNicKind};
 use hypervkit_monitor::pci_host::{
     GPU_MAX_HEIGHT, GPU_MAX_WIDTH, GPU_MIN_DIMENSION, GpuConfig, PciExtras,
-};
-use hypervkit_monitor::vm::AtaCompat;
-use hypervkit_monitor::vm::multiboot_boot::{
-    MAX_BOOT_CMDLINE, MAX_BOOT_MODULE_STRING, MAX_BOOT_MODULES,
-};
-use hypervkit_monitor::vm::{
-    GuestDialect, VmConfig, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, ram_limit,
 };
 use hypervkit_monitor::vm::{
     HEARTBEAT_INSTANCE, KVP_INSTANCE, SHUTDOWN_INSTANCE, TIMESYNC_INSTANCE,

@@ -55,12 +55,12 @@ use hypervkit_ic::proto::{self as ic, IcHeader, IcVersion};
 use hypervkit_ic::proto::{HEARTBEAT_CLASS, KVP_CLASS, SHUTDOWN_CLASS, TIMESYNC_CLASS};
 use hypervkit_ic::{IcChannel, IcKind, IcResults};
 use hypervkit_mem::GuestMemory;
+use hypervkit_monitor::assemble::ChannelSummary;
 use hypervkit_monitor::bus::{IoAccess, PortBus};
 use hypervkit_monitor::chipset_host::ChipsetHost;
 use hypervkit_monitor::msr::MsrReport;
 use hypervkit_monitor::vm::{
-    ChannelSummary, HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE,
-    TIMESYNC_INSTANCE,
+    HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE, TIMESYNC_INSTANCE,
 };
 use hypervkit_monitor::{
     ChipsetReport, Ending, ManualClock, RunReport, WakeCounts, probe_report_text,

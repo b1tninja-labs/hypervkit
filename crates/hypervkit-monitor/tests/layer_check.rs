@@ -190,7 +190,6 @@ const MODULES: &[(&str, Layer)] = &[
     ("follow", Layer::Core),
     ("memory", Layer::Core),
     ("msr", Layer::Core),
-    ("report", Layer::Core),
     ("vm", Layer::Core),
     ("chipset_host", Layer::Platform),
     ("devices", Layer::Platform),
@@ -199,6 +198,7 @@ const MODULES: &[(&str, Layer)] = &[
     ("legacy_pci", Layer::Platform),
     ("multiboot_entry", Layer::Platform),
     ("pci_host", Layer::Platform),
+    ("assemble", Layer::Profile),
     ("machine", Layer::Profile),
 ];
 
@@ -229,8 +229,8 @@ const L0_DEV_UPWARD: &[(&str, &str)] = &[
     ("hypervkit-whv", "hypervkit-vmbus-protocol"),
 ];
 
-/// Module edges of `hypervkit-monitor` that break a rule, listed 2026-12-21. The monitor (`vm`) is the one assembly point (D2), so
-/// most are its own, until the seams of M4 and the moves of M5. It only shrinks; a new entry needs its own dated line.
+/// Module edges of `hypervkit-monitor` that break a rule, listed 2026-12-21. What a configuration builds is in `assemble`; the edges left
+/// from the monitor (`vm`) are the devices it still holds by type, until the seams of M4 and the moves of M5. It only shrinks; a new entry needs its own dated line.
 const MODULE_ALLOW: &[(&str, &str)] = &[
     ("bus", "devices"),
     ("bus", "empty_pci"),
@@ -239,34 +239,25 @@ const MODULE_ALLOW: &[(&str, &str)] = &[
     ("chipset_host", "hypervkit-virtio"),
     ("pci_host", "hypervkit-virtio"),
     ("vm", "chipset_host"),
-    ("vm", "devices"),
-    ("vm", "fb"),
     ("vm", "hypervkit-boot"),
-    ("vm", "hypervkit-hv"),
     ("vm", "hypervkit-netvsp"),
-    // 2026-12-23: the NVSP and RNDIS wire formats left the netvsc crate (refactor step 5).
-    ("vm", "hypervkit-netvsc-protocol"),
-    ("vm", "hypervkit-virtio"),
     ("vm", "hypervkit-vmbus"),
     // 2026-12-23: the VMBus wire formats left `-vmbus` for a crate of their own (refactor step 4).
     ("vm", "hypervkit-vmbus-protocol"),
     // 2026-12-21: the monitor reaches the legacy card through memory and interrupt paths (docs/targets/legacy.md 16.34).
     ("vm", "legacy_pci"),
-    ("vm", "multiboot_entry"),
     ("vm", "pci_host"),
     // 2026-12-23: the integration components left the monitor for a crate of their own (refactor step 6).
     ("vm", "hypervkit-ic"),
     // 2026-12-23: the `storvsc` module became the crate `-storvsp` (refactor step 12).
     ("vm", "hypervkit-storvsp"),
-    // 2026-12-23: the storage wire formats left the `storvsc` module (refactor step 7).
-    ("vm", "hypervkit-storvsc-protocol"),
     // 2026-12-23: the `synthdev` module and its wiring became the crate `-vmui` (refactor step 13).
     ("vm", "hypervkit-vmui"),
 ];
 
 /// The files of `hypervkit-monitor` that may name a `GuestDialect` variant, listed 2026-12-21: the preset table and the modules the
 /// dialect selects.
-const DIALECT_FILES: &[&str] = &["machine.rs", "vm/config.rs", "vm/monitor.rs"];
+const DIALECT_FILES: &[&str] = &["assemble/config.rs", "assemble/setup.rs", "machine.rs"];
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Crate edges.

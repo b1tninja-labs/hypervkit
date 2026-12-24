@@ -1,22 +1,24 @@
 //! [`Vm`]: a partition, its virtual processors and the monitor, and how a Linux guest is booted into them.
 
 use super::clock_mask::synthetic_mask;
-use super::config::check_ram;
-use super::monitor::Monitor;
+use super::config::{VmConfig, check_ram};
 use super::multiboot_boot::{self, MultibootReport};
-use super::platform::{chipset_tables, features_buffer, power_management, wall_seconds};
-use super::run_loop::run_vps_limited;
-use super::seam::{ControlConfig, ControlHandle};
-use super::{
-    BalloonControl, ConsoleInput, DisplayInput, EXITS, EXTENDED_VM_EXITS, Ending,
-    LOCAL_APIC_EMULATION_MODE, MAX_CPUS, RunReport, S5_SLP_TYP, SLEEP_CONTROL_PORT,
-    SLEEP_STATUS_PORT, SYNTHETIC_FEATURES_BANKS, SerialInput, ShutdownControl, VmConfig, VmError,
-};
+use super::run_report::RunReport;
 use crate::chipset_host::ChipsetHost;
 use crate::clock::{Clock, SystemClock};
 use crate::devices::SleepRegs;
 use crate::pci_host::PciHost;
+use crate::vm::Monitor;
+use crate::vm::platform::{features_buffer, power_management, wall_seconds};
+use crate::vm::run_loop::run_vps_limited;
+use crate::vm::seam::{ControlConfig, ControlHandle};
+use crate::vm::{
+    BalloonControl, ConsoleInput, EXITS, EXTENDED_VM_EXITS, Ending, LOCAL_APIC_EMULATION_MODE,
+    MAX_CPUS, S5_SLP_TYP, SLEEP_CONTROL_PORT, SLEEP_STATUS_PORT, SYNTHETIC_FEATURES_BANKS,
+    SerialInput, ShutdownControl, VmError,
+};
 use hypervkit_boot::boot::{self, BOOT_CS, BOOT_DS};
+use hypervkit_vmui::wiring::DisplayInput;
 use hypervkit_whv::{
     Capabilities, GuestMemory, HResult, Partition, RegisterValue, TranslateFlags, TranslateResult,
     hypervisor_present, reg,
@@ -34,7 +36,7 @@ pub enum FrameSource {
 }
 
 /// The precedence of [`Vm::snapshot_frame`], on its inputs: a GPU frame that converts to a frame beats the boot framebuffer.
-pub(super) fn choose_frame(
+pub(crate) fn choose_frame(
     gpu: Option<(u32, u32, Vec<u8>)>,
     boot: Option<crate::fb::FbFrame>,
 ) -> Option<(crate::fb::FbFrame, FrameSource)> {
@@ -46,6 +48,21 @@ pub(super) fn choose_frame(
         (Some(frame), _) => Some((frame, FrameSource::Gpu)),
         (None, Some(frame)) => Some((frame, FrameSource::BootFramebuffer)),
         (None, None) => None,
+    }
+}
+
+/// The MADT's description of the chipset: one I/O APIC whose ID is the processor count (so that it differs from every local
+/// APIC ID), at [`crate::chipset_host::IOAPIC_BASE`], GSI base 0, and no interrupt source override.
+fn chipset_tables(cpus: u8) -> hypervkit_boot::acpi::Chipset {
+    hypervkit_boot::acpi::Chipset {
+        ioapic: hypervkit_boot::acpi::IoApicEntry {
+            id: cpus,
+            address: u32::try_from(crate::chipset_host::IOAPIC_BASE).unwrap_or(0xFEC0_0000),
+            gsi_base: 0,
+        },
+        overrides: Vec::new(),
+        rtc_irq: Some(crate::chipset_host::RTC_PIN),
+        com1: false,
     }
 }
 
@@ -496,7 +513,7 @@ impl Vm {
     #[must_use]
     pub fn stop_state_text(&self) -> Option<String> {
         self.multiboot.as_ref()?;
-        super::stop_state::text(
+        crate::vm::stop_state::text(
             |names| self.partition.get_registers(0, names).ok(),
             |linear| {
                 let t = self
@@ -518,16 +535,16 @@ impl Vm {
     pub fn dump_guest(
         &self,
         ram: &mut dyn std::io::Write,
-    ) -> std::io::Result<super::guest_dump::GuestDump> {
-        let registers = super::guest_dump::registers_text(self.monitor.cpus, |vp, names| {
+    ) -> std::io::Result<crate::vm::guest_dump::GuestDump> {
+        let registers = crate::vm::guest_dump::registers_text(self.monitor.cpus, |vp, names| {
             self.partition.get_registers(vp, names).ok()
         });
-        let ram_bytes = super::guest_dump::write_ram(
+        let ram_bytes = crate::vm::guest_dump::write_ram(
             self.monitor.memory.len(),
             |at, len| self.monitor.memory.read(at, len),
             ram,
         )?;
-        Ok(super::guest_dump::GuestDump {
+        Ok(crate::vm::guest_dump::GuestDump {
             ram_bytes,
             registers,
         })

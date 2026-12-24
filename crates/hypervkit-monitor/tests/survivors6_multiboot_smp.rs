@@ -7,7 +7,7 @@ use hypervkit_boot::elf::BootMemory;
 use hypervkit_boot::multiboot::{HEADER_MAGIC, checksum_for};
 use hypervkit_boot::smp_tables;
 use hypervkit_mem::GuestMemory;
-use hypervkit_monitor::vm::multiboot_boot::{
+use hypervkit_monitor::assemble::multiboot_boot::{
     MultibootBoot, MultibootBootError, SMP_TABLES_BASE, SMP_TABLES_LIMIT, prepare_with_smp,
     smp_plan,
 };

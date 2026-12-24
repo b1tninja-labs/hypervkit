@@ -933,7 +933,7 @@ mod legacy {
 
     #[test]
     fn the_config_rules_for_the_legacy_fields() {
-        use crate::vm::VmConfig;
+        use crate::assemble::VmConfig;
         let mut c = VmConfig::default();
         assert_eq!(c.check_legacy(), Ok(()));
         c.legacy_irq = true;
@@ -1256,7 +1256,7 @@ mod ide_compat {
 
     #[test]
     fn the_report_carries_the_level_and_ide_compat_needs_a_disk_in_the_config() {
-        use crate::vm::VmConfig;
+        use crate::assemble::VmConfig;
         let clock = Arc::new(ManualClock::new());
         let ide = Some(IdeBackend::new(MemBackend::new(8)));
         let h = ChipsetHost::new(clock, BASE).with_legacy_compat(ide, &[], AtaCompat::Legacy);

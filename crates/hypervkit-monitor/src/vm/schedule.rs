@@ -15,13 +15,13 @@ impl Monitor {
     /// The monitor woke with no exit to answer: count why, pump the console, deliver its interrupts and service the
     /// channels and outboxes. No processor is cancelled: the hypervisor and the guest memory are reachable from this
     /// thread while the processors run, as `housekeep` already relied on when an exit of one processor posted to another.
-    pub(super) fn service(&mut self, hv: &impl Hypervisor, reason: WakeReason) {
+    pub(crate) fn service(&mut self, hv: &impl Hypervisor, reason: WakeReason) {
         self.service_parked(hv, reason, None);
     }
 
     /// [`Monitor::service`] when processor `parked` is waiting for the monitor's answer (so its registers may be written):
     /// the cancel of [`Monitor::deliver_extint`] arrives this way.
-    pub(super) fn service_parked(
+    pub(crate) fn service_parked(
         &mut self,
         hv: &impl Hypervisor,
         reason: WakeReason,
@@ -48,7 +48,7 @@ impl Monitor {
     /// servicing pass and once per memory exit (a device register or queue kick): one call is a switch poll of at most 64
     /// frames and a peer poll of at most 64, so the work per pass is bounded. It runs before [`Monitor::pump_console`],
     /// whose device pass then takes what the hook delivered to the guest's port.
-    pub(super) fn pump_net(&mut self) {
+    pub(crate) fn pump_net(&mut self) {
         let Some(pump) = &self.net_pump else {
             return;
         };
@@ -58,7 +58,7 @@ impl Monitor {
     }
 
     /// Hands the follow sink, if any, the serial and console bytes written since the last call.
-    pub(super) fn pump_follow(&mut self) {
+    pub(crate) fn pump_follow(&mut self) {
         self.pump_tap();
         if let Some(follow) = self.follow.as_mut() {
             let uart = self.bus.uart();
@@ -67,7 +67,7 @@ impl Monitor {
         }
     }
 
-    pub(super) fn pump_console(&mut self) {
+    pub(crate) fn pump_console(&mut self) {
         if let Some(pci) = self.pci.as_mut() {
             pci.pump(&mut self.memory);
         }
@@ -75,7 +75,7 @@ impl Monitor {
 
     /// The earliest clock time at which something is due without an exit, and what it is. `None` when nothing is: the
     /// monitor then waits for an exit, a waker or the deadline.
-    pub(super) fn next_due(&self) -> Option<(Duration, WakeReason)> {
+    pub(crate) fn next_due(&self) -> Option<(Duration, WakeReason)> {
         let mut best: Option<(Duration, WakeReason)> = None;
         let mut consider = |at: Duration, why: WakeReason| {
             if best.is_none_or(|(earliest, _)| at < earliest) {
@@ -131,7 +131,7 @@ impl Monitor {
     }
 
     /// Whether the guest has accepted a shutdown request and the run is waiting for it to go quiet.
-    pub(super) fn watching_for_power_off(&self) -> bool {
+    pub(crate) fn watching_for_power_off(&self) -> bool {
         self.results.shutdown_reply == Some(0)
     }
 
@@ -140,7 +140,7 @@ impl Monitor {
     ///
     /// Each call looks only at the serial bytes written since the last call, plus as many before them as the longest line
     /// is long less one (a line may straddle two calls); the answer, once the line has been seen, is remembered.
-    pub(super) fn guest_powered_off(&mut self) -> bool {
+    pub(crate) fn guest_powered_off(&mut self) -> bool {
         self.scan_for_power_line();
         self.watching_for_power_off() && self.power_line_found
     }
@@ -173,7 +173,7 @@ impl Monitor {
 
     /// The console-text fallback: [`Monitor::guest_powered_off`] has held for [`POWER_OFF_GRACE`] of wall time without the
     /// guest's sleep-register write having ended the run.
-    pub(super) fn power_off_by_text(&mut self) -> bool {
+    pub(crate) fn power_off_by_text(&mut self) -> bool {
         if !self.guest_powered_off() {
             return false;
         }
@@ -184,7 +184,7 @@ impl Monitor {
     }
 
     /// Services the monitor if something is due at the clock's time now. Returns whether it did.
-    pub(super) fn wake_if_due(&mut self, hv: &impl Hypervisor) -> bool {
+    pub(crate) fn wake_if_due(&mut self, hv: &impl Hypervisor) -> bool {
         match self.next_due() {
             Some((at, reason)) if at <= self.clock.now() => {
                 self.service(hv, reason);
@@ -195,14 +195,14 @@ impl Monitor {
     }
 
     /// How long the monitor may block for the next thing that is due, `None` for nothing.
-    pub(super) fn wait_for_due(&self) -> Option<Duration> {
+    pub(crate) fn wait_for_due(&self) -> Option<Duration> {
         self.next_due()
             .map(|(at, _)| at.saturating_sub(self.clock.now()))
     }
 
     /// What the prototype did before every run: step the channel exchanges and, once a channel is open (or at a wake-up,
     /// which exists to deliver what is queued), offer each processor the message at the front of its outbox.
-    pub(super) fn housekeep(&mut self, hv: &impl Hypervisor, woken: bool) {
+    pub(crate) fn housekeep(&mut self, hv: &impl Hypervisor, woken: bool) {
         self.last_service = self.clock.now();
         self.service_channels(hv);
         if woken || !self.channels.is_empty() {

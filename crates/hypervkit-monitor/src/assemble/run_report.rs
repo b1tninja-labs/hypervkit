@@ -1,12 +1,15 @@
 //! [`RunReport`] and the types it is made of: how a run [`Ending`], the [`WakeCounts`], and the text a report renders to.
 
 #[cfg(doc)]
-use super::{MAX_OUTBOX, MAX_VMBUS_LOG_LINES, Vm, VmConfig};
+use super::{Vm, VmConfig};
 #[cfg(doc)]
 use crate::chipset_host::ChipsetHost;
 use crate::chipset_host::ChipsetReport;
 use crate::msr::MsrReport;
 use crate::pci_host::PciDeviceReport;
+use crate::vm::{Ending, WakeCounts};
+#[cfg(doc)]
+use crate::vm::{MAX_OUTBOX, MAX_VMBUS_LOG_LINES};
 use hypervkit_ic::EngineReport;
 #[cfg(doc)]
 use hypervkit_ic::IcChannel;
@@ -20,50 +23,8 @@ use hypervkit_vmbus::probe::{ProbeRecord, ProbeStats};
 use hypervkit_vmbus::{GpadlStats, LateStats};
 use hypervkit_vmui::wiring::DisplayReport;
 use std::collections::BTreeMap;
-use std::fmt::{self, Write as _};
+use std::fmt::Write as _;
 use std::time::Duration;
-
-/// How a [`Vm::run`] ended.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Ending {
-    /// The deadline passed.
-    Deadline,
-    /// The guest accepted the host's shutdown request and powered off. The primary signal is the guest's ACPI
-    /// sleep-control write (port 0x608, `SLP_EN` with the S5 type); the fallback is the console text `reboot: Power down`
-    /// or `reboot: System halted` (from the kernel's `kernel_power_off` and `kernel_halt`), needed because a halted
-    /// processor with interrupts off produces no exit under the hypervisor's local APIC emulation (`docs/vmbus-observed.md`).
-    GuestPoweredOff,
-    /// The guest asked the legacy PC platform for a reset: the 8042 command `0xFE` or bit 0 of system control port A (0x92).
-    /// Only a run with the legacy PC devices ([`ChipsetHost::with_legacy_pc`]) can end this way. The monitor does not
-    /// restart the guest; the run ends at the exit that wrote the request, as it does for a power-off.
-    GuestReset,
-    /// The host asked for the run to stop ([`crate::SerialInput::stop_run`], the `Ctrl-] .` of `--serial-stdin`). The guest was not
-    /// told; it is torn down with the partition.
-    HostStopped,
-    /// The guest executed `hlt` with interrupts it cannot take.
-    Halt {
-        /// The instruction pointer at the halt.
-        rip: u64,
-    },
-    /// The run call, or an answer to an exit, failed.
-    Failed(String),
-    /// An exit this monitor does not handle; the exit is printed.
-    Unhandled(String),
-}
-
-impl fmt::Display for Ending {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Deadline => write!(f, "deadline"),
-            Self::GuestPoweredOff => write!(f, "guest powered off"),
-            Self::GuestReset => write!(f, "guest reset"),
-            Self::HostStopped => write!(f, "stopped by the host"),
-            Self::Halt { rip } => write!(f, "halt at rip {rip:#x}"),
-            Self::Failed(why) => write!(f, "run failed: {why}"),
-            Self::Unhandled(exit) => write!(f, "unhandled exit {exit}"),
-        }
-    }
-}
 
 /// One opened channel in a report.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,27 +35,6 @@ pub struct ChannelSummary {
     pub stage: u8,
     /// Time since it opened.
     pub age: Duration,
-}
-
-/// Why the monitor woke without an exit, counted over the life of the [`Vm`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct WakeCounts {
-    /// A host timer was due: an IC channel's negotiation delay ran out.
-    pub timer: u32,
-    /// A queued host message (10 ms) or an unanswered IC request (50 ms) had waited that long with no exit.
-    pub poll: u32,
-    /// Something host-side produced work for a device (console input) and said so through the monitor's waker.
-    pub input: u32,
-    /// A processor's run ended without an exit, for a reason this monitor did not give.
-    pub cancelled: u32,
-}
-
-impl WakeCounts {
-    /// All wake-ups.
-    #[must_use]
-    pub fn total(&self) -> u32 {
-        self.timer + self.poll + self.input + self.cancelled
-    }
 }
 
 /// What the Windows disk's channel did ([`VmConfig::windows_disk`]): the storage responder's counters and the disk's.
@@ -211,7 +151,7 @@ pub struct RunReport {
     // ---- mmio_string: end ----
     // ---- control_stats: begin (own block) ----
     /// The Control seam's counters ([`crate::Vm::control`]); all zero in a run that never attached one.
-    pub control: super::seam::ControlStats,
+    pub control: crate::vm::seam::ControlStats,
     // ---- control_stats: end ----
     // ---- vmbus_host_stats: begin (own block) ----
     /// The VMBus host's counters of the late-offer and rescind paths (`Host::late_stats`); all zero in a run that used none.
@@ -377,7 +317,7 @@ pub fn windows_tsc_hz_text(config: &super::VmConfig) -> String {
 }
 // ---- windows_clock report: end ----
 
-/// The text of a report's probe log: each record's [`Display`](fmt::Display) form (a header line and a hexdump), then
+/// The text of a report's probe log: each record's [`Display`](std::fmt::Display) form (a header line and a hexdump), then
 /// a line counting the records the caps dropped, if any. Empty when no probe was configured. For a command-line
 /// program to print.
 #[must_use]
@@ -585,7 +525,7 @@ impl RunReport {
         let _ = writeln!(
             out,
             "io ports (port: count): {}",
-            crate::report::port_counts_text(&self.port_counts)
+            super::report::port_counts_text(&self.port_counts)
         );
         let _ = writeln!(
             out,

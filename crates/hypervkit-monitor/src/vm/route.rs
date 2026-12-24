@@ -15,7 +15,7 @@ use crate::pci_host::PciHost;
 use hypervkit_whv::GuestMemory;
 
 /// A device behind the exit loop. A device implements the accesses it can be given: the defaults claim nothing.
-pub(super) trait Device {
+pub(crate) trait Device {
     /// Whether an access to `port` is this device's.
     fn answers_port(&mut self, port: u16) -> bool {
         let _ = port;
@@ -92,7 +92,7 @@ impl Device for PciHost {
 }
 
 /// The devices of one monitor, borrowed for one access.
-pub(super) struct Route<'a> {
+pub(crate) struct Route<'a> {
     pub chipset: Option<&'a mut ChipsetHost>,
     pub pci: Option<&'a mut PciHost>,
     pub bus: &'a mut PortBus,

@@ -4,8 +4,8 @@
 //! interleave. Every file is a temporary one under a per-test directory; the refusal tests never touch the network or a
 //! device (the refusal is by the text of the path).
 
-use hypervkit_monitor::vm::multiboot_boot::ide_factory_from_file;
-use hypervkit_monitor::vm::{WindowsDisk, WindowsDiskError};
+use hypervkit_monitor::assemble::multiboot_boot::ide_factory_from_file;
+use hypervkit_monitor::assemble::{WindowsDisk, WindowsDiskError};
 use hypervkit_virtio::blk::{BlockBackend, SECTOR};
 use std::path::{Path, PathBuf};
 

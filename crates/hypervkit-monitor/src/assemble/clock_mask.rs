@@ -107,7 +107,7 @@ pub fn resolve_frequencies(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vm::GuestDialect;
+    use crate::assemble::GuestDialect;
 
     fn config(frequency: bool, tsc: bool) -> VmConfig {
         VmConfig {

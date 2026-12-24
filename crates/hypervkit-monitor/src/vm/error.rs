@@ -2,7 +2,7 @@
 
 use super::MAX_CPUS;
 #[cfg(doc)]
-use super::ram_limit;
+use crate::assemble::ram_limit;
 use hypervkit_boot::boot::BootError;
 use hypervkit_whv::HResult;
 use std::fmt;
@@ -32,9 +32,9 @@ pub enum VmError {
     Pci(String),
     /// A platform call failed; the name is the call.
     Platform(&'static str, HResult),
-    /// The Multiboot boot mode was refused ([`crate::vm::VmConfig::multiboot`]); the text names no path.
+    /// The Multiboot boot mode was refused ([`crate::assemble::VmConfig::multiboot`]); the text names no path.
     Multiboot(String),
-    /// The clock frequencies of the Windows opt-in could not be decided or set ([`crate::vm::VmConfig::tsc_hz`]).
+    /// The clock frequencies of the Windows opt-in could not be decided or set ([`crate::assemble::VmConfig::tsc_hz`]).
     Clock(String),
 }
 

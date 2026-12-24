@@ -25,9 +25,9 @@
 //! tested only against a scripted [`Hypervisor`]. What the guest's clocks do across a pause is not handled (the monitor's
 //! clock keeps running), and a run's deadline keeps counting while paused.
 
-#[cfg(doc)]
-use super::Vm;
 use super::{Ending, Monitor, Request, WakeReason};
+#[cfg(doc)]
+use crate::assemble::Vm;
 use crate::follow::Stream;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -233,7 +233,7 @@ struct Inner {
 
 /// What the handle and the monitor share.
 #[derive(Debug)]
-pub(super) struct Shared {
+pub(crate) struct Shared {
     inner: Mutex<Inner>,
     /// A graceful stop asked for and not yet taken by the monitor.
     graceful: Mutex<Option<Duration>>,
@@ -355,7 +355,7 @@ impl ControlHandle {
 }
 
 /// What the monitor keeps for an attached seam.
-pub(super) struct ControlState {
+pub(crate) struct ControlState {
     shared: Arc<Shared>,
     serial_seen: usize,
     console_seen: usize,
@@ -367,16 +367,16 @@ pub(super) struct ControlState {
 
 /// What the run loop must do after [`Monitor::control_poll`].
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct ControlStep {
+pub(crate) struct ControlStep {
     /// End the run with this.
-    pub(super) end: Option<Ending>,
+    pub(crate) end: Option<Ending>,
     /// The pause state changed to this.
-    pub(super) pause: Option<bool>,
+    pub(crate) pause: Option<bool>,
 }
 
 impl Monitor {
     /// Attaches the seam (once; a second call replaces it and its history) and returns its handle.
-    pub(super) fn attach_control(&mut self, config: ControlConfig) -> ControlHandle {
+    pub(crate) fn attach_control(&mut self, config: ControlConfig) -> ControlHandle {
         let shared = Arc::new(Shared::new(config));
         self.control = Some(ControlState {
             shared: shared.clone(),
@@ -396,7 +396,7 @@ impl Monitor {
     }
 
     /// The seam's counters for [`crate::RunReport::control`]; all zero when none is attached.
-    pub(super) fn control_stats(&self) -> ControlStats {
+    pub(crate) fn control_stats(&self) -> ControlStats {
         self.control
             .as_ref()
             .map(|c| c.shared.stats())
@@ -405,7 +405,7 @@ impl Monitor {
 
     /// Copies what the devices wrote since the last call into the rings. The guest is never waited on: this is a copy under a
     /// lock the embedder holds only to read.
-    pub(super) fn pump_tap(&mut self) {
+    pub(crate) fn pump_tap(&mut self) {
         let Some(control) = self.control.as_mut() else {
             return;
         };
@@ -432,13 +432,13 @@ impl Monitor {
     }
 
     /// When the graceful stop's wait runs out, for [`Monitor::next_due`].
-    pub(super) fn control_due(&self) -> Option<Duration> {
+    pub(crate) fn control_due(&self) -> Option<Duration> {
         self.control.as_ref().and_then(|c| c.graceful_deadline)
     }
 
     /// Reads the seam's slots and flags: starts a graceful stop, ends it when its wait has run out, notes a pause or resume
     /// and answers a stats query. Called by the run loop once per pass; cheap, and nothing with no seam attached.
-    pub(super) fn control_poll(&mut self) -> ControlStep {
+    pub(crate) fn control_poll(&mut self) -> ControlStep {
         let mut step = ControlStep::default();
         let Some(control) = self.control.as_mut() else {
             return step;
@@ -499,7 +499,7 @@ impl Monitor {
 
     /// Tells the embedder the run is over: the last bytes, then [`Event::Ended`]. Called by [`Vm::run`] and its variants
     /// after the run; nothing without a seam.
-    pub(super) fn finish_control(&mut self, ending: &Ending, elapsed: Duration) {
+    pub(crate) fn finish_control(&mut self, ending: &Ending, elapsed: Duration) {
         self.pump_tap();
         let Some(control) = self.control.as_ref() else {
             return;

@@ -2,7 +2,7 @@
 //!
 //! Migration step M1 of `docs/architecture-layering-2026-12-20.md` (decisions D1 to D5, sections 3 to 7). **Nothing in the
 //! monitor or the command line calls this module yet**: it holds the data, the four built-ins of D5 and the conversions to and
-//! from [`VmConfig`](crate::vm::VmConfig). There is no validator (M2) and no
+//! from [`VmConfig`](crate::assemble::VmConfig). There is no validator (M2) and no
 //! `--machine` flag (M3); the text form (`text`, step P4) is a proposal that nothing here reads or prints.
 //!
 //! A [`MachineProfile`] has one slot each for boot, platform, devices and limits, and a separate one for the Hyper-V-facing
@@ -23,10 +23,11 @@ mod tests;
 pub use convert::{ConversionError, ProfileConversion, RunInputs};
 pub use hypervkit_machine::*;
 
+use crate::assemble::{AtaCompat, GuestDialect};
 use crate::fb::FbConfig;
 use crate::msr::UnknownMsrPolicy;
 use crate::pci_host::{GpuConfig, PciExtras};
-use crate::vm::{AtaCompat, GuestDialect, OfferProfile};
+use crate::vm::OfferProfile;
 use hypervkit_ic::IcKind;
 use hypervkit_ic::engine::{EngineConfig, HostPolicy};
 use hypervkit_ic::proto::IcProfile;

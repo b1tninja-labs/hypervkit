@@ -10,6 +10,7 @@
 #![allow(clippy::doc_markdown)] // port numbers, VMBus and register names are prose, not code
 #![cfg_attr(test, allow(clippy::assert_is_empty))]
 
+pub mod assemble;
 pub mod bus;
 pub mod chipset_host;
 pub mod clock;
@@ -23,9 +24,13 @@ pub mod memory;
 pub mod msr;
 pub mod multiboot_entry;
 pub mod pci_host;
-pub mod report;
 pub mod vm;
 
+pub use assemble::{
+    FrameSource, GuestDialect, MultibootBoot, MultibootBootError, MultibootReport,
+    NetBackendFactory, NetPump, ProbeResponderFactory, ProbeSpec, RunReport, Vm, VmConfig,
+    probe_report_text,
+};
 pub use bus::{IoAccess, PortBus};
 pub use chipset_host::{
     ChipsetHost, ChipsetReport, EXTINT_QUEUE_CAP, ExtIntReport, IdeBackend, IdeFactory,
@@ -43,8 +48,6 @@ pub use hypervkit_vmbus::hypercall::{
 pub use msr::UnknownMsrPolicy;
 pub use pci_host::{GpuConfig, PciDeviceReport, PciDevices, PciExtras, PciHost};
 pub use vm::{
-    BalloonControl, ConsoleInput, ControlStats, Ending, FrameSource, GuestDialect, MAX_CPUS,
-    NetBackendFactory, NetPump, OfferProfile, ProbeResponderFactory, ProbeSpec, RunReport,
-    SerialInput, ShutdownControl, Vm, VmConfig, VmError, WakeCounts, probe_report_text,
+    BalloonControl, ConsoleInput, ControlStats, Ending, MAX_CPUS, OfferProfile, SerialInput,
+    ShutdownControl, VmError, WakeCounts,
 };
-pub use vm::{MultibootBoot, MultibootBootError, MultibootReport};

@@ -41,7 +41,7 @@ fn segment(value: &RegisterValue) -> (u64, u16, bool) {
 ///
 /// `registers` reads processor 0, `translate` turns a linear address into a guest-physical one through the guest's page
 /// tables (asked only while `CR0.PG` is set) and `read` reads guest RAM at a guest-physical address.
-pub(super) fn text(
+pub(crate) fn text(
     registers: impl Fn(&[u32]) -> Option<Vec<RegisterValue>>,
     translate: impl Fn(u64) -> Option<u64>,
     read: impl Fn(u64, usize) -> Option<Vec<u8>>,

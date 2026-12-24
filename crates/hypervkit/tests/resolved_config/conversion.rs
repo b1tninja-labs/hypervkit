@@ -6,10 +6,10 @@
 
 use super::{ATOMS, Scratch, all_cases, command_line, main_fills, parse_run};
 use hypervkit::cli::{self, RunOptions};
+use hypervkit_monitor::assemble::VmConfig;
 use hypervkit_monitor::machine::{
     HyperV, MachineProfile, ProfileConversion, RunInputs, ToSpec, text as profile_text,
 };
-use hypervkit_monitor::vm::VmConfig;
 
 /// The built-in a command line starts from, with each of its flags applied as an edit.
 fn desugar(options: &RunOptions) -> MachineProfile {

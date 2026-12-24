@@ -10,78 +10,61 @@
 //! mutex that is never held across `run_once` gives: a processor inside `run_once` holds nothing, and exits are handled
 //! one at a time, in the order they arrive.
 
+#[cfg(doc)]
+use crate::assemble::{RunReport, Vm};
 use std::time::Duration;
 
-mod assemble;
 mod channels;
-pub mod clock_mask;
-mod config;
 mod controls;
+mod ending;
 mod error;
 mod exits;
 mod extint;
-mod guest_dump;
-mod handle;
+pub(crate) mod guest_dump;
 mod hypervisor;
 mod logs;
 mod mmio_bridge;
 mod mmio_string;
-mod monitor;
-pub mod multiboot_boot;
-mod offers;
-mod platform;
-mod run_loop;
-mod run_report;
+pub(crate) mod monitor;
+pub(crate) mod offers;
+pub(crate) mod platform;
+mod pump;
+mod route;
+pub(crate) mod run_loop;
 mod schedule;
-mod seam;
-mod stop_state;
+pub(crate) mod seam;
+pub(crate) mod stop_state;
 pub mod string_io;
 
-pub use config::{
-    GuestClock, GuestDialect, LOWEST_CHIPSET_MMIO, NetBackendFactory, NetPump,
-    ProbeResponderFactory, ProbeSpec, VmConfig, WINDOWS_DISK_ID, WINDOWS_DISK_INSTANCE,
-    WINDOWS_NETVSC_INSTANCE, WindowsDisk, WindowsDiskError, ram_limit,
-};
 pub use controls::{BalloonControl, ConsoleInput, SerialInput, ShutdownControl};
+pub use ending::{Ending, WakeCounts};
 pub use error::VmError;
 pub use guest_dump::GuestDump;
-pub use handle::{FrameSource, Vm};
 use hypervisor::Hypervisor;
 pub use hypervkit_ic::{EngineReport, HarvestedPool, MAX_ENGINE_HARVESTS, MAX_ENGINE_LOG_LINES};
-pub use hypervkit_virtio::ata::AtaCompat;
-pub use hypervkit_vmui::proto::{HID_CLASS, KEYBOARD_CLASS, VIDEO_CLASS};
-pub use hypervkit_vmui::wiring::{
-    DisplayInput, DisplayReport, MAX_EVENTS_PER_POLL, MAX_QUEUED_EVENTS, WINDOWS_HID_INSTANCE,
-    WINDOWS_KEYBOARD_INSTANCE, WINDOWS_VIDEO_INSTANCE,
-};
-use monitor::{Monitor, Step, WakeReason};
-pub use multiboot_boot::{MultibootBoot, MultibootBootError, MultibootReport};
+pub(crate) use monitor::{Monitor, Step, WakeReason};
 pub use offers::{
     HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE, TIMESYNC_INSTANCE,
     VmbusVersion,
 };
 use platform::{Mem, slot_kind};
-use run_loop::{Request, next_rip};
-pub use run_report::{
-    ChannelSummary, Ending, RunReport, WakeCounts, WindowsDiskReport, display_report_text,
-    engine_report_text, probe_report_text, windows_clock_text, windows_report_text,
-    windows_tsc_hz_text,
-};
+pub use pump::NetPump;
+pub(crate) use run_loop::{Request, next_rip};
 pub use seam::{
     Command, ConsoleCursor, ControlConfig, ControlHandle, ControlStats, DEFAULT_RING_BYTES,
     EndSummary, Event, MAX_PENDING_EVENTS, MAX_RING_BYTES, RunState, StatsSnapshot, StopMode,
 };
 
 /// `WHvPartitionPropertyCodeExtendedVmExits`.
-const EXTENDED_VM_EXITS: u32 = 0x0000_0001;
+pub(crate) const EXTENDED_VM_EXITS: u32 = 0x0000_0001;
 /// `WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks`.
-const SYNTHETIC_FEATURES_BANKS: u32 = 0x0000_100C;
+pub(crate) const SYNTHETIC_FEATURES_BANKS: u32 = 0x0000_100C;
 /// `WHvPartitionPropertyCodeLocalApicEmulationMode`; 1 is xApic.
-const LOCAL_APIC_EMULATION_MODE: u32 = 0x0000_1005;
+pub(crate) const LOCAL_APIC_EMULATION_MODE: u32 = 0x0000_1005;
 /// The extended exits the prototype requested: the hypercall exit (bit 5) and the unknown-SynIC-connection exit
 /// (bit 10), as `docs/linux-guest-plan.md` step 4 and `ROADMAP.md` row `feas.synic` record them. Bit 1 (`X64MsrExit`) lets the
 /// MSR action list of `crate::msr` return an access as an exit; no MSR outside that list exits.
-const EXITS: u64 = (1 << 1) | (1 << 5) | (1 << 10);
+pub(crate) const EXITS: u64 = (1 << 1) | (1 << 5) | (1 << 10);
 /// The SINT the host's messages and event flags go to.
 const SINT: u32 = 2;
 /// `WHvRunVpExitReasonX64ApicEoi` (`WinHvPlatformDefs.h:2817`): the guest acknowledged a level-triggered interrupt. The exit
@@ -137,10 +120,11 @@ const NET_POLL: Duration = Duration::from_millis(50);
 
 #[cfg(test)]
 mod tests {
-    use super::handle::choose_frame;
     use super::offers::default_services;
     use super::platform::features_buffer;
     use super::*;
+    use crate::assemble::handle::choose_frame;
+    use crate::assemble::{FrameSource, RunReport, Vm, VmConfig, ram_limit};
     use crate::clock::SystemClock;
     use crate::msr::MsrReport;
     use hypervkit_ic::{IcKind, IcResults};

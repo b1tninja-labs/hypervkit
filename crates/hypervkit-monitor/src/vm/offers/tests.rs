@@ -1,4 +1,6 @@
 use super::*;
+use crate::assemble::VmConfig;
+use crate::assemble::offers::{build_host, configured_pipe_offers, configured_services};
 use hypervkit_ic::IcKind::{Heartbeat, Kvp, Shutdown, TimeSync};
 use std::time::Duration;
 

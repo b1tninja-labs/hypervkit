@@ -489,7 +489,7 @@ mod datapath {
 
 mod config {
     use super::*;
-    use crate::vm::{MultibootBoot, VmConfig, ram_limit};
+    use crate::assemble::{MultibootBoot, VmConfig, ram_limit};
 
     fn nic() -> LegacyNic {
         LegacyNic {
@@ -519,7 +519,7 @@ mod config {
         let c = VmConfig::default();
         assert!(c.legacy_nic.is_none());
         assert_eq!(c.check_legacy(), Ok(()));
-        assert_eq!(ram_limit(&c), crate::vm::LOWEST_CHIPSET_MMIO);
+        assert_eq!(ram_limit(&c), crate::assemble::LOWEST_CHIPSET_MMIO);
     }
 
     #[test]

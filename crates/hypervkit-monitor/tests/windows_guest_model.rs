@@ -42,9 +42,11 @@ use hypervkit_ic::proto::{self as ic, IcHeader, IcProfile, IcVersion};
 use hypervkit_ic::proto::{HEARTBEAT_CLASS, KVP_CLASS, SHUTDOWN_CLASS, TIMESYNC_CLASS};
 use hypervkit_ic::{EngineHost, IcChannel, IcKind, IcResults, pipe_packet};
 use hypervkit_mem::GuestMemory;
+use hypervkit_monitor::assemble::{
+    GuestDialect, VmConfig, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, WindowsDisk,
+};
 use hypervkit_monitor::vm::{
-    GuestDialect, HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE,
-    TIMESYNC_INSTANCE, VmConfig, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, WindowsDisk,
+    HEARTBEAT_INSTANCE, KVP_INSTANCE, OfferProfile, SHUTDOWN_INSTANCE, TIMESYNC_INSTANCE,
 };
 use hypervkit_netvsc_protocol::NETWORK_CLASS;
 use hypervkit_netvsp::{NetVspLink, NetVspStats};

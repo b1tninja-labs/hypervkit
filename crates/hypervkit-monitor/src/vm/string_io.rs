@@ -356,7 +356,7 @@ const CR0_PG: u64 = 1 << 31;
 ///
 /// # Errors
 /// As above, the `Err` text.
-pub(super) fn answer_string_io(
+pub(crate) fn answer_string_io(
     hv: &impl Hypervisor,
     vp: u32,
     next_rip: u64,

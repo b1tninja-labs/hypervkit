@@ -33,7 +33,7 @@ const ATTR_DEFAULT: u16 = 1 << 14;
 
 /// Why an access was not emulated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum BridgeError {
+pub(crate) enum BridgeError {
     /// The exit carried no instruction bytes.
     NoInstructionBytes,
     /// The exit reported more instruction bytes than its 16-byte buffer holds.
@@ -54,7 +54,7 @@ pub(super) enum BridgeError {
 
 impl BridgeError {
     /// A short fixed name for the reason, the key of `RunReport::mmio_refusals`.
-    pub(super) fn reason(self) -> &'static str {
+    pub(crate) fn reason(self) -> &'static str {
         match self {
             Self::NoInstructionBytes => "no instruction bytes",
             Self::CountOutOfRange(_) => "instruction byte count out of range",
@@ -83,7 +83,7 @@ impl BridgeError {
 }
 
 /// A device window: what [`emulate`] calls to complete the access.
-pub(super) trait MmioDevice {
+pub(crate) trait MmioDevice {
     /// A load of `size` bytes at `gpa`; `None` when nothing claims it.
     fn load(&mut self, gpa: u64, size: usize) -> Option<u64>;
     /// A store of the low `size` bytes of `value` at `gpa`; false when nothing claims it.
@@ -92,7 +92,7 @@ pub(super) trait MmioDevice {
 
 /// What to write back once the access is complete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Completion {
+pub(crate) struct Completion {
     /// A load's destination register (x86 encoding number) and its new 64-bit value.
     pub register: Option<(u8, u64)>,
     /// The new instruction pointer, wrapped to the code size.
@@ -102,7 +102,7 @@ pub(super) struct Completion {
 /// The code size of the faulting instruction, from `CS.Long`, `CS.Default`, `CR0.PE` and `EFER.LMA`.
 ///
 /// Real mode and a 16-bit code segment are [`CodeMode::Bits16`]; virtual-8086 mode has `CS.D` clear too, so it lands there.
-pub(super) fn code_mode(access: &MemoryAccess) -> CodeMode {
+pub(crate) fn code_mode(access: &MemoryAccess) -> CodeMode {
     let attributes = access.cs.attributes;
     if access.efer_lma() && attributes & ATTR_LONG != 0 {
         CodeMode::Bits64
@@ -114,7 +114,7 @@ pub(super) fn code_mode(access: &MemoryAccess) -> CodeMode {
 }
 
 /// Whether the exit can be given to the decoder at all: it is a read or write and carries instruction bytes.
-pub(super) fn check(access: &MemoryAccess) -> Result<(), BridgeError> {
+pub(crate) fn check(access: &MemoryAccess) -> Result<(), BridgeError> {
     match access.access_type {
         AccessType::Read | AccessType::Write => {}
         AccessType::Execute | AccessType::Unknown(_) => return Err(BridgeError::NotReadOrWrite),
@@ -129,7 +129,7 @@ pub(super) fn check(access: &MemoryAccess) -> Result<(), BridgeError> {
 }
 
 /// Decodes the access with the wide decoder, in the mode the exit's `CS` says.
-pub(super) fn decode(access: &MemoryAccess) -> Result<MmioInsn, BridgeError> {
+pub(crate) fn decode(access: &MemoryAccess) -> Result<MmioInsn, BridgeError> {
     check(access)?;
     let insn =
         MmioInsn::decode(access.instruction(), code_mode(access)).map_err(BridgeError::Refused)?;
@@ -147,7 +147,7 @@ pub(super) fn decode(access: &MemoryAccess) -> Result<MmioInsn, BridgeError> {
 ///
 /// A [`BridgeError`]. Nothing has been written to the device unless the error is [`BridgeError::NoDeviceForStore`] or
 /// [`BridgeError::RipOverflow`] (the access was performed, and the run ends).
-pub(super) fn emulate(
+pub(crate) fn emulate(
     access: &MemoryAccess,
     rip: u64,
     regs: &impl Regs,

@@ -2,12 +2,12 @@
 //! `VmConfig` field does not compile until it has a place in the profile or in the run inputs.
 
 use super::{Boot, Devices, HyperV, Limits, MachineProfile, Platform, ProfileName, ToSpec, ToWire};
+use crate::assemble::{
+    GuestClock, MultibootBoot, NetBackendFactory, NetPump, ProbeSpec, VmConfig, WindowsDisk,
+};
 use crate::chipset_host::IdeFactory;
 use crate::follow::FollowHandle;
 use crate::legacy_pci::LegacyNic;
-use crate::vm::{
-    GuestClock, MultibootBoot, NetBackendFactory, NetPump, ProbeSpec, VmConfig, WindowsDisk,
-};
 use std::fmt;
 use std::time::Duration;
 

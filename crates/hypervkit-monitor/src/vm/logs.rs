@@ -8,13 +8,13 @@ use hypervkit_vmbus::probe::{
 /// The VMBus and IC log of a run: at most [`MAX_VMBUS_LOG_LINES`] lines, the last of them a note that the log is full,
 /// and a count of the lines past that. Guest actions cause lines, so the bound is on the host's side.
 #[derive(Debug, Default)]
-pub(super) struct VmbusLog {
-    pub(super) lines: Vec<String>,
-    pub(super) dropped: u64,
+pub(crate) struct VmbusLog {
+    pub(crate) lines: Vec<String>,
+    pub(crate) dropped: u64,
 }
 
 impl VmbusLog {
-    pub(super) fn push(&mut self, line: String) {
+    pub(crate) fn push(&mut self, line: String) {
         if self.lines.len() + 1 < MAX_VMBUS_LOG_LINES {
             self.lines.push(line);
             return;
@@ -38,12 +38,12 @@ impl std::ops::Deref for VmbusLog {
 
 /// The probe records of a run, capped across the whole run.
 #[derive(Debug, Default)]
-pub(super) struct ProbeLog {
-    pub(super) records: Vec<ProbeRecord>,
+pub(crate) struct ProbeLog {
+    pub(crate) records: Vec<ProbeRecord>,
     packets: usize,
     events: usize,
     bytes: usize,
-    pub(super) dropped: u64,
+    pub(crate) dropped: u64,
 }
 
 impl ProbeLog {
@@ -58,7 +58,7 @@ impl ProbeLog {
         }
     }
 
-    pub(super) fn push(&mut self, record: ProbeRecord) {
+    pub(crate) fn push(&mut self, record: ProbeRecord) {
         let cost = Self::cost(&record.event);
         let is_packet = matches!(record.event, ProbeEvent::Packet(_));
         let room = if is_packet {

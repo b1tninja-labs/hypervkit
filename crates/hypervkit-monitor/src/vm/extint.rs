@@ -47,9 +47,9 @@ use std::time::Duration;
 
 /// How long after the last servicing pass the monitor looks again while a PIC vector waits and no interrupt window is armed
 /// (the cancel that should have parked processor 0 may have raced with its `run_once`). The host's choice.
-pub(super) const EXTINT_RETRY: Duration = Duration::from_millis(5);
+pub(crate) const EXTINT_RETRY: Duration = Duration::from_millis(5);
 /// How long a cancel waits for the next one while an interrupt window is armed. The host's choice.
-pub(super) const EXTINT_ARMED_RECHECK: Duration = Duration::from_millis(10);
+pub(crate) const EXTINT_ARMED_RECHECK: Duration = Duration::from_millis(10);
 
 /// `RFLAGS.IF`.
 const RFLAGS_IF: u64 = 1 << 9;
@@ -59,7 +59,7 @@ const INTERRUPT_SHADOW: u64 = 1;
 const INTERRUPTION_PENDING: u64 = 1;
 
 /// Whether a processor with these register values can take an external interrupt now.
-pub(super) const fn can_take_external_interrupt(
+pub(crate) const fn can_take_external_interrupt(
     rflags: u64,
     interrupt_state: u64,
     pending_interruption: u64,
@@ -78,7 +78,7 @@ impl Monitor {
     ///   exit is asked for, once.
     /// - Processor 0 not parked: it is cancelled so that it parks (at most every [`EXTINT_ARMED_RECHECK`] while a window is
     ///   armed).
-    pub(super) fn deliver_extint(&mut self, hv: &impl Hypervisor, parked: Option<u32>) {
+    pub(crate) fn deliver_extint(&mut self, hv: &impl Hypervisor, parked: Option<u32>) {
         let Some(chipset) = self.chipset.as_mut() else {
             return;
         };

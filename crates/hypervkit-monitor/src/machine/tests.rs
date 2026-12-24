@@ -1,10 +1,11 @@
 use super::*;
+use crate::assemble::{
+    GuestClock, MultibootBoot, NetBackendFactory, ProbeSpec, VmConfig, WindowsDisk,
+};
 use crate::chipset_host::{IdeBackend, IdeFactory};
 use crate::follow::{FollowHandle, TerminalFollow};
 use crate::legacy_pci::{LegacyNic, LegacyNicKind};
-use crate::vm::{
-    GuestClock, MultibootBoot, NetBackendFactory, NetPump, ProbeSpec, VmConfig, WindowsDisk,
-};
+use crate::vm::NetPump;
 use crate::{GpuConfig, SystemClock};
 use hypervkit_ic::proto::timesync::FixedClock;
 use hypervkit_virtio::blk::MemBackend;

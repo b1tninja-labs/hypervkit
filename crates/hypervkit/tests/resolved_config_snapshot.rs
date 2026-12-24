@@ -18,8 +18,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hypervkit::cli::{self, Command, RunOptions};
-use hypervkit_monitor::vm::multiboot_boot::ide_factory_from_file;
-use hypervkit_monitor::vm::{MultibootBoot, VmConfig, WindowsDisk};
+use hypervkit_monitor::assemble::multiboot_boot::ide_factory_from_file;
+use hypervkit_monitor::assemble::{MultibootBoot, VmConfig, WindowsDisk};
 use hypervkit_monitor::{FollowHandle, SystemClock, TerminalFollow};
 
 #[path = "resolved_config/conversion.rs"]
@@ -1003,7 +1003,7 @@ fn main_fills(options: &RunOptions, scratch: &Scratch) -> VmConfig {
         probe: options
             .probes
             .iter()
-            .map(|p| hypervkit_monitor::vm::ProbeSpec::new(p.class, p.instance, &p.name))
+            .map(|p| hypervkit_monitor::assemble::ProbeSpec::new(p.class, p.instance, &p.name))
             .collect(),
         follow: options.follow.then(|| {
             FollowHandle::new(TerminalFollow::new(

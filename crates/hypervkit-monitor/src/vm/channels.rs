@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 impl Monitor {
     /// Posts the message at the front of processor `vp`'s outbox to its SINT 2, if there is one. A refused post (the guest
     /// still holds the previous message in the slot) keeps it queued. `suffix` is added to the log line of a success.
-    pub(super) fn post_next(&mut self, hv: &impl Hypervisor, vp: u32, suffix: &str) -> bool {
+    pub(crate) fn post_next(&mut self, hv: &impl Hypervisor, vp: u32, suffix: &str) -> bool {
         let Some(outbox) = usize::try_from(vp)
             .ok()
             .and_then(|at| self.outboxes.get_mut(at))
@@ -49,7 +49,7 @@ impl Monitor {
         }
     }
 
-    pub(super) fn service_channels(&mut self, hv: &impl Hypervisor) {
+    pub(crate) fn service_channels(&mut self, hv: &impl Hypervisor) {
         let now = self.clock.now();
         if self.shutdown_flag.load(Ordering::Acquire) {
             if let Some(channel) = self
@@ -127,7 +127,7 @@ impl Monitor {
     }
 
     /// Queues host messages for the processor that took the connection (INITIATE_CONTACT's target vCPU).
-    pub(super) fn queue(&mut self, replies: &[HvMessage]) {
+    pub(crate) fn queue(&mut self, replies: &[HvMessage]) {
         let at = usize::try_from(self.contact_vp).unwrap_or(0);
         let Some(outbox) = self.outboxes.get_mut(at) else {
             return;
@@ -175,7 +175,7 @@ impl Monitor {
     /// Starts an exchange on every channel the guest has opened since the last call, and notes the processor named by
     /// its OPEN message for the channel's event flag. A probe channel's processor follows each OPEN, and a probe the guest
     /// has closed (or unloaded) is no longer polled.
-    pub(super) fn discover_channels(&mut self) {
+    pub(crate) fn discover_channels(&mut self) {
         let opened: Vec<(u32, u32)> = self
             .host
             .channels()

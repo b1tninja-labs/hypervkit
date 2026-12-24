@@ -92,7 +92,7 @@ fn hex(bytes: &[u8; 16]) -> String {
 
 /// The text for `cpus` processors. `registers(vp, names)` reads one processor's registers; a processor it cannot read
 /// gets a line saying so, not a guess.
-pub(super) fn registers_text(
+pub(crate) fn registers_text(
     cpus: u32,
     registers: impl Fn(u32, &[u32]) -> Option<Vec<RegisterValue>>,
 ) -> String {
@@ -133,7 +133,7 @@ pub(super) fn registers_text(
 
 /// Writes `len` bytes of guest RAM from guest-physical 0 to `out` in pieces. `read(offset, len)` is guest RAM; a piece it
 /// cannot return ends the dump with an error, so a short file never passes for a whole one.
-pub(super) fn write_ram(
+pub(crate) fn write_ram(
     len: usize,
     read: impl Fn(usize, usize) -> Option<Vec<u8>>,
     out: &mut dyn Write,

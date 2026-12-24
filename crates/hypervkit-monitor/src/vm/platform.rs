@@ -4,11 +4,11 @@
 use super::{
     PM1A_CNT_PORT, PM1A_EVT_PORT, S5_SLP_TYP, SCI_INT, SLEEP_CONTROL_PORT, SLEEP_STATUS_PORT,
 };
-pub(super) use crate::memory::Mem;
+pub(crate) use crate::memory::Mem;
 
 /// The 16-byte `WHV_SYNTHETIC_PROCESSOR_FEATURES_BANKS` buffer: bank count 1, then bank 0.
 /// The power-management registers every guest of a [`Vm`] is told about.
-pub(super) fn power_management() -> hypervkit_boot::acpi::PowerManagement {
+pub(crate) fn power_management() -> hypervkit_boot::acpi::PowerManagement {
     hypervkit_boot::acpi::PowerManagement {
         pm1a_evt_blk: PM1A_EVT_PORT,
         pm1a_cnt_blk: PM1A_CNT_PORT,
@@ -20,29 +20,14 @@ pub(super) fn power_management() -> hypervkit_boot::acpi::PowerManagement {
     }
 }
 
-/// The MADT's description of the chipset: one I/O APIC whose ID is the processor count (so that it differs from every local
-/// APIC ID), at [`crate::chipset_host::IOAPIC_BASE`], GSI base 0, and no interrupt source override.
-pub(super) fn chipset_tables(cpus: u8) -> hypervkit_boot::acpi::Chipset {
-    hypervkit_boot::acpi::Chipset {
-        ioapic: hypervkit_boot::acpi::IoApicEntry {
-            id: cpus,
-            address: u32::try_from(crate::chipset_host::IOAPIC_BASE).unwrap_or(0xFEC0_0000),
-            gsi_base: 0,
-        },
-        overrides: Vec::new(),
-        rtc_irq: Some(crate::chipset_host::RTC_PIN),
-        com1: false,
-    }
-}
-
 /// The host's calendar time as Unix seconds, the RTC's starting point.
-pub(super) fn wall_seconds() -> i64 {
+pub(crate) fn wall_seconds() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0))
 }
 
-pub(super) fn features_buffer(bits: u64) -> [u8; 16] {
+pub(crate) fn features_buffer(bits: u64) -> [u8; 16] {
     let mut buffer = [0u8; 16];
     buffer[..4].copy_from_slice(&1u32.to_le_bytes());
     buffer[8..].copy_from_slice(&bits.to_le_bytes());
@@ -50,7 +35,7 @@ pub(super) fn features_buffer(bits: u64) -> [u8; 16] {
 }
 
 /// The channel message type at the front of a posted slot (payload starts at +16).
-pub(super) fn slot_kind(slot: &[u8]) -> u32 {
+pub(crate) fn slot_kind(slot: &[u8]) -> u32 {
     slot.get(16..20)
         .and_then(|b| b.try_into().ok())
         .map_or(0, u32::from_le_bytes)

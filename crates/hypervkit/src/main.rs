@@ -12,6 +12,7 @@ use hypervkit::serial_attach::{self, PumpEnd, ZeroRead};
 use hypervkit_initrd::{
     KVP_DAEMON_SECONDS, hvc_writer_initrd, kvp_daemon_initrd_for, sleeper_initrd,
 };
+use hypervkit_monitor::assemble::{windows_clock_text, windows_tsc_hz_text};
 use hypervkit_monitor::{
     Ending, FollowHandle, FrameSource, ProbeSpec, SystemClock, TerminalFollow, Vm, VmConfig,
     VmError,
@@ -69,12 +70,12 @@ fn usage_failure(error: &cli::UsageError) -> ExitCode {
 fn multiboot_boot(
     options: &cli::MultibootOptions,
     mem_mib: u64,
-) -> Result<hypervkit_monitor::vm::MultibootBoot, cli::UsageError> {
-    use hypervkit_monitor::vm::multiboot_boot::{
+) -> Result<hypervkit_monitor::assemble::MultibootBoot, cli::UsageError> {
+    use hypervkit_monitor::assemble::multiboot_boot::{
         MAX_KERNEL_FILE_BYTES, MAX_MODULE_FILE_BYTES, check_input_path, read_file_capped,
         read_files_within,
     };
-    let fail = |what: String, e: hypervkit_monitor::vm::multiboot_boot::ReadCapError| {
+    let fail = |what: String, e: hypervkit_monitor::assemble::multiboot_boot::ReadCapError| {
         cli::UsageError(format!("{what} {e}"))
     };
     // Every path is judged by its text before any file is touched, so a network path is never contacted.
@@ -94,7 +95,7 @@ fn multiboot_boot(
         .zip(datas)
         .map(|(m, data)| (m.string.clone(), data))
         .collect();
-    let boot = hypervkit_monitor::vm::MultibootBoot {
+    let boot = hypervkit_monitor::assemble::MultibootBoot {
         kernel: kernel.into(),
         modules,
         cmdline: options.cmdline.clone(),
@@ -147,7 +148,7 @@ fn run(options: &RunOptions) -> ExitCode {
     }
     if let Some(path) = &options.windows_disk {
         // Opened read-only here and nowhere else; the error names the kind of failure, not the path.
-        match hypervkit_monitor::vm::WindowsDisk::from_file(path) {
+        match hypervkit_monitor::assemble::WindowsDisk::from_file(path) {
             Ok(disk) => config.windows_disk = Some(disk),
             Err(error) => {
                 return usage_failure(&cli::UsageError(format!("--windows-disk: {error}")));
@@ -162,7 +163,7 @@ fn run(options: &RunOptions) -> ExitCode {
     }
     if let Some(path) = &options.ide_disk {
         // Read-only, and the error names the kind of failure, not the path.
-        match hypervkit_monitor::vm::multiboot_boot::ide_factory_from_file(path) {
+        match hypervkit_monitor::assemble::multiboot_boot::ide_factory_from_file(path) {
             Ok(factory) => config.ide = Some(factory),
             Err(error) => return usage_failure(&cli::UsageError(format!("--ide-disk: {error}"))),
         }
@@ -214,8 +215,8 @@ fn run(options: &RunOptions) -> ExitCode {
     }
     write_guest_dump(&vm, options.dump_guest.as_deref());
     // The windows clock line: empty unless one of the two clock flags is set.
-    eprint!("{}", hypervkit_monitor::vm::windows_clock_text(&config));
-    eprint!("{}", hypervkit_monitor::vm::windows_tsc_hz_text(&config));
+    eprint!("{}", windows_clock_text(&config));
+    eprint!("{}", windows_tsc_hz_text(&config));
     if let Some(sim) = &sim {
         eprint!("{}", sim.summary(options.verbose));
     }
@@ -325,7 +326,7 @@ fn linux_input_cap(options: &RunOptions) -> u64 {
 /// Reads the file at `path` under `cap` bytes (the length is checked first, and the read is bounded as well). The error names
 /// the flag, never the path.
 fn read_linux_file(path: &Path, cap: u64, flag: &str) -> Result<Vec<u8>, cli::UsageError> {
-    hypervkit_monitor::vm::multiboot_boot::read_file_capped(path, cap)
+    hypervkit_monitor::assemble::multiboot_boot::read_file_capped(path, cap)
         .map_err(|e| cli::UsageError(format!("{flag} {e}")))
 }
 
@@ -333,7 +334,7 @@ fn read_linux_file(path: &Path, cap: u64, flag: &str) -> Result<Vec<u8>, cli::Us
 fn read_linux_inputs(options: &RunOptions) -> Result<(Vec<u8>, Vec<u8>), ExitCode> {
     // The path policy first: `exists` below touches the file system, and a network path must not be contacted.
     let refuse = |path: &Path, flag: &str| -> Result<(), ExitCode> {
-        hypervkit_monitor::vm::multiboot_boot::check_input_path(path)
+        hypervkit_monitor::assemble::multiboot_boot::check_input_path(path)
             .map_err(|e| usage_failure(&cli::UsageError(format!("{flag} {e}"))))
     };
     if let cli::KernelSource::Path(path) = &options.kernel {
@@ -432,7 +433,7 @@ fn start_screen(options: &RunOptions) -> Option<VtConsole> {
 /// it ended. The report is the last slice's, with the monitor's counters over the whole run and `elapsed` the whole run's.
 fn run_with_snapshots(vm: &mut Vm, options: &RunOptions) -> hypervkit_monitor::RunReport {
     let started = Instant::now();
-    let report = hypervkit_monitor::report::run_sliced(
+    let report = hypervkit_monitor::assemble::report::run_sliced(
         vm,
         Duration::from_secs(options.timeout_secs),
         options.fb_every_secs.map(Duration::from_secs),

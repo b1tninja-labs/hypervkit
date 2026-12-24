@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 /// The `Rip` after the instruction that caused the exit, `None` if that is past 2^64. The exit context does not carry the
 /// processor mode outside a memory-access exit, so a 32-bit guest's wrap at 2^32 is not modelled here.
-pub(super) fn next_rip(exit: &ExitContext) -> Option<u64> {
+pub(crate) fn next_rip(exit: &ExitContext) -> Option<u64> {
     exit.rip.checked_add(u64::from(exit.instruction_length))
 }
 
@@ -27,7 +27,7 @@ fn wants_fine_timer(monitor: &Monitor) -> bool {
 }
 
 /// A message to the monitor: from a processor thread, or from a [`ConsoleInput`].
-pub(super) enum Request {
+pub(crate) enum Request {
     /// The processor exited; the monitor answers with a [`Reply`].
     Exit(u32, ExitContext),
     /// The processor's run ended without an exit and the deadline has not passed (the monitor cancels only to stop the
@@ -45,14 +45,14 @@ pub(super) enum Request {
 }
 
 /// The monitor's answer to a processor thread.
-pub(super) enum Reply {
+pub(crate) enum Reply {
     Go,
     Stop,
 }
 
 /// One processor's thread: run, hand every exit to the monitor, wait for its answer. Holds no lock while in `run_once`.
 /// Sends [`Request::Gone`] last, so that the monitor knows when every thread has ended.
-pub(super) fn vp_loop(
+pub(crate) fn vp_loop(
     hv: &impl Hypervisor,
     vp: u32,
     requests: &mpsc::Sender<Request>,
@@ -65,7 +65,7 @@ pub(super) fn vp_loop(
     let _ = requests.send(Request::Gone);
 }
 
-pub(super) fn run_vp(
+pub(crate) fn run_vp(
     hv: &impl Hypervisor,
     vp: u32,
     requests: &mpsc::Sender<Request>,
@@ -106,7 +106,7 @@ pub(super) fn run_vp(
 /// unanswered IC request). With nothing due it waits for the deadline alone. It cancels the processors once, to end the
 /// run; a servicing pass needs no processor to leave `run_once`.
 #[cfg(test)]
-pub(super) fn run_vps(
+pub(crate) fn run_vps(
     hv: &impl Hypervisor,
     monitor: &mut Monitor,
     started: Instant,
@@ -118,7 +118,7 @@ pub(super) fn run_vps(
 /// [`run_vps`] with an optional deadline: `None` is a run with no limit of its own, which ends only through an exit, a
 /// stop or a failure. No `Duration` is added to an `Instant` here, so there is no overflow to guard.
 #[allow(clippy::too_many_lines)] // one loop over the requests; the pause and the wait are already helpers
-pub(super) fn run_vps_limited(
+pub(crate) fn run_vps_limited(
     hv: &impl Hypervisor,
     monitor: &mut Monitor,
     started: Instant,
@@ -305,7 +305,7 @@ fn hold_or_release(
     }
 }
 
-pub(super) fn send_reply(answers: &[mpsc::Sender<Reply>], vp: u32, reply: Reply) {
+pub(crate) fn send_reply(answers: &[mpsc::Sender<Reply>], vp: u32, reply: Reply) {
     if let Some(answer) = usize::try_from(vp).ok().and_then(|at| answers.get(at)) {
         let _ = answer.send(reply);
     }

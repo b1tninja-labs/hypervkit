@@ -1,10 +1,12 @@
 //! The integration-component offers a [`Vm`] makes: the instance GUIDs and the list a [`VmConfig`] asks for.
 
 #[cfg(doc)]
-use super::Vm;
-use super::VmConfig;
+use crate::assemble::Vm;
+#[cfg(doc)]
+use crate::assemble::VmConfig;
 use hypervkit_ic::IcKind;
 use hypervkit_ic::proto::{HEARTBEAT_CLASS, KVP_CLASS, SHUTDOWN_CLASS, TIMESYNC_CLASS};
+#[cfg(doc)]
 use hypervkit_vmbus::Host;
 use hypervkit_vmbus_protocol::guid::{RDV_CLASS, guid};
 use hypervkit_vmbus_protocol::message::Offer;
@@ -175,28 +177,16 @@ impl Row {
 }
 
 /// The services the VM offers before a configuration: heartbeat as relid 1 and time sync as relid 2.
-pub(super) fn default_services() -> Vec<(IcKind, Offer)> {
+pub(crate) fn default_services() -> Vec<(IcKind, Offer)> {
     build(OfferProfile::LinuxObserved, |kind| {
         OfferProfile::LinuxObserved.offers_by_default(kind)
     })
 }
 
-/// The services a [`VmConfig`] asks for, in relid order. A component is offered when it is not in
-/// [`VmConfig::disabled_services`] and either its profile offers it by default or a switch asks for it: shutdown for
-/// `shutdown` or `shutdown_after`, KVP for `kvp` or `kvp_probe`. Disabling wins over every switch.
-pub(super) fn configured_services(config: &VmConfig) -> Vec<(IcKind, Offer)> {
-    build(config.effective_offer_profile(), |kind| {
-        let asked = match kind {
-            IcKind::Shutdown => config.shutdown || config.shutdown_after.is_some(),
-            IcKind::Kvp => config.kvp || config.kvp_probe,
-            IcKind::Heartbeat | IcKind::TimeSync => false,
-        };
-        !config.disabled_services.contains(&kind)
-            && (asked || config.effective_offer_profile().offers_by_default(kind))
-    })
-}
-
-fn build(profile: OfferProfile, offered: impl Fn(IcKind) -> bool) -> Vec<(IcKind, Offer)> {
+pub(crate) fn build(
+    profile: OfferProfile,
+    offered: impl Fn(IcKind) -> bool,
+) -> Vec<(IcKind, Offer)> {
     ROWS.iter()
         .filter(|row| offered(row.kind))
         .map(|row| {
@@ -217,35 +207,6 @@ fn build(profile: OfferProfile, offered: impl Fn(IcKind) -> bool) -> Vec<(IcKind
 pub fn rdv_offer() -> Offer {
     Offer::pipe_mode(RDV_CLASS, RDV_INSTANCE, RDV_RELID, &RDV_INSTANCE)
         .expect("16 bytes fit in the user data")
-}
-
-/// The offers of `config` that no integration-component responder serves: the RDV pipe offer when the profile is
-/// [`OfferProfile::WindowsShaped`] **and** [`VmConfig::offer_rdv`] is set, else none.
-pub(super) fn configured_pipe_offers(config: &VmConfig) -> Vec<Offer> {
-    if config.effective_offer_profile() == OfferProfile::WindowsShaped && config.offer_rdv {
-        vec![rdv_offer()]
-    } else {
-        Vec::new()
-    }
-}
-
-/// The [`Host`] for `config` and its `services`: their offers, then the pipe offers, and for
-/// [`OfferProfile::WindowsShaped`] the profile's version ceiling. [`OfferProfile::LinuxObserved`] gets a host with no
-/// ceiling, as before profiles existed.
-pub(super) fn build_host(config: &VmConfig, services: &[(IcKind, Offer)]) -> Host {
-    let offers = services
-        .iter()
-        .map(|(_, offer)| offer.clone())
-        .chain(configured_pipe_offers(config))
-        .collect();
-    let host = Host::new(offers);
-    match config.effective_offer_profile() {
-        OfferProfile::LinuxObserved => host,
-        OfferProfile::WindowsShaped => {
-            let (major, minor) = OfferProfile::WindowsShaped.version_ceiling();
-            host.with_version_ceiling(major, minor)
-        }
-    }
 }
 
 #[cfg(test)]

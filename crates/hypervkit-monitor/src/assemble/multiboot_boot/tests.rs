@@ -3,7 +3,8 @@
 //! **unverified**.
 
 use super::*;
-use crate::vm::{GuestDialect, VmConfig, VmError};
+use crate::assemble::{GuestDialect, VmConfig};
+use crate::vm::VmError;
 use hypervkit_boot::bootinfo::RamKind;
 use hypervkit_boot::bootinfo::{OFF_FLAGS, OFF_MODS_COUNT};
 use hypervkit_boot::loader::flat_gdt;
@@ -335,7 +336,7 @@ fn multiboot_is_refused_with_what_a_multiboot_guest_cannot_use() {
     refuse(
         &|c| {
             c.probe
-                .push(crate::vm::ProbeSpec::new([1; 16], [2; 16], "p"));
+                .push(crate::assemble::ProbeSpec::new([1; 16], [2; 16], "p"));
         },
         "probe",
     );
@@ -350,7 +351,7 @@ fn a_linux_kernel_alongside_multiboot_is_refused_before_anything_is_built() {
     let c = config();
     let ram = c.multiboot.as_ref().unwrap().ram_bytes();
     let refused = |kernel: &[u8], initrd: &[u8], cmdline: &str, ram: u64| {
-        match crate::vm::Vm::boot_linux_with_config(kernel, initrd, cmdline, ram, 1, &c) {
+        match crate::assemble::Vm::boot_linux_with_config(kernel, initrd, cmdline, ram, 1, &c) {
             Err(VmError::Multiboot(why)) => why,
             Err(other) => panic!("not the multiboot refusal: {other}"),
             Ok(_) => panic!("a partition was built"),
@@ -364,20 +365,27 @@ fn a_linux_kernel_alongside_multiboot_is_refused_before_anything_is_built() {
 
 #[test]
 fn booting_multiboot_needs_the_field_and_a_valid_request() {
-    let none = crate::vm::Vm::boot_multiboot_with_config(1, &VmConfig::default());
+    let none = crate::assemble::Vm::boot_multiboot_with_config(1, &VmConfig::default());
     assert!(matches!(none, Err(VmError::Multiboot(w)) if w.contains("needs VmConfig::multiboot")));
     let mut c = config();
     c.console = true;
-    let pci = crate::vm::Vm::boot_multiboot_with_config(1, &c);
+    let pci = crate::assemble::Vm::boot_multiboot_with_config(1, &c);
     assert!(matches!(pci, Err(VmError::Multiboot(w)) if w.contains("PCI")));
 }
 
 #[test]
 fn without_multiboot_the_linux_path_is_not_the_multiboot_refusal() {
     // An empty kernel on the default configuration fails later (no hypervisor, or a boot plan), never in the new check.
-    let e = crate::vm::Vm::boot_linux_with_config(&[], &[], "", 64 << 20, 1, &VmConfig::default())
-        .err()
-        .expect("an empty kernel cannot boot");
+    let e = crate::assemble::Vm::boot_linux_with_config(
+        &[],
+        &[],
+        "",
+        64 << 20,
+        1,
+        &VmConfig::default(),
+    )
+    .err()
+    .expect("an empty kernel cannot boot");
     assert!(!matches!(e, VmError::Multiboot(_)), "{e}");
 }
 
@@ -387,11 +395,11 @@ fn the_ide_disk_factory_applies_the_disk_policy_and_names_no_path() {
     let e = ide_factory_from_file(missing).expect_err("missing file");
     assert_eq!(
         e,
-        crate::vm::WindowsDiskError::Io(std::io::ErrorKind::NotFound)
+        crate::assemble::WindowsDiskError::Io(std::io::ErrorKind::NotFound)
     );
     assert!(!e.to_string().contains("missing"), "{e}");
     let e = ide_factory_from_file(&std::env::temp_dir()).expect_err("a directory");
-    assert_eq!(e, crate::vm::WindowsDiskError::NotAFile);
+    assert_eq!(e, crate::assemble::WindowsDiskError::NotAFile);
 }
 
 // ---- BEGIN round 4 survivors (docs/mutation-audit-round4-2026-12-20.md): multiboot_boot.rs ----

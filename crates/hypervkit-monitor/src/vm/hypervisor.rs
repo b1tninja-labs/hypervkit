@@ -6,7 +6,7 @@ use hypervkit_whv::{
 
 /// What the monitor needs from the hypervisor. [`Partition`] is the real one; the tests use a scripted fake, which is
 /// how the threading and the routing are tested without a partition.
-pub(super) trait Hypervisor: Sync {
+pub(crate) trait Hypervisor: Sync {
     /// Runs processor `vp` until it exits or is cancelled.
     fn run_once(&self, vp: u32) -> Result<Run, HResult>;
     /// Cancels the run of processor `vp`.

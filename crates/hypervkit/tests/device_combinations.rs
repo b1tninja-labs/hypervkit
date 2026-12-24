@@ -15,12 +15,12 @@ use std::sync::Arc;
 use hypervkit::cli::{self, Command, RunOptions};
 use hypervkit::netsim;
 use hypervkit_boot::boot::{self, BootPlan};
+use hypervkit_monitor::assemble::{LOWEST_CHIPSET_MMIO, ram_limit};
 use hypervkit_monitor::bus::{IoAccess, PortBus};
 use hypervkit_monitor::pci_host::{
     FIRST_DEVICE_SLOT, HOST_BRIDGE_SLOT, MEM32_BASE, MEM32_LEN, MEM64_BASE, MEM64_LEN, PciDevices,
     PciHost,
 };
-use hypervkit_monitor::vm::{LOWEST_CHIPSET_MMIO, ram_limit};
 use hypervkit_monitor::{PciExtras, SystemClock};
 use hypervkit_netport::SwitchBackend;
 

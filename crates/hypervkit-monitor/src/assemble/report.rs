@@ -4,10 +4,10 @@
 //! text included. These renderers never repeat the serial text: the program has already printed it, or streamed it with
 //! `--follow`.
 
-use crate::vm::{
-    Ending, RunReport, display_report_text, engine_report_text, probe_report_text,
-    windows_report_text,
+use super::run_report::{
+    RunReport, display_report_text, engine_report_text, probe_report_text, windows_report_text,
 };
+use crate::vm::Ending;
 use std::fmt::Write as _;
 use std::time::Duration;
 

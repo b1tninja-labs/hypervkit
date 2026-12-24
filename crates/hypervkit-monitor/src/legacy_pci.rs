@@ -69,7 +69,7 @@ pub trait LegacyLink: Send {
 }
 
 /// Makes the card's link when the [`crate::Vm`] is created: a factory rather than the link so that the configuration stays
-/// `Clone`, as [`crate::vm::NetBackendFactory`] does for the virtio device.
+/// `Clone`, as [`crate::assemble::NetBackendFactory`] does for the virtio device.
 #[derive(Clone)]
 pub struct LegacyLinkFactory(Arc<dyn Fn() -> Box<dyn LegacyLink> + Send + Sync>);
 
@@ -90,7 +90,7 @@ impl std::fmt::Debug for LegacyLinkFactory {
     }
 }
 
-/// A network card for a legacy (Multiboot) run: [`crate::vm::VmConfig::legacy_nic`]. `None` by default; with it set the run
+/// A network card for a legacy (Multiboot) run: [`crate::assemble::VmConfig::legacy_nic`]. `None` by default; with it set the run
 /// has the PCI bus of [`LegacyPci`] and nothing else about it changes.
 #[derive(Clone, Debug)]
 pub struct LegacyNic {

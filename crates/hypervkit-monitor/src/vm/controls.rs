@@ -2,7 +2,7 @@
 
 use super::{Ending, Request, WakeReason};
 #[cfg(doc)]
-use super::{Vm, VmConfig};
+use crate::assemble::{Vm, VmConfig};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, mpsc};
 /// [`Vm::request_shutdown`]. Does nothing for the guest when the VM was not configured with [`VmConfig::shutdown`].
 #[derive(Clone)]
 pub struct ShutdownControl {
-    pub(super) flag: Arc<AtomicBool>,
-    pub(super) wake: mpsc::Sender<Request>,
+    pub(crate) flag: Arc<AtomicBool>,
+    pub(crate) wake: mpsc::Sender<Request>,
 }
 
 impl ShutdownControl {
@@ -28,8 +28,8 @@ impl ShutdownControl {
 /// poll. Taken from [`Vm::console_input`].
 #[derive(Clone)]
 pub struct ConsoleInput {
-    pub(super) queue: Arc<Mutex<Vec<u8>>>,
-    pub(super) wake: mpsc::Sender<Request>,
+    pub(crate) queue: Arc<Mutex<Vec<u8>>>,
+    pub(crate) wake: mpsc::Sender<Request>,
 }
 
 impl ConsoleInput {
@@ -43,7 +43,7 @@ impl ConsoleInput {
 
     /// The monitor recomputes how long to wait. No servicing pass is made.
     #[cfg(test)]
-    pub(super) fn recompute(&self) {
+    pub(crate) fn recompute(&self) {
         let _ = self.wake.send(Request::Recompute);
     }
 }
@@ -54,9 +54,9 @@ impl ConsoleInput {
 /// dropped and counted there (the run report says so when the count is not zero). Taken from [`Vm::serial_input`].
 #[derive(Clone)]
 pub struct SerialInput {
-    pub(super) queue: Arc<Mutex<Vec<u8>>>,
-    pub(super) backlog: Arc<AtomicUsize>,
-    pub(super) wake: mpsc::Sender<Request>,
+    pub(crate) queue: Arc<Mutex<Vec<u8>>>,
+    pub(crate) backlog: Arc<AtomicUsize>,
+    pub(crate) wake: mpsc::Sender<Request>,
 }
 
 impl SerialInput {
@@ -88,8 +88,8 @@ impl SerialInput {
 /// [`Vm::balloon_control`].
 #[derive(Clone)]
 pub struct BalloonControl {
-    pub(super) target: Arc<Mutex<Option<u32>>>,
-    pub(super) wake: mpsc::Sender<Request>,
+    pub(crate) target: Arc<Mutex<Option<u32>>>,
+    pub(crate) wake: mpsc::Sender<Request>,
 }
 
 impl BalloonControl {

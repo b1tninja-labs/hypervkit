@@ -401,7 +401,7 @@ hypercall: control 0x5c
 ";
 
 fn with_windows(mut r: RunReport) -> RunReport {
-    use crate::vm::WindowsDiskReport;
+    use crate::assemble::WindowsDiskReport;
     use hypervkit_storvsp::StorVspStats;
     use hypervkit_storvsp::disk::DiskStats;
     r.windows_disk = Some(WindowsDiskReport {
@@ -511,7 +511,7 @@ fn the_windows_sections_are_printed_only_when_those_features_were_active() {
 
 #[test]
 fn the_windows_clock_line_is_printed_only_when_a_clock_flag_is_set() {
-    use crate::vm::{GuestDialect, VmConfig, windows_clock_text};
+    use crate::assemble::{GuestDialect, VmConfig, windows_clock_text};
     let config = |frequency, tsc| VmConfig {
         dialect: GuestDialect::Windows,
         windows_frequency_msrs: frequency,
@@ -539,7 +539,7 @@ fn the_windows_clock_line_is_printed_only_when_a_clock_flag_is_set() {
 
 #[test]
 fn the_tsc_hz_line_is_printed_only_when_tsc_hz_is_set_and_names_the_requested_value() {
-    use crate::vm::{VmConfig, windows_clock_text, windows_tsc_hz_text};
+    use crate::assemble::{VmConfig, windows_clock_text, windows_tsc_hz_text};
     assert_eq!(windows_tsc_hz_text(&VmConfig::default()), "");
     let frequency = VmConfig {
         windows_frequency_msrs: true,
@@ -614,7 +614,7 @@ fn the_hypercall_disposition_lines_appear_only_when_a_call_was_stubbed_or_refuse
 
 #[test]
 fn the_effective_hypercall_profile_follows_the_dialect() {
-    use crate::vm::{GuestDialect, VmConfig};
+    use crate::assemble::{GuestDialect, VmConfig};
     use hypervkit_vmbus::hypercall::HypercallProfile::{LinuxObserved, WindowsShaped};
     assert_eq!(
         VmConfig::default().effective_hypercall_profile(),

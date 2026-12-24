@@ -1,9 +1,9 @@
 //! What the monitor does with an exit: I/O ports, memory-mapped chipset and PCI access, MSRs and hypercalls, and the interrupts
 //! the exits leave to deliver.
 
-use super::assemble::Route;
 use super::mmio_bridge::{self, BridgeError, MmioDevice};
 use super::mmio_string::{self, StringExit};
+use super::route::Route;
 use super::string_io::{StringMemory, StringPort, answer_string_io};
 use super::{EXIT_APIC_EOI, Ending, Hypervisor, Mem, Monitor, Step, next_rip};
 use crate::bus::IoAccess;
@@ -18,7 +18,7 @@ use hypervkit_whv::{
 
 impl Monitor {
     /// Handles an exit of processor `vp`: answers it (the registers are set before this returns) or says why the run ends.
-    pub(super) fn handle_exit(
+    pub(crate) fn handle_exit(
         &mut self,
         hv: &impl Hypervisor,
         vp: u32,
@@ -131,7 +131,7 @@ impl Monitor {
 
     /// Runs the chipset's timers and lines to the clock's time and asks the platform to deliver what the I/O APIC and the
     /// HPET have to send. A request the platform refuses is counted and logged, and the interrupt is lost.
-    pub(super) fn deliver_chipset(&mut self, hv: &impl Hypervisor) {
+    pub(crate) fn deliver_chipset(&mut self, hv: &impl Hypervisor) {
         let Some(chipset) = self.chipset.as_mut() else {
             return;
         };
@@ -148,7 +148,7 @@ impl Monitor {
 
     /// Injects the MSI-X messages the console has raised (or that the guest's unmasking released). A message that does
     /// not decode as an x86 MSI, or that the platform refuses, is logged and dropped.
-    pub(super) fn deliver_msi(&mut self, hv: &impl Hypervisor) {
+    pub(crate) fn deliver_msi(&mut self, hv: &impl Hypervisor) {
         let Some(pci) = self.pci.as_mut() else {
             return;
         };
@@ -268,7 +268,7 @@ impl Monitor {
     }
 
     /// The devices, in the order they are asked ([`Route`]).
-    pub(super) fn route(&mut self) -> (Route<'_>, &mut GuestMemory) {
+    pub(crate) fn route(&mut self) -> (Route<'_>, &mut GuestMemory) {
         let route = Route {
             chipset: self.chipset.as_mut(),
             pci: self.pci.as_mut(),
@@ -278,13 +278,13 @@ impl Monitor {
     }
 
     /// A load of `size` bytes from guest-physical `gpa`; `None` when nothing decodes it.
-    pub(super) fn mmio_load(&mut self, gpa: u64, size: usize) -> Option<u64> {
+    pub(crate) fn mmio_load(&mut self, gpa: u64, size: usize) -> Option<u64> {
         let (mut route, memory) = self.route();
         route.load(gpa, size, memory)
     }
 
     /// A store of the low `size` bytes of `value` to guest-physical `gpa`; false when nothing decodes it.
-    pub(super) fn mmio_store(&mut self, gpa: u64, size: usize, value: u64) -> bool {
+    pub(crate) fn mmio_store(&mut self, gpa: u64, size: usize, value: u64) -> bool {
         let (mut route, memory) = self.route();
         route.store(gpa, size, value, memory)
     }
@@ -327,7 +327,7 @@ impl Monitor {
     }
 
     /// An MSR exit, answered from the table in `crate::msr`; `None` when the table does not cover the access.
-    pub(super) fn msr_exit(
+    pub(crate) fn msr_exit(
         &mut self,
         hv: &impl Hypervisor,
         vp: u32,
@@ -401,7 +401,7 @@ impl Monitor {
     }
 
     /// `target` if it names a processor of this VM; otherwise processor 0, with a line in the log.
-    pub(super) fn in_range(&mut self, target: u32, what: &str) -> u32 {
+    pub(crate) fn in_range(&mut self, target: u32, what: &str) -> u32 {
         if target < self.cpus {
             target
         } else {
@@ -414,7 +414,7 @@ impl Monitor {
     }
 
     /// The processor named by an OPEN's target, or processor 0 when it names none of this VM's.
-    pub(super) fn clamp_vp(&self, target: u32) -> u32 {
+    pub(crate) fn clamp_vp(&self, target: u32) -> u32 {
         if target < self.cpus { target } else { 0 }
     }
 }

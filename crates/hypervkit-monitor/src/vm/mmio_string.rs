@@ -44,7 +44,7 @@ use hypervkit_whv::mmio_decode::{CodeMode, Refusal, Segment, StringInsn, StringO
 use hypervkit_whv::{AccessType, HResult, MemoryAccess, RegisterValue, reg};
 
 /// The most elements one exit moves: the cap of string port I/O, reused (the host's choice, not an observed value).
-pub(super) const MAX_MMIO_STRING_ELEMENTS: u64 = MAX_STRING_ELEMENTS;
+pub(crate) const MAX_MMIO_STRING_ELEMENTS: u64 = MAX_STRING_ELEMENTS;
 
 /// `RFLAGS.DF` (bit 10).
 const RFLAGS_DF: u64 = 1 << 10;
@@ -54,7 +54,7 @@ const CR0_PG: u64 = 1 << 31;
 /// Why a string access was not emulated. The text of [`StringMmioRefusal::reason`] is the key in
 /// `RunReport::mmio_refusals`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StringMmioRefusal {
+pub(crate) enum StringMmioRefusal {
     /// `CR0.PG` is set: linear addresses are not translated.
     PagingOn,
     /// The element size is not 1, 2, 4 or 8.
@@ -77,7 +77,7 @@ pub(super) enum StringMmioRefusal {
 
 impl StringMmioRefusal {
     /// A short fixed name, the key of `RunReport::mmio_refusals`.
-    pub(super) fn reason(self) -> &'static str {
+    pub(crate) fn reason(self) -> &'static str {
         match self {
             Self::PagingOn => "string mmio: paging on",
             Self::BadSize => "string mmio: bad element size",
@@ -93,7 +93,7 @@ impl StringMmioRefusal {
 }
 
 /// RAM and the device window behind one string instruction.
-pub(super) trait StringMmioEnv {
+pub(crate) trait StringMmioEnv {
     /// Reads `out.len()` bytes of guest RAM at guest-physical `addr`; false when any byte is outside guest RAM.
     fn ram_read(&mut self, addr: u64, out: &mut [u8]) -> bool;
     /// Writes `data` to guest RAM at `addr`; false when any byte is outside guest RAM (nothing is written).
@@ -107,7 +107,7 @@ pub(super) trait StringMmioEnv {
 /// One string exit: what the instruction, the registers and the exit give. The flags are independent facts of the exit.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct StringMmioRequest {
+pub(crate) struct StringMmioRequest {
     /// `movs` or `stos`.
     pub op: StringOp,
     /// Element size in bytes: 1, 2, 4 or 8.
@@ -142,7 +142,7 @@ pub(super) struct StringMmioRequest {
 
 /// How a call that did something ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StringMmioStatus {
+pub(crate) enum StringMmioStatus {
     /// The instruction is finished: advance `RIP`.
     Complete,
     /// [`MAX_MMIO_STRING_ELEMENTS`] moved and more remain: write the registers back, leave `RIP`.
@@ -154,7 +154,7 @@ pub(super) enum StringMmioStatus {
 
 /// The registers to write back and how many elements moved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct StringMmioOutcome {
+pub(crate) struct StringMmioOutcome {
     /// New `rCX` (unchanged without `rep`).
     pub rcx: u64,
     /// New `rSI` (unchanged for `stos`).
@@ -238,7 +238,7 @@ impl Index {
 /// # Errors
 ///
 /// A [`StringMmioRefusal`] when nothing could be done: no register or device has been touched.
-pub(super) fn run_mmio_string(
+pub(crate) fn run_mmio_string(
     req: &StringMmioRequest,
     env: &mut impl StringMmioEnv,
 ) -> Result<StringMmioOutcome, StringMmioRefusal> {
@@ -379,7 +379,7 @@ fn one_element(
 
 /// The next instruction pointer after an instruction of `len` bytes at `rip`: refused past 2^64 in 64-bit code, wrapped at
 /// the code size otherwise (as `mmio_bridge::emulate` does).
-pub(super) fn next_rip(mode: CodeMode, rip: u64, len: u8) -> Result<u64, StringMmioRefusal> {
+pub(crate) fn next_rip(mode: CodeMode, rip: u64, len: u8) -> Result<u64, StringMmioRefusal> {
     match mode {
         CodeMode::Bits64 => rip
             .checked_add(u64::from(len))
@@ -390,13 +390,13 @@ pub(super) fn next_rip(mode: CodeMode, rip: u64, len: u8) -> Result<u64, StringM
 }
 
 /// Whether the bridge refused the exit as a string operation, the one case the memory arm hands to this module.
-pub(super) fn is_string_refusal(why: &BridgeError) -> bool {
+pub(crate) fn is_string_refusal(why: &BridgeError) -> bool {
     matches!(why, BridgeError::Refused(Refusal::StringOperation(_)))
 }
 
 /// What [`Monitor::mmio_string_exit`] made of an exit.
 #[derive(Debug)]
-pub(super) enum StringExit {
+pub(crate) enum StringExit {
     /// Not ours (an instruction this module does not handle, or 64-bit code): the bridge's refusal stands, unchanged.
     NotApplicable,
     /// Answered: the result of writing the registers.
@@ -451,7 +451,7 @@ impl Monitor {
 
     /// Emulates a `movs` or `stos` memory-access exit the bridge refused as a string operation; see the module contract.
     /// `file` is the general-purpose register file read for the decoder, `rip` the exit's instruction pointer.
-    pub(super) fn mmio_string_exit(
+    pub(crate) fn mmio_string_exit(
         &mut self,
         hv: &impl super::Hypervisor,
         vp: u32,

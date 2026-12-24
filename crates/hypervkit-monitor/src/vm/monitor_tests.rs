@@ -1,9 +1,13 @@
 //! Tests of the monitor and of the thread layout of [`run_vps`] against a scripted [`Hypervisor`]: no partition is created.
 
-use super::config::check_ram;
-use super::offers::configured_services;
 use super::run_loop::run_vps;
 use super::*;
+use crate::assemble::config::check_ram;
+use crate::assemble::offers::configured_services;
+use crate::assemble::{
+    LOWEST_CHIPSET_MMIO, ProbeResponderFactory, ProbeSpec, RunReport, VmConfig, probe_report_text,
+    ram_limit,
+};
 use crate::bus::IoAccess;
 use crate::chipset_host::ChipsetHost;
 use crate::clock::{Clock, ManualClock, SystemClock};
@@ -1976,7 +1980,7 @@ fn a_net_backend_without_a_net_device_is_refused_before_a_partition_is_made_or_n
 /// no Windows guest has run.
 mod dialect {
     use super::*;
-    use crate::vm::GuestDialect;
+    use crate::assemble::GuestDialect;
     use hypervkit_ic::pipe_packet;
     use hypervkit_ic::proto::{self as ic, IcHeader, IcProfile, IcVersion};
     use hypervkit_netvsp::NetProfile;
@@ -2478,7 +2482,7 @@ mod dialect {
 /// Windows guest has run.
 mod engine_wiring {
     use super::*;
-    use crate::vm::{GuestClock, GuestDialect};
+    use crate::assemble::{GuestClock, GuestDialect};
     use hypervkit_ic::engine::{EngineConfig, GuestState, ShutdownOutcome};
     use hypervkit_ic::pipe_packet;
     use hypervkit_ic::proto::timesync::{self, FixedClock};
@@ -3628,7 +3632,8 @@ mod serial_merge {
 /// network channel, both off unless asked for, both reachable only under [`GuestDialect::Windows`].
 mod windows_devices {
     use super::*;
-    use crate::vm::{
+    use crate::assemble::GuestDialect;
+    use crate::assemble::{
         WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, WindowsDisk, WindowsDiskError,
     };
     use hypervkit_netvsc_protocol::NETWORK_CLASS;
@@ -3941,7 +3946,8 @@ mod windows_devices {
 
 mod display_wiring {
     use super::*;
-    use crate::vm::{
+    use crate::assemble::GuestDialect;
+    use crate::assemble::{
         DisplayInput, HID_CLASS, KEYBOARD_CLASS, MAX_EVENTS_PER_POLL, MAX_QUEUED_EVENTS,
         VIDEO_CLASS, WINDOWS_HID_INSTANCE, WINDOWS_KEYBOARD_INSTANCE, WINDOWS_VIDEO_INSTANCE,
     };
@@ -4410,7 +4416,7 @@ mod display_wiring {
 // negotiated state) outlived the guest's CLOSE and a reopened relid was skipped as "already present".
 mod ic_channel_close {
     use super::*;
-    use crate::vm::GuestDialect;
+    use crate::assemble::GuestDialect;
     use hypervkit_ic::engine::EngineConfig;
     use hypervkit_ic::pipe_packet;
     use hypervkit_ic::proto::{self as ic, IcHeader};
@@ -4691,7 +4697,7 @@ mod survivors4_channels {
 
 mod survivors4_display {
     use super::*;
-    use crate::vm::{GuestDialect, MAX_QUEUED_EVENTS};
+    use crate::assemble::{GuestDialect, MAX_QUEUED_EVENTS};
     use hypervkit_vmui::proto::hid::KeyInfo;
     use hypervkit_vmui::video::Mode;
 

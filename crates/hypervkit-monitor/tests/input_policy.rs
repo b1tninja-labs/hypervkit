@@ -3,7 +3,7 @@
 //! path is what is judged, and the module total is checked before any module is read. Temporary files only, under a
 //! per-test directory that is removed; no network or device is touched (the refusals are by the text of the path).
 
-use hypervkit_monitor::vm::multiboot_boot::{
+use hypervkit_monitor::assemble::multiboot_boot::{
     ReadCapError, check_input_path, read_file_capped, read_files_within,
 };
 use std::path::{Path, PathBuf};
