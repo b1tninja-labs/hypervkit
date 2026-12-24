@@ -1869,3 +1869,11 @@ The setup of 16.68 with `--serial-stdin`, a script typing on the console (`run2.
 The script of 16.69 (`run3.py`) on the release build of ed64935, on the owner's word typed in this chat ("Run it"). Exit 0 at the deadline, 511,198 exits. `apt-get update` again stopped at 11.1 kB of 67.9 kB. The card: `rx 41 (dropped 0)`. The switch: the guest's port had taken 42 frames, 385,314 bytes were still queued for it and 156 more had been refused at the full queue. So the card took 41, held one and never had room again.
 
 **Reading** (from memory, not confirmed against the driver): the driver reads a limited number of frames for one receive interrupt and reads the rest after the next arrival, and holding frames meant no arrival, so the ring stayed full. The model now raises the receive interrupt again while a frame is held for room (`Ne2k::rx_remind`). Not yet run.
+
+### 16.71 With the receive interrupt raised again, `apt-get update` downloads until the deadline (2026-12-24, one partition, owner's word in chat)
+
+The script of 16.69 (`run4.py`) on the release build of 4ec1736, on the owner's word typed in this chat ("Run it"). Exit 0 at the deadline, 2,108,226 exits.
+
+**Observed.** Both `InRelease` files arrived, then `sid/main hurd-i386 Packages` (15.7 MB) reached **12.7 MB (81%)** when the run ended, so `apt-get update` did not finish. The card: `tx 12246`, `rx 48558 (dropped 100)`; the NAT: 13,212,976 bytes to the guest, 3 connections, 0 timeouts; the switch: nothing refused, nothing left queued. The card's ports took 19,865,836 accesses (programmed I/O). The overlay: 25,368 sectors, 0 refused.
+
+This clears the stall of 16.69 and 16.70 and supports the reading in 16.70 (the driver itself was still not read). **Open:** the transfer is slow (apt showed roughly 20 to 90 kB/s), the 100 dropped frames are not explained, and no run has seen `apt-get update` finish.
