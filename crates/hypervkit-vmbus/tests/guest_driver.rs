@@ -340,3 +340,38 @@ fn a_gpadl_half_built_when_the_rescind_arrives_can_still_be_given_up() {
     run(&mut host, &mut guest, release);
     assert_eq!(host.rescinded_relids(), [] as [u32; 0]);
 }
+
+#[test]
+fn a_rescinded_relid_does_not_wait_for_a_teardown_answer() {
+    // The teardown is posted before the rescind arrives, or after it; in neither case does the answer come.
+    for torn_down_first in [true, false] {
+        let (mut host, mut guest, id, _memory, mut pages) = probe_pair();
+        let frames = pages.alloc(4).unwrap();
+        let (handle, _) = gpadl(&mut host, &mut guest, id.0, &frames);
+        let mut teardown = None;
+        if torn_down_first {
+            teardown = guest.teardown(handle);
+            assert_eq!(
+                guest.release(id.0),
+                None,
+                "a live relid waits for the answer"
+            );
+        }
+        host.rescind(id.0).unwrap();
+        run(&mut host, &mut guest, None);
+        if !torn_down_first {
+            assert_eq!(guest.release(id.0), None, "the teardown is not posted");
+            teardown = guest.teardown(handle);
+        }
+        assert!(teardown.is_some());
+
+        let release = guest.release(id.0);
+        assert!(release.is_some(), "torn down first: {torn_down_first}");
+        // An answer that comes after all changes nothing.
+        let answer = hypervkit_vmbus_protocol::message::gpadl_torndown(handle);
+        assert_eq!(guest.handle(&answer).event, None);
+        assert_eq!(guest.teardown(handle), None, "forgotten");
+        run(&mut host, &mut guest, release);
+        assert_eq!(host.rescinded_relids(), [] as [u32; 0]);
+    }
+}

@@ -29,7 +29,7 @@ pub enum Event {
     Offered(u32),
     /// The host has sent the offers it had when asked.
     AllOffersDelivered,
-    /// The host withdrew this relid; close what uses it, then [`Connection::release`] it.
+    /// The host withdrew this relid; close what uses it, tear its GPADLs down, then [`Connection::release`] it.
     Rescinded(u32),
     /// The host forgot the connection.
     Unloaded,
@@ -379,8 +379,8 @@ impl Connection {
 
     /// GPADL_TEARDOWN. `None` unless the GPADL is created, or its relid is rescinded and it is still being created (a
     /// host that dropped it sends no GPADL_CREATED), and no channel is open over it. The pages stay the host's until
-    /// [`Event::GpadlTornDown`]. Our host answers a teardown of a handle it dropped; whether a Windows host does is
-    /// **unconfirmed**.
+    /// [`Event::GpadlTornDown`], or until a rescinded relid is released ([`Connection::release`]). Our host answers a
+    /// teardown of a handle it dropped; whether a Windows host does is **unconfirmed**.
     pub fn teardown(&mut self, handle: u32) -> Option<Vec<u8>> {
         if self.channels.values().any(|c| c.gpadl == handle) {
             return None;
@@ -396,13 +396,24 @@ impl Connection {
 
     /// RELID_RELEASED for a relid the host rescinded, or for a live offer the guest refuses. `None` if the guest holds
     /// no such relid, is not connected, or still has a channel or a GPADL for it.
+    ///
+    /// A rescinded relid does not wait for [`Event::GpadlTornDown`]: a GPADL whose teardown [`Connection::teardown`]
+    /// has given (post it first) is forgotten here, its pages are the guest's again, and a GPADL_TORNDOWN that comes
+    /// later changes nothing. A Linux guest does not wait for that answer on a rescinded channel either
+    /// (`docs/sources.md` S13).
     pub fn release(&mut self, relid: u32) -> Option<Vec<u8>> {
-        let in_use =
-            self.channels.contains_key(&relid) || self.gpadls.values().any(|g| g.relid == relid);
+        let rescinded = self.rescinded.contains(&relid);
+        let in_use = self.channels.contains_key(&relid)
+            || self
+                .gpadls
+                .values()
+                .any(|g| g.relid == relid && !(rescinded && g.phase == GpadlPhase::TearingDown));
         if !matches!(self.state, State::Connected(_)) || in_use {
             return None;
         }
         let held = self.rescinded.remove(&relid) || self.offers.remove(&relid).is_some();
+        // Only a rescinded relid's torn-down GPADLs can be left here.
+        self.gpadls.retain(|_, g| g.relid != relid);
         held.then(|| GuestMessage::RelIdReleased { relid }.to_message())
     }
 
