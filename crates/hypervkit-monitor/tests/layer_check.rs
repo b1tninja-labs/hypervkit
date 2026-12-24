@@ -809,3 +809,121 @@ fn only_whv_and_winsys_may_hold_unsafe() {
         BTreeSet::from(["hypervkit-whv", "hypervkit-winsys"])
     );
 }
+
+/// The traits a device implements. A type with one of them is a device type.
+const DEVICE_TRAITS: &[&str] = &[
+    "Device",
+    "InterruptController",
+    "VmbusPlugin",
+    "ProbeResponder",
+    "VirtioDevice",
+];
+
+/// The device types `vm/` still names. It only shrinks: a row whose name is gone from `vm/` fails the check.
+const VM_DEVICE_ALLOW: &[&str] = &[
+    // 2026-12-23 (step 23): the monitor keeps the legacy card and the PCI host as typed fields, which the report, the
+    // host inputs and the tests read by type (step 20 as built).
+    "LegacyPci",
+    "PciHost",
+];
+
+/// The types that implement one of [`DEVICE_TRAITS`] in `code`.
+fn device_types(code: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in code.lines() {
+        let Some(rest) = line.trim_start().strip_prefix("impl") else {
+            continue;
+        };
+        let Some((implemented, target)) = rest.split_once(" for ") else {
+            continue;
+        };
+        // `<B: Backend> path::Trait<..>`: the trait's own name is the last path segment before its arguments.
+        let implemented = match implemented.strip_prefix('<') {
+            Some(generic) => generic.split_once("> ").map_or("", |(_, after)| after),
+            None => implemented.trim_start(),
+        };
+        let path = implemented.split('<').next().unwrap_or(implemented);
+        let name = path.rsplit("::").next().unwrap_or(path);
+        if DEVICE_TRAITS.contains(&name) {
+            found.push(identifier(target.trim_start()).to_owned());
+        }
+    }
+    found
+}
+
+/// Every device type of the workspace, from the production source of every crate.
+fn workspace_device_types() -> BTreeSet<String> {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates/");
+    let mut pending: Vec<PathBuf> = std::fs::read_dir(crates)
+        .expect("read crates/")
+        .map(|e| e.expect("a directory entry").path().join("src"))
+        .filter(|p| p.is_dir())
+        .collect();
+    let mut found = BTreeSet::new();
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read a source directory") {
+            let path = entry.expect("a directory entry").path();
+            let relative = path.to_string_lossy().replace('\\', "/");
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") && !is_test_file(&relative) {
+                let text = std::fs::read_to_string(&path).expect("read a source file");
+                found.extend(device_types(&production_code(&text)));
+            }
+        }
+    }
+    found
+}
+
+/// The names of `types` that `code` mentions.
+fn named_in<'a>(code: &str, types: &'a BTreeSet<String>) -> BTreeSet<&'a str> {
+    let words: BTreeSet<&str> = code
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .collect();
+    types
+        .iter()
+        .map(String::as_str)
+        .filter(|name| words.contains(name))
+        .collect()
+}
+
+/// Refactor step 23: the worker's loop knows devices by their traits. A text check: an alias or a re-export under another
+/// name gets past it.
+#[test]
+fn vm_names_no_device_type() {
+    let types = workspace_device_types();
+    for known in [
+        "ChipsetHost",
+        "PciHost",
+        "LegacyPci",
+        "StorVsp",
+        "BlkDevice",
+    ] {
+        assert!(types.contains(known), "{known} was not found: {types:?}");
+    }
+    let mut named = BTreeSet::new();
+    for (file, code) in production_files() {
+        if module_of(&file) == "vm" {
+            named.extend(named_in(&code, &types).into_iter().map(str::to_owned));
+        }
+    }
+    let allowed: BTreeSet<String> = VM_DEVICE_ALLOW.iter().map(|&n| n.to_owned()).collect();
+    let new: Vec<_> = named.difference(&allowed).collect();
+    let gone: Vec<_> = allowed.difference(&named).collect();
+    assert!(
+        new.is_empty() && gone.is_empty(),
+        "device types named by vm/: {new:?}; allowed names that are gone and must be removed: {gone:?}"
+    );
+}
+
+#[test]
+fn the_device_type_scan_finds_implementors_and_whole_words_only() {
+    let code = "impl Device for A {}\nimpl<B: NetBackend> VirtioDevice for NetDevice<B> {}\n\
+                impl crate::probe::ProbeResponder for C {}\nimpl Clone for D {}\n";
+    assert_eq!(device_types(code), ["A", "NetDevice", "C"]);
+    let types: BTreeSet<String> = ["PciHost".to_owned()].into();
+    assert_eq!(named_in("let h: PciHost;", &types).len(), 1);
+    assert!(named_in("let h: PciHostConfig; pci_host();", &types).is_empty());
+}
