@@ -8,12 +8,12 @@ description = "hypervkit-netpeer: pure protocol peer (ARP, ICMPv4 echo, minimal 
 publish = false
 
 [dependencies]
-hypervkit-netport = { path = "../hypervkit-netport" }
+hypervkit-netswitch = { path = "../hypervkit-netswitch" }
 
 [dev-dependencies]
 hypervkit-mem = { path = "../hypervkit-mem" }
 hypervkit-testkit = { path = "../hypervkit-testkit" }
-hypervkit-netswitch = { path = "../hypervkit-netswitch" }
+hypervkit-netport = { path = "../hypervkit-netport" }
 hypervkit-pci = { path = "../hypervkit-pci" }
 hypervkit-virtio = { path = "../hypervkit-virtio" }
 

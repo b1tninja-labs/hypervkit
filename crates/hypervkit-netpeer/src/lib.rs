@@ -1,6 +1,6 @@
 //! A pure protocol peer for the in-process Ethernet switch (milestone M1 of `docs/ethernet-nic-plan.md`).
 //!
-//! A [`Peer`] is one more port on a [`hypervkit_netport::SwitchPort`]. It answers, deterministically and with
+//! A [`Peer`] is one more port on a [`hypervkit_netswitch::SwitchPort`]. It answers, deterministically and with
 //! bounded work per call:
 //!
 //! * ARP requests for its own IPv4 address (RFC 826),
@@ -14,7 +14,7 @@
 //!
 //! `ICMPv6` and neighbor discovery are not implemented (listed as future in `README.md`).
 
-use hypervkit_netport::{HostPort, PortId};
+use hypervkit_netswitch::{HostPort, PortId};
 
 /// Frames taken from the port by one [`Peer::poll`]. **Chosen**, as the plan's "64 per poll" (section 5).
 pub const MAX_POLL_FRAMES: usize = 64;

@@ -6,7 +6,7 @@
 use hypervkit_netpeer::{
     ConfigError, DhcpConfig, KNOWN_GOOD_MAX, MAX_DHCP_OPTIONS, Peer, PeerConfig, checksum,
 };
-use hypervkit_netport::SwitchHandle;
+use hypervkit_netswitch::SwitchHandle;
 
 const PEER_MAC: [u8; 6] = [0x02, 0, 0x5e, 0, 0, 0x01];
 const PEER_IP: [u8; 4] = [10, 0, 0, 1];

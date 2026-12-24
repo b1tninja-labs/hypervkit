@@ -7,6 +7,9 @@
 //! [`Switch::poll`] forwards up to [`POLL_BUDGET`] ingress frames, round-robin across ports; the
 //! receiver of a port calls [`Switch::take`] to read what was delivered to it.
 
+mod handle;
+pub use handle::{HostPort, MAX_TICK_STEP, PortStats, PumpReport, SwitchHandle, SwitchPort};
+
 use std::collections::VecDeque;
 use std::sync::Arc;
 

@@ -3,7 +3,7 @@
 #![allow(clippy::cast_possible_truncation, clippy::too_many_lines)]
 
 use hypervkit_netpeer::{DhcpConfig, Peer, PeerConfig, checksum};
-use hypervkit_netport::{SwitchHandle, SwitchPort};
+use hypervkit_netswitch::{SwitchHandle, SwitchPort};
 
 const PEER_MAC: [u8; 6] = [0x02, 0, 0x5e, 0, 0, 0x01];
 const PEER_IP: [u8; 4] = [10, 0, 0, 1];

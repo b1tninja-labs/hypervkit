@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "hypervkit-netswitch: pure in-process learning Ethernet switch (bounded ports, queues and MAC table, injected tick); no I/O, no unsafe"
+description = "hypervkit-netswitch: pure in-process learning Ethernet switch (bounded ports, queues and MAC table, injected tick) and the handle that shares it; no I/O, no threads, no unsafe"
 publish = false
 
 [lints]
