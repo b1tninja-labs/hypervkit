@@ -111,7 +111,7 @@ fn refused_versions_are_walked_and_a_bad_step_fails() {
 #[test]
 fn a_read_names_its_pages_and_a_completion_ends_it() {
     let mut d = ready();
-    let (id, out) = d.read(0x0102_0304, 9, &[0x55, 0x66]).unwrap();
+    let (id, out) = d.read(0x0102_0304, 9, 512, &[0x55, 0x66]).unwrap();
     assert_eq!((out.packet_type, out.flags, out.data_offset), (9, 1, 6));
     // Reserved, one range, its length and offset, the two pages, then the request.
     let words: Vec<u32> = out.payload[..16]
@@ -143,7 +143,7 @@ fn a_read_names_its_pages_and_a_completion_ends_it() {
     let again = d.handle(&packet(0xb, id, &reply(64, &[(14, 1)])));
     assert_eq!(again.events, []);
 
-    let (_, far) = d.read(1 << 32, 1, &[1]).unwrap();
+    let (_, far) = d.read(1 << 32, 1, 512, &[1]).unwrap();
     assert_eq!(
         far.payload[24 + 28..][..10],
         [0x88, 0, 0, 0, 0, 1, 0, 0, 0, 0]
@@ -182,15 +182,33 @@ fn a_check_condition_and_an_overlong_transfer_are_failures() {
 }
 
 #[test]
+fn a_read_counts_in_the_blocks_the_disk_reports() {
+    let mut d = ready();
+    let (id, out) = d.read(7, 3, 4096, &[1, 2, 3]).unwrap();
+    // The range's length, then the SRB's, then the CDB's count, which stays in blocks.
+    assert_eq!(word(&out.payload, 8), Some(3 * 4096));
+    let srb = &out.payload[40..];
+    assert_eq!(word(srb, 24), Some(3 * 4096));
+    assert_eq!(srb[28..38], [0x28, 0, 0, 0, 0, 7, 0, 0, 3, 0]);
+    let step = d.handle(&packet(0xb, id, &reply(64, &[(14, 1), (24, 3 * 4096)])));
+    let [Event::Completed { status, .. }] = step.events[..] else {
+        panic!("{step:?}")
+    };
+    assert_eq!((status.is_success(), status.transferred), (true, 3 * 4096));
+    assert!(d.read(0, 17, 4096, &[1; 17]).is_none(), "over the maximum");
+    assert!(d.read(0, 1, 0, &[]).is_none());
+}
+
+#[test]
 fn commands_that_do_not_fit_are_not_sent() {
     let mut d = StorVsc::new();
     assert!(d.inquiry(1).is_none(), "not ready");
     let mut d = ready();
-    assert!(d.read(0, 0, &[]).is_none());
-    assert!(d.read(0, 9, &[1]).is_none(), "one page is too few");
-    assert!(d.read(0, 8, &[1, 2]).is_none(), "two are too many");
-    assert!(d.read(0, 129, &[1; 17]).is_none(), "over the maximum");
-    assert!(d.read(0, 128, &[1; 16]).is_some());
+    assert!(d.read(0, 0, 512, &[]).is_none());
+    assert!(d.read(0, 9, 512, &[1]).is_none(), "one page is too few");
+    assert!(d.read(0, 8, 512, &[1, 2]).is_none(), "two are too many");
+    assert!(d.read(0, 129, 512, &[1; 17]).is_none(), "over the maximum");
+    assert!(d.read(0, 128, 512, &[1; 16]).is_some());
     for _ in 1..MAX_OUTSTANDING {
         assert!(d.inquiry(1).is_some());
     }

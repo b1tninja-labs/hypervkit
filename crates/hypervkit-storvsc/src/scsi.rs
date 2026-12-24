@@ -1,6 +1,6 @@
 //! What the SCSI commands return.
 
-/// The sector size [`super::StorVsc::read`] assumes.
+/// The smallest sector size: a host whose largest transfer is under it is refused.
 pub const BLOCK_LEN: u32 = 512;
 
 /// Fixed-format sense data: key, additional sense code and qualifier.

@@ -159,11 +159,11 @@ fn the_guest_comes_up_reads_the_disk_and_is_refused_a_write() {
     assert_eq!(Capacity::parse_16(&m.page(buffer[0], 32)), Some(capacity));
 
     // One sector, and the largest transfer: 16 pages, checked page by page.
-    let command = m.driver.read(5, 1, &buffer[..1]);
+    let command = m.driver.read(5, 1, 512, &buffer[..1]);
     assert_eq!(m.run(command).transferred, 512);
     let want: Vec<u8> = (5 * 512..6 * 512).map(pattern).collect();
     assert_eq!(m.page(buffer[0], 512), want);
-    let command = m.driver.read(100, 128, &buffer);
+    let command = m.driver.read(100, 128, 512, &buffer);
     assert_eq!(m.run(command).transferred, 0x1_0000);
     for (i, &page) in buffer.iter().enumerate() {
         let from = 100 * 512 + i * 4096;
@@ -172,11 +172,11 @@ fn the_guest_comes_up_reads_the_disk_and_is_refused_a_write() {
     }
     // Enough commands to go round both rings.
     for lba in 0..300 {
-        let command = m.driver.read(lba, 8, &buffer[..1]);
+        let command = m.driver.read(lba, 8, 512, &buffer[..1]);
         assert!(m.run(command).is_success(), "lba {lba}");
     }
 
-    let command = m.driver.read(SECTORS as u64, 1, &buffer[..1]);
+    let command = m.driver.read(SECTORS as u64, 1, 512, &buffer[..1]);
     let status = m.run(command);
     assert_eq!(status.sense.map(|s| (s.key, s.asc)), Some((5, 0x21)));
 
@@ -200,7 +200,7 @@ fn the_guest_comes_up_reads_the_disk_and_is_refused_a_write() {
     };
     assert_eq!((status.sense, status.transferred), (Some(protected), 0));
     assert_eq!(m.stats.lock().unwrap().writes_refused, 1);
-    let command = m.driver.read(5, 1, &buffer[..1]);
+    let command = m.driver.read(5, 1, 512, &buffer[..1]);
     assert!(m.run(command).is_success());
     let want: Vec<u8> = (5 * 512..6 * 512).map(pattern).collect();
     assert_eq!(m.page(buffer[0], 512), want);

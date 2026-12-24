@@ -353,10 +353,17 @@ impl StorVsc {
         self.data_in(&cdb, &[page], 32)
     }
 
-    /// Reads `blocks` sectors of 512 bytes from `lba` into `pages`, with READ(10) where it fits and READ(16) where not.
-    pub fn read(&mut self, lba: u64, blocks: u32, pages: &[u64]) -> Option<(u64, Outgoing)> {
-        let length = blocks.checked_mul(BLOCK_LEN)?;
-        if blocks == 0 {
+    /// Reads `blocks` blocks of `block_len` bytes (what [`crate::Capacity::block_len`] says) from `lba` into `pages`,
+    /// with READ(10) where it fits and READ(16) where not. `None` also for a `block_len` of 0.
+    pub fn read(
+        &mut self,
+        lba: u64,
+        blocks: u32,
+        block_len: u32,
+        pages: &[u64],
+    ) -> Option<(u64, Outgoing)> {
+        let length = blocks.checked_mul(block_len)?;
+        if length == 0 {
             return None;
         }
         if let (Ok(lba), Ok(blocks)) = (u32::try_from(lba), u16::try_from(blocks)) {
