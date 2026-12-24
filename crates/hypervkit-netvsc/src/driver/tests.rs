@@ -272,3 +272,21 @@ fn a_media_change_is_reported() {
     let message = words(0x14, &[(0, 7), (4, 0x14), (8, 0x4001_000c)]);
     assert_eq!(f.indicate(1, 1, &message).events, [Event::Link(false)]);
 }
+
+#[test]
+fn a_rescind_ends_the_device_once() {
+    let mut f = fake(8);
+    f.up();
+    let sent = f.nic.send(&[0x5a; 60], &mut f.memory).unwrap();
+    let step = f.nic.rescind();
+    assert_eq!(step.events, [Event::Failed(Failure::Rescinded)]);
+    assert_eq!(step.send, []);
+    assert!(!f.nic.ready());
+    assert!(f.nic.send(&[0x5a; 60], &mut f.memory).is_none());
+    assert!(f.nic.start().is_none());
+    // Neither a late completion nor a late frame does anything.
+    assert_eq!(f.completion(&sent, &[(0, 0x6c), (4, 1)]), Step::default());
+    let late = f.indicate(1, 0, &rndis_packet_msg(&[1; 60], 0));
+    assert_eq!(late, Step::default());
+    assert_eq!(f.nic.rescind(), Step::default());
+}

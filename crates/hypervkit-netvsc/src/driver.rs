@@ -63,6 +63,8 @@ pub enum Failure {
     Buffer,
     /// The host answered an RNDIS request with a failure or with too little.
     Rndis,
+    /// The host rescinded the channel ([`NetVsc::rescind`]).
+    Rescinded,
 }
 
 /// The result of one packet: what to post, in order, and what happened.
@@ -85,6 +87,8 @@ enum State {
     Rndis(Ask),
     Ready,
     Failed,
+    /// The channel is gone; no packet means anything.
+    Rescinded,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,8 +194,27 @@ impl NetVsc {
         }
     }
 
+    /// The host rescinded the channel (`hypervkit_vmbus_guest::Event::Rescinded`): nothing more is sent or taken,
+    /// frames in flight get no further event, and `Failed(Rescinded)` is reported once. The caller then closes the
+    /// channel, tears the GPADLs down and releases the relid; a new channel needs a new driver.
+    pub fn rescind(&mut self) -> Step {
+        if self.state == State::Rescinded {
+            return Step::default();
+        }
+        self.state = State::Rescinded;
+        self.busy.clear();
+        self.used.clear();
+        Step {
+            send: Vec::new(),
+            events: vec![Event::Failed(Failure::Rescinded)],
+        }
+    }
+
     /// Takes one packet from the receive ring. A packet that does not fit the state changes nothing.
     pub fn handle(&mut self, packet: &Packet, memory: &mut impl GuestMemory) -> Step {
+        if self.state == State::Rescinded {
+            return Step::default();
+        }
         match packet.kind() {
             PacketKind::Completion => self.completion(packet, memory),
             PacketKind::TransferPages => self.transfer(packet, memory),

@@ -74,6 +74,8 @@ pub enum Failure {
     Init,
     /// The host's largest transfer is under one sector.
     TransferSize,
+    /// The host rescinded the channel ([`StorVsc::rescind`]).
+    Rescinded,
 }
 
 /// What a received packet meant.
@@ -91,9 +93,14 @@ pub enum Event {
         /// How it ended.
         status: Status,
     },
+    /// The command with this id will not complete: the channel is gone.
+    Aborted {
+        /// What [`StorVsc::execute`] gave.
+        id: u64,
+    },
     /// The host asks for a rescan of the bus.
     Rescan,
-    /// The initialisation failed; nothing more will be sent.
+    /// The initialisation failed or the channel is gone; nothing more will be sent.
     Failed(Failure),
 }
 
@@ -115,6 +122,8 @@ enum State {
     End,
     Ready,
     Failed,
+    /// The channel is gone; no packet means anything.
+    Rescinded,
 }
 
 /// The guest end of one storage channel.
@@ -172,9 +181,29 @@ impl StorVsc {
         })
     }
 
+    /// The host rescinded the channel (`hypervkit_vmbus_guest::Event::Rescinded`): every outstanding command is
+    /// reported `Aborted`, then `Failed(Rescinded)`, once. The caller closes the channel before it reuses a data page
+    /// of an aborted command, then releases the relid; a new channel needs a new driver.
+    pub fn rescind(&mut self) -> Step {
+        let mut step = Step::default();
+        if self.state == State::Rescinded {
+            return step;
+        }
+        self.init_id = 0;
+        for (id, _) in self.outstanding.drain(..) {
+            step.events.push(Event::Aborted { id });
+        }
+        self.state = State::Rescinded;
+        step.events.push(Event::Failed(Failure::Rescinded));
+        step
+    }
+
     /// Takes one received packet.
     pub fn handle(&mut self, packet: &Packet) -> Step {
         let mut step = Step::default();
+        if self.state == State::Rescinded {
+            return step;
+        }
         let payload = packet.payload();
         let Some(operation) = word(payload, 0) else {
             return step;

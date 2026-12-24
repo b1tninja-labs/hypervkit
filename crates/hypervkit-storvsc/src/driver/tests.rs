@@ -221,3 +221,25 @@ fn a_rescan_is_reported_and_data_parses() {
     let sixteen = [0, 0, 0, 0, 0, 0, 0, 99, 0, 0, 2, 0];
     assert_eq!(Capacity::parse_16(&sixteen), Some(capacity));
 }
+
+#[test]
+fn a_rescind_aborts_what_is_outstanding_and_ends_the_device() {
+    let mut d = ready();
+    let (first, _) = d.inquiry(1).unwrap();
+    let (second, _) = d.read_capacity_10(2).unwrap();
+    let step = d.rescind();
+    assert_eq!(
+        step.events,
+        [
+            Event::Aborted { id: first },
+            Event::Aborted { id: second },
+            Event::Failed(Failure::Rescinded),
+        ]
+    );
+    assert_eq!(step.send.len(), 0);
+    assert!(!d.ready());
+    assert!(d.inquiry(1).is_none() && d.start().is_none());
+    let late = d.handle(&packet(0xb, first, &reply(64, &[(14, 1)])));
+    assert_eq!(late.events, []);
+    assert_eq!(d.rescind().events, []);
+}
