@@ -11,6 +11,7 @@
 //! `switches`, `trust_existing_disks` (Hyper-V disk and switch policy), and the virtual-TPM limit (in scope, not in the MVP,
 //! stage not yet chosen: an open item for the owner). Unknown members are refused, so a file that still has one fails closed.
 
+use crate::supervisor::VmState;
 use hypervkit_protocol::error::ErrorCode;
 use hypervkit_protocol::json::{self, Value};
 use hypervkit_protocol::limits::{
@@ -19,7 +20,6 @@ use hypervkit_protocol::limits::{
 };
 use hypervkit_protocol::ops::{self, Grant, OpInfo, Status, VM_POWER_START_GRANT};
 use hypervkit_protocol::request::Request;
-use hypervkit_supervisor::VmState;
 
 /// The memory a `create_vm` without `mem_mib` gets, in MiB.
 pub const DEFAULT_MEM_MIB: u64 = 256;

@@ -7,6 +7,7 @@
 //! the `started` record (for an operation that changes state; if it cannot be written the operation is refused
 //! `BACKEND_FAILURE` and reads continue), the effect, the `outcome` record.
 
+use crate::supervisor::Supervisor;
 use hypervkit_protocol::capabilities::capabilities;
 use hypervkit_protocol::error::ErrorCode;
 use hypervkit_protocol::json::Value;
@@ -14,7 +15,6 @@ use hypervkit_protocol::limits::bump;
 use hypervkit_protocol::message::StartSpec;
 use hypervkit_protocol::ops::Grant;
 use hypervkit_protocol::request::{Reply, Request, parse_request};
-use hypervkit_supervisor::Supervisor;
 
 use crate::approval::{ApprovalError, ApprovalTable, Operator, PendingView};
 use crate::audit::{AuditWriter, Phase, Record};
@@ -446,7 +446,7 @@ impl Broker {
     fn context(&self, req: &Request) -> Context {
         let row = req.vm.as_deref().and_then(|v| self.sup.row(v));
         Context {
-            vm_state: row.map(hypervkit_supervisor::Row::vm_state),
+            vm_state: row.map(crate::supervisor::Row::vm_state),
             vm_spec: row.map(|r| (r.spec.cpus, r.spec.mem_mib)),
             live_vms: self.sup.live_count(),
         }
@@ -517,7 +517,7 @@ impl Broker {
         now_ms: u64,
     ) -> Result<Value, (ErrorCode, String)> {
         let vm = req.vm.clone().unwrap_or_default();
-        let sup_err = |e: hypervkit_supervisor::SupError| (e.code, e.message.to_owned());
+        let sup_err = |e: crate::supervisor::SupError| (e.code, e.message.to_owned());
         match req.op.op {
             "whoami" => Ok(whoami(caller, eff)),
             "capabilities" => Ok(capabilities()),

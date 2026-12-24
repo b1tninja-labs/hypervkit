@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use hypervkit_protocol::message::Message;
 
-use crate::host::{HostError, Pid, ProcEntry, ProcessTable, TokenSource, WorkerHost};
+use crate::supervisor::host::{HostError, Pid, ProcEntry, ProcessTable, TokenSource, WorkerHost};
 
 #[derive(Debug, Default)]
 struct HostState {

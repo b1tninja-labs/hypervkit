@@ -7,11 +7,11 @@
 //!   file. A record that cannot be written refuses the operation it guards.
 //! * [`approval`] is the approval state machine: held, approved or denied by an operator who is not the caller,
 //!   single use, expiring.
-//! * [`broker`] joins them to a [`hypervkit_supervisor::Supervisor`]: one request line in, one reply out.
+//! * [`broker`] joins them to a [`crate::supervisor::Supervisor`]: one request line in, one reply out.
 //!
-//! The supervisor's own state machine and worker table are in `hypervkit-supervisor`. The split: both crates are
-//! OS-free and depend only on `hypervkit-protocol`; the broker also uses the supervisor's `VmState` and table, so the
-//! real service (`hypervkit-service`, H6) can bind each to its OS seam separately.
+//! * [`supervisor`] is the worker table and state machine. All of the crate is OS-free and depends only on
+//!   `hypervkit-protocol`; the broker uses the supervisor's `VmState` and table, and the real service
+//!   (`hypervkit-service`, H6) can bind each to its OS seam separately.
 
 #![forbid(unsafe_code)]
 
@@ -19,6 +19,7 @@ pub mod approval;
 pub mod audit;
 pub mod broker;
 pub mod policy;
+pub mod supervisor;
 
 pub use approval::Operator;
 pub use broker::Broker;

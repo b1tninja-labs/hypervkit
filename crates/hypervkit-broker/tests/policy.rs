@@ -4,12 +4,12 @@ use hypervkit_broker::policy::{
     ApprovalRule, Caller, Context, Decision, Denial, Effective, Entry, GrantSet, Limits, Lookup,
     Policy, PolicyError, Reason, decide,
 };
+use hypervkit_broker::supervisor::VmState;
 use hypervkit_protocol::error::ErrorCode;
 use hypervkit_protocol::json::Value;
 use hypervkit_protocol::limits::{MAX_CALLER_SIDS, MAX_POLICY_ENTRIES, MAX_SCOPE_VMS};
 use hypervkit_protocol::ops::{self, Grant, OPS};
 use hypervkit_protocol::request::Request;
-use hypervkit_supervisor::VmState;
 
 const VM: &str = "vm-1";
 

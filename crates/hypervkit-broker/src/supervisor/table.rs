@@ -15,8 +15,8 @@ use hypervkit_protocol::message::{
     StopMode, Token,
 };
 
-use crate::host::{HostError, Pid, ProcessTable, TokenSource, WorkerHost};
-use crate::state::{VmState, is_live};
+use crate::supervisor::host::{HostError, Pid, ProcessTable, TokenSource, WorkerHost};
+use crate::supervisor::state::{VmState, is_live};
 
 /// A refusal: the P1 code and a fixed text (never worker or caller text).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

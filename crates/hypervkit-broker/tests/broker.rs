@@ -7,6 +7,8 @@ use std::fmt::Write as _;
 
 use hypervkit_broker::approval::{ApprovalTable, SequenceIds};
 use hypervkit_broker::audit::{AuditWriter, MemorySink};
+use hypervkit_broker::supervisor::fake::{FakeHost, SequenceTokens};
+use hypervkit_broker::supervisor::{Config, Pid, Supervisor, VmState};
 use hypervkit_broker::{Broker, Caller, Operator, Policy};
 use hypervkit_protocol::error::ErrorCode;
 use hypervkit_protocol::frame::Channel;
@@ -17,8 +19,6 @@ use hypervkit_protocol::message::{
     Ending, Event, Message, Reply as WReply, ReplyBody, Request as WRequest, State, Stats,
 };
 use hypervkit_protocol::request::Reply;
-use hypervkit_supervisor::fake::{FakeHost, SequenceTokens};
-use hypervkit_supervisor::{Config, Pid, Supervisor, VmState};
 
 const ADMIN: &str = "S-1-5-21-100"; // everything, destructive held for approval, one VM at a time
 const FREE: &str = "S-1-5-21-101"; // everything, nothing held, two VMs at a time

@@ -1,5 +1,7 @@
 //! The supervisor against a fake worker host. No process, no pipe, no Windows API.
 
+use hypervkit_broker::supervisor::fake::{BadTokens, FakeHost, FakeProcessTable, SequenceTokens};
+use hypervkit_broker::supervisor::{Config, Pid, ProcEntry, Supervisor, VmState};
 use hypervkit_protocol::error::ErrorCode;
 use hypervkit_protocol::frame::Channel;
 use hypervkit_protocol::handshake::hello_event;
@@ -10,8 +12,6 @@ use hypervkit_protocol::limits::{
 use hypervkit_protocol::message::{
     Ending, Event, Message, P2_VERSIONS, Reply, ReplyBody, Request, StartSpec, State, Stats,
 };
-use hypervkit_supervisor::fake::{BadTokens, FakeHost, FakeProcessTable, SequenceTokens};
-use hypervkit_supervisor::{Config, Pid, ProcEntry, Supervisor, VmState};
 
 fn spec() -> StartSpec {
     StartSpec {

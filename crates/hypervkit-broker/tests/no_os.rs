@@ -1,5 +1,5 @@
-//! H3 is green with no operating-system call: a text-level check that the two OS-free crates reach for no process,
-//! file, socket, thread, clock or foreign function, and depend on nothing but each other and `hypervkit-protocol`.
+//! H3 is green with no operating-system call: a text-level check that the OS-free crate, supervisor included, reaches for no process,
+//! file, socket, thread, clock or foreign function, and depends on nothing but `hypervkit-protocol`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn the_os_free_crates_call_nothing_of_the_os() {
+fn the_os_free_crate_calls_nothing_of_the_os() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let forbidden = [
         "std::process",
@@ -36,38 +36,32 @@ fn the_os_free_crates_call_nothing_of_the_os() {
         "File::",
     ];
     let mut checked = 0;
-    for name in ["hypervkit-supervisor", "hypervkit-broker"] {
-        let mut files = Vec::new();
-        sources(&crates.join(name).join("src"), &mut files);
-        assert!(files.len() >= 4, "{name}");
-        for f in files {
-            let text = fs::read_to_string(&f).unwrap();
-            for line in text.lines().filter(|l| !l.trim_start().starts_with("//")) {
-                for word in forbidden {
-                    assert!(
-                        !line.contains(word),
-                        "{}: `{word}` in `{line}`",
-                        f.display()
-                    );
-                }
+    let name = "hypervkit-broker";
+    let mut files = Vec::new();
+    sources(&crates.join(name).join("src"), &mut files);
+    assert!(files.len() >= 9, "{name}");
+    for f in files {
+        let text = fs::read_to_string(&f).unwrap();
+        for line in text.lines().filter(|l| !l.trim_start().starts_with("//")) {
+            for word in forbidden {
+                assert!(
+                    !line.contains(word),
+                    "{}: `{word}` in `{line}`",
+                    f.display()
+                );
             }
-            checked += 1;
         }
-        let manifest = fs::read_to_string(crates.join(name).join("Cargo.toml")).unwrap();
-        let deps: Vec<&str> = manifest
-            .split("[dependencies]")
-            .nth(1)
-            .unwrap()
-            .lines()
-            .filter(|l| l.contains('='))
-            .map(|l| l.split('=').next().unwrap().trim())
-            .collect();
-        let allowed: &[&str] = if name == "hypervkit-broker" {
-            &["hypervkit-protocol", "hypervkit-supervisor"]
-        } else {
-            &["hypervkit-protocol"]
-        };
-        assert_eq!(deps, allowed, "{name}");
+        checked += 1;
     }
+    let manifest = fs::read_to_string(crates.join(name).join("Cargo.toml")).unwrap();
+    let deps: Vec<&str> = manifest
+        .split("[dependencies]")
+        .nth(1)
+        .unwrap()
+        .lines()
+        .filter(|l| l.contains('='))
+        .map(|l| l.split('=').next().unwrap().trim())
+        .collect();
+    assert_eq!(deps, ["hypervkit-protocol"], "{name}");
     assert!(checked >= 8);
 }

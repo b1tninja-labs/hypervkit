@@ -114,7 +114,6 @@ const ROLES: &[(&str, Role)] = &[
     ("hypervkit-storvsc-protocol", Role::Protocol),
     ("hypervkit-storvsp", Role::Host),
     ("hypervkit-pci", Role::Host),
-    ("hypervkit-supervisor", Role::Host),
     ("hypervkit-whv", Role::Host),
     ("hypervkit-virtio", Role::Host),
     ("hypervkit-vmui", Role::Host),
@@ -177,7 +176,6 @@ const CRATES: &[(&str, Layer)] = &[
     ("hypervkit-netpeer", Layer::Adapter),
     ("hypervkit", Layer::FrontEnd),
     ("hypervkit-protocol", Layer::Control),
-    ("hypervkit-supervisor", Layer::Control),
     ("hypervkit-broker", Layer::Control),
     ("hypervkit-testkit", Layer::TestSupport),
 ];

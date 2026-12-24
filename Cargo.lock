@@ -40,7 +40,6 @@ name = "hypervkit-broker"
 version = "0.1.0"
 dependencies = [
  "hypervkit-protocol",
- "hypervkit-supervisor",
 ]
 
 [[package]]
@@ -185,13 +184,6 @@ dependencies = [
  "hypervkit-storvsc-protocol",
  "hypervkit-vmbus",
  "hypervkit-vmbus-protocol",
-]
-
-[[package]]
-name = "hypervkit-supervisor"
-version = "0.1.0"
-dependencies = [
- "hypervkit-protocol",
 ]
 
 [[package]]
