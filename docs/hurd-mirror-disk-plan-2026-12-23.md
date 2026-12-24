@@ -64,3 +64,13 @@ envelope and the "not recommended" on option D above. Npcap bridging was started
 
 The NAT refuses the host's loopback and own addresses, and private ranges unless allowed. No guest has used any of these,
 the ATAPI behaviour is from memory, and no image or ISO has been downloaded. Each partition run still needs the owner's word.
+
+## The image (2026-12-24)
+
+`debian-hurd-i386-20260314.img` (4,194,304,000 bytes, the `.tar.xz` checked against Debian's `SHA512SUMS`), in
+`C:\hurd-images`, outside the tree. Read from it, without a run: partition 1 is swap, partition 2 is ext2 (the root,
+`hd0s2`). Its GRUB entry boots five modules (`pci-arbiter.static`, `acpi.static`, `rumpdisk.static`,
+`ext2fs.static`, `ld.so.1 /hurd/exec`) with `root=part:2:device:hd0`. `rumpdisk` probably needs a PCI disk controller,
+which the IDE model is not (**unconfirmed**). The kernel has the in-kernel IDE driver's messages, so the first run tries
+the two-module form of `targets/legacy.md` 16.11 with `root=device:hd0s2`, the kernel, `ext2fs.static` and `exec.static`
+copied out of the image into `C:\hurd-images\boot`, and `--ide-write ram`.
