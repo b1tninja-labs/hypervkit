@@ -202,8 +202,11 @@ name = "hypervkit-storvsp"
 version = "0.1.0"
 dependencies = [
  "hypervkit-blk",
+ "hypervkit-mem",
+ "hypervkit-storvsc",
  "hypervkit-storvsc-protocol",
  "hypervkit-vmbus",
+ "hypervkit-vmbus-guest",
  "hypervkit-vmbus-protocol",
 ]
 

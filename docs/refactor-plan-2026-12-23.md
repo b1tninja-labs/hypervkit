@@ -1,6 +1,6 @@
 # Refactoring plan: crates, one device interface, features, names (2026-12-23)
 
-**Proposal, being built: steps 1 to 31 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
+**Proposal, being built: steps 1 to 32 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
 `crates/`; `mon/` is `hypervkit-monitor/src/`. The vmbus, netvsc and guestlink facts added for the host and guest split
 were read at `4af16ff`. The owner's direction: an independently useful part is a crate that builds
 alone (perhaps with a CLI), otherwise a module; optional parts are Cargo features; the current structure is no reason not
@@ -477,6 +477,8 @@ Core.
 **Step 30 as built** (decided by the session): `hypervkit-netvsp/tests/guest_driver.rs` opens the channel through both VMBus ends, brings the device up and sends 200 frames each way, over the Linux-observed profile only. Changing the host's send section size or the guest's control channel type makes it fail. Our two ends agreeing says nothing about a layout both got wrong.
 
 **Step 31 as built** (decided by the session): `hypervkit-storvsc` is a state machine over channel packets that touches no guest memory: the caller names data pages and reads them when the command completes. Its handshake is the Windows guest's (48-byte packets until a version is accepted, 64 after) with the Linux guest's version list, because our host serves a disk only to that shape; a Linux guest's 64-byte first packet is not what it sends. No sub-channels, no reset handling. `execute` sends any CDB, so a write can be tried and seen refused.
+
+**Step 32 as built** (decided by the session): `hypervkit-storvsp/tests/guest_driver.rs` opens the channel, initialises, asks INQUIRY and both capacities, reads one sector, 64 KiB and 300 more, is refused a read past the end and a write (DATA PROTECT), and reads unchanged data after. The Windows-shaped profile only, the one that serves a disk. Dropping the host's WRITE(10) arm or changing the guest's READ opcode makes it fail. Our two ends agreeing says nothing about a layout both got wrong.
 
 Steps 4 to 9 take the shared formats out before later steps reshape the host code around them. Steps 27 to 32 are the guest drivers; they need steps 4, 5 and 7 (the
 disk round trip also 12) and may run earlier. Each ends by updating the crate map. `-client`, `-worker` and the agents are not steps here: each appears with its

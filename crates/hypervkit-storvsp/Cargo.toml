@@ -13,5 +13,10 @@ hypervkit-storvsc-protocol = { path = "../hypervkit-storvsc-protocol" }
 hypervkit-vmbus = { path = "../hypervkit-vmbus" }
 hypervkit-vmbus-protocol = { path = "../hypervkit-vmbus-protocol" }
 
+[dev-dependencies]
+hypervkit-mem = { path = "../hypervkit-mem" }
+hypervkit-storvsc = { path = "../hypervkit-storvsc" }
+hypervkit-vmbus-guest = { path = "../hypervkit-vmbus-guest" }
+
 [lints]
 workspace = true
