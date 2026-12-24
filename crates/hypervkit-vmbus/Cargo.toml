@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 hypervkit-vmbus-protocol = { path = "../hypervkit-vmbus-protocol" }
 hypervkit-mem = { path = "../hypervkit-mem" }
+hypervkit-hv = { path = "../hypervkit-hv" }
 
 [lints]
 workspace = true

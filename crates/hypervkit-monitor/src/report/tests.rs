@@ -589,7 +589,7 @@ fn the_ide_compat_line_appears_only_for_legacy() {
 // ---- hypercall_profile report: begin (own block) ----
 #[test]
 fn the_hypercall_disposition_lines_appear_only_when_a_call_was_stubbed_or_refused() {
-    use crate::hypercall::Disposition;
+    use hypervkit_vmbus::hypercall::Disposition;
     // Empty: the golden reports are untouched and the helper prints nothing.
     assert_eq!(sample().hypercall_dispositions_text(), "");
     assert_eq!(sample().summary(), SAMPLE_SUMMARY);
@@ -614,8 +614,8 @@ fn the_hypercall_disposition_lines_appear_only_when_a_call_was_stubbed_or_refuse
 
 #[test]
 fn the_effective_hypercall_profile_follows_the_dialect() {
-    use crate::hypercall::HypercallProfile::{LinuxObserved, WindowsShaped};
     use crate::vm::{GuestDialect, VmConfig};
+    use hypervkit_vmbus::hypercall::HypercallProfile::{LinuxObserved, WindowsShaped};
     assert_eq!(
         VmConfig::default().effective_hypercall_profile(),
         LinuxObserved
@@ -638,7 +638,7 @@ fn the_effective_hypercall_profile_follows_the_dialect() {
 // ---- hypercall summary cap (F19): begin (own block) ----
 #[test]
 fn a_guest_that_issued_every_call_code_gets_a_bounded_summary_with_an_other_line() {
-    use crate::hypercall::Disposition;
+    use hypervkit_vmbus::hypercall::Disposition;
     let mut r = sample();
     // 40 codes; code 0x100 + i was issued i + 1 times, so the 32 busiest are the last 32 (codes 0x108..=0x127).
     for i in 0..40u16 {

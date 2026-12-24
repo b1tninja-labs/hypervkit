@@ -5,11 +5,11 @@
 //! +0xC and the payload from +0x10, at most 0xF0 bytes (`docs/vmbus-observed.md`). HvSignalEvent (0x5D) is issued in
 //! its fast form, with the connection id in RDX.
 
+use crate::Host;
 use hypervkit_hv::hypercall::{
     HV_POST_MESSAGE, HV_SIGNAL_EVENT, STATUS_INVALID_HYPERCALL_CODE, call_code, is_fast,
 };
 use hypervkit_mem::GuestMemory;
-use hypervkit_vmbus::Host;
 use hypervkit_vmbus_protocol::HvMessage;
 use hypervkit_vmbus_protocol::message::{kind, message_kind};
 use hypervkit_vmbus_protocol::synic::MAX_PAYLOAD;

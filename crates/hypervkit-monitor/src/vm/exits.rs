@@ -7,9 +7,9 @@ use super::string_io::{StringMemory, StringPort, answer_string_io};
 use super::{EXIT_APIC_EOI, Ending, Hypervisor, Mem, Monitor, Step, next_rip};
 use crate::bus::{IoAccess, PortBus};
 use crate::chipset_host::ChipsetHost;
-use crate::hypercall::Effect;
 use crate::msr::MsrOutcome;
 use crate::pci_host::PciHost;
+use hypervkit_vmbus::hypercall::Effect;
 use hypervkit_whv::{
     EXIT_HALT, EXIT_HYPERCALL, EXIT_INTERRUPT_WINDOW, EXIT_IO_PORT, EXIT_MEMORY_ACCESS,
     EXIT_MSR_ACCESS, ExitContext, GuestMemory, HResult, InterruptControl, IoPortContext,

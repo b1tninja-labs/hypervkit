@@ -3,7 +3,7 @@
 //! `0xC0350001` gave the same answer. The values are from a decompile (**unconfirmed (from memory)** for the guest).
 #![allow(clippy::missing_panics_doc)]
 
-use hypervkit_monitor::hypercall::status::{NT_HV_STATUS_BASE, NT_STATUS_UNSUCCESSFUL};
+use hypervkit_vmbus::hypercall::status::{NT_HV_STATUS_BASE, NT_STATUS_UNSUCCESSFUL};
 
 #[test]
 fn the_nt_status_bases_are_exact_and_the_hypervisor_base_has_a_zero_low_word() {

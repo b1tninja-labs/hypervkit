@@ -17,7 +17,6 @@ pub mod devices;
 pub mod empty_pci;
 pub mod fb;
 pub mod follow;
-pub mod hypercall;
 pub mod legacy_pci;
 pub mod machine;
 pub mod memory;
@@ -35,10 +34,12 @@ pub use chipset_host::{
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use devices::{CmosStub, Pit, Pm1a, SleepRegs, Uart16550};
 pub use follow::{ConsoleFollow, FollowHandle, Stream, TerminalFollow};
-pub use hypercall::{Effect, HypercallHandler, HypercallOutcome};
 pub use hypervkit_ic::{IcChannel, IcKind, IcResults};
 /// The network host; the crate `hypervkit-netvsp`, re-exported so `hypervkit_monitor::netvsp::...` paths keep working.
 pub use hypervkit_netvsp as netvsp;
+pub use hypervkit_vmbus::hypercall::{
+    Disposition, Effect, HypercallHandler, HypercallOutcome, HypercallProfile,
+};
 pub use msr::UnknownMsrPolicy;
 pub use pci_host::{GpuConfig, PciDeviceReport, PciDevices, PciExtras, PciHost};
 pub use vm::{

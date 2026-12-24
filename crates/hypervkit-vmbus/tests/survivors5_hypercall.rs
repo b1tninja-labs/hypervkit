@@ -1,8 +1,8 @@
 //! Round 5 survivors, row 9 (docs/mutation-audit-round5-2026-12-20.md): the cap on the unknown-call log of
 //! `HypercallHandler` (`hypercall.rs:19`, `:199`, `:200`, lines of `0ce67e9`).
 
-use hypervkit_monitor::hypercall::{HypercallHandler, HypercallProfile, LOG_LIMIT};
 use hypervkit_vmbus::Host;
+use hypervkit_vmbus::hypercall::{HypercallHandler, HypercallProfile, LOG_LIMIT};
 use hypervkit_vmbus_protocol::SparseMemory;
 use hypervkit_vmbus_protocol::message::Offer;
 

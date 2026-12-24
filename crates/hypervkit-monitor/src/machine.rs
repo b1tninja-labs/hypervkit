@@ -24,13 +24,13 @@ pub use convert::{ConversionError, ProfileConversion, RunInputs};
 pub use hypervkit_machine::*;
 
 use crate::fb::FbConfig;
-use crate::hypercall::HypercallProfile;
 use crate::msr::UnknownMsrPolicy;
 use crate::pci_host::{GpuConfig, PciExtras};
 use crate::vm::{AtaCompat, GuestDialect, OfferProfile};
 use hypervkit_ic::IcKind;
 use hypervkit_ic::engine::{EngineConfig, HostPolicy};
 use hypervkit_ic::proto::IcProfile;
+use hypervkit_vmbus::hypercall::HypercallProfile;
 
 /// A spec type of the profile as the type of the crate that writes the bytes.
 pub trait ToWire {

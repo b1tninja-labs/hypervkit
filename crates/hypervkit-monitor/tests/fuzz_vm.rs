@@ -20,11 +20,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use hypervkit_mem::GuestMemory;
-use hypervkit_monitor::hypercall::LOG_LIMIT;
 use hypervkit_monitor::{Effect, HypercallHandler};
 use hypervkit_storvsc_protocol::{VSTOR_PACKET_LEN, op};
 use hypervkit_storvsp::{GuestWrite, MAX_DMA_BYTES, StorProfile, StorVsp, answer_srb_for};
 use hypervkit_vmbus::Host;
+use hypervkit_vmbus::hypercall::LOG_LIMIT;
 use hypervkit_vmbus::probe::ProbeResponder;
 use hypervkit_vmbus_protocol::message::Offer;
 use hypervkit_vmbus_protocol::packet::Packet;

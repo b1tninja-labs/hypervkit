@@ -130,9 +130,9 @@ pub struct RunReport {
     /// The first hypercalls, one line each.
     pub hypercall_log: Vec<String>,
     // ---- hypercall_profile: begin (own block) ----
-    /// Calls answered without being served, by `(code, disposition)` ([`crate::hypercall::HypercallHandler::dispositions`]). Empty in a run
+    /// Calls answered without being served, by `(code, disposition)` ([`hypervkit_vmbus::hypercall::HypercallHandler::dispositions`]). Empty in a run
     /// that issued none, and then nothing is printed.
-    pub hypercall_dispositions: BTreeMap<(u16, crate::hypercall::Disposition), u32>,
+    pub hypercall_dispositions: BTreeMap<(u16, hypervkit_vmbus::hypercall::Disposition), u32>,
     // ---- hypercall_profile: end ----
     /// The VMBus and IC exchange, one line per event, at most [`MAX_VMBUS_LOG_LINES`].
     pub vmbus_log: Vec<String>,

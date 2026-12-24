@@ -221,6 +221,7 @@ dependencies = [
 name = "hypervkit-vmbus"
 version = "0.1.0"
 dependencies = [
+ "hypervkit-hv",
  "hypervkit-mem",
  "hypervkit-vmbus-protocol",
 ]

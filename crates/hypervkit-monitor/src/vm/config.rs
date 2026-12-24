@@ -6,7 +6,6 @@ use super::VmError;
 use super::multiboot_boot::MultibootBoot;
 use super::offers::OfferProfile;
 use crate::chipset_host::IdeFactory;
-use crate::hypercall::HypercallProfile;
 use crate::msr::UnknownMsrPolicy;
 #[cfg(doc)]
 use crate::pci_host::PciHost;
@@ -22,6 +21,7 @@ use hypervkit_netvsp::{NetProfile, NetVspLink, NetVspResponder, NetVspStats, REC
 use hypervkit_storvsp::disk::{DiskError, ReadOnlyDisk};
 use hypervkit_storvsp::{StorProfile, StorVsp, StorVspStats};
 use hypervkit_virtio::ata::AtaCompat;
+use hypervkit_vmbus::hypercall::HypercallProfile;
 pub use hypervkit_vmbus::probe_spec::{ProbeResponderFactory, ProbeSpec};
 use std::fmt;
 use std::path::Path;

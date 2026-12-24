@@ -10,7 +10,6 @@ use super::{
 use crate::bus::PortBus;
 use crate::chipset_host::ChipsetHost;
 use crate::clock::Clock;
-use crate::hypercall::HypercallHandler;
 use crate::msr::MsrHandler;
 use crate::pci_host::PciHost;
 use hypervkit_ic::engine::EngineConfig;
@@ -22,6 +21,7 @@ use hypervkit_storvsc_protocol::SCSI_CLASS;
 use hypervkit_storvsp::disk::DiskStats;
 use hypervkit_storvsp::{DiskReporting, StorProfile, StorVsp, StorVspStats};
 use hypervkit_vmbus::Host;
+use hypervkit_vmbus::hypercall::HypercallHandler;
 use hypervkit_vmbus::probe::{ChannelId, ProbeStats};
 use hypervkit_vmbus_protocol::message::Offer;
 use hypervkit_vmui::wiring::{DisplayInput, DisplayWiring};

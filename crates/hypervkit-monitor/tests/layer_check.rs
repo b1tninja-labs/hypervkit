@@ -201,7 +201,6 @@ const MODULES: &[(&str, Layer)] = &[
     ("legacy_pci", Layer::Platform),
     ("multiboot_entry", Layer::Platform),
     ("pci_host", Layer::Platform),
-    ("hypercall", Layer::HyperV),
     ("machine", Layer::Profile),
 ];
 
@@ -253,7 +252,6 @@ const MODULE_ALLOW: &[(&str, &str)] = &[
     ("vm", "hypervkit-vmbus"),
     // 2026-12-23: the VMBus wire formats left `-vmbus` for a crate of their own (refactor step 4).
     ("vm", "hypervkit-vmbus-protocol"),
-    ("vm", "hypercall"),
     // 2026-12-21: the monitor reaches the legacy card through memory and interrupt paths (docs/targets/legacy.md 16.34).
     ("vm", "legacy_pci"),
     ("vm", "multiboot_entry"),

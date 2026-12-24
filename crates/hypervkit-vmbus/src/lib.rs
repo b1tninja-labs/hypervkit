@@ -6,6 +6,7 @@
 #![cfg_attr(test, allow(clippy::assert_is_empty))]
 
 pub mod host;
+pub mod hypercall;
 pub mod probe;
 pub mod probe_spec;
 
