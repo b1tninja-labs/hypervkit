@@ -1887,3 +1887,9 @@ The script of 16.69 (`run5.py`) on the release build of d8c613e, with counters f
 **Cause.** gnumach's `ei_receive` writes `next_frame - 1` to BNRY with no wrap check (read in a fork's copy, `flavioc/gnumach`, `linux/src/drivers/net/8390.c`). After a frame that ends at PSTOP that is `pstart - 1`, which the model called an invalid ring, so it refused every later frame and raised no interrupt for the driver to act on. The test driver had wrapped the value itself, so the tests did not see it. The model now accepts BNRY one page under the ring. Not yet run.
 
 **Open:** 16.71's run also counted 100 card drops and 194 retransmits; whether this was their cause is not known.
+
+### 16.73 The e1000 model inserts transmit checksums (2026-12-24, host tests only, no run)
+
+The model skipped context descriptors and ignored the checksum options, so a driver that used offload would have sent frames with bad checksums. It now inserts them: legacy descriptors (IC, CSO, CSS) and extended data descriptors (IXSM, TXSM) with the offsets of the last context descriptor (`src/e1000/offload.rs`; sources `docs/sources.md` S14, the Intel manual not read). A packet is dropped and counted when an offset does not fit it (`tx_checksum_bad_offsets`), when POPTS asks for a checksum before any context descriptor (`tx_checksum_no_context`) or when it asks for TCP segmentation (`tx_tso_refused`), which is not modelled.
+
+**Consequence for a Linux guest** (read from `e1000_main.c`, not tried): the driver turns TSO on for `8086:100e` and the card cannot say otherwise, so TCP segmentation has to be turned off in the guest or large sends are dropped. What `netdde` uses is not shown; no guest has run against the e1000's transmit offload.

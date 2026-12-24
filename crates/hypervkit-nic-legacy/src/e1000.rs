@@ -18,6 +18,14 @@
 //! * `unconfirmed (from memory)`: the author's knowledge of the Intel 8254x software developer's manual and the
 //!   Linux driver. The doc comment names the driver code path that would test it.
 //!
+//! # Offload
+//!
+//! Checksum insertion on transmit is modelled ([`Counters::tx_checksums_inserted`]); TCP segmentation is not
+//! ([`Counters::tx_tso_refused`]). The card has no register that says which offloads it has: a driver goes by the
+//! device id. Linux v6.6 `e1000_probe` turns on checksum offload and TSO for this part (read as a web page,
+//! `docs/sources.md` S14), so a Linux guest's TCP segmentation must be turned off (`ethtool -K <if> tso off`, not
+//! tried) or its large sends are dropped.
+//!
 //! # What the driver showed (all `netdde`)
 //!
 //! * Probe `0x0817ed99`, open `0x08092bc0`, interrupt handler `0x0808df20`, reset `0x08089840` (16.29, 16.30).
@@ -29,7 +37,7 @@
 //! * The transmit path (`0x0808f100`) fills legacy 16-byte descriptors (`buffer address, length | cmd << 24`),
 //!   with data descriptors carrying `IFCS` (`0x02000000`) and the last one the adapter's `txd_cmd`
 //!   (`EOP|IFCS|RS`, 16.30), then writes TDT. It may emit a context descriptor first (`DEXT` `0x20000000`, offload
-//!   only, the model skips it) and may split a buffer into pieces of at most 4096 bytes.
+//!   only) and may split a buffer into pieces of at most 4096 bytes.
 //! * `set_rx_mode` (`0x08090e20`): RCTL `UPE` is `0x8`, `MPE` `0x10`, `BAM` `0x8000`, VLAN filter enable `0x40000`;
 //!   the receive address array is at `0x5400` (RAL at `+8*i`, RAH at `+8*i+4`, entry 0 is the station address,
 //!   entries 1 to 14 hold unicast and then multicast addresses), the multicast table at `0x5200` (128 dwords,
@@ -46,6 +54,7 @@ use hypervkit_pci::{BarSpec, Function, PciError};
 use hypervkit_mem::GuestMemory;
 
 mod eeprom;
+mod offload;
 mod phy;
 mod rx;
 mod tx;
@@ -196,8 +205,16 @@ pub const CMD_EOP: u8 = 0x01;
 pub const CMD_IFCS: u8 = 0x02;
 /// Descriptor command: report status (16.30: `0x08000000`).
 pub const CMD_RS: u8 = 0x08;
+/// Legacy descriptor command: insert checksum (`e1000_defines.h` `E1000_TXD_CMD_IC`, `docs/sources.md` S14).
+pub const CMD_IC: u8 = 0x04;
+/// Extended data descriptor command: TCP segmentation (`E1000_TXD_CMD_TSE`), the same bit as [`CMD_IC`].
+pub const CMD_TSE: u8 = 0x04;
 /// Descriptor command: extension (`netdde 0x0808f100`: `0x20000000`).
 pub const CMD_DEXT: u8 = 0x20;
+/// Data descriptor POPTS (byte 13): insert the IP checksum (`E1000_TXD_POPTS_IXSM`).
+pub const POPTS_IXSM: u8 = 0x01;
+/// Data descriptor POPTS: insert the TCP or UDP checksum (`E1000_TXD_POPTS_TXSM`).
+pub const POPTS_TXSM: u8 = 0x02;
 /// Descriptor status: done (write-back). Unconfirmed (from memory); the clean path was not read.
 pub const STAT_DD: u8 = 0x01;
 /// Receive descriptor status: end of packet. Unconfirmed (from memory).
@@ -273,8 +290,16 @@ pub struct Counters {
     pub tx_bad_index: u64,
     /// Transmit descriptors consumed.
     pub tx_descriptors: u64,
-    /// Context descriptors skipped.
+    /// Context descriptors read; the last one holds the checksum offsets.
     pub tx_context_descriptors: u64,
+    /// Checksums inserted into frames handed to the host.
+    pub tx_checksums_inserted: u64,
+    /// Frames dropped because a checksum start, offset or end does not fit the frame.
+    pub tx_checksum_bad_offsets: u64,
+    /// Frames dropped because POPTS asked for a checksum and no context descriptor had been read since reset.
+    pub tx_checksum_no_context: u64,
+    /// Frames dropped because they asked for TCP segmentation, which is not modelled.
+    pub tx_tso_refused: u64,
     /// Transmit frames handed to the host.
     pub tx_frames: u64,
     /// Transmit frames dropped (bad buffer, too long, memory fault) at their end of packet.
@@ -369,6 +394,10 @@ pub struct E1000 {
     tx_partial: Vec<u8>,
     tx_chain_descs: usize,
     tx_discard: bool,
+    /// CSS of the legacy packet being gathered.
+    tx_css: u8,
+    /// The last context descriptor, until reset.
+    tx_context: Option<offload::Context>,
     counters: Counters,
 }
 
@@ -415,6 +444,8 @@ impl E1000 {
             tx_partial: Vec::new(),
             tx_chain_descs: 0,
             tx_discard: false,
+            tx_css: 0,
+            tx_context: None,
             counters: Counters::default(),
         };
         d.reset_registers();
@@ -537,6 +568,8 @@ impl E1000 {
         self.tx_partial.clear();
         self.tx_chain_descs = 0;
         self.tx_discard = false;
+        self.tx_css = 0;
+        self.tx_context = None;
     }
 
     /// STATUS as the driver decodes it (`netdde 0x08089090`): link up reports full duplex and 1000 Mb/s

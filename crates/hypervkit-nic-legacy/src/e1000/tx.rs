@@ -3,14 +3,18 @@
 //! `netdde 0x0808f100` fills 16-byte descriptors (buffer address, `length | cmd << 24`, status dword at offset 12
 //! set to zero), data descriptors carry `IFCS`, the last one `EOP|IFCS|RS`, then TDT is written. Unconfirmed
 //! (from memory), tested by the driver's clean path (not decompiled): the write-back is the status byte at offset
-//! 12 with DD (bit 0), done only for descriptors with RS; the extended context descriptor (`DEXT` with type 0) is
-//! skipped and an extended data descriptor (type 1) carries a 20-bit length; TXQE is raised when the ring runs
-//! empty; short frames are padded to 60 bytes when TCTL.PSP is set.
+//! 12 with DD (bit 0), done only for descriptors with RS; TXQE is raised when the ring runs empty; short frames are
+//! padded to 60 bytes when TCTL.PSP is set.
+//!
+//! An extended context descriptor (`DEXT` with type 0) sets the checksum offsets used by the packets after it, and an
+//! extended data descriptor (type 1) carries a 20-bit length. Checksum insertion is in [`super::offload`], with its
+//! sources; it happens before padding. TCP segmentation (TSE) is not modelled: such a packet is dropped and counted.
 
+use super::offload::{Context, Field, Request};
 use super::{
-    CMD_DEXT, CMD_EOP, CMD_RS, Counters, E1000, GuestMemory, INT_TXDW, INT_TXQE, MAX_RING_BYTES,
-    MAX_TX_CHAIN_DESCRIPTORS, MAX_TX_DESCRIPTORS_PER_KICK, MAX_TX_FRAME, MAX_TX_QUEUE, STAT_DD,
-    TCTL_EN, TCTL_PSP, bump,
+    CMD_DEXT, CMD_EOP, CMD_IC, CMD_RS, CMD_TSE, Counters, E1000, GuestMemory, INT_TXDW, INT_TXQE,
+    MAX_RING_BYTES, MAX_TX_CHAIN_DESCRIPTORS, MAX_TX_DESCRIPTORS_PER_KICK, MAX_TX_FRAME,
+    MAX_TX_QUEUE, POPTS_IXSM, POPTS_TXSM, STAT_DD, TCTL_EN, TCTL_PSP, bump,
 };
 
 /// Smallest frame the transmitter emits when padding (an Ethernet frame without FCS). Unconfirmed (from memory).
@@ -67,6 +71,7 @@ impl E1000 {
             } else {
                 match (dw2 >> 20) & 0xf {
                     0 => {
+                        self.tx_context = Some(Context::parse(&d));
                         bump(&mut self.counters.tx_context_descriptors);
                         (0, false)
                     }
@@ -79,10 +84,19 @@ impl E1000 {
                 }
             };
             if data {
+                // CSS of a legacy packet comes from its first descriptor
+                if self.tx_chain_descs == 0 && cmd & CMD_DEXT == 0 {
+                    self.tx_css = d[13];
+                }
+                if cmd & CMD_DEXT != 0 && cmd & CMD_TSE != 0 && !self.tx_discard {
+                    bump(&mut self.counters.tx_tso_refused);
+                    self.discard_chain();
+                }
                 self.gather(mem, addr, len);
             }
             if cmd & CMD_EOP != 0 && data {
-                self.finish_frame();
+                let request = self.checksum_request(&d);
+                self.finish_frame(request);
             }
             if cmd & CMD_RS != 0 {
                 if mem.write(at + 12, &[STAT_DD]) {
@@ -101,6 +115,34 @@ impl E1000 {
         if progressed && self.tdh == self.tdt {
             self.icr |= INT_TXQE;
         }
+    }
+
+    /// The insertions the end-of-packet descriptor `d` asks for. A POPTS bit with no context descriptor since reset
+    /// drops the packet.
+    fn checksum_request(&mut self, d: &[u8; 16]) -> Request {
+        let cmd = d[11];
+        if cmd & CMD_DEXT == 0 {
+            return Request {
+                ip: None,
+                tu: (cmd & CMD_IC != 0).then_some(Field {
+                    start: self.tx_css,
+                    offset: d[10],
+                    end: 0,
+                }),
+            };
+        }
+        let (ixsm, txsm) = (d[13] & POPTS_IXSM != 0, d[13] & POPTS_TXSM != 0);
+        if !(ixsm || txsm) {
+            return Request::default();
+        }
+        if let Some(context) = self.tx_context {
+            return Request::from_context(context, ixsm, txsm);
+        }
+        if !self.tx_discard {
+            bump(&mut self.counters.tx_checksum_no_context);
+            self.discard_chain();
+        }
+        Request::default()
     }
 
     /// Append `len` bytes at `addr` to the frame being gathered, or mark it for discard.
@@ -142,8 +184,8 @@ impl E1000 {
         self.tx_partial.clear();
     }
 
-    /// End of packet: queue the frame or count the drop, and start a new chain.
-    fn finish_frame(&mut self) {
+    /// End of packet: insert the checksums and queue the frame, or count the drop, and start a new chain.
+    fn finish_frame(&mut self, request: Request) {
         let c: &mut Counters = &mut self.counters;
         if self.tx_discard {
             bump(&mut c.tx_frames_dropped);
@@ -151,14 +193,21 @@ impl E1000 {
             bump(&mut c.tx_empty_frames);
         } else {
             let mut frame = std::mem::take(&mut self.tx_partial);
-            if self.tctl & TCTL_PSP != 0 && frame.len() < MIN_FRAME {
-                frame.resize(MIN_FRAME, 0);
+            if request.apply(&mut frame) {
+                c.tx_checksums_inserted = c.tx_checksums_inserted.saturating_add(request.count());
+                if self.tctl & TCTL_PSP != 0 && frame.len() < MIN_FRAME {
+                    frame.resize(MIN_FRAME, 0);
+                }
+                bump(&mut c.tx_frames);
+                self.tx_out.push_back(frame);
+            } else {
+                bump(&mut c.tx_checksum_bad_offsets);
+                bump(&mut c.tx_frames_dropped);
             }
-            bump(&mut c.tx_frames);
-            self.tx_out.push_back(frame);
         }
         self.tx_partial.clear();
         self.tx_chain_descs = 0;
+        self.tx_css = 0;
         self.tx_discard = false;
     }
 }
