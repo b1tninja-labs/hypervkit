@@ -121,6 +121,7 @@ impl Monitor {
                 let mut report = c.report();
                 if let Some(card) = self.bus.legacy_pci() {
                     report.log.push(card.report_line());
+                    report.log.push(card.card_line());
                     report.log.push(card.trace_line());
                 }
                 report

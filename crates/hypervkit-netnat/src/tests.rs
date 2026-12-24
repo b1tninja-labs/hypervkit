@@ -312,6 +312,26 @@ fn unacknowledged_data_is_sent_again_and_then_given_up() {
 }
 
 #[test]
+fn repeated_acknowledgments_and_full_windows_are_counted() {
+    let mut n = nat();
+    let mut p = Peer::open(&mut n);
+    n.sockets_mut().only().incoming.extend(&[7; 3000]);
+    assert_eq!(p.take(&mut n, 10).len(), 3);
+    for now in 11..14 {
+        p.send(&mut n, ACK, &[], now);
+    }
+    assert_eq!(n.counters().tcp_duplicate_acks, 3);
+    assert_eq!(n.counters().tcp_fast_retransmits, 1);
+    assert_eq!(p.take(&mut n, 14).len(), 3, "sent again at once");
+    assert_eq!(n.counters().tcp_retransmits, 0, "the timer did not run out");
+    p.window = 0;
+    p.send(&mut n, ACK, &[], 15);
+    assert_eq!(n.counters().tcp_zero_window_acks, 1);
+    p.take(&mut n, 14 + limits::RTO_MS);
+    assert_eq!(n.counters().tcp_small_window_timeouts, 1);
+}
+
+#[test]
 fn the_guest_window_is_honoured_and_a_closed_one_is_probed() {
     let mut n = nat();
     let mut p = Peer::open(&mut n);

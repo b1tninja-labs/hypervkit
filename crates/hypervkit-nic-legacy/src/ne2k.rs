@@ -184,6 +184,9 @@ pub struct Counters {
     pub resets: u64,
     /// Accesses to register page 3 (the RTL-8029 configuration page, not modelled).
     pub page3_accesses: u64,
+    /// Times the running card was stopped or reset with frames still unread in the ring: a driver that then sets the ring
+    /// up again loses them.
+    pub stops_with_unread: u64,
 }
 
 impl Counters {
@@ -219,6 +222,7 @@ impl Counters {
             self.rx_overflow,
             self.resets,
             self.page3_accesses,
+            self.stops_with_unread,
         ]
     }
 }
@@ -411,12 +415,23 @@ impl Ne2k {
     /// and the station address survive; frames already queued for the host stay queued.
     fn reset(&mut self) {
         bump(&mut self.counters.resets);
+        self.note_stop();
         self.cr = 0x21;
         self.started = false;
         self.isr = isr::RST;
         self.imr = 0;
         self.rdma = Rdma::Idle;
         self.rdma_left = 0;
+    }
+
+    /// Counts a running card about to stop with frames unread. An empty ring has all but one page free.
+    fn note_stop(&mut self) {
+        if self.started
+            && self.ring_is_valid()
+            && self.rx_free_pages() + 1 < usize::from(self.pstop - self.pstart)
+        {
+            bump(&mut self.counters.stops_with_unread);
+        }
     }
 
     fn is_data_port(o: u32) -> bool {
@@ -598,6 +613,7 @@ impl Ne2k {
         // Transmit completes at once, so TXP never reads back set.
         self.cr = v & !cr::TXP;
         if v & cr::STP != 0 {
+            self.note_stop();
             self.started = false;
         } else if v & cr::STA != 0 {
             self.started = true;

@@ -658,6 +658,20 @@ mod card_counters {
         assert!(line.ends_with("irq low"), "{line}");
     }
     #[test]
+    fn the_card_line_names_the_models_own_counters() {
+        let bus = bus_with(LegacyNicKind::Ne2000);
+        let line = bus.legacy_pci().unwrap().card_line();
+        assert!(
+            line.starts_with("legacy nic card: frames held 0, "),
+            "{line}"
+        );
+        assert!(
+            line.contains("rx_overflow: 0") && line.contains("stops_with_unread: 0"),
+            "{line}"
+        );
+    }
+
+    #[test]
     fn the_trace_keeps_the_cards_accesses_in_order_with_their_values() {
         let mut bus = bus_with(LegacyNicKind::Ne2000);
         cfg_read(&mut bus, 0, 0); // the bridge: not the card's

@@ -265,7 +265,7 @@ impl Flow {
             self.ack_due = true;
             return true;
         }
-        self.acknowledged(seg);
+        self.acknowledged(seg, out);
         self.text(seg, out);
         if self.state == State::Open && self.guest_fin && self.fin_acked {
             self.state = State::TimeWait;
@@ -274,12 +274,15 @@ impl Flow {
         true
     }
 
-    fn acknowledged(&mut self, seg: &Segment<'_>) {
+    fn acknowledged(&mut self, seg: &Segment<'_>, out: &mut Out) {
         if after(self.snd_una, seg.ack) {
             return;
         }
         let window = u32::from(seg.window) << self.guest_shift.unwrap_or(0);
         let acked = seg.ack.wrapping_sub(self.snd_una) as usize;
+        if window == 0 {
+            bump(&mut out.counters.tcp_zero_window_acks);
+        }
         if acked == 0 {
             if window == 0 {
                 // The guest is alive and full: keep probing.
@@ -289,7 +292,9 @@ impl Flow {
                 && window == self.guest_window
             {
                 self.duplicates += 1;
+                bump(&mut out.counters.tcp_duplicate_acks);
                 if self.duplicates == 3 {
+                    bump(&mut out.counters.tcp_fast_retransmits);
                     self.snd_nxt = self.snd_una;
                 }
             }
@@ -477,6 +482,9 @@ impl Flow {
             }
             if self.snd_nxt != self.snd_una {
                 bump(&mut out.counters.tcp_retransmits);
+                if (self.guest_window as usize) < self.mss {
+                    bump(&mut out.counters.tcp_small_window_timeouts);
+                }
             }
             self.snd_nxt = self.snd_una;
             self.rto = (self.rto * 2).min(limits::RTO_MAX_MS);

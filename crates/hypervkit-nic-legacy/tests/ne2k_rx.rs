@@ -158,6 +158,12 @@ fn would_overflow_is_true_exactly_while_the_ring_has_no_room() {
     assert!(!d.nic.irq_asserted());
     d.nic.rx_remind();
     assert!(d.nic.irq_asserted());
+
+    // Stopping a running card with those frames unread is counted once.
+    assert_eq!(d.nic.counters().stops_with_unread, 0);
+    d.out(0, 0x21);
+    d.out(0, 0x21);
+    assert_eq!(d.nic.counters().stops_with_unread, 1);
     assert_eq!(d.rx_poll().len(), 8);
     assert!(!d.nic.rx_would_overflow(f.len()));
     // A frame no drain would make room for, or that is dropped for another reason, is not worth keeping.

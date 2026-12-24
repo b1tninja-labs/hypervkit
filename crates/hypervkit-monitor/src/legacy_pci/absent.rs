@@ -81,6 +81,12 @@ impl LegacyPci {
 
     /// Unreachable.
     #[must_use]
+    pub fn card_line(&self) -> String {
+        match *self {}
+    }
+
+    /// Unreachable.
+    #[must_use]
     pub fn irq_asserted(&self) -> bool {
         match *self {}
     }

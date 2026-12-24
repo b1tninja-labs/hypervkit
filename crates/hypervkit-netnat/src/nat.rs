@@ -60,6 +60,14 @@ pub struct Counters {
     pub tcp_connect_failed: u64,
     pub tcp_resets_sent: u64,
     pub tcp_retransmits: u64,
+    /// Acknowledgments that repeat the last one while data is in flight: the guest is missing a segment.
+    pub tcp_duplicate_acks: u64,
+    /// Resends started by the third of them, without waiting for the timer.
+    pub tcp_fast_retransmits: u64,
+    /// Acknowledgments that offer no window: the guest is full.
+    pub tcp_zero_window_acks: u64,
+    /// Retransmission timeouts that ran out while the guest's window was under one segment.
+    pub tcp_small_window_timeouts: u64,
     pub tcp_timeouts: u64,
     pub tcp_bytes_from_guest: u64,
     pub tcp_bytes_to_guest: u64,

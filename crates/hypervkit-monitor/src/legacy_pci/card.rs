@@ -195,6 +195,16 @@ impl LegacyPci {
         )
     }
 
+    /// One report line with what the card model itself counted, so that a refused or lost frame has a named reason.
+    #[must_use]
+    pub fn card_line(&self) -> String {
+        let held = self.counters.frames_held;
+        match &self.nic {
+            Nic::Ne2k(n) => format!("legacy nic card: frames held {held}, {:?}", n.counters()),
+            Nic::E1000(_) => format!("legacy nic card: frames held {held}"),
+        }
+    }
+
     /// An `in`: all ones of the width for a port the bus does not decode.
     pub fn read(&mut self, port: u16, access: IoAccess) -> u32 {
         let size = usize::from(access.size);
@@ -344,6 +354,8 @@ impl LegacyPci {
             self.counters.pump_budget_hits = self.counters.pump_budget_hits.saturating_add(1);
         }
         let mut budget = MAX_PUMP_FRAMES;
+        // A frame held by an earlier pass is not counted again.
+        let mut was_held = self.held.is_some();
         while budget > 0 {
             let next = self
                 .held
@@ -363,9 +375,13 @@ impl LegacyPci {
                 Nic::E1000(n) => n.rx_full(),
             };
             if no_room {
+                if !was_held {
+                    self.counters.frames_held = self.counters.frames_held.saturating_add(1);
+                }
                 self.held = Some(frame);
                 break;
             }
+            was_held = false;
             budget -= 1;
             let taken = match &mut self.nic {
                 Nic::Ne2k(n) => n.receive(&frame),

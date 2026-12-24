@@ -155,6 +155,8 @@ pub struct LegacyPciCounters {
     pub rx_frames: u64,
     /// Frames the link gave and the card refused (filter, no buffer, ring off).
     pub rx_dropped: u64,
+    /// Frames taken from the link that had to wait because the card had no room.
+    pub frames_held: u64,
     /// Pumps that stopped at [`MAX_PUMP_FRAMES`] in a direction with work left.
     pub pump_budget_hits: u64,
 }
