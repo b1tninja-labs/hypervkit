@@ -20,6 +20,9 @@ const RECEIVE_ID: u32 = 0xcafe;
 /// The packet filter a guest sets at interface up (directed, multicast, broadcast).
 const FILTER: u32 = 0x0d;
 const PAGE: usize = 4096;
+/// The one status of a `SEND_RNDIS_PKT_COMPLETE` that the Windows guest takes as a failure; it takes any other, and a
+/// completion too short to hold one, as success (`docs/ghidra-netvsc-datapath-findings.md`, S5).
+const SEND_FAILED: u32 = 2;
 
 /// The memory the driver works in. The two buffers are GPADLs the caller has made on the channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +51,8 @@ pub enum Event {
     Frame(Vec<u8>),
     /// The host is done with a frame given to [`NetVsc::send`].
     Sent,
+    /// The host completed a frame given to [`NetVsc::send`] as failed.
+    SendFailed,
     /// The media state changed.
     Link(bool),
     /// The device cannot be brought up.
@@ -109,6 +114,8 @@ pub struct NetVsc {
     last_transaction: u64,
     /// The transaction of the unanswered NVSP request.
     awaited: u64,
+    /// The transaction of the last packet that carried an RNDIS request.
+    control: u64,
     request_id: u32,
     section_size: usize,
     sections: usize,
@@ -130,6 +137,7 @@ impl NetVsc {
             version: 0,
             last_transaction: 0,
             awaited: 0,
+            control: 0,
             request_id: 0,
             section_size: 0,
             sections: 0,
@@ -225,10 +233,22 @@ impl NetVsc {
     fn completion(&mut self, packet: &Packet, memory: &mut impl GuestMemory) -> Step {
         if let Some(section) = self.busy.remove(&packet.transaction_id) {
             self.used.remove(&section);
+            let done = if send_failed(packet.payload()) {
+                Event::SendFailed
+            } else {
+                Event::Sent
+            };
             return Step {
                 send: Vec::new(),
-                events: vec![Event::Sent],
+                events: vec![done],
             };
+        }
+        // The host failed the packet of the RNDIS request still unanswered: no answer will come.
+        if packet.transaction_id == self.control
+            && matches!(self.state, State::Rndis(_))
+            && send_failed(packet.payload())
+        {
+            return self.fail(Failure::Rndis);
         }
         if packet.transaction_id != self.awaited {
             return Step::default();
@@ -334,6 +354,7 @@ impl NetVsc {
             data_offset,
             payload,
         };
+        self.control = out.transaction_id;
         Step {
             send: vec![out],
             events: Vec::new(),
@@ -514,6 +535,11 @@ impl NetVsc {
         self.busy.insert(out.transaction_id, section);
         Some(out)
     }
+}
+
+fn send_failed(completion: &[u8]) -> bool {
+    word(completion, 0) == Some(nvsp::SEND_RNDIS_PKT_COMPLETE)
+        && word(completion, 4) == Some(SEND_FAILED)
 }
 
 #[cfg(test)]

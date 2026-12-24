@@ -290,3 +290,39 @@ fn a_rescind_ends_the_device_once() {
     assert_eq!(late, Step::default());
     assert_eq!(f.nic.rescind(), Step::default());
 }
+
+#[test]
+fn a_frame_the_host_fails_is_not_reported_sent_and_gives_its_section_back() {
+    let mut f = fake(8);
+    f.up();
+    let first = f.nic.send(&[0x5a; 60], &mut f.memory).unwrap();
+    let second = f.nic.send(&[0x5a; 60], &mut f.memory).unwrap();
+    let step = f.completion(&first, &[(0, 0x6c), (4, 2)]);
+    assert_eq!(step.events, [Event::SendFailed]);
+    // Only 2 is a failure.
+    let step = f.completion(&second, &[(0, 0x6c), (4, 3)]);
+    assert_eq!(step.events, [Event::Sent]);
+    assert!(f.nic.send(&[0x5a; 60], &mut f.memory).is_some());
+    assert!(f.nic.send(&[0x5a; 60], &mut f.memory).is_some());
+}
+
+#[test]
+fn a_failed_control_packet_ends_the_bring_up() {
+    let mut f = fake(8);
+    let init = f.nic.start().unwrap();
+    let step = f.completion(&init, &[(0, 2), (4, 0x0006_0001), (0xc, 1)]);
+    let buffer = step.send.last().unwrap().clone();
+    let step = f.completion(
+        &buffer,
+        &[(0, 0x66), (4, 1), (8, 1), (0x10, SECTION), (0x14, 16)],
+    );
+    let step = f.completion(&step.send[0], &[(0, 0x69), (4, 1), (8, 6144)]);
+    let request = step.send[0].clone();
+    // A good completion changes nothing: the answer is still to come.
+    assert_eq!(
+        f.completion(&request, &[(0, 0x6c), (4, 1)]),
+        Step::default()
+    );
+    let step = f.completion(&request, &[(0, 0x6c), (4, 2)]);
+    assert_eq!(step.events, [Event::Failed(Failure::Rndis)]);
+}
