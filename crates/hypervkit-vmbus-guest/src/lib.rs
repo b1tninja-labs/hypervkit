@@ -11,6 +11,10 @@
 
 extern crate alloc;
 
+mod channel;
 mod connection;
+mod pages;
 
+pub use channel::ChannelRings;
 pub use connection::{Connection, Event, MAX_OFFERS, Step};
+pub use pages::PageAllocator;

@@ -1,10 +1,11 @@
-//! The connection: the version walk, the offers, rescind, relid release and unload.
+//! The connection: the version walk, the offers, rescind, relid release, unload, GPADLs, open and close.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use hypervkit_vmbus_protocol::message::{
-    GuestMessage, HostMessage, InitiateContact, Offer, SUPPORTED_VERSIONS, request_offers, unload,
+    GuestMessage, HostMessage, InitiateContact, Offer, Open, SUPPORTED_VERSIONS, close,
+    gpadl_messages, gpadl_teardown, request_offers, unload,
 };
 
 /// The most offers the guest keeps. An offer for a new relid beyond this is ignored. The driver's choice.
@@ -25,6 +26,16 @@ pub enum Event {
     Rescinded(u32),
     /// The host forgot the connection.
     Unloaded,
+    /// The host made this GPADL.
+    GpadlCreated(u32),
+    /// The host refused this GPADL; its pages are the guest's again.
+    GpadlFailed(u32),
+    /// The host tore this GPADL down; its pages are the guest's again.
+    GpadlTornDown(u32),
+    /// The channel of this relid is open.
+    Opened(u32),
+    /// The host refused to open the channel of this relid.
+    OpenFailed(u32),
 }
 
 /// The result of one host message: what to post to the host, in order, and what happened.
@@ -54,6 +65,26 @@ enum State {
     Unloading,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Gpadl {
+    relid: u32,
+    phase: GpadlPhase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GpadlPhase {
+    Creating,
+    Created,
+    TearingDown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Channel {
+    gpadl: u32,
+    open_id: u32,
+    open: bool,
+}
+
 /// The guest's end of one VMBus connection.
 #[derive(Clone, Debug)]
 pub struct Connection {
@@ -63,6 +94,11 @@ pub struct Connection {
     offers: BTreeMap<u32, Offer>,
     rescinded: BTreeSet<u32>,
     all_offers_delivered: bool,
+    gpadls: BTreeMap<u32, Gpadl>,
+    channels: BTreeMap<u32, Channel>,
+    /// The last GPADL handle and open id given out; neither is reused within a connection.
+    last_gpadl: u32,
+    last_open: u32,
 }
 
 impl Connection {
@@ -83,6 +119,10 @@ impl Connection {
             offers: BTreeMap::new(),
             rescinded: BTreeSet::new(),
             all_offers_delivered: false,
+            gpadls: BTreeMap::new(),
+            channels: BTreeMap::new(),
+            last_gpadl: 0,
+            last_open: 0,
         }
     }
 
@@ -183,16 +223,136 @@ impl Connection {
                 self.offers.clear();
                 self.rescinded.clear();
                 self.all_offers_delivered = false;
+                self.gpadls.clear();
+                self.channels.clear();
                 Step::of(Event::Unloaded)
             }
+            HostMessage::GpadlCreated(c) if connected => match self.gpadls.get_mut(&c.gpadl) {
+                Some(g) if g.phase == GpadlPhase::Creating && g.relid == c.relid => {
+                    if c.status == 0 {
+                        g.phase = GpadlPhase::Created;
+                        Step::of(Event::GpadlCreated(c.gpadl))
+                    } else {
+                        self.gpadls.remove(&c.gpadl);
+                        Step::of(Event::GpadlFailed(c.gpadl))
+                    }
+                }
+                _ => Step::default(),
+            },
+            HostMessage::GpadlTorndown { gpadl } if connected => match self.gpadls.get(&gpadl) {
+                Some(g) if g.phase == GpadlPhase::TearingDown => {
+                    self.gpadls.remove(&gpadl);
+                    Step::of(Event::GpadlTornDown(gpadl))
+                }
+                _ => Step::default(),
+            },
+            HostMessage::OpenResult(r) if connected => match self.channels.get_mut(&r.relid) {
+                Some(c) if !c.open && c.open_id == r.open_id => {
+                    if r.status == 0 {
+                        c.open = true;
+                        Step::of(Event::Opened(r.relid))
+                    } else {
+                        self.channels.remove(&r.relid);
+                        Step::of(Event::OpenFailed(r.relid))
+                    }
+                }
+                _ => Step::default(),
+            },
             _ => Step::default(),
         }
     }
 
+    /// Whether the channel of `relid` is open.
+    #[must_use]
+    pub fn is_open(&self, relid: u32) -> bool {
+        self.channels.get(&relid).is_some_and(|c| c.open)
+    }
+
+    /// The handle of a new GPADL of `pfns` for an offered relid, and the header and body messages that make it.
+    /// `None` without a live offer, or for more pages than one range can describe. The GPADL may be used after
+    /// [`Event::GpadlCreated`].
+    pub fn create_gpadl(&mut self, relid: u32, pfns: &[u64]) -> Option<(u32, Vec<Vec<u8>>)> {
+        if !matches!(self.state, State::Connected(_)) || !self.offers.contains_key(&relid) {
+            return None;
+        }
+        let handle = self.last_gpadl.checked_add(1)?;
+        let messages = gpadl_messages(relid, handle, pfns)?;
+        self.last_gpadl = handle;
+        self.gpadls.insert(
+            handle,
+            Gpadl {
+                relid,
+                phase: GpadlPhase::Creating,
+            },
+        );
+        Some((handle, messages))
+    }
+
+    /// OPEN for an offered relid over a GPADL made for it. `None` unless the offer is live, the GPADL is created
+    /// and belongs to the relid, and the channel is not open or opening.
+    pub fn open(
+        &mut self,
+        relid: u32,
+        ring_gpadl: u32,
+        downstream_offset: u32,
+        user_data: &[u8],
+    ) -> Option<Vec<u8>> {
+        let usable = self
+            .gpadls
+            .get(&ring_gpadl)
+            .is_some_and(|g| g.relid == relid && g.phase == GpadlPhase::Created);
+        if !usable || !self.offers.contains_key(&relid) || self.channels.contains_key(&relid) {
+            return None;
+        }
+        let open_id = self.last_open.checked_add(1)?;
+        self.last_open = open_id;
+        self.channels.insert(
+            relid,
+            Channel {
+                gpadl: ring_gpadl,
+                open_id,
+                open: false,
+            },
+        );
+        Some(
+            Open {
+                relid,
+                open_id,
+                ring_gpadl,
+                target_vcpu: self.contact.target_vcpu,
+                downstream_offset,
+                user_data: user_data.to_vec(),
+            }
+            .to_message(),
+        )
+    }
+
+    /// CLOSE, which has no answer. `None` if the channel is neither open nor opening.
+    pub fn close(&mut self, relid: u32) -> Option<Vec<u8>> {
+        self.channels.remove(&relid)?;
+        Some(close(relid))
+    }
+
+    /// GPADL_TEARDOWN. `None` unless the GPADL is created and no channel is open over it. The pages stay the host's
+    /// until [`Event::GpadlTornDown`].
+    pub fn teardown(&mut self, handle: u32) -> Option<Vec<u8>> {
+        if self.channels.values().any(|c| c.gpadl == handle) {
+            return None;
+        }
+        let g = self.gpadls.get_mut(&handle)?;
+        if g.phase != GpadlPhase::Created {
+            return None;
+        }
+        g.phase = GpadlPhase::TearingDown;
+        Some(gpadl_teardown(g.relid, handle))
+    }
+
     /// RELID_RELEASED for a relid the host rescinded, or for a live offer the guest refuses. `None` if the guest holds
-    /// no such relid or is not connected.
+    /// no such relid, is not connected, or still has a channel or a GPADL for it.
     pub fn release(&mut self, relid: u32) -> Option<Vec<u8>> {
-        if !matches!(self.state, State::Connected(_)) {
+        let in_use =
+            self.channels.contains_key(&relid) || self.gpadls.values().any(|g| g.relid == relid);
+        if !matches!(self.state, State::Connected(_)) || in_use {
             return None;
         }
         let held = self.rescinded.remove(&relid) || self.offers.remove(&relid).is_some();

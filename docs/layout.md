@@ -24,7 +24,7 @@ and does no I/O. Host crates may dev-depend on guest crates for round trips; not
 | protocol | `netvsc-protocol`, `storvsc-protocol`, `agent-protocol` | NVSP and RNDIS; SCSI over VMBus; guest-agent frames (all `no_std`) |
 | protocol | `hv`, `protocol` | Hyper-V synthetic interface facts; the control plane's wire format |
 | common | `mem`, `netswitch`, `machine`, `initrd`, `term`, `winsys` | guest memory (`no_std`); the Ethernet switch; machine profiles; initramfs builder and tool; console filters; console modes (`unsafe`) |
-| guest | `vmbus-guest` | the guest side of VMBus, as state machines over channel messages (`no_std`); checked only against our own host |
+| guest | `vmbus-guest` | the guest side of VMBus: connection, GPADLs, open and close, page allocator, rings (`no_std`); checked only against our own host |
 | host | `whv` | WHP bindings (`unsafe`) |
 | host | `monitor` | runs a guest: `assemble` builds the devices, `vm/` drives them through the `Device` and `VmbusPlugin` traits and names no device type |
 | host | `vmbus`, `netvsp`, `storvsp`, `vmui`, `ic` | the VMBus host and hypercall decoder; network, storage, display and input, integration components |

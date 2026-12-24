@@ -4,10 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "hypervkit-vmbus-guest: the guest side of VMBus (negotiation and offers as a state machine over channel messages); no_std, no I/O"
+description = "hypervkit-vmbus-guest: the guest side of VMBus (offers, GPADLs, channels and their rings); no_std, no I/O"
 publish = false
 
 [dependencies]
+hypervkit-mem = { path = "../hypervkit-mem" }
 hypervkit-vmbus-protocol = { path = "../hypervkit-vmbus-protocol" }
 
 [lints]

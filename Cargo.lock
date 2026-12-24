@@ -223,6 +223,7 @@ dependencies = [
 name = "hypervkit-vmbus-guest"
 version = "0.1.0"
 dependencies = [
+ "hypervkit-mem",
  "hypervkit-vmbus-protocol",
 ]
 

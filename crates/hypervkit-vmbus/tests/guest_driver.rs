@@ -3,10 +3,11 @@
 
 use std::collections::VecDeque;
 
-use hypervkit_vmbus::Host;
-use hypervkit_vmbus_guest::{Connection, Event};
-use hypervkit_vmbus_protocol::HvMessage;
+use hypervkit_vmbus::probe::ProbeEvent;
+use hypervkit_vmbus::{ChannelId, GpadlLimits, Host, ProbeResponder, Reply};
+use hypervkit_vmbus_guest::{ChannelRings, Connection, Event, PageAllocator};
 use hypervkit_vmbus_protocol::message::{InitiateContact, Offer, SUPPORTED_VERSIONS, message_kind};
+use hypervkit_vmbus_protocol::{HvMessage, Packet, SparseMemory, WriteOutcome};
 
 const CLASS: [u8; 16] = [7; 16];
 
@@ -161,4 +162,150 @@ fn unload_resets_both_ends_and_they_connect_again() {
     let first = guest.connect();
     run(&mut host, &mut guest, first);
     assert_eq!(guest.offers().count(), 1);
+}
+
+/// Completes each packet that asks for it, with its own payload.
+struct Echo;
+
+impl ProbeResponder for Echo {
+    fn on_packet(&mut self, p: &Packet) -> Vec<Reply> {
+        if p.completion_requested() {
+            vec![Reply {
+                packet_type: 0xb,
+                flags: 0,
+                transaction_id: p.transaction_id,
+                payload: p.payload().to_vec(),
+            }]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+const FIRST_PAGE: u64 = 0x8000;
+const PAGES: usize = 64;
+
+/// A connected guest with one offered probe channel, and the guest's memory.
+fn probe_pair() -> (Host, Connection, ChannelId, SparseMemory, PageAllocator) {
+    let (mut host, mut guest) = pair(0);
+    let id = host.offer_probe(CLASS, [5; 16], "echo");
+    assert!(host.set_probe_responder(id, Box::new(Echo)));
+    let first = guest.connect();
+    run(&mut host, &mut guest, first);
+    let mut memory = SparseMemory::new();
+    for pfn in (FIRST_PAGE..).take(PAGES) {
+        memory.map_page(pfn);
+    }
+    let pages = PageAllocator::new(FIRST_PAGE, PAGES).unwrap();
+    (host, guest, id, memory, pages)
+}
+
+/// Posts every message of a GPADL; the handle and what came back.
+fn gpadl(host: &mut Host, guest: &mut Connection, relid: u32, pfns: &[u64]) -> (u32, Vec<Event>) {
+    let (handle, messages) = guest.create_gpadl(relid, pfns).unwrap();
+    let mut events = Vec::new();
+    for message in messages {
+        events.extend(run(host, guest, Some(message)).events);
+    }
+    (handle, events)
+}
+
+#[test]
+fn packets_go_both_ways_over_an_opened_channel_and_it_closes() {
+    let (mut host, mut guest, id, mut memory, mut pages) = probe_pair();
+    // Enough data pages that the GPADL takes body messages too.
+    let rings = ChannelRings::allocate(&mut pages, &mut memory, 20, 20).unwrap();
+    let (handle, events) = gpadl(&mut host, &mut guest, id.0, rings.pages());
+    assert_eq!(events, [Event::GpadlCreated(handle)]);
+    assert_eq!(host.gpadl_pfns(handle), Some(rings.pages()));
+
+    let open = guest.open(id.0, handle, rings.downstream_offset(), &[0xab; 8]);
+    assert_eq!(
+        run(&mut host, &mut guest, open).events,
+        [Event::Opened(id.0)]
+    );
+    assert!(guest.is_open(id.0));
+    assert_eq!(guest.teardown(handle), None, "in use by the open channel");
+
+    // More than a ring's worth of traffic, so both rings wrap.
+    let size = 20 * 4096;
+    for transaction in 0..100u64 {
+        let payload = vec![u8::try_from(transaction).unwrap(); 2048];
+        let sent = rings.send(&mut memory, 6, transaction, 1, &payload);
+        assert_eq!(sent, WriteOutcome::Written);
+        assert_eq!(host.poll_probes(&mut memory), 1);
+        let got = rings.receive(&mut memory, 16);
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            (got[0].packet_type, got[0].transaction_id),
+            (0xb, transaction)
+        );
+        assert_eq!(got[0].payload(), payload);
+        assert!(got[0].ring_offset < size);
+    }
+    let seen = host
+        .drain_probe(id)
+        .into_iter()
+        .filter(|r| matches!(r.event, ProbeEvent::Packet(_)))
+        .count();
+    assert!(seen > 0);
+
+    let close = guest.close(id.0);
+    run(&mut host, &mut guest, close);
+    assert_eq!(host.channels().len(), 0);
+    let teardown = guest.teardown(handle);
+    assert_eq!(
+        run(&mut host, &mut guest, teardown).events,
+        [Event::GpadlTornDown(handle)]
+    );
+    assert_eq!(host.gpadl_count(), 0);
+    assert!(pages.free(rings.pages()));
+}
+
+#[test]
+fn a_refused_gpadl_and_a_refused_open_are_reported() {
+    let (host, mut guest, id, mut memory, mut pages) = probe_pair();
+    let mut host = host.with_gpadl_limits(GpadlLimits {
+        max_incomplete: 0,
+        ..GpadlLimits::default()
+    });
+    let big = pages.alloc(40).unwrap();
+    let (handle, events) = gpadl(&mut host, &mut guest, id.0, &big);
+    assert_eq!(events, [Event::GpadlFailed(handle)]);
+    assert_eq!(guest.open(id.0, handle, 20, &[]), None);
+
+    let rings = ChannelRings::allocate(&mut pages, &mut memory, 2, 2).unwrap();
+    let (handle, _) = gpadl(&mut host, &mut guest, id.0, rings.pages());
+    // A send ring of one page is a header with no data.
+    let open = guest.open(id.0, handle, 1, &[]);
+    assert_eq!(
+        run(&mut host, &mut guest, open).events,
+        [Event::OpenFailed(id.0)]
+    );
+    assert!(!guest.is_open(id.0));
+}
+
+#[test]
+fn a_rescinded_open_channel_is_closed_and_torn_down_before_its_release() {
+    let (mut host, mut guest, id, mut memory, mut pages) = probe_pair();
+    let rings = ChannelRings::allocate(&mut pages, &mut memory, 2, 2).unwrap();
+    let (handle, _) = gpadl(&mut host, &mut guest, id.0, rings.pages());
+    let open = guest.open(id.0, handle, rings.downstream_offset(), &[]);
+    run(&mut host, &mut guest, open);
+
+    host.rescind(id.0).unwrap();
+    assert_eq!(
+        run(&mut host, &mut guest, None).events,
+        [Event::Rescinded(id.0)]
+    );
+    assert_eq!(guest.release(id.0), None, "still open");
+    let close = guest.close(id.0);
+    run(&mut host, &mut guest, close);
+    assert_eq!(guest.release(id.0), None, "the GPADL is still there");
+    let teardown = guest.teardown(handle);
+    run(&mut host, &mut guest, teardown);
+    let release = guest.release(id.0);
+    assert!(release.is_some());
+    run(&mut host, &mut guest, release);
+    assert_eq!(host.rescinded_relids(), [] as [u32; 0]);
 }
