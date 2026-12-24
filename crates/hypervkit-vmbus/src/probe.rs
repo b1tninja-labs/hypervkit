@@ -635,6 +635,8 @@ pub(crate) struct Probe {
     next_seq: u64,
     last_stall: Option<(usize, usize)>,
     ring_size: usize,
+    /// The (send, receive) rings of the last poll, for [`crate::Host::poll_probes`] to use again while they still match.
+    pub(crate) rings: Option<(Ring, Ring)>,
     /// Replies of the packet last answered that the receive ring had no room for yet, oldest first. At most
     /// [`MAX_REPLIES_PER_PACKET`]: no packet is read while any wait.
     pending: Vec<Reply>,
@@ -657,6 +659,7 @@ impl Probe {
             next_seq: 0,
             last_stall: None,
             ring_size: 0,
+            rings: None,
             pending: Vec::new(),
             pending_counted: false,
             stats: ProbeStats::default(),

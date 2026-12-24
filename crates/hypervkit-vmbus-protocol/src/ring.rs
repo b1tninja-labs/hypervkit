@@ -159,7 +159,11 @@ impl Ring {
     /// [`Ring::data_size`]. `None` if the header page is not backed.
     #[must_use]
     pub fn indices(&self, memory: &impl GuestMemory) -> Option<(usize, usize)> {
-        let h = memory.read_vec(self.head(), 8)?;
+        // Into the stack: every servicing pass reads the indices of every open ring, empty or not.
+        let mut h = [0; 8];
+        if !memory.read(self.head(), &mut h) {
+            return None;
+        }
         // The peer's index was read above; everything the peer wrote before publishing it is read after this fence.
         fence(Ordering::Acquire);
         let write = u32::from_le_bytes([h[0], h[1], h[2], h[3]]);

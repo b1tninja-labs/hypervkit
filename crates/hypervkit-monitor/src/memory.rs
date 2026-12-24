@@ -5,11 +5,7 @@ pub struct Mem<'a>(pub &'a mut hypervkit_whv::GuestMemory);
 
 impl hypervkit_mem::GuestMemory for Mem<'_> {
     fn read(&self, gpa: u64, buf: &mut [u8]) -> bool {
-        let Some(bytes) = self.read_vec(gpa, buf.len()) else {
-            return false;
-        };
-        buf.copy_from_slice(&bytes);
-        true
+        usize::try_from(gpa).is_ok_and(|at| self.0.read_into(at, buf))
     }
 
     fn write(&mut self, gpa: u64, buf: &[u8]) -> bool {

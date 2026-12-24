@@ -113,6 +113,8 @@ pub(crate) struct Monitor {
     pub(crate) probes: Vec<ChannelId>,
     /// Probe channels the guest has opened.
     pub(crate) probes_open: std::collections::BTreeSet<u32>,
+    /// Each probe's reply count before the poll of the current pass, in the order of `probes`.
+    pub(crate) probe_sent: Vec<u64>,
     /// What the probes recorded, held for the report under the caps of [`RunReport::probe_log`].
     pub(crate) probe_log: ProbeLog,
     /// The host-side network pump ([`VmConfig::net_pump`]).
@@ -202,6 +204,7 @@ impl Monitor {
             follow: None,
             probes: Vec::new(),
             probes_open: std::collections::BTreeSet::new(),
+            probe_sent: Vec::new(),
             probe_log: ProbeLog::default(),
             net_pump: None,
             net_pump_calls: 0,

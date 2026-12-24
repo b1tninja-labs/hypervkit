@@ -140,15 +140,28 @@ impl GuestMemory {
             return None;
         }
         let mut out = vec![0u8; len];
-        // SAFETY: `offset..end` lies inside the allocation; `out` has `len` bytes. The guest is NOT necessarily stopped: the monitor reads rings, GPA-direct buffers and the like while the processors run, so these bytes may change under the copy (a torn read, never an out-of-bounds one). Callers that read shared structures must validate what they got and order their accesses (`hypervkit-vmbus` fences around ring indices).
+        self.read_into(offset, &mut out).then_some(out)
+    }
+
+    /// As [`GuestMemory::read`] into the caller's buffer, with no allocation. Returns `false`, leaving `out` as it was,
+    /// if the range does not fit.
+    #[must_use]
+    pub fn read_into(&self, offset: usize, out: &mut [u8]) -> bool {
+        let Some(end) = offset.checked_add(out.len()) else {
+            return false;
+        };
+        if end > self.size {
+            return false;
+        }
+        // SAFETY: `offset..end` lies inside the allocation and is `out.len()` bytes; `out` is memory of this process, not of the allocation. The guest is NOT necessarily stopped: the monitor reads rings, GPA-direct buffers and the like while the processors run, so these bytes may change under the copy (a torn read, never an out-of-bounds one). Callers that read shared structures must validate what they got and order their accesses (`hypervkit-vmbus` fences around ring indices).
         unsafe {
             core::ptr::copy_nonoverlapping(
                 self.base.cast::<u8>().add(offset),
                 out.as_mut_ptr(),
-                len,
+                out.len(),
             );
         };
-        Some(out)
+        true
     }
 
     /// Copies `bytes` to `offset` in the memory. Returns `false` if it does not fit.

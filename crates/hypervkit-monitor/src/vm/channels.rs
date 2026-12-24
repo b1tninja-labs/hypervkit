@@ -108,10 +108,13 @@ impl Monitor {
             return;
         }
         let sent = |host: &Host, id: ChannelId| host.probe_stats(id).map_or(0, |s| s.replies_sent);
-        let before: Vec<u64> = self.probes.iter().map(|&id| sent(&self.host, id)).collect();
+        // Kept from pass to pass so that an idle pass allocates nothing.
+        self.probe_sent.clear();
+        self.probe_sent
+            .extend(self.probes.iter().map(|&id| sent(&self.host, id)));
         let mut memory = Mem(&mut self.memory);
         self.host.poll_probes(&mut memory);
-        for (&id, before) in self.probes.iter().zip(before) {
+        for (&id, &before) in self.probes.iter().zip(&self.probe_sent) {
             for record in self.host.drain_probe(id) {
                 self.probe_log.push(record);
             }

@@ -1059,6 +1059,59 @@ fn a_probe_open_starts_no_integration_component_exchange() {
 }
 
 #[test]
+fn work_arriving_after_idle_passes_is_served_by_the_next_exit_or_timed_wake_and_signals_its_own_channel()
+ {
+    let hv = Fake::new(1);
+    let (mut m, clock) = monitor(1);
+    m.configure_services(&probe_config(vec![
+        ProbeSpec::new(PROBE_CLASS, [0x77; 16], "a"),
+        ProbeSpec::new(PROBE_CLASS, [0x78; 16], "b"),
+    ]));
+    for relid in [3, 4] {
+        assert!(m.host.set_probe_responder(ChannelId(relid), Box::new(Echo)));
+    }
+    let a = open_probe(&mut m, &hv, 3, 0x40, 8);
+    let pfns: Vec<u64> = (0x50..0x58).collect();
+    for payload in message::gpadl_messages(4, 0xf2, &pfns).unwrap() {
+        guest_posts(&mut m, &hv, 0, &payload);
+    }
+    let open = Open {
+        relid: 4,
+        open_id: 0x67,
+        ring_gpadl: 0xf2,
+        target_vcpu: 0,
+        downstream_offset: 4,
+        user_data: Vec::new(),
+    };
+    guest_posts(&mut m, &hv, 0, &open.to_message());
+    let b = split_gpadl(&pfns, 4).unwrap();
+    let port_exit = exit(EXIT_IO_PORT, 0x100);
+    let mut txid = 0;
+    for ((send, recv), flag) in [(&b, 4), (&a, 3), (&a, 3), (&b, 4)] {
+        for timed in [false, true] {
+            for _ in 0..3 {
+                assert_eq!(m.handle_exit(&hv, 0, &port_exit), Step::Continue);
+            }
+            assert!(hv.signals.lock().unwrap().is_empty());
+            txid += 1;
+            guest_writes(&mut m, send, txid, &[0x5a; 16]);
+            if timed {
+                // No exit: the poll deadline must still be armed and must find the packet.
+                let (due, why) = m.next_due().expect("an open probe is polled");
+                assert_eq!(why, WakeReason::Poll);
+                clock.advance(due.saturating_sub(m.clock.now()));
+                assert!(m.wake_if_due(&hv));
+            } else {
+                assert_eq!(m.handle_exit(&hv, 0, &port_exit), Step::Continue);
+            }
+            let signals = std::mem::take(&mut *hv.signals.lock().unwrap());
+            assert_eq!(signals, [(0, 2, flag)], "packet {txid}");
+            assert_eq!(recv.read(&mut Mem(&mut m.memory)).len(), 1);
+        }
+    }
+}
+
+#[test]
 fn guest_packets_are_recorded_in_the_report_in_order() {
     let hv = Fake::new(1);
     let (mut m, _) = probe_monitor();

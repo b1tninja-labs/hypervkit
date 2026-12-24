@@ -504,25 +504,38 @@ impl Host {
     /// it, and writes the responder's replies (if any) to the guest's receive ring. Returns the packets read. The
     /// caller signals the guest if it wants replies seen; this does not.
     pub fn poll_probes(&mut self, memory: &mut impl GuestMemory) -> usize {
-        let relids: Vec<u32> = self.probes.keys().copied().collect();
+        // Every pass comes through here, most with nothing to read, so nothing is allocated to find that out: the rings
+        // are kept with the probe and built again only when what the channel and its GPADL say has changed.
         let mut total = 0;
-        for relid in relids {
-            let Some((send, recv)) = self.rings(relid) else {
+        for (&relid, probe) in &mut self.probes {
+            let Some(open) = self.channels.iter().find(|c| c.open.relid == relid) else {
                 continue;
             };
-            let ring_gpadl = self
-                .channels
-                .iter()
-                .find(|c| c.open.relid == relid)
-                .map(|c| c.open.ring_gpadl);
+            let Some(pfns) = self
+                .gpadls
+                .get(&open.open.ring_gpadl)
+                .and_then(|g| g.pfns.as_deref())
+            else {
+                continue;
+            };
+            let offset = open.open.downstream_offset;
+            // Compared page by page with the GPADL as it stands now, so a kept pair can never be a stale one.
+            let kept = probe.rings.take().filter(|(send, recv)| {
+                usize::try_from(offset).is_ok_and(|at| {
+                    at == send.pages().len()
+                        && pfns.split_at_checked(at) == Some((send.pages(), recv.pages()))
+                })
+            });
+            let Some((send, recv)) = kept.or_else(|| split_gpadl(pfns, offset)) else {
+                continue;
+            };
             let table = GpadlTable {
                 gpadls: &self.gpadls,
                 relid,
-                ring_gpadl,
+                ring_gpadl: Some(open.open.ring_gpadl),
             };
-            if let Some(p) = self.probes.get_mut(&relid) {
-                total += p.poll(&send, &recv, memory, &table);
-            }
+            total += probe.poll(&send, &recv, memory, &table);
+            probe.rings = Some((send, recv));
         }
         total
     }
