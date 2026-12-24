@@ -7536,13 +7536,289 @@ checks:
 
 === mb-smp-tables-one-cpu
 args: run --multiboot-kernel kernel --cpus 1 --multiboot-smp-tables
-parse: usage error
-message: --multiboot-smp-tables needs --cpus of at least 2
+parse: ok
+options: RunOptions {
+    kernel: Multiboot,
+    initrd: None,
+    cmdline: "",
+    cpus: 1,
+    mem_mib: 256,
+    console: false,
+    timeout_secs: 60,
+    stdin_console: false,
+    serial_stdin: false,
+    net: false,
+    balloon: false,
+    balloon_target_pages: None,
+    shutdown: false,
+    shutdown_after_secs: None,
+    kvp: false,
+    kvp_daemon_seconds: None,
+    probes: [],
+    follow: false,
+    timestamps: false,
+    verbose: false,
+    console_of_record: None,
+    framebuffer: None,
+    fb_snapshot: None,
+    fb_every_secs: None,
+    gpu: None,
+    net_switch: false,
+    net_peer: None,
+    unknown_msr: Fault,
+    guest_dialect: Linux,
+    ic_engine: false,
+    ic_host_shaped: false,
+    windows_disk: None,
+    netvsc_trailing_pad: None,
+    windows_frequency_msrs: false,
+    windows_reference_tsc: false,
+    tsc_hz: None,
+    multiboot: Some(
+        MultibootOptions {
+            kernel: <path>,
+            modules: [],
+            cmdline: "",
+        },
+    ),
+    legacy_irq: false,
+    multiboot_smp_tables: true,
+    ide_disk: None,
+    ide_compat: Strict,
+}
+config: VmConfig {
+    console: false,
+    console_input: [],
+    console_reply: [],
+    net: false,
+    balloon: false,
+    balloon_target_pages: None,
+    offer_profile: LinuxObserved,
+    offer_rdv: false,
+    disabled_services: [],
+    dialect: Linux,
+    shutdown: false,
+    shutdown_after: None,
+    kvp: false,
+    kvp_probe: false,
+    chipset: false,
+    legacy_irq: false,
+    legacy_pc: false,
+    com1_input: [],
+    ide: None,
+    ide_compat: Strict,
+    probe: [],
+    follow: None,
+    framebuffer: None,
+    extras: PciExtras {
+        gpu: None,
+        net_mac: None,
+    },
+    net_backend: None,
+    net_pump: None,
+    unknown_msr: Fault,
+    ic_engine: false,
+    ic_engine_config: EngineConfig {
+        profile: WindowsShaped,
+        heartbeat_interval_ms: 2000,
+        heartbeat_miss_limit: 5,
+        timesync_interval_ms: 30000,
+        allow_clock_step: false,
+        kvp_harvest_interval_ms: 60000,
+        kvp_reply_timeout_ms: 5000,
+        shutdown_timeout_ms: 60000,
+        max_events: 256,
+        max_pending_kvp: 16,
+        host_policy: HostPolicy {
+            heartbeat_backoff: false,
+            timesync_first_sample_syncs: false,
+            timesync_below4_samples: false,
+            kvp_push: false,
+            kvp_op_timeouts: false,
+            shutdown_host_shape: false,
+            strict_receive: false,
+            txn_from_one: false,
+            immediate_negotiation: false,
+        },
+    },
+    guest_clock: None,
+    windows_disk: None,
+    windows_netvsc: false,
+    netvsc_trailing_pad: 0,
+    netvsc_initial_link: None,
+    windows_display: false,
+    windows_frequency_msrs: false,
+    windows_reference_tsc: false,
+    tsc_hz: None,
+    multiboot: Some(
+        MultibootBoot {
+            kernel_bytes: 12,
+            modules: 0,
+            cmdline_bytes: 0,
+            ram_mib: 256,
+        },
+    ),
+    multiboot_smp_tables: true,
+    legacy_nic: None,
+    hypercall_profile: LinuxObserved,
+}
+derived:
+  ram_limit_mib: 4076
+  mem_bytes: 268435456
+  offer_profile: LinuxObserved
+  hypercall_profile: LinuxObserved
+  ic_profile: LinuxObserved
+  ic_engine_enabled: false
+  pci_devices: PciDevices { console: false, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None }
+  extras_any: false
+checks:
+  check_multiboot: ok
+  check_multiboot_smp(1): ok
+  check_legacy: ok
+  check_windows: ok
 
 === mb-smp-tables-default-cpus
 args: run --multiboot-kernel kernel --multiboot-smp-tables
-parse: usage error
-message: --multiboot-smp-tables needs --cpus of at least 2
+parse: ok
+options: RunOptions {
+    kernel: Multiboot,
+    initrd: None,
+    cmdline: "",
+    cpus: 1,
+    mem_mib: 256,
+    console: false,
+    timeout_secs: 60,
+    stdin_console: false,
+    serial_stdin: false,
+    net: false,
+    balloon: false,
+    balloon_target_pages: None,
+    shutdown: false,
+    shutdown_after_secs: None,
+    kvp: false,
+    kvp_daemon_seconds: None,
+    probes: [],
+    follow: false,
+    timestamps: false,
+    verbose: false,
+    console_of_record: None,
+    framebuffer: None,
+    fb_snapshot: None,
+    fb_every_secs: None,
+    gpu: None,
+    net_switch: false,
+    net_peer: None,
+    unknown_msr: Fault,
+    guest_dialect: Linux,
+    ic_engine: false,
+    ic_host_shaped: false,
+    windows_disk: None,
+    netvsc_trailing_pad: None,
+    windows_frequency_msrs: false,
+    windows_reference_tsc: false,
+    tsc_hz: None,
+    multiboot: Some(
+        MultibootOptions {
+            kernel: <path>,
+            modules: [],
+            cmdline: "",
+        },
+    ),
+    legacy_irq: false,
+    multiboot_smp_tables: true,
+    ide_disk: None,
+    ide_compat: Strict,
+}
+config: VmConfig {
+    console: false,
+    console_input: [],
+    console_reply: [],
+    net: false,
+    balloon: false,
+    balloon_target_pages: None,
+    offer_profile: LinuxObserved,
+    offer_rdv: false,
+    disabled_services: [],
+    dialect: Linux,
+    shutdown: false,
+    shutdown_after: None,
+    kvp: false,
+    kvp_probe: false,
+    chipset: false,
+    legacy_irq: false,
+    legacy_pc: false,
+    com1_input: [],
+    ide: None,
+    ide_compat: Strict,
+    probe: [],
+    follow: None,
+    framebuffer: None,
+    extras: PciExtras {
+        gpu: None,
+        net_mac: None,
+    },
+    net_backend: None,
+    net_pump: None,
+    unknown_msr: Fault,
+    ic_engine: false,
+    ic_engine_config: EngineConfig {
+        profile: WindowsShaped,
+        heartbeat_interval_ms: 2000,
+        heartbeat_miss_limit: 5,
+        timesync_interval_ms: 30000,
+        allow_clock_step: false,
+        kvp_harvest_interval_ms: 60000,
+        kvp_reply_timeout_ms: 5000,
+        shutdown_timeout_ms: 60000,
+        max_events: 256,
+        max_pending_kvp: 16,
+        host_policy: HostPolicy {
+            heartbeat_backoff: false,
+            timesync_first_sample_syncs: false,
+            timesync_below4_samples: false,
+            kvp_push: false,
+            kvp_op_timeouts: false,
+            shutdown_host_shape: false,
+            strict_receive: false,
+            txn_from_one: false,
+            immediate_negotiation: false,
+        },
+    },
+    guest_clock: None,
+    windows_disk: None,
+    windows_netvsc: false,
+    netvsc_trailing_pad: 0,
+    netvsc_initial_link: None,
+    windows_display: false,
+    windows_frequency_msrs: false,
+    windows_reference_tsc: false,
+    tsc_hz: None,
+    multiboot: Some(
+        MultibootBoot {
+            kernel_bytes: 12,
+            modules: 0,
+            cmdline_bytes: 0,
+            ram_mib: 256,
+        },
+    ),
+    multiboot_smp_tables: true,
+    legacy_nic: None,
+    hypercall_profile: LinuxObserved,
+}
+derived:
+  ram_limit_mib: 4076
+  mem_bytes: 268435456
+  offer_profile: LinuxObserved
+  hypercall_profile: LinuxObserved
+  ic_profile: LinuxObserved
+  ic_engine_enabled: false
+  pci_devices: PciDevices { console: false, console_input: [], console_reply: [], net: false, balloon: false, balloon_target_pages: None }
+  extras_any: false
+checks:
+  check_multiboot: ok
+  check_multiboot_smp(1): ok
+  check_legacy: ok
+  check_windows: ok
 
 === mb-smp-tables-without-multiboot
 args: run --kernel kernel --cpus 2 --multiboot-smp-tables

@@ -308,18 +308,6 @@ fn the_scanning_kernel_assembles_and_has_a_multiboot_header() {
 }
 
 #[test]
-fn one_cpu_with_the_smp_tables_is_a_usage_error_before_any_partition() {
-    let out = run_with_cpus("one", "1");
-    assert_eq!(out.code, Some(2), "{}", out.stderr);
-    assert!(
-        out.stderr
-            .contains("--multiboot-smp-tables needs --cpus of at least 2"),
-        "{}",
-        out.stderr
-    );
-}
-
-#[test]
 #[ignore = "needs a partition: owner approved 2026-12-20"]
 fn multiboot_smp_tables_two_cpus_are_found_by_a_scan() {
     check_found(&run_with_cpus("two", "2"), 2);

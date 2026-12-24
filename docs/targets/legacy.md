@@ -1837,3 +1837,7 @@ One partition run on the owner's word typed in this chat ("Run it"), release bui
 - **What this supports:** 16.64's cause. With an RSDP the lookup of `/servers/acpi` no longer blocks `netdde`. That `acpi` itself stayed running was not looked at (**inferred**).
 
 **What stops it next (inference).** The mirror step needs a host outside the guest; the switch has only the peer (ARP, ICMP echo, DHCP), and this target has no external network. **Next, code:** `--multiboot-smp-tables` is refused with one processor, so a plain Hurd run still hangs on `netcfg`. Allowing it with `--cpus 1` (the tables list one processor) is the smallest change; no run with one-processor tables has been made.
+
+### 16.66 `--multiboot-smp-tables` is allowed with one processor (2026-12-23, no run)
+
+The two checks that asked for at least two processors (the command line's and `VmConfig::check_multiboot_smp`'s, with `multiboot_layout::smp_plan` behind them) now ask for at least one, so a plain Hurd run can have the ACPI tables of 16.65 listing its one processor. Off by default as before. Two cases of the resolved-configuration golden changed from a usage error to an accepted command line. Gates on a `git archive HEAD` copy plus the changed files: fmt, clippy `-D warnings` and doc exit 0; `cargo test --no-fail-fast` 3311 passed, 0 failed, 108 ignored. **No partition has run with one-processor tables**; the next run of the installer is `--cpus 1 --multiboot-smp-tables --legacy-nic ne2000`, on the owner's word.

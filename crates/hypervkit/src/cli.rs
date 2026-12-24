@@ -462,8 +462,7 @@ pub struct RunOptions {
     /// Attach the legacy interrupt devices (`--legacy-irq`: the chipset, the 8254 channel 0, the 8259 pair and a receive-capable
     /// COM1); needs `--multiboot-kernel`.
     pub legacy_irq: bool,
-    /// Place the MP and ACPI processor-discovery tables in the BIOS area (`--multiboot-smp-tables`); needs `--multiboot-kernel`
-    /// and `--cpus` of at least 2.
+    /// Place the MP and ACPI processor-discovery tables in the BIOS area (`--multiboot-smp-tables`); needs `--multiboot-kernel`.
     pub multiboot_smp_tables: bool,
     /// A read-only disk image on the legacy IDE channel (`--ide-disk`); needs `--legacy-irq`. Opened by `main`; the path
     /// appears in no report.
@@ -903,8 +902,8 @@ RUN OPTIONS:
     --multiboot-smp-tables  place an Intel MultiProcessor floating pointer and configuration table and an ACPI RSDP, RSDT,
                             XSDT and MADT in the BIOS area (0xE0000 to 0xFFFFF, reserved in the memory map) for the
                             --cpus processors, local APIC 0xFEE00000, I/O APIC 0xFEC00000, so a kernel that scans for
-                            them finds its application processors; off by default. **Unverified.** Needs
-                            --multiboot-kernel and --cpus of at least 2
+                            them finds its processors; off by default. A Hurd guest needs it even with one processor:
+                            without an RSDP its acpi server exits and is restarted for ever. Needs --multiboot-kernel
     --legacy-irq            attach the legacy interrupt devices: the 8254 channel 0, the 8259 pair and a
                             receive-capable COM1, with the chipset (I/O APIC, HPET, CMOS RTC); off by default. Needs
                             --multiboot-kernel
@@ -1376,9 +1375,6 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         )?)
         .unwrap_or(DEFAULT_CPUS),
     };
-    if multiboot_smp_tables && cpus < 2 {
-        return usage("--multiboot-smp-tables needs --cpus of at least 2");
-    }
     let mem_mib = mem_mib.map_or(Ok(DEFAULT_MEM_MIB), |v| {
         number("--mem-mib", v, MIN_MEM_MIB, MAX_MEM_MIB)
     })?;

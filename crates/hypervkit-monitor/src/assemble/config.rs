@@ -216,8 +216,8 @@ pub struct VmConfig {
     pub multiboot: Option<MultibootBoot>,
     /// Place the processor-discovery tables (an MP floating pointer and configuration table, and an RSDP with RSDT, XSDT and
     /// MADT) in the BIOS area 0xE0000 to 0xFFFFF for as many processors as the boot has, so a Multiboot kernel that scans
-    /// for them finds its application processors. `false` by default. Needs [`VmConfig::multiboot`] and at least two
-    /// processors ([`VmConfig::check_multiboot_smp`]). The local APIC is at 0xFEE00000 and the I/O APIC at the chipset's base.
+    /// for them finds its application processors. `false` by default. Needs [`VmConfig::multiboot`]
+    /// ([`VmConfig::check_multiboot_smp`]); one processor is allowed, and a Hurd guest needs the tables even then. The local APIC is at 0xFEE00000 and the I/O APIC at the chipset's base.
     /// **Unverified**: whether a kernel finds its processors through them is settled only by a partition run.
     pub multiboot_smp_tables: bool,
     /// A network card on a legacy PCI bus ([`crate::legacy_pci`], `docs/targets/legacy.md` 16.32): an NE2000 or an e1000 with its
@@ -494,7 +494,7 @@ impl VmConfig {
 
 impl VmConfig {
     /// Why [`VmConfig::multiboot_smp_tables`] cannot be honoured for a boot with `cpus` processors, if it cannot: it needs
-    /// [`VmConfig::multiboot`] and at least two processors. `Ok` when the field is unset.
+    /// [`VmConfig::multiboot`] and at least one processor. `Ok` when the field is unset.
     ///
     /// # Errors
     ///
@@ -506,9 +506,9 @@ impl VmConfig {
         if self.multiboot.is_none() {
             return Err("multiboot_smp_tables needs multiboot".to_owned());
         }
-        if cpus < 2 {
+        if cpus == 0 {
             return Err(format!(
-                "multiboot_smp_tables needs at least 2 processors, not {cpus}"
+                "multiboot_smp_tables needs at least 1 processor, not {cpus}"
             ));
         }
         Ok(())

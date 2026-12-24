@@ -1977,6 +1977,17 @@ fn multiboot_smp_tables_parses_with_a_multiboot_kernel_and_two_cpus_and_reaches_
 }
 
 #[test]
+fn multiboot_smp_tables_is_allowed_with_one_cpu() {
+    for cpus in [&[][..], &["--cpus", "1"][..]] {
+        let mut args = vec!["--multiboot-kernel", "k", "--multiboot-smp-tables"];
+        args.extend_from_slice(cpus);
+        let o = run(&args).unwrap();
+        assert_eq!(o.cpus, 1);
+        assert!(device_config(&o).multiboot_smp_tables);
+    }
+}
+
+#[test]
 fn multiboot_smp_tables_is_refused_without_its_prerequisites() {
     let table: &[(&[&str], &str)] = &[
         (
@@ -1986,20 +1997,6 @@ fn multiboot_smp_tables_is_refused_without_its_prerequisites() {
         (
             &["--kernel", "k", "--cpus", "2", "--multiboot-smp-tables"],
             "--multiboot-smp-tables needs --multiboot-kernel",
-        ),
-        (
-            &["--multiboot-kernel", "k", "--multiboot-smp-tables"],
-            "--multiboot-smp-tables needs --cpus of at least 2",
-        ),
-        (
-            &[
-                "--multiboot-kernel",
-                "k",
-                "--cpus",
-                "1",
-                "--multiboot-smp-tables",
-            ],
-            "--multiboot-smp-tables needs --cpus of at least 2",
         ),
         (
             &[
@@ -2023,7 +2020,7 @@ fn multiboot_smp_tables_is_refused_without_its_prerequisites() {
 fn the_help_text_describes_multiboot_smp_tables() {
     let help = help_text();
     assert!(help.contains("    --multiboot-smp-tables "), "{help}");
-    assert!(help.contains("--cpus of at least 2"), "{help}");
+    assert!(help.contains("even with one processor"), "{help}");
 }
 // ---- multiboot_smp_tables: end ----
 

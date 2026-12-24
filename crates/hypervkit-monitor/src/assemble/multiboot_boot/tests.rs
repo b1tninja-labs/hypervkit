@@ -478,7 +478,7 @@ fn without_the_smp_option_the_bios_area_is_untouched_and_the_report_is_unchanged
 
 #[test]
 fn the_tables_for_n_cpus_are_placed_in_the_bios_area_and_found_by_a_scan() {
-    for cpus in [2u8, 3, 4, 8, 64] {
+    for cpus in [1u8, 2, 3, 4, 8, 64] {
         let (_, mem, p) = smp_prepare(Some(cpus));
         let r = p.report.smp_tables.expect("placed");
         assert_eq!((r.cpus, r.base), (cpus, 0xE_0000));
@@ -596,19 +596,17 @@ fn the_bios_area_is_reserved_in_the_memory_map_the_guest_is_given() {
 }
 
 #[test]
-fn the_smp_tables_are_refused_below_two_cpus_and_the_refusal_writes_nothing() {
-    for cpus in [0u8, 1] {
-        let b = boot(Vec::new());
-        let mut mem = ram(&b);
-        let e = prepare_with_smp(&b, mem.as_mut_slice(), Some(cpus)).unwrap_err();
-        assert_eq!(e, MultibootBootError::SmpCpus(cpus));
-        assert!(e.to_string().contains("at least 2 processors"));
-        assert!(mem[0xE_0000..0x10_0000].iter().all(|b| *b == 0xEE));
-    }
+fn the_smp_tables_are_refused_for_no_cpu_and_the_refusal_writes_nothing() {
+    let b = boot(Vec::new());
+    let mut mem = ram(&b);
+    let e = prepare_with_smp(&b, mem.as_mut_slice(), Some(0)).unwrap_err();
+    assert_eq!(e, MultibootBootError::SmpCpus(0));
+    assert!(e.to_string().contains("at least 1 processor"));
+    assert!(mem[0xE_0000..0x10_0000].iter().all(|b| *b == 0xEE));
 }
 
 #[test]
-fn the_configuration_check_needs_multiboot_and_two_cpus() {
+fn the_configuration_check_needs_multiboot_and_a_cpu() {
     let c = VmConfig {
         multiboot_smp_tables: true,
         ..VmConfig::default()
@@ -622,7 +620,8 @@ fn the_configuration_check_needs_multiboot_and_two_cpus() {
         ..config()
     };
     assert_eq!(c.check_multiboot_smp(2), Ok(()));
-    assert!(c.check_multiboot_smp(1).unwrap_err().contains("at least 2"));
+    assert_eq!(c.check_multiboot_smp(1), Ok(()));
+    assert!(c.check_multiboot_smp(0).unwrap_err().contains("at least 1"));
     // Unset: nothing is checked, with any count.
     assert_eq!(config().check_multiboot_smp(1), Ok(()));
     assert_eq!(VmConfig::default().check_multiboot_smp(0), Ok(()));

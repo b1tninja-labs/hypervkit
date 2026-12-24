@@ -169,7 +169,7 @@ impl fmt::Display for MultibootBootError {
             Self::Entry(e) => write!(f, "multiboot: entry state refused ({e:?})"),
             Self::SmpCpus(n) => write!(
                 f,
-                "multiboot: the SMP tables need at least 2 processors, not {n}"
+                "multiboot: the SMP tables need at least 1 processor, not {n}"
             ),
             Self::SmpTables(e) => write!(f, "multiboot: the SMP tables were refused ({e})"),
             Self::SmpOverlap(what) => {
@@ -534,9 +534,9 @@ fn align16(n: u64) -> u64 {
 ///
 /// # Errors
 ///
-/// [`MultibootBootError::SmpCpus`] below two processors, [`MultibootBootError::SmpTables`] from the builder.
+/// [`MultibootBootError::SmpCpus`] for no processor, [`MultibootBootError::SmpTables`] from the builder.
 pub fn smp_plan(cpus: u8, ioapic_base: u32) -> Result<(SmpParams, Layout), MultibootBootError> {
-    if cpus < 2 {
+    if cpus == 0 {
         return Err(MultibootBootError::SmpCpus(cpus));
     }
     let mut params = SmpParams::new(u16::from(cpus));

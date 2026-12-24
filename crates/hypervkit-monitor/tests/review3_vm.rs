@@ -108,7 +108,7 @@ fn a_kernel_on_the_wsl_share_is_refused_as_a_network_path() {
 // pairwise disjoint, inside 0xE0000 to 0xFFFFF, and the MP floating pointer is 16-byte aligned inside the MP scan range.
 #[test]
 fn the_smp_tables_never_overlap_each_other_or_leave_the_bios_area() {
-    for cpus in (2u8..=8).chain([16, 64, 255]) {
+    for cpus in (1u8..=8).chain([16, 64, 255]) {
         let (params, layout) = smp_plan(cpus).unwrap();
         let blocks = hypervkit_boot::smp_tables::build(&params, &layout).unwrap();
         let mut spans: Vec<(u64, u64)> = blocks
@@ -128,7 +128,6 @@ fn the_smp_tables_never_overlap_each_other_or_leave_the_bios_area() {
         assert_eq!(fps % 16, 0);
         assert!((0xF_0000..0x10_0000).contains(&fps));
     }
-    assert!(smp_plan(1).is_err());
     assert!(smp_plan(0).is_err());
 }
 
