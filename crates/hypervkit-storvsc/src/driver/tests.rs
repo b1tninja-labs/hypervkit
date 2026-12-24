@@ -200,6 +200,32 @@ fn a_read_counts_in_the_blocks_the_disk_reports() {
 }
 
 #[test]
+fn a_short_inquiry_or_mode_sense_with_data_overrun_succeeds_and_a_short_read_does_not() {
+    let mut d = ready();
+    let end = |command: Option<(u64, Outgoing)>, d: &mut StorVsc, moved: u32| {
+        let (id, _) = command.unwrap();
+        let step = d.handle(&packet(0xb, id, &reply(64, &[(14, 0x12), (24, moved)])));
+        let [Event::Completed { status, .. }] = step.events[..] else {
+            panic!("{step:?}")
+        };
+        (status.is_success(), status.srb, status.transferred)
+    };
+    let inquiry = d.inquiry(1);
+    assert_eq!(end(inquiry, &mut d, 31), (true, 1, 31));
+    let empty = d.inquiry(1);
+    assert_eq!(end(empty, &mut d, 0), (false, 0x12, 0));
+    let sense = d.execute(&Command {
+        cdb: &[0x1a, 0, 0x3f, 0, 192, 0],
+        direction: Direction::In,
+        pages: &[1],
+        length: 192,
+    });
+    assert_eq!(end(sense, &mut d, 4), (true, 1, 4));
+    let read = d.read(0, 2, 512, &[1]);
+    assert_eq!(end(read, &mut d, 512), (false, 0x12, 512));
+}
+
+#[test]
 fn commands_that_do_not_fit_are_not_sent() {
     let mut d = StorVsc::new();
     assert!(d.inquiry(1).is_none(), "not ready");

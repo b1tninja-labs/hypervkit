@@ -21,6 +21,8 @@ const SRB_FLAG_DATA_OUT: u32 = 0x80;
 /// The `srb_status` bit that says sense data is valid.
 const SRB_AUTOSENSE: u8 = 0x80;
 const SCSI_CHECK_CONDITION: u8 = 2;
+/// `srb_status` data overrun, which a host also gives a reply shorter than was asked for.
+const SRB_DATA_OVERRUN: u8 = 0x12;
 
 /// Which way a command's data goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,7 +49,9 @@ pub struct Command<'a> {
 /// How a command ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Status {
-    /// `srb_status`; 1 is success.
+    /// `srb_status`; 1 is success. A short INQUIRY or MODE SENSE(6) answered with data overrun (`0x12`) reads as
+    /// success, as both observed guests take it (`docs/ghidra-scsi-boot-findings.md` section 3.3,
+    /// `docs/storvsc-from-kernel-image.md` section 10.3); `transferred` says how many bytes are good.
     pub srb: u8,
     /// `scsi_status`; 0 is GOOD, 2 is CHECK CONDITION.
     pub scsi: u8,
@@ -136,8 +140,8 @@ pub struct StorVsc {
     packet_len: usize,
     version: u16,
     max_transfer: u32,
-    /// Each outstanding command's id and the bytes it may move.
-    outstanding: Vec<(u64, u32)>,
+    /// Each outstanding command's id, the bytes it may move and its opcode.
+    outstanding: Vec<(u64, u32, u8)>,
 }
 
 impl Default for StorVsc {
@@ -190,7 +194,7 @@ impl StorVsc {
             return step;
         }
         self.init_id = 0;
-        for (id, _) in self.outstanding.drain(..) {
+        for (id, ..) in self.outstanding.drain(..) {
             step.events.push(Event::Aborted { id });
         }
         self.state = State::Rescinded;
@@ -223,14 +227,14 @@ impl StorVsc {
         } else if let Some(at) = self
             .outstanding
             .iter()
-            .position(|&(id, _)| id == packet.transaction_id)
+            .position(|&(id, ..)| id == packet.transaction_id)
         {
             // Only a completion of the command ends it.
             if operation == op::COMPLETE_IO && payload.len() >= INITIAL_PACKET_LEN {
-                let (id, asked) = self.outstanding.swap_remove(at);
+                let (id, asked, opcode) = self.outstanding.swap_remove(at);
                 step.events.push(Event::Completed {
                     id,
-                    status: status(payload, asked),
+                    status: status(payload, asked, opcode),
                 });
             }
         }
@@ -316,7 +320,7 @@ impl StorVsc {
         put(&mut p, 52, &flags.to_le_bytes());
         put(&mut p, 56, &TIMEOUT_SECONDS.to_le_bytes());
         let id = self.take_id();
-        self.outstanding.push((id, command.length));
+        self.outstanding.push((id, command.length, cdb[0]));
         let outgoing = if length == 0 {
             inband(id, p)
         } else {
@@ -423,8 +427,8 @@ fn inband(transaction_id: u64, payload: Vec<u8>) -> Outgoing {
     }
 }
 
-/// The `vm_srb` of a completion of at least [`INITIAL_PACKET_LEN`] bytes, for a command that may move `asked` bytes.
-fn status(p: &[u8], asked: u32) -> Status {
+/// The `vm_srb` of a completion of at least [`INITIAL_PACKET_LEN`] bytes, for a command of `opcode` that may move `asked` bytes.
+fn status(p: &[u8], asked: u32, opcode: u8) -> Status {
     let scsi = p[15];
     let transferred = word(p, 24).unwrap_or(0);
     let sense = (scsi == SCSI_CHECK_CONDITION && p[21] >= 14).then(|| Sense {
@@ -438,6 +442,16 @@ fn status(p: &[u8], asked: u32) -> Status {
     } else {
         (p[14], transferred)
     };
+    // The least of a short reply that says how long the whole is: INQUIRY's byte 4, MODE SENSE(6)'s header.
+    let usable = match opcode {
+        0x12 => Some(5),
+        0x1a => Some(4),
+        _ => None,
+    };
+    let short = srb & !SRB_AUTOSENSE == SRB_DATA_OVERRUN
+        && scsi == 0
+        && usable.is_some_and(|least| transferred >= least);
+    let srb = if short { SRB_SUCCESS } else { srb };
     Status {
         srb,
         scsi,
