@@ -775,6 +775,34 @@ impl Ne2k {
         }
     }
 
+    /// Whether a frame of `len` bytes would be lost now only for want of ring space: the receiver is running, the ring
+    /// could hold the frame once the guest has drained it, and it does not have the pages free yet. A caller that can
+    /// wait keeps the frame and offers it again. False for a frame the receiver would drop for any other reason.
+    pub fn rx_would_overflow(&self, len: usize) -> bool {
+        if !self.started || self.rcr & rcr::MON != 0 || len > MAX_RX_FRAME || !self.ring_is_valid()
+        {
+            return false;
+        }
+        let pages = Self::rx_pages(len);
+        pages < usize::from(self.pstop - self.pstart) && pages >= self.rx_free_pages()
+    }
+
+    /// Ring pages a frame of `len` bytes takes: `1 + (count >> 8)`, the figure `ei_receive` recomputes to check the
+    /// next-page byte (unconfirmed (from memory); it differs from a plain round-up only when `count` is a multiple of 256).
+    fn rx_pages(len: usize) -> usize {
+        1 + ((len.max(MIN_RX_PADDED) + RX_HEADER_LEN) >> 8)
+    }
+
+    /// Pages between CURR and BNRY. Only for a valid ring.
+    fn rx_free_pages(&self) -> usize {
+        let ring = usize::from(self.pstop - self.pstart);
+        if self.bnry >= self.curr {
+            usize::from(self.bnry - self.curr)
+        } else {
+            usize::from(self.bnry) + ring - usize::from(self.curr)
+        }
+    }
+
     /// Offer a frame (without FCS) to the receiver. Returns `true` when it went into the ring; otherwise it was
     /// dropped and exactly one counter says why. Needs the receiver started, the RCR monitor bit clear, the address
     /// filter satisfied and room in the ring (a full ring sets the overwrite interrupt bit and the missed-packet
@@ -806,16 +834,9 @@ impl Ne2k {
             return false;
         }
         let len = frame.len().max(MIN_RX_PADDED);
-        // Pages used: `1 + (count >> 8)`, the figure `ei_receive` recomputes to check the next-page byte
-        // (unconfirmed (from memory); it differs from a plain round-up only when `count` is a multiple of 256).
-        let pages = 1 + ((len + RX_HEADER_LEN) >> 8);
+        let pages = Self::rx_pages(len);
         let ring = usize::from(self.pstop - self.pstart);
-        let free = if self.bnry >= self.curr {
-            usize::from(self.bnry - self.curr)
-        } else {
-            usize::from(self.bnry) + ring - usize::from(self.curr)
-        };
-        if pages >= free {
+        if pages >= self.rx_free_pages() {
             bump(&mut self.counters.rx_overflow);
             self.isr |= isr::OVW;
             self.cntr[2] = self.cntr[2].saturating_add(1);

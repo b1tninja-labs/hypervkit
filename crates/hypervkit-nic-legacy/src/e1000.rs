@@ -488,6 +488,15 @@ impl E1000 {
             && self.rdh != self.rdt
     }
 
+    /// Whether a frame would be lost now only because the guest has posted no buffer: the receiver is enabled, the ring
+    /// is valid and RDH == RDT. A caller that can wait keeps the frame and offers it again.
+    pub fn rx_full(&self) -> bool {
+        self.rctl & RCTL_EN != 0
+            && self
+                .rx_ring()
+                .is_some_and(|(_, n)| self.rdh < n && self.rdh == self.rdt)
+    }
+
     /// Resets everything the CTRL.RST bit resets (`netdde 0x08089840` writes IMC, RCTL, TCTL then CTRL.RST). The
     /// EEPROM, the PHY registers, the link state, the counters and the I/O selector are kept; queued transmit
     /// frames are dropped. Unconfirmed (from memory): what a real reset keeps.

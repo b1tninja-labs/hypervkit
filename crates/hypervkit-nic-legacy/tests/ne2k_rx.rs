@@ -1,6 +1,7 @@
 //! The receive ring and the address filter.
 #![allow(clippy::cast_possible_truncation)]
 mod ne2k_common;
+use hypervkit_nic_legacy::ne2k::{MAX_RX_FRAME, Ne2k};
 use ne2k_common::{Driver, MAC, frame, mar_for};
 
 fn started(rcr: u8, mar: [u8; 8]) -> Driver {
@@ -139,4 +140,22 @@ fn a_ring_the_guest_programmed_badly_refuses_every_frame() {
     assert!(!d.nic.receive(&frame(MAC, 60)));
     d.out(3, 0x7f);
     assert!(d.nic.receive(&frame(MAC, 60)));
+}
+
+#[test]
+fn would_overflow_is_true_exactly_while_the_ring_has_no_room() {
+    let mut d = started(0x04, [0; 8]);
+    let f = frame(MAC, 1500);
+    let mut accepted = 0;
+    while !d.nic.rx_would_overflow(f.len()) {
+        assert!(d.nic.receive(&f));
+        accepted += 1;
+    }
+    assert_eq!(accepted, 8);
+    assert_eq!(d.nic.counters().rx_overflow, 0, "asking changes nothing");
+    assert_eq!(d.rx_poll().len(), 8);
+    assert!(!d.nic.rx_would_overflow(f.len()));
+    // A frame no drain would make room for, or that is dropped for another reason, is not worth keeping.
+    assert!(!d.nic.rx_would_overflow(MAX_RX_FRAME + 1));
+    assert!(!Ne2k::new(MAC).rx_would_overflow(f.len()));
 }

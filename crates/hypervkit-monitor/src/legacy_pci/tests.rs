@@ -382,6 +382,32 @@ mod datapath {
     }
 
     #[test]
+    fn frames_wait_at_the_link_while_the_card_has_no_buffer_and_arrive_in_order() {
+        let (mut pci, shared, mut mem) = rig(LegacyNicKind::E1000);
+        setup_rx(&mut pci, &mut mem);
+        // Seven buffers are posted (RDH 0, RDT 7).
+        for tag in 0..10 {
+            shared.lock().unwrap().inbox.push_back(frame(tag));
+        }
+        pci.pump(&mut mem);
+        pci.pump(&mut mem);
+        assert_eq!(pci.counters().rx_frames, 7);
+        assert_eq!(pci.counters().rx_dropped, 0);
+        assert_eq!(shared.lock().unwrap().inbox.len(), 2, "one more is held");
+        // The driver gives three buffers back.
+        wr(&mut pci, &mut mem, e::RDT, 2);
+        pci.pump(&mut mem);
+        assert_eq!(pci.counters().rx_frames, 10);
+        assert_eq!(pci.counters().rx_dropped, 0);
+        // The eighth frame went into slot 7, the last two into slots 0 and 1.
+        for (slot, tag) in [(7, 7), (0, 8), (1, 9)] {
+            let mut got = vec![0u8; 60];
+            assert!(mem.read(RX_BUF + slot * 0x800, &mut got));
+            assert_eq!(got, frame(tag), "slot {slot}");
+        }
+    }
+
+    #[test]
     fn without_a_link_or_with_a_refusing_one_transmitted_frames_are_counted_and_dropped() {
         let (mut pci, shared, mut mem) = rig(LegacyNicKind::E1000);
         setup_tx(&mut pci, &mut mem);
@@ -405,8 +431,8 @@ mod datapath {
 
     #[test]
     fn one_pump_moves_a_bounded_number_of_frames_and_the_rest_wait() {
+        // The receiver is off, so the card refuses every frame outright rather than making it wait for room.
         let (mut pci, shared, mut mem) = rig(LegacyNicKind::E1000);
-        setup_rx(&mut pci, &mut mem);
         {
             let mut s = shared.lock().unwrap();
             for n in 0..200u8 {
@@ -415,8 +441,7 @@ mod datapath {
         }
         pci.pump(&mut mem);
         let c = pci.counters();
-        assert_eq!(c.rx_frames + c.rx_dropped, MAX_PUMP_FRAMES as u64);
-        assert!(c.rx_frames <= 7, "only seven buffers were posted: {c:?}");
+        assert_eq!(c.rx_dropped, MAX_PUMP_FRAMES as u64);
         assert!(c.pump_budget_hits >= 1);
         assert_eq!(shared.lock().unwrap().inbox.len(), 200 - MAX_PUMP_FRAMES);
     }

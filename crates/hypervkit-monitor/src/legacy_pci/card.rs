@@ -22,6 +22,9 @@ pub struct LegacyPci {
     pub(super) nic: Nic,
     pub(super) counters: LegacyPciCounters,
     pub(super) link: Option<Box<dyn LegacyLink>>,
+    /// A frame taken from the link that the card had no room for yet. While it waits no other is taken, so the rest
+    /// stay queued at the link (whose queue is bounded).
+    held: Option<Vec<u8>>,
     /// The guest's last write to the configuration address port, kept to tell which function a data access addresses.
     pub(super) cf8: u32,
     /// The first [`MAX_CONFIG_TRACE`] configuration accesses to the card's slot.
@@ -59,6 +62,7 @@ impl LegacyPci {
             nic,
             counters: LegacyPciCounters::default(),
             link: None,
+            held: None,
             cf8: 0,
             trace: Vec::new(),
         };
@@ -341,9 +345,21 @@ impl LegacyPci {
         }
         let mut budget = MAX_PUMP_FRAMES;
         while budget > 0 {
-            let Some(frame) = self.link.as_mut().and_then(|l| l.take()) else {
+            let next = self
+                .held
+                .take()
+                .or_else(|| self.link.as_mut().and_then(|l| l.take()));
+            let Some(frame) = next else {
                 break;
             };
+            let no_room = match &self.nic {
+                Nic::Ne2k(n) => n.rx_would_overflow(frame.len()),
+                Nic::E1000(n) => n.rx_full(),
+            };
+            if no_room {
+                self.held = Some(frame);
+                break;
+            }
             budget -= 1;
             let taken = match &mut self.nic {
                 Nic::Ne2k(n) => n.receive(&frame),
