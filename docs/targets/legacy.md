@@ -1841,3 +1841,9 @@ One partition run on the owner's word typed in this chat ("Run it"), release bui
 ### 16.66 `--multiboot-smp-tables` is allowed with one processor (2026-12-23, no run)
 
 The two checks that asked for at least two processors (the command line's and `VmConfig::check_multiboot_smp`'s, with `multiboot_layout::smp_plan` behind them) now ask for at least one, so a plain Hurd run can have the ACPI tables of 16.65 listing its one processor. Off by default as before. Two cases of the resolved-configuration golden changed from a usage error to an accepted command line. Gates on a `git archive HEAD` copy plus the changed files: fmt, clippy `-D warnings` and doc exit 0; `cargo test --no-fail-fast` 3311 passed, 0 failed, 108 ignored. **No partition has run with one-processor tables**; the next run of the installer is `--cpus 1 --multiboot-smp-tables --legacy-nic ne2000`, on the owner's word.
+
+### 16.67 One processor with ACPI tables: the installer reaches the mirror choice (2026-12-23, one partition, owner's word in chat)
+
+One partition run on the owner's word typed in this chat ("Run it"), release build of ebfc2a5's code, the arguments of 16.65 with `--cpus 1 --multiboot-smp-tables` (`r35_run.py`, scratchpad): 1024 MiB, 420 s, the in-process switch, no disk, nothing typed in a shell. Exit 0, 314,024 exits, six Enters. `multiboot smp tables: 1 cpus at 0x000e0000`; the card `io 1388`, `tx 14 rx 2`; the peer `dhcp offer 1 ack 1`; the screens go through name servers, hostname and domain name to **"Choose a mirror of the Debian archive"**, as in 16.65. This confirms 16.66 and closes the `netcfg` stall for a one-processor Hurd guest started with `--multiboot-smp-tables`.
+
+**Next, an owner decision.** The mirror step needs a host that serves the Debian archive, and the switch has only the peer (ARP, ICMP echo, DHCP; no DNS, no HTTP) and no outside network. A disk for the installer to write to is also not attached (the IDE model is read-only).
