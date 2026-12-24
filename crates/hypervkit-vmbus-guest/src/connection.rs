@@ -8,6 +8,10 @@ use hypervkit_vmbus_protocol::message::{
     gpadl_messages, gpadl_teardown, request_offers, unload,
 };
 
+const VERSION_2_4: u32 = 2 << 16 | 4;
+const VERSION_3_0: u32 = 3 << 16;
+const VERSION_6_0: u32 = 6 << 16;
+
 /// The most offers the guest keeps. An offer for a new relid beyond this is ignored. The driver's choice.
 pub const MAX_OFFERS: usize = 256;
 
@@ -18,6 +22,9 @@ pub enum Event {
     VersionAccepted(u32),
     /// The host refused every version the guest offered; the connection is idle again.
     VersionsExhausted,
+    /// The host took a version from 2.4 up but reported this non-zero connection state. No other version is tried and
+    /// the connection is idle again, as the Windows guest ends its negotiation.
+    ConnectionRefused(u8),
     /// An offer arrived (or replaced the one with this relid).
     Offered(u32),
     /// The host has sent the offers it had when asked.
@@ -89,6 +96,9 @@ struct Channel {
 #[derive(Clone, Debug)]
 pub struct Connection {
     contact: InitiateContact,
+    /// The caller's feature flags and interrupt page; each version's INITIATE_CONTACT takes the one it has a field for.
+    feature_flags: u32,
+    interrupt_page: u32,
     newest: u32,
     state: State,
     /// From the accepted VERSION_RESPONSE; read through [`Connection::message_connection_id`].
@@ -106,7 +116,8 @@ pub struct Connection {
 impl Connection {
     /// An idle connection. `contact` supplies every field of INITIATE_CONTACT but the version (the target processor and
     /// the pages are the caller's to choose); the walk starts at the newest version not above `contact.version`, or at
-    /// the newest of all if that is 0.
+    /// the newest of all if that is 0. The feature flags are sent from version 6.0 and the interrupt page below 3.0,
+    /// each zero otherwise, as the Windows guest does.
     #[must_use]
     pub fn new(contact: InitiateContact) -> Self {
         let newest = if contact.version == 0 {
@@ -115,6 +126,8 @@ impl Connection {
             contact.version
         };
         Self {
+            feature_flags: contact.feature_flags,
+            interrupt_page: contact.interrupt_page,
             contact,
             newest,
             state: State::Idle,
@@ -180,7 +193,18 @@ impl Connection {
         let index =
             (from..SUPPORTED_VERSIONS.len()).find(|&i| SUPPORTED_VERSIONS[i] <= self.newest)?;
         self.state = State::Contacting(index);
-        self.contact.version = SUPPORTED_VERSIONS[index];
+        let version = SUPPORTED_VERSIONS[index];
+        self.contact.version = version;
+        self.contact.feature_flags = if version >= VERSION_6_0 {
+            self.feature_flags
+        } else {
+            0
+        };
+        self.contact.interrupt_page = if version < VERSION_3_0 {
+            self.interrupt_page
+        } else {
+            0
+        };
         Some(self.contact.to_message())
     }
 
@@ -197,6 +221,10 @@ impl Connection {
                 };
                 if r.accepted {
                     let version = SUPPORTED_VERSIONS[index];
+                    if version >= VERSION_2_4 && r.connection_state != 0 {
+                        self.state = State::Idle;
+                        return Step::of(Event::ConnectionRefused(r.connection_state));
+                    }
                     self.state = State::Connected(version);
                     self.message_connection_id = r.message_connection_id;
                     return Step {
@@ -428,6 +456,57 @@ mod tests {
         assert_eq!(c.message_connection_id(), Some(0x1234), "UNLOAD goes there");
         c.handle(&message::unload_response());
         assert_eq!(c.message_connection_id(), None);
+    }
+
+    #[test]
+    fn a_connection_state_from_2_4_up_ends_the_negotiation() {
+        for (ceiling, refused) in [(0, true), (2 << 16 | 4, true), (1 << 16 | 1, false)] {
+            let mut c = Connection::new(InitiateContact {
+                version: ceiling,
+                ..InitiateContact::default()
+            });
+            assert!(c.connect().is_some());
+            let mut response = VersionResponse::new(true);
+            response.connection_state = 1;
+            let step = c.handle(&response.to_message());
+            if refused {
+                assert_eq!(step, Step::of(Event::ConnectionRefused(1)));
+                assert_eq!(c.version(), None);
+                assert!(c.connect().is_some(), "idle again");
+            } else {
+                assert_eq!(step.event, Some(Event::VersionAccepted(ceiling)));
+            }
+        }
+    }
+
+    #[test]
+    fn each_version_sends_only_the_fields_it_has() {
+        let mut c = Connection::new(InitiateContact {
+            interrupt_page: 5,
+            feature_flags: 0x10,
+            ..InitiateContact::default()
+        });
+        let mut next = c.connect();
+        let mut seen = 0;
+        while let Some(message) = next {
+            // Version at +8, interrupt page at +0x10, feature flags at +0x14.
+            let word = |at| u32::from_le_bytes(message[at..at + 4].try_into().unwrap());
+            let version = word(8);
+            assert_eq!(
+                (word(0x10), word(0x14)),
+                (
+                    if version < 3 << 16 { 5 } else { 0 },
+                    if version >= 6 << 16 { 0x10 } else { 0 }
+                ),
+                "{version:#x}"
+            );
+            seen += 1;
+            next = c
+                .handle(&VersionResponse::new(false).to_message())
+                .send
+                .pop();
+        }
+        assert_eq!(seen, SUPPORTED_VERSIONS.len());
     }
 
     #[test]

@@ -332,11 +332,15 @@ impl InitiateContact {
     }
 }
 
-/// VERSION_RESPONSE: accepted byte at +8, message connection id at +0xC, feature flags at +0x14.
+/// VERSION_RESPONSE: accepted byte at +8, connection state byte at +9, message connection id at +0xC, feature flags at
+/// +0x14.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VersionResponse {
     /// Whether the host accepted the version.
     pub accepted: bool,
+    /// Connection state at +9. From version 2.4 the Windows guest goes on only if it is 0
+    /// (`docs/ghidra-vmbus-guest-findings.md` section 2).
+    pub connection_state: u8,
     /// Message connection id at +0xC (1 in the prototype).
     pub message_connection_id: u32,
     /// Feature flags at +0x14.
@@ -349,6 +353,7 @@ impl VersionResponse {
     pub fn new(accepted: bool) -> Self {
         Self {
             accepted,
+            connection_state: 0,
             message_connection_id: 1,
             feature_flags: 0,
         }
@@ -359,6 +364,7 @@ impl VersionResponse {
     pub fn to_message(&self) -> Vec<u8> {
         let mut body = [0u8; 16];
         body[0] = u8::from(self.accepted);
+        body[1] = self.connection_state;
         body[4..8].copy_from_slice(&self.message_connection_id.to_le_bytes());
         body[12..16].copy_from_slice(&self.feature_flags.to_le_bytes());
         channel_message(kind::VERSION_RESPONSE, &body)
@@ -367,6 +373,7 @@ impl VersionResponse {
     fn parse(m: &[u8]) -> Option<Self> {
         Some(Self {
             accepted: *m.get(8)? != 0,
+            connection_state: *m.get(9)?,
             message_connection_id: u32_at(m, 0xc)?,
             feature_flags: u32_at(m, 0x14)?,
         })
