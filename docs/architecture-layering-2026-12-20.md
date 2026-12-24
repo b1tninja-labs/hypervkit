@@ -588,3 +588,10 @@ author judged the first reading the one that keeps one name per machine; **flagg
   only because of `lib.rs` and the module table; that the margin for the exit-loop measurement can be set when its baseline is recorded;
   the layer assignment of every `hvmkit-vm` module (to be written down when M1 lands); the names `machine`, `platform` and
   `guest_interface` for the directories.
+
+## Sides (added 2026-12-23)
+
+The layers above say what a crate may name. The refactor of `docs/refactor-plan-2026-12-23.md` added a second axis,
+the side a crate runs on (protocol, common, host, guest, client), so that guest and client code can be built without
+the worker. Both are checked by `hypervkit-monitor/tests/layer_check.rs`; the current map is "Sides and crates" in
+`docs/layout.md`, and crate names in the text above are those of its date.
