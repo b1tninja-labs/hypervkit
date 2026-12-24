@@ -1788,3 +1788,15 @@ No partition run. The installer's initrd (`mini-20260314/x/boot/initrd.gz`, read
 | the `continuing` line, then driver lines and card `io` above 256 | the `acpi` lookup was the whole stall; the next work is the card model against a real driver, and then `acpi` itself |
 | the `continuing` line, then silence and `io` 256 | a second stall after `irqhelp_init`; read its stack from a dump as in 16.59 |
 | no line at all | `netdde` stops before `irqhelp_init` in this instance, or `/dev/console` shows nothing (16.50 cannot tell these apart) |
+
+### 16.62 The `rm /servers/acpi` experiment did not run: `rm` itself never returned (2026-12-23, one partition, owner's word in chat)
+
+One partition run on the owner's word typed in this chat ("Run it"), release build of 69b36e0 (16.61 changed only this file), the arguments of 16.36 (ne2000, 1024 MiB, one processor, 420 s, the in-process switch, no disk, three Enters, `--dump-guest`), with the commands of 16.61 in the second window at about 232 s (`r30_run.py`, scratchpad). Ended at the deadline, exit 0, 225,572 exits.
+
+- `showtrans /servers/acpi` printed `/hurd/acpi`.
+- `rm /servers/acpi; echo RM-$?` printed nothing: no `RM-` line, and the two commands typed after it show only as input echo. The shell was blocked in `rm`, so **the second `netdde` was never started** and 16.61's decision table does not apply. No `irqhelp` line appears in the serial stream.
+- The card was not driven, as in the earlier runs: `config reads 11 writes 2`, trace of 13, `io 256`, `tx 0 rx 0`; switch frames 0.
+- **Reading (inference, unconfirmed).** `netdde` (the string `/hurd/netdde(3608)` is in the dump) was already waiting in its lookup, and the file system holds the node while it starts the translator, so `rm`'s own lookup of it waits behind the same start. Whether `rm` would also hang with no lookup pending is not shown.
+- The dump also holds `/hurd/acpi(<pid>)` strings with several different pids; whether these are several starts or stale text was not read.
+
+**Next, needs the owner's word (one partition run).** Remove the node at the first dialog, before `netcfg` starts `netdde`; `netcfg`'s own `netdde` is then the test, and the card line answers it (`r31_run.py`, scratchpad: the same arguments; it also greps the syslog and starts a second `netdde` on the console at the end, to see the `continuing` line).
