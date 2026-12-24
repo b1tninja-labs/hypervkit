@@ -58,6 +58,25 @@ fn the_ring_wraps_and_the_driver_reads_across_the_wrap() {
 }
 
 #[test]
+fn a_boundary_one_page_under_the_ring_is_an_empty_ring() {
+    let mut d = started(0x04, [0; 8]);
+    // Read one frame at a time until one ends exactly at PSTOP: the next starts at PSTART and BNRY is under it.
+    let mut wrapped = false;
+    for i in 0..200usize {
+        assert!(d.nic.receive(&frame(MAC, 300)), "frame {i}");
+        assert_eq!(d.rx_poll().len(), 1);
+        let r = d.nic.ring_registers();
+        if r.bnry + 1 == r.pstart {
+            wrapped = true;
+            assert!(d.nic.ring_is_valid());
+            assert!(!d.nic.rx_would_overflow(1500));
+        }
+    }
+    assert!(wrapped, "no frame ended at PSTOP: change the size");
+    assert_eq!(d.nic.counters().rx_bad_ring, 0);
+}
+
+#[test]
 fn an_undrained_ring_overflows_sets_the_bit_and_counts() {
     let mut d = started(0x04, [0; 8]);
     let mut accepted = 0;

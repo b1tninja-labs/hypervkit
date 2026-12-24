@@ -1877,3 +1877,13 @@ The script of 16.69 (`run4.py`) on the release build of 4ec1736, on the owner's 
 **Observed.** Both `InRelease` files arrived, then `sid/main hurd-i386 Packages` (15.7 MB) reached **12.7 MB (81%)** when the run ended, so `apt-get update` did not finish. The card: `tx 12246`, `rx 48558 (dropped 100)`; the NAT: 13,212,976 bytes to the guest, 3 connections, 0 timeouts; the switch: nothing refused, nothing left queued. The card's ports took 19,865,836 accesses (programmed I/O). The overlay: 25,368 sectors, 0 refused.
 
 This clears the stall of 16.69 and 16.70 and supports the reading in 16.70 (the driver itself was still not read). **Open:** the transfer is slow (apt showed roughly 20 to 90 kB/s), the 100 dropped frames are not explained, and no run has seen `apt-get update` finish.
+
+### 16.72 The download stopped because the card refused a ring the driver had set up (2026-12-24, one partition, owner's word in chat)
+
+The script of 16.69 (`run5.py`) on the release build of d8c613e, with counters for the card and the NAT, on the owner's word typed in this chat ("Run it"). Exit 0 at the deadline.
+
+**Observed.** `apt-get update` stopped at 188 kB of the package list and reported it could not connect. The card: `rx 241 (dropped 924)`, all 924 as `rx_bad_ring`; `rx_overflow 0`, `stops_with_unread 0`. The NAT: 13 retransmits, 6 duplicate acknowledgments, no zero-window acknowledgments.
+
+**Cause.** gnumach's `ei_receive` writes `next_frame - 1` to BNRY with no wrap check (read in a fork's copy, `flavioc/gnumach`, `linux/src/drivers/net/8390.c`). After a frame that ends at PSTOP that is `pstart - 1`, which the model called an invalid ring, so it refused every later frame and raised no interrupt for the driver to act on. The test driver had wrapped the value itself, so the tests did not see it. The model now accepts BNRY one page under the ring. Not yet run.
+
+**Open:** 16.71's run also counted 100 card drops and 194 retransmits; whether this was their cause is not known.
