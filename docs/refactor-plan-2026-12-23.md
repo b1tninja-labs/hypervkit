@@ -464,6 +464,8 @@ Core.
 
 **Step 25 as built** (decided by the session that runs this plan, not by the owner): `test-net` (default on) drops `-netport` and `-netpeer`. The options still parse; `--net-switch` is refused when the run starts, by the feature's name (`--net-peer` and `--net-dhcp` need it). The rest of `netsim` moved to `netsim/sim.rs`. `netport`'s `virtio` and `netvsp` features, in section 6's table and matrix but in no row of this one, are a second commit.
 
+**Step 25, `netport`** (same): `virtio` and `netvsp` (both default on) drop that NIC crate; `SwitchBackend` is in `netport/src/virtio.rs`, and the netvsc port, sink and pump are in `vsp.rs`. The integration tests are built with the features they use.
+
 Steps 4 to 9 take the shared formats out before later steps reshape the host code around them. Steps 27 to 32 are the guest drivers; they need steps 4, 5 and 7 (the
 disk round trip also 12) and may run earlier. Each ends by updating the crate map. `-client`, `-worker` and the agents are not steps here: each appears with its
 design stage (D:470-473), with content. Step 14 is due before the client's `console_attach`.

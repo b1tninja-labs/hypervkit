@@ -4,6 +4,7 @@
 //! (what the responder wraps in a RNDIS packet and publishes). Both seams are tested against the responder
 //! itself in `hypervkit-monitor`; this file tests the wiring.
 
+#![cfg(all(feature = "virtio", feature = "netvsp"))] // the far end of each exchange is a virtio guest
 #![allow(clippy::cast_possible_truncation, clippy::many_single_char_names)]
 
 mod common;

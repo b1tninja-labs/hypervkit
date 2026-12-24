@@ -2,6 +2,7 @@
 //! reset and the guest's queue, teardown, the tick guards and the virtio backend's reset. No partition. The
 //! thread tests use fixed iteration counts and barriers, and no sleeps.
 
+#![cfg(all(feature = "virtio", feature = "netvsp"))]
 #![allow(clippy::cast_possible_truncation)]
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

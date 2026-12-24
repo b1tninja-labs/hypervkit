@@ -1,6 +1,7 @@
 //! Two or more virtio-net devices, driven like `hypervkit-virtio/tests/net_driver.rs` drives one, talking
 //! through the in-process switch. No guest, no partition.
 
+#![cfg(feature = "virtio")]
 #![allow(clippy::cast_possible_truncation, clippy::many_single_char_names)]
 
 mod common;

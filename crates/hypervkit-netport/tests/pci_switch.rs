@@ -3,6 +3,8 @@
 //! and `SwitchHandle::pump` between them. The guest side is a minimal driver over the BAR, as in
 //! `hypervkit-monitor`'s `pci_host` tests.
 
+#![cfg(feature = "virtio")]
+
 use hypervkit_monitor::IoAccess;
 use hypervkit_monitor::pci_host::{FIRST_DEVICE_SLOT, MEM64_BASE, PciExtras};
 use hypervkit_monitor::{PciDevices, PciHost};

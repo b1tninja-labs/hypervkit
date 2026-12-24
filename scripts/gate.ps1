@@ -51,7 +51,9 @@ if ($Features) {
     $cells = @(
         @('hypervkit-monitor', ''), @('hypervkit-monitor', 'legacy-nic'),
         @('hypervkit-blk', ''), @('hypervkit-blk', 'file'),
-        @('hypervkit', ''), @('hypervkit', 'test-net')
+        @('hypervkit', ''), @('hypervkit', 'test-net'),
+        @('hypervkit-netport', ''), @('hypervkit-netport', 'virtio'),
+        @('hypervkit-netport', 'netvsp'), @('hypervkit-netport', 'virtio,netvsp')
     )
     foreach ($cell in $cells) {
         $of = @('-p', $cell[0], '--no-default-features')
