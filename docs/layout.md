@@ -26,6 +26,7 @@ and does no I/O. Host crates may dev-depend on guest crates for round trips; not
 | common | `mem`, `netswitch`, `machine`, `initrd`, `term`, `winsys` | guest memory (`no_std`); the Ethernet switch; machine profiles; initramfs builder and tool; console filters; console modes (`unsafe`) |
 | guest | `vmbus-guest` | the guest side of VMBus: connection, GPADLs, open and close, page allocator, rings (`no_std`); checked only against our own host |
 | guest | `netvsc` | the network driver: NVSP, buffers, RNDIS, frames (`no_std`); checked against the notes and our own host |
+| guest | `storvsc` | the storage driver: initialisation, SCSI commands, INQUIRY, capacity, reads (`no_std`); checked against the notes and our own host |
 | host | `whv` | WHP bindings (`unsafe`) |
 | host | `monitor` | runs a guest: `assemble` builds the devices, `vm/` drives them through the `Device` and `VmbusPlugin` traits and names no device type |
 | host | `vmbus`, `netvsp`, `storvsp`, `vmui`, `ic` | the VMBus host and hypercall decoder; network, storage, display and input, integration components |

@@ -1,0 +1,16 @@
+[package]
+name = "hypervkit-storvsc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-storvsc: the guest driver of the synthetic SCSI device (init, INQUIRY, capacity, reads); no_std, no I/O"
+publish = false
+
+[dependencies]
+hypervkit-storvsc-protocol = { path = "../hypervkit-storvsc-protocol" }
+hypervkit-vmbus-guest = { path = "../hypervkit-vmbus-guest" }
+hypervkit-vmbus-protocol = { path = "../hypervkit-vmbus-protocol" }
+
+[lints]
+workspace = true

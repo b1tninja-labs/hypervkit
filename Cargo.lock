@@ -182,6 +182,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hypervkit-storvsc"
+version = "0.1.0"
+dependencies = [
+ "hypervkit-storvsc-protocol",
+ "hypervkit-vmbus-guest",
+ "hypervkit-vmbus-protocol",
+]
+
+[[package]]
 name = "hypervkit-storvsc-protocol"
 version = "0.1.0"
 dependencies = [
