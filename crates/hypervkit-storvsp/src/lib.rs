@@ -114,6 +114,7 @@
 #![allow(clippy::doc_markdown)] // register and protocol names are prose, not code
 #![cfg_attr(test, allow(clippy::assert_is_empty))]
 
+use std::any::Any;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
@@ -122,6 +123,7 @@ use hypervkit_storvsc_protocol::{
     SRB_SUCCESS, STATUS_REVISION_MISMATCH, VSTOR_PACKET_LEN, check_condition_completion,
     completion, enumerate_bus_payload, op,
 };
+use hypervkit_vmbus::plugin::{PluginOffer, VmbusPlugin, Waker};
 use hypervkit_vmbus::probe::{ProbeMemory, ProbeResponder, Reply};
 use hypervkit_vmbus_protocol::packet::{Packet, PacketKind};
 
@@ -867,6 +869,66 @@ impl ProbeResponder for DiskReporting {
 
     fn on_poll(&mut self, memory: &mut ProbeMemory<'_>) -> Vec<Reply> {
         self.inner.on_poll(memory)
+    }
+}
+
+/// A read-only disk as a [`VmbusPlugin`]: one SCSI channel, and the counters its responder publishes.
+pub struct StorVspPlugin {
+    instance: [u8; 16],
+    name: &'static str,
+    profile: StorProfile,
+    disk: Option<disk::ReadOnlyDisk>,
+    stats: Arc<Mutex<StorVspStats>>,
+    disk_stats: Arc<Mutex<DiskStats>>,
+}
+
+impl StorVspPlugin {
+    /// A device that serves `disk` on a channel of this instance and name.
+    #[must_use]
+    pub fn new(
+        instance: [u8; 16],
+        name: &'static str,
+        profile: StorProfile,
+        disk: disk::ReadOnlyDisk,
+    ) -> Self {
+        Self {
+            instance,
+            name,
+            profile,
+            disk: Some(disk),
+            stats: Arc::default(),
+            disk_stats: Arc::default(),
+        }
+    }
+
+    /// The responder's counters and the disk's, as last published.
+    #[must_use]
+    pub fn counters(&self) -> (StorVspStats, DiskStats) {
+        (
+            self.stats.lock().map(|s| *s).unwrap_or_default(),
+            self.disk_stats.lock().map(|s| *s).unwrap_or_default(),
+        )
+    }
+}
+
+impl VmbusPlugin for StorVspPlugin {
+    fn offers(&mut self, _wake: Waker) -> Vec<PluginOffer> {
+        let Some(disk) = self.disk.take() else {
+            return Vec::new();
+        };
+        let responder = StorVsp::with_shared_stats(Arc::clone(&self.stats))
+            .with_profile(self.profile)
+            .with_read_only_disk(disk);
+        vec![PluginOffer {
+            class: SCSI_CLASS,
+            instance: self.instance,
+            name: self.name,
+            responder: Box::new(DiskReporting::new(responder, Arc::clone(&self.disk_stats))),
+        }]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }
 

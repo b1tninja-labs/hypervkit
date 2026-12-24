@@ -136,7 +136,9 @@ pub use sink::{CountingSink, FrameSink, FrameSummary, SharedSink};
 mod link;
 pub use link::{InjectRefused, NetVspLink};
 mod messages;
+mod plugin;
 mod responder;
+pub use plugin::NetVspPlugin;
 pub use responder::NetVspResponder;
 #[cfg(test)]
 mod tests;

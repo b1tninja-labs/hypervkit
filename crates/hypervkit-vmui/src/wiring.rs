@@ -14,8 +14,10 @@ use crate::hid::{
 use crate::proto::hid::{HidIds, KeyInfo};
 use crate::proto::{HID_CLASS, KEYBOARD_CLASS, VIDEO_CLASS};
 use crate::video::{Mode, SynthVideo, VideoConfig, VideoStats};
+use hypervkit_vmbus::plugin::{PluginOffer, VmbusPlugin};
 use hypervkit_vmbus::probe::{ProbeMemory, ProbeResponder, Reply};
 use hypervkit_vmbus_protocol::packet::Packet;
+use std::any::Any;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -168,6 +170,67 @@ impl DisplayWiring {
             events_queued: s.events_queued,
             events_dropped: s.events_dropped,
         }
+    }
+}
+
+/// The video, pointer and keyboard channels as one [`VmbusPlugin`].
+pub struct DisplayPlugin {
+    wiring: DisplayWiring,
+    channels: Option<[DisplayChannel; 3]>,
+    wake: Option<Wake>,
+}
+
+impl DisplayPlugin {
+    /// The three responders, not yet offered.
+    #[must_use]
+    pub fn new() -> Self {
+        let (wiring, channels) = DisplayWiring::new();
+        Self {
+            wiring,
+            channels: Some(channels),
+            wake: None,
+        }
+    }
+
+    /// The handle host code injects events through; `None` before the channels were offered.
+    #[must_use]
+    pub fn input(&self) -> Option<DisplayInput> {
+        self.wake
+            .as_ref()
+            .map(|wake| self.wiring.input(Arc::clone(wake)))
+    }
+
+    /// What the report shows.
+    #[must_use]
+    pub fn report(&self) -> DisplayReport {
+        self.wiring.report()
+    }
+}
+
+impl Default for DisplayPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VmbusPlugin for DisplayPlugin {
+    fn offers(&mut self, wake: Wake) -> Vec<PluginOffer> {
+        self.wake = Some(wake);
+        self.channels
+            .take()
+            .into_iter()
+            .flatten()
+            .map(|(ident, responder)| PluginOffer {
+                class: ident.class,
+                instance: ident.instance,
+                name: ident.name,
+                responder,
+            })
+            .collect()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }
 

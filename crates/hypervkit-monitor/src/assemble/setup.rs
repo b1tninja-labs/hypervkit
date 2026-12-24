@@ -5,16 +5,13 @@ use super::offers::{build_host, configured_services};
 use super::run_report::{ChannelSummary, RunReport, WindowsDiskReport};
 use crate::chipset_host::ChipsetHost;
 use crate::pci_host::PciHost;
-use crate::vm::{Ending, Monitor, Request, WakeReason};
+use crate::vm::{Ending, Monitor};
 use hypervkit_ic::EngineHost;
 use hypervkit_ic::engine::EngineConfig;
-use hypervkit_netvsc_protocol::NETWORK_CLASS;
-use hypervkit_netvsp::{NetVspLink, NetVspStats};
-use hypervkit_storvsc_protocol::SCSI_CLASS;
-use hypervkit_storvsp::disk::DiskStats;
-use hypervkit_storvsp::{DiskReporting, StorProfile, StorVsp, StorVspStats};
+use hypervkit_netvsp::{NetVspLink, NetVspPlugin, NetVspStats};
+use hypervkit_storvsp::{StorProfile, StorVspPlugin};
 use hypervkit_vmbus::probe::ProbeStats;
-use hypervkit_vmui::wiring::{DisplayInput, DisplayWiring};
+use hypervkit_vmui::wiring::{DisplayInput, DisplayPlugin};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -64,20 +61,14 @@ impl Monitor {
         if let Some(disk) = &config.windows_disk {
             match disk.make_disk() {
                 Ok(disk) => {
-                    let storvsc = Arc::new(Mutex::new(StorVspStats::default()));
-                    let disk_stats = Arc::new(Mutex::new(DiskStats::default()));
-                    let id =
-                        self.host
-                            .offer_probe(SCSI_CLASS, WINDOWS_DISK_INSTANCE, "windows-disk");
-                    let responder = StorVsp::with_shared_stats(Arc::clone(&storvsc))
-                        .with_profile(StorProfile::WindowsShaped)
-                        .with_read_only_disk(disk);
-                    self.host.set_probe_responder(
-                        id,
-                        Box::new(DiskReporting::new(responder, Arc::clone(&disk_stats))),
-                    );
-                    self.probes.push(id);
-                    self.windows_disk_stats = Some((storvsc, disk_stats));
+                    let mut plugin = Box::new(StorVspPlugin::new(
+                        WINDOWS_DISK_INSTANCE,
+                        "windows-disk",
+                        StorProfile::WindowsShaped,
+                        disk,
+                    ));
+                    self.attach(plugin.as_mut());
+                    self.windows_disk_stats = Some(plugin);
                 }
                 Err(error) => self
                     .vmbus_log
@@ -87,12 +78,14 @@ impl Monitor {
         if config.windows_netvsc {
             let shared = Arc::new(Mutex::new(NetVspStats::default()));
             let factory = config.netvsc_factory(NetVspLink::new(), Arc::clone(&shared));
-            let id =
-                self.host
-                    .offer_probe(NETWORK_CLASS, WINDOWS_NETVSC_INSTANCE, "windows-netvsc");
-            self.host.set_probe_responder(id, factory.make());
-            self.probes.push(id);
-            self.windows_netvsc_stats = Some(shared);
+            let mut plugin = Box::new(NetVspPlugin::new(
+                WINDOWS_NETVSC_INSTANCE,
+                "windows-netvsc",
+                factory,
+                shared,
+            ));
+            self.attach(plugin.as_mut());
+            self.windows_netvsc_stats = Some(plugin);
         }
         self.offer_windows_display(config);
     }
@@ -104,25 +97,18 @@ impl Monitor {
         if !config.windows_display {
             return;
         }
-        let (wiring, channels) = DisplayWiring::new();
-        for (ident, responder) in channels {
-            let id = self
-                .host
-                .offer_probe(ident.class, ident.instance, ident.name);
-            self.host.set_probe_responder(id, responder);
-            self.probes.push(id);
-        }
-        self.display = Some(wiring);
+        let mut plugin = Box::new(DisplayPlugin::new());
+        self.attach(plugin.as_mut());
+        self.display = Some(plugin);
     }
 
     /// The handle that injects pointer and key events, when the display channels were offered.
     pub(crate) fn display_input(&self) -> Option<DisplayInput> {
-        self.display.as_ref().map(|display| {
-            let requests = self.requests.clone();
-            display.input(Arc::new(move || {
-                let _ = requests.send(Request::Wake(WakeReason::Input));
-            }))
-        })
+        self.display
+            .as_ref()?
+            .as_any()
+            .downcast_ref::<DisplayPlugin>()?
+            .input()
     }
 
     /// The chipset's report, with one more line for a legacy network card when there is one (so the default report is as it was).
@@ -141,6 +127,7 @@ impl Monitor {
             })
     }
 
+    #[allow(clippy::too_many_lines)] // one field of the report at a time
     pub(crate) fn report(&self, ending: Ending, elapsed: Duration) -> RunReport {
         let now = self.clock.now();
         RunReport {
@@ -226,17 +213,24 @@ impl Monitor {
             msr: self.msrs.report(),
             net_pump_calls: self.net_pump_calls,
             engine: self.engine.as_ref().map(EngineHost::report),
-            windows_disk: self.windows_disk_stats.as_ref().map(|(storvsc, disk)| {
-                WindowsDiskReport {
-                    storvsc: storvsc.lock().map(|s| *s).unwrap_or_default(),
-                    disk: disk.lock().map(|s| *s).unwrap_or_default(),
-                }
-            }),
+            windows_disk: self
+                .windows_disk_stats
+                .as_ref()
+                .and_then(|p| p.as_any().downcast_ref::<StorVspPlugin>())
+                .map(|p| {
+                    let (storvsc, disk) = p.counters();
+                    WindowsDiskReport { storvsc, disk }
+                }),
             windows_netvsc: self
                 .windows_netvsc_stats
                 .as_ref()
-                .map(|s| s.lock().map(|s| *s).unwrap_or_default()),
-            display: self.display.as_ref().map(DisplayWiring::report),
+                .and_then(|p| p.as_any().downcast_ref::<NetVspPlugin>())
+                .map(NetVspPlugin::counters),
+            display: self
+                .display
+                .as_ref()
+                .and_then(|p| p.as_any().downcast_ref::<DisplayPlugin>())
+                .map(DisplayPlugin::report),
             // ---- mmio_refusals: begin (own block) ----
             mmio_refusals: self.mmio_refusals.clone(),
             // ---- mmio_refusals: end ----

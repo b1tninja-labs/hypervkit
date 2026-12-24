@@ -240,7 +240,6 @@ const MODULE_ALLOW: &[(&str, &str)] = &[
     ("chipset_host", "hypervkit-virtio"),
     ("pci_host", "hypervkit-virtio"),
     ("vm", "hypervkit-boot"),
-    ("vm", "hypervkit-netvsp"),
     ("vm", "hypervkit-vmbus"),
     // 2026-12-23: the VMBus wire formats left `-vmbus` for a crate of their own (refactor step 4).
     ("vm", "hypervkit-vmbus-protocol"),
@@ -249,10 +248,6 @@ const MODULE_ALLOW: &[(&str, &str)] = &[
     ("vm", "pci_host"),
     // 2026-12-23: the integration components left the monitor for a crate of their own (refactor step 6).
     ("vm", "hypervkit-ic"),
-    // 2026-12-23: the `storvsc` module became the crate `-storvsp` (refactor step 12).
-    ("vm", "hypervkit-storvsp"),
-    // 2026-12-23: the `synthdev` module and its wiring became the crate `-vmui` (refactor step 13).
-    ("vm", "hypervkit-vmui"),
 ];
 
 /// The files of `hypervkit-monitor` that may name a `GuestDialect` variant, listed 2026-12-21: the preset table and the modules the

@@ -15,22 +15,15 @@ use crate::msr::MsrHandler;
 use crate::pci_host::PciHost;
 use hypervkit_ic::proto::IcProfile;
 use hypervkit_ic::{EngineHost, IcChannel, IcKind, IcResults};
-use hypervkit_netvsp::NetVspStats;
-use hypervkit_storvsp::StorVspStats;
-use hypervkit_storvsp::disk::DiskStats;
-use hypervkit_vmbus::Host;
 use hypervkit_vmbus::hypercall::HypercallHandler;
 use hypervkit_vmbus::probe::ChannelId;
+use hypervkit_vmbus::{Host, VmbusPlugin, Waker};
 use hypervkit_vmbus_protocol::message::Offer;
-use hypervkit_vmui::wiring::DisplayWiring;
 use hypervkit_whv::GuestMemory;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
-
-/// The counters of the Windows disk's responder and of the disk itself, as they publish them.
-pub(crate) type WindowsDiskShared = (Arc<Mutex<StorVspStats>>, Arc<Mutex<DiskStats>>);
 
 /// Why the monitor woke.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,14 +116,14 @@ pub(crate) struct Monitor {
     pub(crate) net_pump: Option<NetPump>,
     /// Calls of the pump so far.
     pub(crate) net_pump_calls: u64,
-    /// The counters of the Windows disk's responder and of the disk, shared with them ([`VmConfig::windows_disk`]).
-    pub(crate) windows_disk_stats: Option<WindowsDiskShared>,
-    /// The counters of the Windows network responder ([`VmConfig::windows_netvsc`]).
-    pub(crate) windows_netvsc_stats: Option<Arc<Mutex<NetVspStats>>>,
+    /// The Windows disk's device ([`VmConfig::windows_disk`]), which publishes its counters.
+    pub(crate) windows_disk_stats: Option<Box<dyn VmbusPlugin>>,
+    /// The Windows network device ([`VmConfig::windows_netvsc`]), which publishes its counters.
+    pub(crate) windows_netvsc_stats: Option<Box<dyn VmbusPlugin>>,
     /// The periodic integration engine and what it has told the report, when [`VmConfig::ic_engine_enabled`].
     pub(crate) engine: Option<EngineHost>,
-    /// The synthetic display and input channels' shared state, when [`VmConfig::windows_display`] offered them.
-    pub(crate) display: Option<DisplayWiring>,
+    /// The synthetic display and input device, when [`VmConfig::windows_display`] offered it.
+    pub(crate) display: Option<Box<dyn VmbusPlugin>>,
     // ---- mmio_refusals: begin (own block) ----
     /// Memory-access exits the MMIO bridge refused, by reason (`mmio_bridge::BridgeError::reason`).
     pub(crate) mmio_refusals: BTreeMap<&'static str, u64>,
@@ -224,6 +217,21 @@ impl Monitor {
             // ---- control: begin (own block) ----
             control: None,
             // ---- control: end ----
+        }
+    }
+
+    /// Offers the channels of `plugin`, in its order, and counts them among the probes.
+    pub(crate) fn attach(&mut self, plugin: &mut dyn VmbusPlugin) {
+        let requests = self.requests.clone();
+        let wake: Waker = Arc::new(move || {
+            let _ = requests.send(Request::Wake(WakeReason::Input));
+        });
+        for offer in plugin.offers(wake) {
+            let id = self
+                .host
+                .offer_probe(offer.class, offer.instance, offer.name);
+            self.host.set_probe_responder(id, offer.responder);
+            self.probes.push(id);
         }
     }
 

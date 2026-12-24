@@ -7,6 +7,7 @@
 
 pub mod host;
 pub mod hypercall;
+pub mod plugin;
 pub mod probe;
 pub mod probe_spec;
 
@@ -14,6 +15,7 @@ pub use host::{
     GpadlLimits, GpadlStats, Host, LateOfferError, LateStats, MAX_INCOMPLETE_GPADL_AGE,
     MAX_INCOMPLETE_GPADLS, MAX_OFFERS, MAX_PENDING_HOST_MESSAGES, OpenChannel, RescindError,
 };
+pub use plugin::{PluginOffer, VmbusPlugin, Waker};
 pub use probe::{
     ChannelId, GpadlLookup, MemoryError, MemoryFailures, PollBudget, ProbeMemory, ProbeRecord,
     ProbeResponder, ProbeStats, Reply,
