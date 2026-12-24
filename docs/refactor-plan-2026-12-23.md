@@ -1,6 +1,6 @@
 # Refactoring plan: crates, one device interface, features, names (2026-12-23)
 
-**Proposal, being built: steps 1 to 19 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
+**Proposal, being built: steps 1 to 20 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
 `crates/`; `mon/` is `hypervkit-monitor/src/`. The vmbus, netvsc and guestlink facts added for the host and guest split
 were read at `4af16ff`. The owner's direction: an independently useful part is a crate that builds
 alone (perhaps with a CLI), otherwise a module; optional parts are Cargo features; the current structure is no reason not
@@ -447,6 +447,8 @@ Core.
 **Step 17 as built** (decided in the session that runs this plan, 2026-12-23, not by the owner): `SwitchHandle`, `SwitchPort`, `HostPort`, `PortStats`, `PumpReport` and `MAX_TICK_STEP` are in `hypervkit-netswitch`, and `-netport` re-exports them because its own API takes them. The netvsc adapter reached into a port's private fields, so `SwitchPort` gained three public methods for it: `count`, `delivery_slot` and `delivery_held` (one assertion in a `-netport` test uses the last). `cargo tree -p hypervkit-netpeer -e normal` lists `-netswitch` only.
 
 **Step 18 as built** (decided in the session that runs this plan, 2026-12-23, not by the owner): `hypervkit-supervisor` is `hypervkit_broker::supervisor`; its worker table, which was the inner module `supervisor`, is `supervisor::table`, so the path does not say the word twice. Its test is `-broker`'s `tests/supervisor.rs`, and `no_os.rs` reads the module with the rest of the crate, which may now depend on `hypervkit-protocol` alone.
+
+**Step 20 as built** (decided in the session that runs this plan, not by the owner): `vm::assemble` holds `Device` (a port claim and access, a load, a store) with adapters for the chipset, the legacy card and the PCI host, and `Route`, which asks them in order; the port bus and its stubs are the last resort of a port access. It is not the `Vec<Box<dyn Device>>` of section 4: the devices stay typed fields of the monitor, because the report, the host inputs and the tests read them by type, and a route borrows them as `&mut dyn Device` for one access. The 'claimed but answers nothing' rule of the chipset cannot happen (it answers every access in its pages, a refused one with all ones), so there is no method for it. `pump`, the interrupt drains, `next_due` and `stop_request` stay direct calls. The order was not pinned by the existing tests (three deliberate breaks passed them); `vm/assemble/tests.rs` pins it with windows the guest has made overlap.
 
 Steps 4 to 9 take the shared formats out before later steps reshape the host code around them. Steps 27 to 32 are the guest drivers; they need steps 4, 5 and 7 (the
 disk round trip also 12) and may run earlier. Each ends by updating the crate map. `-client`, `-worker` and the agents are not steps here: each appears with its

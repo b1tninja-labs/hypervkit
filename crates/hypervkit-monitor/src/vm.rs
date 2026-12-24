@@ -12,6 +12,7 @@
 
 use std::time::Duration;
 
+mod assemble;
 mod channels;
 pub mod clock_mask;
 mod config;

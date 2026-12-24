@@ -1,14 +1,14 @@
 //! What the monitor does with an exit: I/O ports, memory-mapped chipset and PCI access, MSRs and hypercalls, and the interrupts
 //! the exits leave to deliver.
 
+use super::assemble::Route;
 use super::mmio_bridge::{self, BridgeError, MmioDevice};
 use super::mmio_string::{self, StringExit};
 use super::string_io::{StringMemory, StringPort, answer_string_io};
 use super::{EXIT_APIC_EOI, Ending, Hypervisor, Mem, Monitor, Step, next_rip};
-use crate::bus::{IoAccess, PortBus};
+use crate::bus::IoAccess;
 use crate::chipset_host::ChipsetHost;
 use crate::msr::MsrOutcome;
-use crate::pci_host::PciHost;
 use hypervkit_vmbus::hypercall::Effect;
 use hypervkit_whv::{
     EXIT_HALT, EXIT_HYPERCALL, EXIT_INTERRUPT_WINDOW, EXIT_IO_PORT, EXIT_MEMORY_ACCESS,
@@ -267,39 +267,26 @@ impl Monitor {
         })
     }
 
-    /// A load of `size` bytes from guest-physical `gpa`: the chipset's pages first, then the PCI BARs. `None` when nothing
-    /// decodes it.
+    /// The devices, in the order they are asked ([`Route`]).
+    pub(super) fn route(&mut self) -> (Route<'_>, &mut GuestMemory) {
+        let route = Route {
+            chipset: self.chipset.as_mut(),
+            pci: self.pci.as_mut(),
+            bus: &mut self.bus,
+        };
+        (route, &mut self.memory)
+    }
+
+    /// A load of `size` bytes from guest-physical `gpa`; `None` when nothing decodes it.
     pub(super) fn mmio_load(&mut self, gpa: u64, size: usize) -> Option<u64> {
-        if ChipsetHost::claims_mmio(gpa) {
-            if let Some(chipset) = self.chipset.as_mut() {
-                return chipset.mmio_read(gpa, size);
-            }
-        }
-        if let Some(value) = self
-            .bus
-            .legacy_pci_mut()
-            .and_then(|nic| nic.mmio_read(gpa, size))
-        {
-            return Some(value);
-        }
-        self.pci.as_mut()?.mmio_read(gpa, size, &mut self.memory)
+        let (mut route, memory) = self.route();
+        route.load(gpa, size, memory)
     }
 
     /// A store of the low `size` bytes of `value` to guest-physical `gpa`; false when nothing decodes it.
     pub(super) fn mmio_store(&mut self, gpa: u64, size: usize, value: u64) -> bool {
-        if ChipsetHost::claims_mmio(gpa) {
-            if let Some(chipset) = self.chipset.as_mut() {
-                return chipset.mmio_write(gpa, size, value);
-            }
-        }
-        if let Some(nic) = self.bus.legacy_pci_mut() {
-            if nic.mmio_write(gpa, size, value, &mut Mem(&mut self.memory)) {
-                return true;
-            }
-        }
-        self.pci
-            .as_mut()
-            .is_some_and(|pci| pci.mmio_write(gpa, size, value, &mut self.memory))
+        let (mut route, memory) = self.route();
+        route.store(gpa, size, value, memory)
     }
 
     fn io_exit(
@@ -310,16 +297,8 @@ impl Monitor {
         next: u64,
     ) -> Result<(), HResult> {
         let access = IoAccess::decode(exit.union_words[2]);
-        let rax = match (self.pci.as_mut(), self.chipset.as_mut()) {
-            (_, Some(chipset)) if chipset.claims_port_here(exit.port) => {
-                chipset.serve_port(&mut self.bus, exit.port, access, exit.union_words[4])
-            }
-            (Some(pci), _) if PciHost::claims_port(exit.port) => {
-                self.bus.count(exit.port);
-                pci.port_io(exit.port, access, exit.union_words[4])
-            }
-            _ => self.bus.handle(exit.port, access, exit.union_words[4]),
-        };
+        let (mut route, _) = self.route();
+        let rax = route.port(exit.port, access, exit.union_words[4]);
         hv.set_registers(
             vp,
             &[
@@ -340,12 +319,9 @@ impl Monitor {
         ctx: &IoPortContext,
         next: u64,
     ) -> Result<Result<(), HResult>, String> {
-        let mut memory = GuestStringMemory(&mut self.memory);
-        let mut ports = MonitorPorts {
-            bus: &mut self.bus,
-            pci: self.pci.as_mut(),
-            chipset: self.chipset.as_mut(),
-        };
+        let (route, memory) = self.route();
+        let mut memory = GuestStringMemory(memory);
+        let mut ports = MonitorPorts(route);
         answer_string_io(hv, vp, next, ctx, &mut memory, &mut ports)
             .map(|answered| answered.map(|_summary| ()))
     }
@@ -468,40 +444,20 @@ impl StringMemory for GuestStringMemory<'_> {
     }
 }
 
-/// The port devices of the monitor behind one string instruction: the same three-way routing as `io_exit` (the chipset's
-/// ports, the PCI configuration ports, the port bus), one element at a time.
-struct MonitorPorts<'a> {
-    bus: &'a mut PortBus,
-    pci: Option<&'a mut PciHost>,
-    chipset: Option<&'a mut ChipsetHost>,
-}
-
-impl MonitorPorts<'_> {
-    fn access(&mut self, port: u16, access: IoAccess, rax: u64) -> u64 {
-        match (self.pci.as_deref_mut(), self.chipset.as_deref_mut()) {
-            (_, Some(chipset)) if chipset.claims_port_here(port) => {
-                chipset.serve_port(self.bus, port, access, rax)
-            }
-            (Some(pci), _) if PciHost::claims_port(port) => {
-                self.bus.count(port);
-                pci.port_io(port, access, rax)
-            }
-            _ => self.bus.handle(port, access, rax),
-        }
-    }
-}
+/// The port devices of the monitor behind one string instruction: the same route as `io_exit`, one element at a time.
+struct MonitorPorts<'a>(Route<'a>);
 
 impl StringPort for MonitorPorts<'_> {
     fn port_in(&mut self, port: u16, size: u8) -> u32 {
         let access = IoAccess { write: false, size };
         // With `rax` 0 the merged result is the value read, masked to the width.
-        let merged = self.access(port, access, 0);
+        let merged = self.0.port(port, access, 0);
         u32::try_from(merged & u64::from(access.mask())).unwrap_or(0)
     }
 
     fn port_out(&mut self, port: u16, size: u8, value: u32) {
         let access = IoAccess { write: true, size };
-        self.access(port, access, u64::from(value));
+        self.0.port(port, access, u64::from(value));
     }
 }
 
