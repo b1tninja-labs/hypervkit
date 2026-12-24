@@ -48,3 +48,19 @@ C and D do not remove the need for a disk, so both cost more than B.
    already have. D: had about 17 to 32 GB free during the 2026-12-23 runs; an unpacked image of several GB fits, but not many of them.
 3. The RAM overlay cap (proposed 64 MiB) and the flag name.
 4. Each partition run, as before.
+
+## Built (2026-12-23, later the same day)
+
+The owner's word in chat: build options A to D, the guest is a VM and needs network cards, external network access does
+not matter, and a LAN option is wanted. That replaces, for these opt-in flags, the "no external network" part of the run
+envelope and the "not recommended" on option D above. Npcap bridging was started and dropped at the owner's word.
+
+| Option | Flags |
+|---|---|
+| A | `--ide-disk <image> --ide-write ram` (at most 64 MiB of written sectors; the file is not written) |
+| B | `--ide-cdrom <iso>`, `--ide-write file` (**modifies the image file**) |
+| C | `--net-mirror <dir>`, `--net-mirror-name`, `--net-mirror-port`, with `--net-peer` |
+| D | `--net-nat` with `--net-switch`; `--net-nat-allow-private` for the private LAN; `--net-nat-dns` |
+
+The NAT refuses the host's loopback and own addresses, and private ranges unless allowed. No guest has used any of these,
+the ATAPI behaviour is from memory, and no image or ISO has been downloaded. Each partition run still needs the owner's word.
