@@ -1893,3 +1893,11 @@ The script of 16.69 (`run5.py`) on the release build of d8c613e, with counters f
 The model skipped context descriptors and ignored the checksum options, so a driver that used offload would have sent frames with bad checksums. It now inserts them: legacy descriptors (IC, CSO, CSS) and extended data descriptors (IXSM, TXSM) with the offsets of the last context descriptor (`src/e1000/offload.rs`; sources `docs/sources.md` S14, the Intel manual not read). A packet is dropped and counted when an offset does not fit it (`tx_checksum_bad_offsets`), when POPTS asks for a checksum before any context descriptor (`tx_checksum_no_context`) or when it asks for TCP segmentation (`tx_tso_refused`), which is not modelled.
 
 **Consequence for a Linux guest** (read from `e1000_main.c`, not tried): the driver turns TSO on for `8086:100e` and the card cannot say otherwise, so TCP segmentation has to be turned off in the guest or large sends are dropped. What `netdde` uses is not shown; no guest has run against the e1000's transmit offload.
+
+### 16.73 With the ring accepted, nothing is lost outside the guest, and the download is still slow (2026-12-24, one partition, owner's word in chat)
+
+The script of 16.69 (`run6.py`) on the release build of dc266f1, on the owner's word typed in this chat ("Run it"). Exit 0 at the deadline.
+
+**Observed.** `sid/main hurd-i386 Packages` reached 12.8 MB of 15.7 MB (82%) when the run ended, so `apt-get update` still did not finish. The NAT sent 47,273 frames and the card took 47,273, `dropped 0`, `rx_bad_ring 0`; the switch refused nothing. A frame waited for ring room 40,009 times. The NAT counted 8,826 duplicate acknowledgments, 374 fast resends and 205 retransmission timeouts, and no zero-window acknowledgments. No driver message was on the console.
+
+**Reading** (not shown): the card's ring is mostly full, and the duplicate acknowledgments say the guest is missing segments that the card did take, so they are lost or refused inside the guest (the driver's hand-off or the TCP stack), or the card's model gives the driver bytes that fail a check without a message. Which it is needs a capture of what the guest reads or a look inside the guest.
