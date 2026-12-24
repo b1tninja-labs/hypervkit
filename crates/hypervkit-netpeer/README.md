@@ -63,8 +63,29 @@ malformed / bad checksum / port, DHCP disabled / malformed / relay / chaddr mism
 client / pool exhausted); `tx_refused` (the switch refused a reply), `polls_limited`, `leases_expired`. Invariant, tested:
 `rx_frames == total_replies() + total_drops()`. No payload is logged or stored.
 
+## Package mirror (off by default)
+
+`peer.enable_mirror(MirrorConfig { names, http_port }, Box<dyn ContentSource>)` adds, for frames to the peer's address:
+
+| What | Behaviour | Source |
+|---|---|---|
+| DHCP | the OFFER and ACK carry option 6 (name server) with the peer's address | `RFC2132§3.8` |
+| DNS, UDP 53 | one question; a listed name gets an A record (TTL 60) or, for another type, no data; any other name NXDOMAIN; other opcodes NOTIMP; no compression pointers, EDNS records ignored | `RFC1035§2.3.4`, `§4.1`, `§4.2.1` |
+| TCP | passive open on `http_port`, RST for any other port; MSS option only; in-order receive; go-back-N on timeout (2 s doubling to 16 s, 6 retries) or third duplicate ACK; congestion window 3 to 8 segments; zero-window probe | `RFC9293§3.1`, `§3.7.1`, `§3.10.7` |
+| HTTP/1.1 | GET and HEAD, persistence and pipelining, one `bytes` range (206, 416), absolute-form targets; 400, 404, 431, 501, 505; no `Date` or validators, so `If-Range` makes the whole file be sent; a request with a body is refused | `RFC9112§2.2`, `§3.2`; `RFC9110§6.6.1`, `§13.1.5`, `§14.2` |
+
+`ContentSource` is `size(&CheckedPath) -> Option<u64>` and `read(&CheckedPath, offset, buf) -> usize`, called on the
+thread that polls. `CheckedPath` is relative, printable ASCII, with no `.` or `..` segment, none of `\ : < > " | ? *`, no
+segment ending in a dot or a space and no Windows device name. Symbolic links below the root are the caller's concern.
+
+Peers reachable over the mirror must be in the peer's /24 (there is no router). Mirror frames are counted in
+`MirrorCounters` (`mirror_counters()`), so `rx_frames == total_replies() + total_drops() + mirror.frames`.
+Bounds (chosen): 16 names, 16 connections (8 per station), 8 KiB request buffer and 16 KiB send buffer per connection,
+32 mirror frames per `poll`, 16 source reads and 8 requests per connection per fill, 120 s idle. TCP initial sequence
+numbers are predictable: the only clients are guests on the in-process switch.
+
 ## Not done (future)
 
 ICMPv6 neighbor solicitation and echo; DHCP DECLINE, RELEASE, INFORM, relay (`giaddr`), option overload, the maximum-message-size
-and parameter-request-list options, `siaddr`/`file` boot fields (PXE); gratuitous or periodic ARP; ARP cache; DNS or UDP echo;
+and parameter-request-list options, `siaddr`/`file` boot fields (PXE); gratuitous or periodic ARP; ARP cache; UDP echo; TCP window scaling, selective acknowledgment, out-of-order receive; HTTPS;
 reply padding to 60 bytes; any traffic that leaves the process.

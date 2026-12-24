@@ -13,6 +13,13 @@
 //! frame is either answered or counted in [`PeerCounters`] under the reason it was dropped.
 //!
 //! `ICMPv6` and neighbor discovery are not implemented (listed as future in `README.md`).
+//!
+//! [`Peer::enable_mirror`] (off by default) adds a DNS responder and an HTTP server over a minimal TCP; see
+//! [`MirrorConfig`].
+
+mod mirror;
+
+pub use mirror::*;
 
 use hypervkit_netswitch::{HostPort, PortId};
 
@@ -46,6 +53,9 @@ const ETHERTYPE_IPV4: u16 = 0x0800;
 const ETHERTYPE_ARP: u16 = 0x0806;
 const PROTO_ICMP: u8 = 1;
 const PROTO_UDP: u8 = 17;
+const PROTO_TCP: u8 = 6;
+const DNS_PORT: u16 = 53;
+const OPT_DNS_SERVER: u8 = 6;
 const DHCP_SERVER_PORT: u16 = 67;
 const DHCP_CLIENT_PORT: u16 = 68;
 /// Fixed part of a DHCP message (RFC 2131 figure 1): 236 bytes, then the 4-byte magic cookie.
@@ -274,6 +284,14 @@ enum Drop {
     DhcpSourceCap,
 }
 
+/// What a frame that was not dropped got.
+enum Outcome {
+    /// A reply, counted in [`PeerCounters`].
+    Reply(Kind, Vec<u8>),
+    /// Taken by the mirror, which counts it itself; it may answer at once.
+    Mirror(Option<Vec<u8>>),
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Kind {
     Arp,
@@ -464,6 +482,8 @@ pub struct Peer {
     source: Option<PortId>,
     /// MACs that were bound before, oldest first, at most [`KNOWN_GOOD_MAX`].
     known_good: Vec<[u8; 6]>,
+    /// The package mirror, when it was enabled.
+    mirror: Option<mirror::Mirror>,
 }
 
 /// Clients the NAK rate limiter tracks at once (**chosen**). A new client when the table is full takes the place of the
@@ -667,6 +687,7 @@ impl Peer {
             source: None,
             known_good: Vec::new(),
             not_for_us: NotForUsTable::default(),
+            mirror: None,
         })
     }
 
@@ -720,6 +741,19 @@ impl Peer {
         if rep.frames == MAX_POLL_FRAMES && self.port.port().pending() > 0 {
             self.counters.polls_limited += 1;
         }
+        let due = self.transmit(now, MAX_MIRROR_TX_PER_POLL);
+        if due.len() == MAX_MIRROR_TX_PER_POLL {
+            if let Some(m) = &mut self.mirror {
+                mirror::bump(&mut m.counters.tx_limited);
+            }
+        }
+        for f in due {
+            if self.port.port().send(&f).is_ok() {
+                rep.sent += 1;
+            } else {
+                self.counters.tx_refused += 1;
+            }
+        }
         rep
     }
 
@@ -746,10 +780,11 @@ impl Peer {
         let handled = self.handle(frame, now);
         self.source = None;
         match handled {
-            Ok((k, r)) => {
+            Ok(Outcome::Reply(k, r)) => {
                 self.counters.count_reply(k);
                 Some(r)
             }
+            Ok(Outcome::Mirror(r)) => r,
             Err(d) => {
                 self.counters.count_drop(d);
                 None
@@ -776,7 +811,7 @@ impl Peer {
         self.counters.leases_expired += (before - self.leases.len()) as u64;
     }
 
-    fn handle(&mut self, f: &[u8], now: u64) -> Result<(Kind, Vec<u8>), Drop> {
+    fn handle(&mut self, f: &[u8], now: u64) -> Result<Outcome, Drop> {
         if f.len() < ETH_HDR {
             return Err(Drop::Runt);
         }
@@ -793,7 +828,9 @@ impl Peer {
             return Err(Drop::NotForUs);
         }
         match be16(f, 12) {
-            ETHERTYPE_ARP => self.handle_arp(&f[ETH_HDR..], src),
+            ETHERTYPE_ARP => self
+                .handle_arp(&f[ETH_HDR..], src)
+                .map(|(k, r)| Outcome::Reply(k, r)),
             ETHERTYPE_IPV4 => self.handle_ipv4(&f[ETH_HDR..], src, now),
             _ => Err(Drop::Ethertype),
         }
@@ -835,12 +872,7 @@ impl Peer {
 
     // ---- IPv4 (RFC 791) ------------------------------------------------------------------------------------
 
-    fn handle_ipv4(
-        &mut self,
-        b: &[u8],
-        eth_src: [u8; 6],
-        now: u64,
-    ) -> Result<(Kind, Vec<u8>), Drop> {
+    fn handle_ipv4(&mut self, b: &[u8], eth_src: [u8; 6], now: u64) -> Result<Outcome, Drop> {
         if b.len() < 20 || b[0] >> 4 != 4 {
             return Err(Drop::IpMalformed);
         }
@@ -880,6 +912,13 @@ impl Peer {
                     return Err(Drop::IcmpBadSource);
                 }
                 self.handle_icmp(payload, src, eth_src)
+                    .map(|(k, r)| Outcome::Reply(k, r))
+            }
+            PROTO_TCP if self.has_mirror() => {
+                if dst != self.cfg.ip {
+                    return Err(Drop::IpNotForUs);
+                }
+                Ok(Outcome::Mirror(self.handle_tcp(payload, src, eth_src, now)))
             }
             PROTO_UDP => {
                 if dst != self.cfg.ip && dst != BCAST_IP {
@@ -961,7 +1000,7 @@ impl Peer {
         dst: [u8; 4],
         eth_src: [u8; 6],
         now: u64,
-    ) -> Result<(Kind, Vec<u8>), Drop> {
+    ) -> Result<Outcome, Drop> {
         if p.len() < 8 {
             return Err(Drop::UdpMalformed);
         }
@@ -974,10 +1013,14 @@ impl Peer {
         if be16(udp, 6) != 0 && udp_checksum(src, dst, udp) != 0 {
             return Err(Drop::UdpBadChecksum);
         }
+        if be16(udp, 2) == DNS_PORT && dst == self.cfg.ip && self.has_mirror() {
+            return Ok(Outcome::Mirror(self.handle_dns(udp, src, eth_src)));
+        }
         if be16(udp, 2) != DHCP_SERVER_PORT {
             return Err(Drop::UdpPort);
         }
         self.handle_dhcp(&udp[8..], eth_src, now)
+            .map(|(k, r)| Outcome::Reply(k, r))
     }
 
     fn pool(&self) -> Option<&DhcpConfig> {
@@ -1177,6 +1220,12 @@ impl Peer {
             d.push(OPT_ROUTER);
             d.push(4);
             d.extend_from_slice(&cfg.router);
+            // With a mirror the peer is also the name server (RFC 2132 section 3.8).
+            if self.mirror.is_some() {
+                d.push(OPT_DNS_SERVER);
+                d.push(4);
+                d.extend_from_slice(&self.cfg.ip);
+            }
         }
         d.push(OPT_END);
 
