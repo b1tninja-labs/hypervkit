@@ -9,6 +9,8 @@
 //! process holds a mapping, so the two-guest tests below fail at the second boot; the two `two_bare_partitions_*` tests
 //! show the pattern without a guest. See `docs/two-guests-2026-12-19.md`.
 
+#![cfg(feature = "test-net")]
+
 use std::path::Path;
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};

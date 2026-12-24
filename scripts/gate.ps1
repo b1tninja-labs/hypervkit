@@ -50,7 +50,8 @@ if ($Features) {
     # Package, then the features of the cell (empty: none).
     $cells = @(
         @('hypervkit-monitor', ''), @('hypervkit-monitor', 'legacy-nic'),
-        @('hypervkit-blk', ''), @('hypervkit-blk', 'file')
+        @('hypervkit-blk', ''), @('hypervkit-blk', 'file'),
+        @('hypervkit', ''), @('hypervkit', 'test-net')
     )
     foreach ($cell in $cells) {
         $of = @('-p', $cell[0], '--no-default-features')

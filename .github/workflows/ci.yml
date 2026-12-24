@@ -46,6 +46,8 @@ jobs:
       - run: cargo test -p hypervkit-blk --no-default-features
       - run: cargo clippy -p hypervkit-monitor --no-default-features --all-targets -- -D warnings
       - run: cargo test -p hypervkit-monitor --no-default-features
+      - run: cargo clippy -p hypervkit --no-default-features --all-targets -- -D warnings
+      - run: cargo test -p hypervkit --no-default-features
       # Non-ignored tests only; the partition tests stay ignored (see the header).
       - run: cargo test --workspace
       - run: cargo doc --workspace --no-deps

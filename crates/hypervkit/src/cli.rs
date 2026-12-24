@@ -643,7 +643,7 @@ fn parse_ipv4(flag: &str, value: &str) -> Result<[u8; 4], UsageError> {
 }
 
 /// The most addresses `--net-dhcp` accepts (the peer's `MAX_LEASES`).
-pub const MAX_DHCP_POOL: u64 = hypervkit_netpeer::MAX_LEASES as u64;
+pub const MAX_DHCP_POOL: u64 = crate::netsim::MAX_LEASES as u64;
 
 /// Parses `--net-dhcp` as `<first>:<size>` (the last octet of the first pool address, and the count) or `off` (`None`).
 fn parse_dhcp(value: &str) -> Result<Option<(u8, u8)>, UsageError> {

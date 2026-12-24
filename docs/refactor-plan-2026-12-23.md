@@ -1,6 +1,6 @@
 # Refactoring plan: crates, one device interface, features, names (2026-12-23)
 
-**Proposal, being built: steps 1 to 24 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
+**Proposal, being built: steps 1 to 25 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
 `crates/`; `mon/` is `hypervkit-monitor/src/`. The vmbus, netvsc and guestlink facts added for the host and guest split
 were read at `4af16ff`. The owner's direction: an independently useful part is a crate that builds
 alone (perhaps with a CLI), otherwise a module; optional parts are Cargo features; the current structure is no reason not
@@ -461,6 +461,8 @@ Core.
 **Step 23 as built** (decided by the session that runs this plan, not by the owner): a device type is one that implements `Device`, `InterruptController`, `VmbusPlugin`, `ProbeResponder` or `VirtioDevice` anywhere in the workspace, read from the sources, so a new device is covered without a list to keep. `vm_names_no_device_type` refuses such a name in the production code of `vm/`; two are allowed, dated, `LegacyPci` and `PciHost`. It is a word search: an alias or a re-export under another name gets past it.
 
 **Step 24 as built** (decided by the session that runs this plan, not by the owner): `legacy-nic` (default on) drops `nic-legacy`. There is no `legacy_nic_bus` crate or module: the card bus is `legacy_pci`, whose types (`LegacyNic`, its kind, link and counters) stay in every build; `LegacyPci` itself is in `legacy_pci/card.rs`, or, without the feature, a type with no value. A configured card is refused by `check_legacy`, which names the feature. Nothing of `nic-legacy` is in `VmConfig` or `RunReport`. `scripts/gate.ps1 -Features` runs the matrix.
+
+**Step 25 as built** (decided by the session that runs this plan, not by the owner): `test-net` (default on) drops `-netport` and `-netpeer`. The options still parse; `--net-switch` is refused when the run starts, by the feature's name (`--net-peer` and `--net-dhcp` need it). The rest of `netsim` moved to `netsim/sim.rs`. `netport`'s `virtio` and `netvsp` features, in section 6's table and matrix but in no row of this one, are a second commit.
 
 Steps 4 to 9 take the shared formats out before later steps reshape the host code around them. Steps 27 to 32 are the guest drivers; they need steps 4, 5 and 7 (the
 disk round trip also 12) and may run earlier. Each ends by updating the crate map. `-client`, `-worker` and the agents are not steps here: each appears with its

@@ -11,6 +11,11 @@ publish = false # remove once the name is confirmed free: python names.py --crat
 [lints]
 workspace = true
 
+[features]
+default = ["test-net"]
+# The in-process Ethernet switch and its protocol peer (`--net-switch`, `--net-peer`, `--net-dhcp`).
+test-net = ["dep:hypervkit-netport", "dep:hypervkit-netpeer"]
+
 [dependencies]
 hypervkit-vmbus-protocol = { path = "../hypervkit-vmbus-protocol" }
 hypervkit-whv = { path = "../hypervkit-whv" }
@@ -18,8 +23,8 @@ hypervkit-winsys = { path = "../hypervkit-winsys" }
 hypervkit-term = { path = "../hypervkit-term" }
 hypervkit-monitor = { path = "../hypervkit-monitor" }
 hypervkit-initrd = { path = "../hypervkit-initrd" }
-hypervkit-netport = { path = "../hypervkit-netport" }
-hypervkit-netpeer = { path = "../hypervkit-netpeer" }
+hypervkit-netport = { path = "../hypervkit-netport", optional = true }
+hypervkit-netpeer = { path = "../hypervkit-netpeer", optional = true }
 
 [dev-dependencies]
 # The device-combination test plans a boot (with the framebuffer reservation) without starting a partition.

@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use hypervkit::cli::{self, Command, RunOptions};
+#[cfg(feature = "test-net")]
 use hypervkit::netsim;
 use hypervkit_boot::boot::{self, BootPlan};
 use hypervkit_monitor::assemble::{LOWEST_CHIPSET_MMIO, ram_limit};
@@ -22,6 +23,7 @@ use hypervkit_monitor::pci_host::{
     PciHost,
 };
 use hypervkit_monitor::{PciExtras, SystemClock};
+#[cfg(feature = "test-net")]
 use hypervkit_netport::SwitchBackend;
 
 /// One optional switch of the command line.
@@ -522,13 +524,17 @@ fn build_and_check(on: &[Atom]) -> Built {
         "{label}: the monitor and the command line agree"
     );
     assert_eq!(devices.any() || extras.any(), any_pci, "{label}");
+    #[cfg(feature = "test-net")]
     let sim = options
         .net_switch
         .then(|| netsim::build(options.net_peer.as_ref()).expect("the switch builds"));
+    #[cfg(feature = "test-net")]
     let backend = sim.as_ref().map(|s| {
         Box::new(SwitchBackend::new(s.guest_port.clone()))
             as hypervkit_monitor::pci_host::BoxedNetBackend
     });
+    #[cfg(not(feature = "test-net"))]
+    let backend = None;
     let mut host = PciHost::with_extras(&devices, &extras, backend)
         .unwrap_or_else(|e| panic!("{label}: the PCI host is refused: {e}"));
 
