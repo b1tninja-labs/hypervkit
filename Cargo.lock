@@ -107,6 +107,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hypervkit-netnat"
+version = "0.1.0"
+dependencies = [
+ "hypervkit-netswitch",
+]
+
+[[package]]
 name = "hypervkit-netpeer"
 version = "0.1.0"
 dependencies = [

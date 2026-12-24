@@ -1,0 +1,14 @@
+[package]
+name = "hypervkit-netnat"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-netnat: user-mode NAT on one port of the in-process switch (ARP, ICMP echo to the gateway, DHCP, DNS, UDP, outbound TCP) over ordinary host sockets; no driver, no administrator rights, no inbound connections, no unsafe"
+publish = false
+
+[dependencies]
+hypervkit-netswitch = { path = "../hypervkit-netswitch" }
+
+[lints]
+workspace = true
