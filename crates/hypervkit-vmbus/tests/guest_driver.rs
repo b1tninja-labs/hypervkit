@@ -309,3 +309,32 @@ fn a_rescinded_open_channel_is_closed_and_torn_down_before_its_release() {
     run(&mut host, &mut guest, release);
     assert_eq!(host.rescinded_relids(), [] as [u32; 0]);
 }
+
+#[test]
+fn a_gpadl_half_built_when_the_rescind_arrives_can_still_be_given_up() {
+    let (mut host, mut guest, id, _memory, mut pages) = probe_pair();
+    // Enough pages that the header does not carry them all, so the host waits for a body it will never get.
+    let frames = pages.alloc(40).unwrap();
+    let (handle, messages) = guest.create_gpadl(id.0, &frames).unwrap();
+    assert!(messages.len() > 1);
+    assert_eq!(
+        run(&mut host, &mut guest, Some(messages[0].clone())).events,
+        []
+    );
+    assert_eq!(guest.teardown(handle), None, "still being created");
+
+    host.rescind(id.0).unwrap();
+    assert_eq!(
+        run(&mut host, &mut guest, None).events,
+        [Event::Rescinded(id.0)]
+    );
+    assert_eq!(guest.release(id.0), None, "the GPADL is still there");
+    let teardown = guest.teardown(handle);
+    assert_eq!(
+        run(&mut host, &mut guest, teardown).events,
+        [Event::GpadlTornDown(handle)]
+    );
+    let release = guest.release(id.0);
+    run(&mut host, &mut guest, release);
+    assert_eq!(host.rescinded_relids(), [] as [u32; 0]);
+}

@@ -377,14 +377,17 @@ impl Connection {
         Some(close(relid))
     }
 
-    /// GPADL_TEARDOWN. `None` unless the GPADL is created and no channel is open over it. The pages stay the host's
-    /// until [`Event::GpadlTornDown`].
+    /// GPADL_TEARDOWN. `None` unless the GPADL is created, or its relid is rescinded and it is still being created (a
+    /// host that dropped it sends no GPADL_CREATED), and no channel is open over it. The pages stay the host's until
+    /// [`Event::GpadlTornDown`]. Our host answers a teardown of a handle it dropped; whether a Windows host does is
+    /// **unconfirmed**.
     pub fn teardown(&mut self, handle: u32) -> Option<Vec<u8>> {
         if self.channels.values().any(|c| c.gpadl == handle) {
             return None;
         }
         let g = self.gpadls.get_mut(&handle)?;
-        if g.phase != GpadlPhase::Created {
+        let abandoned = g.phase == GpadlPhase::Creating && self.rescinded.contains(&g.relid);
+        if g.phase != GpadlPhase::Created && !abandoned {
             return None;
         }
         g.phase = GpadlPhase::TearingDown;
