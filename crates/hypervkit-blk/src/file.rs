@@ -1,5 +1,5 @@
-//! Disk images and other input files on the host: the path policy, the judged open, a read-only file backend and reads
-//! under a cap. No error names a path.
+//! Disk images and other input files on the host: the path policy, the judged open, a read-only and a writable file
+//! backend and reads under a cap. No error names a path.
 
 use std::fmt;
 use std::io::Read;
@@ -70,6 +70,18 @@ const SHARE_READ_ONLY: u32 = 1;
 fn open_shared_read(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(SHARE_READ_ONLY);
+    }
+    options.open(path)
+}
+
+/// The disk image opened for reading and writing; never created or truncated. Others may read it, none may write it.
+fn open_shared_read_write(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true);
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
@@ -155,8 +167,16 @@ fn path_policy(path: &Path) -> Result<(), DiskImageError> {
 ///
 /// [`DiskImageError`]: a network or device path, not a regular file, or the kind of the I/O error.
 fn open_judged(path: &Path) -> Result<std::fs::File, DiskImageError> {
+    open_judged_with(path, open_shared_read)
+}
+
+/// [`open_judged`] with the given way of opening the file, which must neither create nor truncate.
+fn open_judged_with(
+    path: &Path,
+    open: fn(&Path) -> std::io::Result<std::fs::File>,
+) -> Result<std::fs::File, DiskImageError> {
     path_policy(path)?;
-    let file = match open_shared_read(path) {
+    let file = match open(path) {
         Ok(file) => file,
         Err(e) => {
             // A directory cannot be opened as a file on Windows; say what it is.
@@ -260,6 +280,96 @@ impl BlockBackend for ReadOnlyFile {
     }
     fn read_only(&self) -> bool {
         true
+    }
+}
+
+/// Writes all of `data` at `offset`, positionally.
+#[cfg(any(windows, unix))]
+fn write_all_at(file: &std::fs::File, mut data: &[u8], mut offset: u64) -> std::io::Result<()> {
+    while !data.is_empty() {
+        #[cfg(windows)]
+        let n = std::os::windows::fs::FileExt::seek_write(file, data, offset);
+        #[cfg(unix)]
+        let n = std::os::unix::fs::FileExt::write_at(file, data, offset);
+        match n {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(n) => {
+                data = &data[n..];
+                offset += n as u64;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, unix)))]
+fn write_all_at(_file: &std::fs::File, _data: &[u8], _offset: u64) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// A disk image the guest writes to: **writes change the host file.** The capacity is the file's length when it was
+/// opened and never changes, so the file is never grown or shrunk by this backend. Clones share the one open handle.
+///
+/// A write reaches the operating system's cache at once and the disk when [`BlockBackend::flush`] succeeds; nothing is
+/// flushed on drop.
+#[derive(Clone, Debug)]
+pub struct ReadWriteFile {
+    file: Arc<std::fs::File>,
+    sectors: u64,
+}
+
+impl ReadWriteFile {
+    /// The existing disk image at `path`, opened for reading and writing and never created or truncated. The path is held
+    /// to the policy of [`ReadOnlyFile::open`], and the share mode on Windows is `FILE_SHARE_READ`: the open fails while
+    /// anyone else has the file open for writing, and while a [`ReadOnlyFile`] holds it. The path is not kept and not in
+    /// any error.
+    ///
+    /// # Errors
+    ///
+    /// [`DiskImageError`]: a network or device path, not a regular file, empty, not a whole number of sectors, or an
+    /// I/O error opening it (a missing file is `Io(NotFound)`, a read-only one `Io(PermissionDenied)`).
+    pub fn open(path: &Path) -> Result<Self, DiskImageError> {
+        let file = open_judged_with(path, open_shared_read_write)?;
+        let meta = file.metadata().map_err(|e| DiskImageError::Io(e.kind()))?;
+        let len = meta.len();
+        check_image_len(len)?;
+        Ok(Self {
+            file: Arc::new(file),
+            sectors: len / SECTOR as u64,
+        })
+    }
+
+    /// The byte offset of an access of `len` bytes at `sector`: whole sectors, all of them inside the disk.
+    fn offset(&self, sector: u64, len: usize) -> Result<u64, BlkError> {
+        if len % SECTOR != 0 {
+            return Err(BlkError::Io);
+        }
+        if sector
+            .checked_add((len / SECTOR) as u64)
+            .is_none_or(|end| end > self.sectors)
+        {
+            return Err(BlkError::OutOfRange);
+        }
+        Ok(sector * SECTOR as u64)
+    }
+}
+
+impl BlockBackend for ReadWriteFile {
+    fn len_sectors(&self) -> u64 {
+        self.sectors
+    }
+    fn read(&mut self, sector: u64, buf: &mut [u8]) -> Result<(), BlkError> {
+        let at = self.offset(sector, buf.len())?;
+        read_exact_at(&self.file, buf, at).map_err(|_| BlkError::Io)
+    }
+    fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), BlkError> {
+        let at = self.offset(sector, data.len())?;
+        write_all_at(&self.file, data, at).map_err(|_| BlkError::Io)
+    }
+    fn flush(&mut self) -> Result<(), BlkError> {
+        self.file.sync_data().map_err(|_| BlkError::Io)
     }
 }
 
@@ -426,6 +536,146 @@ pub fn read_files_within(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file of the test's own in the temporary directory, removed on drop.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(name: &str, len: usize) -> Self {
+            let path = std::env::temp_dir().join(format!("hvk-rw-{}-{name}", std::process::id()));
+            std::fs::write(&path, vec![0x11u8; len]).unwrap();
+            Self(path)
+        }
+        fn bytes(&self) -> Vec<u8> {
+            std::fs::read(&self.0).unwrap()
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            if let Ok(meta) = std::fs::metadata(&self.0) {
+                let mut p = meta.permissions();
+                if p.readonly() {
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    p.set_readonly(false);
+                    let _ = std::fs::set_permissions(&self.0, p);
+                }
+            }
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn writes_persist_and_only_where_they_were_aimed() {
+        let s = Scratch::new("persist", 4 * SECTOR);
+        {
+            let mut disk = ReadWriteFile::open(&s.0).unwrap();
+            assert_eq!(disk.len_sectors(), 4);
+            assert!(!disk.read_only());
+            disk.write(1, &[0x22; 2 * SECTOR]).unwrap();
+            disk.clone().write(3, &[0x33; SECTOR]).unwrap();
+            disk.flush().unwrap();
+            let mut back = [0; SECTOR];
+            disk.read(2, &mut back).unwrap();
+            assert_eq!(back, [0x22; SECTOR]);
+        }
+        let mut want = vec![0x11; SECTOR];
+        want.extend([0x22; 2 * SECTOR]);
+        want.extend([0x33; SECTOR]);
+        assert_eq!(s.bytes(), want);
+        let mut disk = ReadOnlyFile::open(&s.0).unwrap();
+        let mut back = [0; SECTOR];
+        disk.read(3, &mut back).unwrap();
+        assert_eq!(back, [0x33; SECTOR]);
+    }
+
+    #[test]
+    fn nothing_out_of_range_grows_or_changes_the_file() {
+        let s = Scratch::new("range", 2 * SECTOR);
+        let mut disk = ReadWriteFile::open(&s.0).unwrap();
+        let one = [0xEE; SECTOR];
+        for sector in [2, 3, 1 << 40, u64::MAX / 512, u64::MAX] {
+            assert_eq!(disk.write(sector, &one), Err(BlkError::OutOfRange));
+            let mut b = [0; SECTOR];
+            assert_eq!(disk.read(sector, &mut b), Err(BlkError::OutOfRange));
+        }
+        // starts inside, ends outside: refused whole
+        assert_eq!(
+            disk.write(1, &[0xEE; 2 * SECTOR]),
+            Err(BlkError::OutOfRange)
+        );
+        // a part of a sector would grow the file at the end
+        for len in [1, SECTOR - 1, SECTOR + 1] {
+            assert_eq!(disk.write(1, &vec![0xEE; len]), Err(BlkError::Io));
+        }
+        assert_eq!(disk.write(2, &[]), Ok(()));
+        drop(disk);
+        assert_eq!(s.bytes(), vec![0x11; 2 * SECTOR]);
+    }
+
+    #[test]
+    fn open_never_creates_and_refuses_what_the_read_only_disk_refuses() {
+        let missing = std::env::temp_dir().join(format!("hvk-rw-{}-missing", std::process::id()));
+        assert_eq!(
+            ReadWriteFile::open(&missing).unwrap_err(),
+            DiskImageError::Io(std::io::ErrorKind::NotFound)
+        );
+        assert!(!missing.exists());
+        let empty = Scratch::new("empty", 0);
+        assert_eq!(
+            ReadWriteFile::open(&empty.0).unwrap_err(),
+            DiskImageError::Empty
+        );
+        let odd = Scratch::new("odd", 513);
+        assert_eq!(
+            ReadWriteFile::open(&odd.0).unwrap_err(),
+            DiskImageError::NotWholeSectors(513)
+        );
+        assert_eq!(odd.bytes().len(), 513);
+        assert_eq!(
+            ReadWriteFile::open(&std::env::temp_dir()).unwrap_err(),
+            DiskImageError::NotAFile
+        );
+        for (path, error) in [
+            (r"\\server\share\disk.img", DiskImageError::NetworkPath),
+            (
+                r"\\?\UNC\server\share\disk.img",
+                DiskImageError::NetworkPath,
+            ),
+            (r"\\.\PhysicalDrive0", DiskImageError::DevicePath),
+            ("NUL", DiskImageError::DevicePath),
+            ("disk.img:stream", DiskImageError::DevicePath),
+        ] {
+            assert_eq!(ReadWriteFile::open(Path::new(path)).unwrap_err(), error);
+        }
+    }
+
+    #[test]
+    fn a_read_only_file_is_not_opened_for_writing() {
+        let s = Scratch::new("attr", SECTOR);
+        let mut p = std::fs::metadata(&s.0).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&s.0, p).unwrap();
+        assert_eq!(
+            ReadWriteFile::open(&s.0).unwrap_err(),
+            DiskImageError::Io(std::io::ErrorKind::PermissionDenied)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_writable_disk_has_one_writer() {
+        let s = Scratch::new("share", SECTOR);
+        let first = ReadWriteFile::open(&s.0).unwrap();
+        assert!(ReadWriteFile::open(&s.0).is_err());
+        assert!(ReadOnlyFile::open(&s.0).is_err());
+        assert!(std::fs::OpenOptions::new().write(true).open(&s.0).is_err());
+        drop(first);
+        let reader = ReadOnlyFile::open(&s.0).unwrap();
+        assert!(ReadWriteFile::open(&s.0).is_err());
+        drop(reader);
+        ReadWriteFile::open(&s.0).unwrap();
+    }
 
     #[test]
     fn the_error_texts_are_the_ones_the_program_prints() {

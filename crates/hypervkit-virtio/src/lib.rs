@@ -10,11 +10,13 @@
 #![allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 
 pub mod ata;
+pub mod atapi;
 pub mod balloon;
 pub mod blk;
 pub mod console;
 pub mod device;
 pub mod gpu;
+pub mod ide;
 pub mod mmio;
 pub mod net;
 pub mod pci;
@@ -23,11 +25,13 @@ pub mod rng;
 pub mod vsock;
 
 pub use ata::{AtaCompat, AtaDisk};
+pub use atapi::{AtapiCdrom, AtapiStats};
 pub use balloon::BalloonDevice;
 pub use blk::{BlkDevice, BlkError, BlockBackend, MemBackend, ReadOnlyMemBackend};
 pub use console::ConsoleDevice;
 pub use device::{Served, VirtioDevice};
 pub use gpu::GpuDevice;
+pub use ide::IdeChannel;
 pub use mmio::{MmioDevice, MmioEvent};
 pub use net::{EchoBackend, LoopbackBackend, NetBackend, NetDevice};
 pub use pci::{Interrupts, PciEvent, VirtioPciDevice};
