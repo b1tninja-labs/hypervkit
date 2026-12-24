@@ -1,6 +1,5 @@
-# NOT GREEN: no run of this workflow had passed as of 2026-12-24 (at 1c790e0). `msrv` passed; `check` failed at
-# `cargo test -p hypervkit-monitor --no-default-features` (`a_link_is_judged_by_what_it_resolves_to` in
-# `tests/disk_open_hardening.rs`), so the steps after that one have not been observed on a hosted runner.
+# First green run: 2026-12-24 at 6d7d9ac, both jobs, stable then being rustc 1.101.0. `stable` moves, so a new
+# release can fail a step on unchanged code.
 #
 # Action versions are pinned by tag (v4 / @stable / @1.85), not by commit SHA: no commit SHA could be verified
 # from this repository, and a SHA that was not verified would be invented.
