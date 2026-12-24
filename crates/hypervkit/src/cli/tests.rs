@@ -540,6 +540,30 @@ fn cmdline_append_extends_the_default() {
 }
 
 #[test]
+fn console_of_record_hvc0_only_leaves_the_serial_port_out() {
+    let args = [
+        "--kernel",
+        "k",
+        "--console",
+        "--console-of-record",
+        "hvc0-only",
+    ];
+    let o = run(&args).unwrap();
+    assert_eq!(o.console_of_record, Some(ConsoleOfRecord::Hvc0Only));
+    assert_eq!(o.cmdline, CMDLINE_HVC0_ONLY);
+    for gone in ["ttyS0", "earlycon", "keep_bootcon"] {
+        assert!(!o.cmdline.contains(gone), "{gone}");
+    }
+    assert!(o.cmdline.contains("console=hvc0 8250.nr_uarts=0"));
+    assert!(
+        err(&["--kernel", "k", "--console-of-record", "hvc0-only"]).contains("needs --console")
+    );
+    let mut with_stdin = args.to_vec();
+    with_stdin.push("--serial-stdin");
+    assert!(err(&with_stdin).contains("removes"));
+}
+
+#[test]
 fn console_of_record_preset() {
     let o = run(&["--kernel", "k", "--console", "--console-of-record", "hvc0"]).unwrap();
     assert_eq!(o.console_of_record, Some(ConsoleOfRecord::Hvc0));

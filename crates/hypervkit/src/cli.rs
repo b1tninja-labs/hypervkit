@@ -64,6 +64,10 @@ pub const WSL_KERNEL_CANDIDATES: &[&str] = &[r"C:\Program Files\WSL\tools\kernel
 /// The `--console-of-record hvc0` command line: the recipe of `docs/irq-clash-notes.md` section 7 (the virtio console
 /// is `/dev/console`, the 8250 ports are off, and the bootconsole stays so that early messages are kept).
 pub const CMDLINE_HVC0_RECORD: &str = "earlycon=uart8250,io,0x3f8,115200 keep_bootcon console=ttyS0 console=hvc0 8250.nr_uarts=0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000 loglevel=8 rdinit=/init";
+/// The `--console-of-record hvc0-only` command line: [`CMDLINE_HVC0_RECORD`] without the serial port, so a byte of console
+/// output costs no port exits. What the kernel logs before the virtio console registers is not written out anywhere
+/// (`docs/exit-count-2026-12-23.md`).
+pub const CMDLINE_HVC0_ONLY: &str = "console=hvc0 8250.nr_uarts=0 panic=-1 nokaslr tsc_early_khz=3000000 lpj=12000000 loglevel=8 rdinit=/init";
 /// Largest `--netvsc-trailing-pad`: the receive section a frame and its pad must fit
 /// (`hypervkit_netvsp::RECV_SECTION_SIZE`).
 pub const MAX_NETVSC_TRAILING_PAD: usize = hypervkit_monitor::netvsp::RECV_SECTION_SIZE as usize;
@@ -149,6 +153,8 @@ pub struct MultibootOptions {
 pub enum ConsoleOfRecord {
     /// The virtio console (`/dev/hvc0`) is the console of record: [`CMDLINE_HVC0_RECORD`].
     Hvc0,
+    /// The virtio console is the only console: [`CMDLINE_HVC0_ONLY`].
+    Hvc0Only,
 }
 
 /// `--terminal-control`: whether the followed serial output of a `--serial-stdin` run keeps its terminal controls
@@ -774,6 +780,9 @@ RUN OPTIONS:
                             use the preset command line that makes the virtio console the console of record
                             (docs/irq-clash-notes.md section 7); needs --console; not with --cmdline;
                             --cmdline-append adds to it
+    --console-of-record hvc0-only
+                            as hvc0 without the serial port: far fewer exits, and nothing the kernel logs before the
+                            virtio console registers is shown; needs --console; not with --cmdline
     --net                   put the virtio network device (an echo peer) on the PCI host
     --balloon               put the virtio memory balloon on the PCI host
     --balloon-target-pages <N>
@@ -1141,7 +1150,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         check_serial_stdin(
             stdin_console,
             mb_kernel.is_some() && !legacy_irq,
-            console_of_record == Some("hvc0"),
+            matches!(console_of_record, Some("hvc0" | "hvc0-only")),
         )?;
     }
     let terminal_control = parse_terminal_control(terminal_control, serial_stdin, timestamps)?;
@@ -1322,9 +1331,10 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let console_of_record = match console_of_record {
         None => None,
         Some("hvc0") => Some(ConsoleOfRecord::Hvc0),
+        Some("hvc0-only") => Some(ConsoleOfRecord::Hvc0Only),
         Some(other) => {
             return usage(format!(
-                "--console-of-record: {other:?} is not a preset (only hvc0)"
+                "--console-of-record: {other:?} is not a preset (hvc0 or hvc0-only)"
             ));
         }
     };
@@ -1342,6 +1352,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         (Some(""), _) => return usage("--cmdline is empty"),
         (Some(c), _) => c.to_owned(),
         (None, Some(ConsoleOfRecord::Hvc0)) => CMDLINE_HVC0_RECORD.to_owned(),
+        (None, Some(ConsoleOfRecord::Hvc0Only)) => CMDLINE_HVC0_ONLY.to_owned(),
         (None, None) => DEFAULT_CMDLINE.to_owned(),
     };
     if framebuffer.is_some() && !explicit_cmdline {
