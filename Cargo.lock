@@ -155,8 +155,10 @@ name = "hypervkit-netvsp"
 version = "0.1.0"
 dependencies = [
  "hypervkit-mem",
+ "hypervkit-netvsc",
  "hypervkit-netvsc-protocol",
  "hypervkit-vmbus",
+ "hypervkit-vmbus-guest",
  "hypervkit-vmbus-protocol",
 ]
 

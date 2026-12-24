@@ -13,5 +13,9 @@ hypervkit-vmbus-protocol = { path = "../hypervkit-vmbus-protocol" }
 hypervkit-mem = { path = "../hypervkit-mem" }
 hypervkit-vmbus = { path = "../hypervkit-vmbus" }
 
+[dev-dependencies]
+hypervkit-netvsc = { path = "../hypervkit-netvsc" }
+hypervkit-vmbus-guest = { path = "../hypervkit-vmbus-guest" }
+
 [lints]
 workspace = true
