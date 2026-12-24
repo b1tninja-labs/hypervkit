@@ -1,10 +1,11 @@
-//! A read-only SCSI disk behind [`StorProfile::WindowsShaped`]: the `EXECUTE_SRB`
-//! commands the Windows storage stack sends to a newly enumerated disk, answered from a [`BlockBackend`].
+//! A read-only SCSI disk behind [`StorProfile::WindowsShaped`], and behind [`StorProfile::LinuxObserved`] with
+//! [`super::StorVsp::with_linux_disk`]: the `EXECUTE_SRB` commands the Windows storage stack sends to a newly enumerated
+//! disk, answered from a [`BlockBackend`].
 //!
 //! Every command, CDB layout and response byte comes from `docs/ghidra-disk-identity-findings.md` section 8 and
 //! `docs/ghidra-scsi-boot-findings.md` (both read from decompiles of `storport`, `classpnp`, `disk` and `partmgr`;
 //! **no Windows guest has run against this**). The SRB framing (type 9 GPA-direct for data, type 6 for none, the
-//! completion of `storvsc.rs`, the 18-byte fixed sense) is that of [`super::check_condition_completion`] and
+//! completion of the crate root, the 18-byte fixed sense) is that of [`super::check_condition_completion`] and
 //! [`super::answer_srb_for`]. Anything the documents leave open is marked **unconfirmed** below.
 //!
 //! # Addressing

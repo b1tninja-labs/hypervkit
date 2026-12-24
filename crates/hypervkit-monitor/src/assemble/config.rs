@@ -349,7 +349,8 @@ pub const WINDOWS_NETVSC_INSTANCE: [u8; 16] = [0x5e; 16];
 pub const LINUX_DISK_INSTANCE: [u8; 16] = [0x5e; 16];
 
 /// The synthetic SCSI channel that serves `disk`, read-only, to a Linux guest, for [`VmConfig::probe`]
-/// ([`StorVsp::with_linux_disk`]). No real guest has been run against it.
+/// ([`StorVsp::with_linux_disk`]). In one real run (`6a827f1`) a Linux guest read the disk's partition table through it,
+/// with no file system mounted and no file data read (`docs/linux-disk-real-run-2026-12-23.md`).
 #[must_use]
 pub fn linux_disk_probe(disk: WindowsDisk) -> ProbeSpec {
     ProbeSpec::new(SCSI_CLASS, LINUX_DISK_INSTANCE, "linux-disk").with_responder(

@@ -417,8 +417,9 @@ observation, and no real-guest test was changed.
   responder, used by `tests/storvsc_linux.rs`, is unchanged (stage 1: `EXECUTE_SRB` dropped), so the real-guest test still runs
   stage 1; a stage 2 real-guest run needs that test pointed at the absent-target factory, which is for the coordinator. Tested
   against `SparseMemory` through `ProbeMemory` (INQUIRY bytes land at `0x48ee * 4096 + 0xe00`; an unbacked page yields no reply).
-- **Still unconfirmed** (from 10.8): that a type-11 completion is accepted exactly like the handshake's type-6 replies, and that a
-  real host answers an absent target this way. Both are for the first real-guest run to show.
+- **Still unconfirmed** (from 10.8): that a real host answers an absent target this way. That a type-11 completion is accepted
+  was listed here too; the guest has since accepted it for `srb_status` 1 ("Storvsc stage 2 guest result" below; the `0x20`
+  completion was not exercised).
 
 ## Netvsc stage 2 result (2026-12-19)
 
@@ -629,7 +630,8 @@ Linux dialect, the default; the file is opened read-only). The default and the W
 
 `crates/hypervkit-storvsp/tests/linux_traffic.rs` replays the guest's side from the notes; only the first handshake
 packet and the first INQUIRY of it have been observed, and the rest is read from the kernel image or the standard forms.
-**No real guest has read this disk.** The test that would show it, not yet run, starts one partition (1 vCPU, 256 MiB,
+**Since then one real run had a Linux guest read this disk's partition table** (at `6a827f1`, no file system mounted and
+no file data read; `docs/linux-disk-real-run-2026-12-23.md`). The test that showed it starts one partition (1 vCPU, 256 MiB,
 45 s), reads the host's `WSL2` kernel file, and serves an 8 MiB disk held in memory, so it opens no disk file and has no
 network:
 

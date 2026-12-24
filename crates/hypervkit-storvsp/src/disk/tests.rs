@@ -662,7 +662,7 @@ fn good_no_data(a: &Answer) {
     assert_eq!(a.status(), (1, 0));
     assert_eq!(a.dtl(), 0);
     assert!(a.data.is_empty());
-    // The whole completion, byte for byte, as `storvsc.rs` builds a success with no data.
+    // The whole completion, byte for byte, as the crate root builds a success with no data.
     assert_eq!(a.reply.payload, completion(SRB_SUCCESS, 0));
 }
 

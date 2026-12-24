@@ -17,7 +17,9 @@
 //! printed afterwards is printed and recorded in `docs/vmbus-storage-plan.md`. It asserts no disk and none exists.
 //!
 //! The third, `a_linux_guest_reads_the_read_only_disk`, gives the same guest [`linux_disk_probe`] over a disk held in
-//! memory. **It has never been run.**
+//! memory. It asserts that the run did not end badly and that the guest printed `sda: sda1`. It passed in the one run
+//! recorded in `docs/linux-disk-real-run-2026-12-23.md` (`6a827f1`): the partition table was read, no file system was
+//! mounted and no file data read.
 
 use hypervkit_initrd::sleeper_initrd;
 use hypervkit_monitor::assemble::{WindowsDisk, linux_disk_probe};

@@ -1,8 +1,9 @@
 //! A Linux guest's traffic, built byte for byte from what is recorded about `hv_storvsc` and not from our own guest
 //! driver: the 64-byte handshake of `docs/storvsc-from-kernel-image.md` section 4 (transaction id -3), the type-9 packet
 //! of section 10.1 (the first of which was observed: id 0xc1, pfn 0x48ee, offset 0xe00) and the commands of the scan of
-//! section 10.5. The later commands of that scan have not been observed from a guest, and their CDBs are the standard
-//! forms. No real guest has been run against a disk.
+//! section 10.5. The CDBs of the later commands of that scan are the standard forms and have not been captured from a
+//! guest. One real run had a Linux guest read a disk's partition table (`docs/linux-disk-real-run-2026-12-23.md`); it
+//! recorded the guest's console, not the commands.
 
 use std::collections::BTreeMap;
 

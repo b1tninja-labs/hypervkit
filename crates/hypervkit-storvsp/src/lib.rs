@@ -454,7 +454,8 @@ impl StorVspStats {
     }
 }
 
-/// Answers the storvsc handshake and nothing else; see the module notes.
+/// The host's storvsc responder. By default it answers only the initialization handshake; configured as an absent target
+/// or with a read-only disk it also answers `EXECUTE_SRB`. See the module notes.
 pub struct StorVsp {
     stats: StorVspStats,
     shared: Option<Arc<Mutex<StorVspStats>>>,
