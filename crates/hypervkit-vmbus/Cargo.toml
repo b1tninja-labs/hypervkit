@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "hypervkit-vmbus: VMBus channel messages, SynIC message wrapper, ring buffers over page memory and a host-side negotiation state machine; pure Rust, no OS calls"
+description = "hypervkit-vmbus: the host side of VMBus (the channel negotiation state machine, device plugins, the probe channel) and the hypercall decoder; pure Rust, no OS calls"
 publish = false
 
 [dependencies]

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "hypervkit-virtio: transport-independent virtio-mmio v2 device model, split virtqueues over a GuestMemory trait, an entropy and a console device, and the virtio-pci modern transport over hypervkit-pci; pure Rust, no I/O"
+description = "hypervkit-virtio: transport-independent virtio device model (virtio-mmio v2 and the virtio-pci modern transport over hypervkit-pci, split virtqueues; entropy, console, block, network, balloon, GPU and vsock devices) and an ATA PIO disk model; pure Rust, no I/O"
 publish = false
 
 [dependencies]

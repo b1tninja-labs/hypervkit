@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "hypervkit-monitor: the reusable virtual machine monitor: port-I/O device models (16550, PIT, CMOS), a hypercall decoder, integration-component exchanges and a Vm runner over hypervkit-whv; contains no unsafe"
+description = "hypervkit-monitor: the reusable virtual machine monitor: port-I/O device models, the assembly of a guest's devices and a Vm runner over hypervkit-whv; contains no unsafe"
 publish = false
 
 [dependencies]

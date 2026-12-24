@@ -4,9 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "hypervkit: a user-mode virtual machine monitor on the Windows Hypervisor Platform (plan only)"
+description = "hypervkit: the command-line program of a user-mode virtual machine monitor on the Windows Hypervisor Platform; a research prototype"
 readme = "../../README.md"
-publish = false # remove once the name is confirmed free: python names.py --crates hvmkit
+publish = false # before removing this, confirm that the name `hypervkit` is free on crates.io
 
 [lints]
 workspace = true

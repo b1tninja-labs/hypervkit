@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "hypervkit-chipset: pure models of the legacy chipset devices a UEFI or Windows guest probes (I/O APIC, HPET, MC146818 RTC, dual 8259 PIC); no I/O, no threads, no unsafe, no dependencies"
+description = "hypervkit-chipset: pure models of the legacy chipset devices a guest probes (I/O APIC, HPET, MC146818 RTC and CMOS, dual 8259 PIC, 8254 PIT, 16550 UART, 8042 and other small PC devices); no I/O, no threads, no unsafe, no dependencies"
 publish = false
 
 [lints]
