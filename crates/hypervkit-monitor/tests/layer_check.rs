@@ -118,6 +118,7 @@ const ROLES: &[(&str, Role)] = &[
     ("hypervkit-virtio", Role::Host),
     ("hypervkit-vmui", Role::Host),
     ("hypervkit-vmbus", Role::Host),
+    ("hypervkit-vmbus-guest", Role::Guest),
     ("hypervkit", Role::Host),
     ("hypervkit-testkit", Role::TestSupport),
 ];
@@ -167,6 +168,7 @@ const CRATES: &[(&str, Layer)] = &[
     ("hypervkit-hv", Layer::HyperV),
     ("hypervkit-vmbus", Layer::HyperV),
     ("hypervkit-vmbus-protocol", Layer::HyperV),
+    ("hypervkit-vmbus-guest", Layer::HyperV),
     ("hypervkit-netvsp", Layer::HyperV),
     ("hypervkit-netvsc-protocol", Layer::HyperV),
     ("hypervkit-guestlink", Layer::HyperV),

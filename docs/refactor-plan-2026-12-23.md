@@ -1,6 +1,6 @@
 # Refactoring plan: crates, one device interface, features, names (2026-12-23)
 
-**Proposal, being built: steps 1 to 26 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
+**Proposal, being built: steps 1 to 27 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
 `crates/`; `mon/` is `hypervkit-monitor/src/`. The vmbus, netvsc and guestlink facts added for the host and guest split
 were read at `4af16ff`. The owner's direction: an independently useful part is a crate that builds
 alone (perhaps with a CLI), otherwise a module; optional parts are Cargo features; the current structure is no reason not
@@ -467,6 +467,8 @@ Core.
 **Step 25, `netport`** (same): `virtio` and `netvsp` (both default on) drop that NIC crate; `SwitchBackend` is in `netport/src/virtio.rs`, and the netvsc port, sink and pump are in `vsp.rs`. The integration tests are built with the features they use.
 
 **Step 26 as built** (decided by the session): the older crate table and measurement paragraphs in `layout.md`, `AGENTS.md` and `README.md` are dated history and keep their names; a current map was added above them, and only present-tense statements that had become false were changed.
+
+**Step 27 as built** (decided by the session): `hypervkit-vmbus-guest` has `Connection` (version walk, offers, rescind, relid release, unload). The round trip is `hypervkit-vmbus/tests/guest_driver.rs`, a host dev-dependency on the guest crate. The `no_std` check of section 6 is now a step of `scripts/gate.ps1 -Features` and of CI. INITIATE_CONTACT fields other than the version are the caller's.
 
 Steps 4 to 9 take the shared formats out before later steps reshape the host code around them. Steps 27 to 32 are the guest drivers; they need steps 4, 5 and 7 (the
 disk round trip also 12) and may run earlier. Each ends by updating the crate map. `-client`, `-worker` and the agents are not steps here: each appears with its
