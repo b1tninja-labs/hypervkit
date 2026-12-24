@@ -1800,3 +1800,14 @@ One partition run on the owner's word typed in this chat ("Run it"), release bui
 - The dump also holds `/hurd/acpi(<pid>)` strings with several different pids; whether these are several starts or stale text was not read.
 
 **Next, needs the owner's word (one partition run).** Remove the node at the first dialog, before `netcfg` starts `netdde`; `netcfg`'s own `netdde` is then the test, and the card line answers it (`r31_run.py`, scratchpad: the same arguments; it also greps the syslog and starts a second `netdde` on the console at the end, to see the `continuing` line).
+
+### 16.63 `rm /servers/acpi` hangs even before `netdde` exists, so `/hurd/acpi` never finishes starting (2026-12-23, one partition, owner's word in chat)
+
+One partition run on the owner's word typed in this chat ("Run it"), the same build and arguments as 16.62, with `showtrans /servers/acpi` and `rm /servers/acpi; echo RM-$?` typed in the second window at the first installer dialog, about 32 s (`r31_run.py`, scratchpad). Three Enters, ended at the deadline, exit 0, 234,178 exits.
+
+- `showtrans` printed `/hurd/acpi`. `rm` again printed nothing, and everything typed after it up to the end of the run shows only as input echo.
+- At 32 s the installer is at its language dialog; `netcfg`, which starts `netdde`, has not run. **16.62's reading that `netdde`'s pending lookup held the node is therefore wrong as the cause.**
+- The card was not driven (`config reads 11 writes 2`, `io 256`, `tx 0 rx 0`); switch frames 0.
+- **Reading (inference, unconfirmed).** `rm` looks the node up in a way that starts the passive translator, and `/hurd/acpi` never answers, so **any such lookup hangs**, and `netdde`'s (16.59) is one case of it. Not excluded: something else had already started `acpi` before 32 s. `showtrans` asks about the translator without starting it, which fits its returning at once.
+
+**Next, needs the owner's word (one partition run).** At the first dialog: `settrans /servers/acpi` (which should clear the passive translator without starting it; **unconfirmed**, from memory), `showtrans`, then `rm`; `netcfg`'s own `netdde` is then the test (`r32_run.py`, scratchpad, without `--dump-guest`). The larger question, why `acpi` does not finish on a machine with no ACPI tables, stays open; the two candidates of 16.61 are unread.
