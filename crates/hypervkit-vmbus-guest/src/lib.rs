@@ -15,6 +15,6 @@ mod channel;
 mod connection;
 mod pages;
 
-pub use channel::ChannelRings;
+pub use channel::{ChannelRings, Outgoing};
 pub use connection::{Connection, Event, MAX_OFFERS, Step};
 pub use pages::PageAllocator;

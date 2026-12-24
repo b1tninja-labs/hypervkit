@@ -7,6 +7,21 @@ use hypervkit_vmbus_protocol::{Packet, Ring, WriteOutcome};
 
 use crate::PageAllocator;
 
+/// One packet a device driver wants written to its send ring.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outgoing {
+    /// Raw descriptor type.
+    pub packet_type: u16,
+    /// Flags (bit 0: completion requested).
+    pub flags: u16,
+    /// Transaction id.
+    pub transaction_id: u64,
+    /// Where the message starts, in 8-byte units from the start of the descriptor (2 for a plain inband packet).
+    pub data_offset: u16,
+    /// What follows the 16-byte descriptor.
+    pub payload: Vec<u8>,
+}
+
 /// The pages of one channel: the guest's send ring followed by its receive ring, each a header page and data pages.
 /// Give [`ChannelRings::pages`] to [`crate::Connection::create_gpadl`] and [`ChannelRings::downstream_offset`] to
 /// [`crate::Connection::open`]. The ring's interrupt mask and pending send size are not kept.
@@ -77,6 +92,18 @@ impl ChannelRings {
     ) -> WriteOutcome {
         self.send
             .try_write_packet_at(memory, packet_type, transaction_id, flags, 2, payload)
+    }
+
+    /// [`ChannelRings::send`] for a driver's [`Outgoing`].
+    pub fn post(&self, memory: &mut impl GuestMemory, packet: &Outgoing) -> WriteOutcome {
+        self.send.try_write_packet_at(
+            memory,
+            packet.packet_type,
+            packet.transaction_id,
+            packet.flags,
+            packet.data_offset,
+            &packet.payload,
+        )
     }
 
     /// Takes up to `max` packets from the receive ring.

@@ -1,6 +1,6 @@
 # Refactoring plan: crates, one device interface, features, names (2026-12-23)
 
-**Proposal, being built: steps 1 to 28 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
+**Proposal, being built: steps 1 to 29 of section 7 are done** (started on the owner's word, 2026-12-23). Read at HEAD `17b6f65`; nothing was compiled or run. Paths are under
 `crates/`; `mon/` is `hypervkit-monitor/src/`. The vmbus, netvsc and guestlink facts added for the host and guest split
 were read at `4af16ff`. The owner's direction: an independently useful part is a crate that builds
 alone (perhaps with a CLI), otherwise a module; optional parts are Cargo features; the current structure is no reason not
@@ -471,6 +471,8 @@ Core.
 **Step 27 as built** (decided by the session): `hypervkit-vmbus-guest` has `Connection` (version walk, offers, rescind, relid release, unload). The round trip is `hypervkit-vmbus/tests/guest_driver.rs`, a host dev-dependency on the guest crate. The `no_std` check of section 6 is now a step of `scripts/gate.ps1 -Features` and of CI. INITIATE_CONTACT fields other than the version are the caller's.
 
 **Step 28 as built** (decided by the session): `PageAllocator` (first fit over frames the caller sets aside), `ChannelRings` (both rings, send and receive) and `Connection::{create_gpadl, open, close, teardown}`. The connection refuses a release while a channel or GPADL of the relid remains, and a teardown under an open channel. Not done: the ring's interrupt mask and pending send size, and signalling (the caller's).
+
+**Step 29 as built** (decided by the session): `hypervkit-netvsc` is a state machine over channel packets (`NetVsc::{start, handle, send}`), written from `netvsc-from-kernel-image.md`; its unit tests answer from that note, not from our host. It asks a subset of what the observed Linux guest asks (frame size, permanent MAC, media state, packet filter; no offloads, no receive-side scaling), sends frames through the send buffer, and does not tear down or revoke. `Outgoing` and `ChannelRings::post` were added to `-vmbus-guest` for it and `-storvsc`.
 
 Steps 4 to 9 take the shared formats out before later steps reshape the host code around them. Steps 27 to 32 are the guest drivers; they need steps 4, 5 and 7 (the
 disk round trip also 12) and may run earlier. Each ends by updating the crate map. `-client`, `-worker` and the agents are not steps here: each appears with its

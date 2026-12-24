@@ -53,7 +53,7 @@ jobs:
       - run: cargo clippy -p hypervkit --no-default-features --all-targets -- -D warnings
       - run: cargo test -p hypervkit --no-default-features
       # The no_std crates, for a target with no std at all.
-      - run: cargo check --lib --target x86_64-unknown-none -p hypervkit-mem -p hypervkit-vmbus-protocol -p hypervkit-netvsc-protocol -p hypervkit-storvsc-protocol -p hypervkit-agent-protocol -p hypervkit-vmbus-guest
+      - run: cargo check --lib --target x86_64-unknown-none -p hypervkit-mem -p hypervkit-vmbus-protocol -p hypervkit-netvsc-protocol -p hypervkit-storvsc-protocol -p hypervkit-agent-protocol -p hypervkit-vmbus-guest -p hypervkit-netvsc
       # Non-ignored tests only; the partition tests stay ignored (see the header).
       - run: cargo test --workspace
       - run: cargo doc --workspace --no-deps

@@ -137,6 +137,16 @@ name = "hypervkit-netswitch"
 version = "0.1.0"
 
 [[package]]
+name = "hypervkit-netvsc"
+version = "0.1.0"
+dependencies = [
+ "hypervkit-mem",
+ "hypervkit-netvsc-protocol",
+ "hypervkit-vmbus-guest",
+ "hypervkit-vmbus-protocol",
+]
+
+[[package]]
 name = "hypervkit-netvsc-protocol"
 version = "0.1.0"
 

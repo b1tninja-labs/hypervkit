@@ -70,7 +70,7 @@ if ($Features) {
 
 if ($Features) {
     # The no_std crates, built for a target with no std at all: a host target would link std without saying so.
-    $bare = 'mem', 'vmbus-protocol', 'netvsc-protocol', 'storvsc-protocol', 'agent-protocol', 'vmbus-guest'
+    $bare = 'mem', 'vmbus-protocol', 'netvsc-protocol', 'storvsc-protocol', 'agent-protocol', 'vmbus-guest', 'netvsc'
     $of = @($bare | ForEach-Object { '-p'; "hypervkit-$_" })
     $steps += @{ Name = 'no_std'; Args = @('check') + $of + @('--lib', '--target', 'x86_64-unknown-none') }
 }
