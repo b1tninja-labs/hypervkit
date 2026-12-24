@@ -5,7 +5,7 @@ Made by the session that runs the refactor plan, on the owner's word for these b
 
 ## How it was run
 
-`hvmkit run --kernel wsl --initrd builtin-net-probe --cpus 1 --mem-mib 256 --timeout-secs 60 --verbose`, release build:
+`hypervkit run --kernel wsl --initrd builtin-net-probe --cpus 1 --mem-mib 256 --timeout-secs 60 --verbose`, release build:
 the host's WSL kernel (6.6.87.2, read in place), one partition at a time, no disk, no network device. The initrd finds no
 interface, says so and powers off, after a fixed wait of about 2.5 s. Five runs of each variant in one sitting, taken in
 turn; all 25 ended with "guest powered off", and no process was left. "Elapsed" is the monitor's own figure. Other virtual
