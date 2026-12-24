@@ -1,6 +1,6 @@
 //! What the two ends of the synthetic SCSI device agree on: the class GUID, the `vstor_packet` operations, sizes and
 //! statuses, and the completion payloads (`docs/storvsc-from-kernel-image.md`, `docs/ghidra-storvsc-findings.md`). No I/O
-//! and no side: the host is the `storvsc` module of `hypervkit-monitor`.
+//! and no side: the host is `hypervkit-storvsp` and the guest driver is `hypervkit-storvsc`.
 
 #![no_std]
 

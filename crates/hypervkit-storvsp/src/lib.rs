@@ -1,8 +1,10 @@
-//! Stage 1 of `docs/vmbus-storage-plan.md`: a [`ProbeResponder`] for the synthetic SCSI class that answers only the
-//! `hv_storvsc` initialization handshake and has **no disk, no LUN and no data path** behind it.
+//! The host side of the synthetic SCSI device: [`StorVsp`], a [`ProbeResponder`] for the SCSI class. By default it
+//! answers only the `hv_storvsc` initialization handshake. It can also answer `EXECUTE_SRB`, as an absent target
+//! ([`StorVsp::with_absent_target`]) or from a **read-only** disk ([`disk`], [`StorVsp::with_linux_disk`] or
+//! [`StorVsp::with_read_only_disk`]). The stages named below are those of `docs/vmbus-storage-plan.md`.
 //!
-//! Every wire fact is from `docs/storvsc-from-kernel-image.md` (read from the WSL2 kernel image; nothing here was
-//! checked against a real Hyper-V host):
+//! The Linux handshake's wire facts are from `docs/storvsc-from-kernel-image.md` (read from the WSL2 kernel image;
+//! nothing here was checked against a real Hyper-V host):
 //!
 //! - a request is a type-6 packet with a 64-byte `vstor_packet` payload and transaction id -3 (section 2 to 4);
 //! - the guest accepts a reply when its payload is at least 64 bytes, its operation is 1 and its status is 0; it
@@ -12,8 +14,8 @@
 //!
 //! # Chosen values (not observed on a real host)
 //!
-//! The reply descriptor is type 6, flags 0 ([`Reply::inband`]), the transaction id echoed. `QUERY_PROPERTIES` answers
-//! `max_channel_cnt` 0 and `flags` 0 (no sub-channels, so the guest skips `CREATE_SUB_CHANNELS`) and
+//! A handshake reply's descriptor is type 6, flags 0 ([`Reply::inband`]), the transaction id echoed.
+//! `QUERY_PROPERTIES` answers `max_channel_cnt` 0 and `flags` 0 (no sub-channels, so the guest skips `CREATE_SUB_CHANNELS`) and
 //! `max_transfer_bytes` [`MAX_TRANSFER_BYTES`] = 0x10000, a value **chosen here**; the note requires only that it is not
 //! zero. The first protocol version the guest offers is accepted whatever it is, and the reply carries nothing but
 //! operation 1 and status 0.
@@ -22,9 +24,9 @@
 //!
 //! Only a type-6 packet whose payload is exactly 64 bytes is looked at; anything else is counted and dropped. An
 //! operation other than 7, 8, 9 and 10 gets **no reply**. **(Stage 1 / no writer only:** `EXECUTE_SRB`, 3, is in that
-//! set only while the responder has no [`GuestWrite`], that is, without [`StorVsp::with_absent_target`] or
-//! [`StorVsp::with_guest_write`]; with one, it is answered as the stage 2 section below says. Stage 1 left it
-//! unanswered because the note gave the layout of the SRB completion but not the `srb_status` for a failure, and
+//! set only while the responder has no way to write guest memory, that is, without [`StorVsp::with_absent_target`],
+//! [`StorVsp::with_guest_write`] or a disk it serves; with one, it is answered as the sections below say.
+//! Stage 1 left it unanswered because the note gave the layout of the SRB completion but not the `srb_status` for a failure, and
 //! inventing one would have been a guess about the guest; the guest's scan commands then wait on its side.) Handshake
 //! operations are answered whenever they arrive, in any order and any number of times: the responder keeps no sequence
 //! state beyond counters.
@@ -35,9 +37,10 @@
 //! packet with no data) and a [`GuestWrite`] to the completion of section 10.7: an INQUIRY gets the 36 absent-target
 //! bytes (`7F` at 0, `1F` at 4, rest zero) written to the guest pages **before** the completion is returned, a REPORT
 //! LUNS gets 8 zero bytes, and every other command gets `srb_status` 0x20 (no such LUN). The completion descriptor is
-//! type 11, flags 0 (inferred in section 10.2; no run has shown it accepted). `srb_status` for a write that failed or a
-//! packet that cannot be parsed is **not invented**: the function returns `None` and the guest waits (its command timer
-//! never expires, section 10.3), which is preferred to an INQUIRY completion with zero data (a phantom disk).
+//! type 11, flags 0 (inferred in section 10.2; a Linux guest accepted it for INQUIRY and REPORT LUNS,
+//! `docs/vmbus-storage-plan.md`, "Storvsc stage 2 guest result"; no guest has been sent the `0x20` one there).
+//! `srb_status` for a write that failed or a packet that cannot be parsed is **not invented**: the function returns
+//! `None` and the guest waits (its command timer never expires, section 10.3), which is preferred to an INQUIRY completion with zero data (a phantom disk).
 //!
 //! The data range of a type-9 packet is validated only for the two commands that carry data back (INQUIRY and REPORT
 //! LUNS); every other opcode is answered `0x20` whatever its range says, because that answer touches no guest page.
@@ -57,8 +60,8 @@
 //!
 //! Wiring: [`StorVsp::with_absent_target`] makes `on_packet_with_memory` (the `hypervkit-vmbus` memory access added
 //! during this work) route `EXECUTE_SRB` through `answer_srb` over `ProbeMemory::write_gpa`; [`StorVsp::with_guest_write`]
-//! does the same with an arbitrary writer for `on_packet`. Without either, `EXECUTE_SRB` is dropped as in stage 1, and
-//! the default responder (used by the real-guest test) is unchanged.
+//! does the same with an arbitrary writer for `on_packet`. Without either, and with no disk, `EXECUTE_SRB` is dropped as
+//! in stage 1, and the default responder (used by the real-guest test) is unchanged.
 //!
 //! # Profiles
 //!
@@ -99,8 +102,9 @@
 //!
 //! # A read-only disk
 //!
-//! [`StorVsp::with_linux_disk`] serves the disk to a Linux guest under [`StorProfile::LinuxObserved`]; no real guest has
-//! been run against it. The rest of this section is the Windows case.
+//! [`StorVsp::with_linux_disk`] serves the disk to a Linux guest under [`StorProfile::LinuxObserved`]. In one partition
+//! run a Linux guest attached it and read its partition table, and did not mount a file system
+//! (`docs/linux-disk-real-run-2026-12-23.md`). The rest of this section is the Windows case.
 //!
 //! [`StorVsp::with_read_only_disk`] gives a Windows-shaped responder a [`disk::ReadOnlyDisk`] over a
 //! `BlockBackend`, and `EXECUTE_SRB` is then answered by [`disk`] (the boot SCSI sequence of

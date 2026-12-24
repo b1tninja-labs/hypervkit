@@ -1,6 +1,6 @@
-# UNPROVEN: nothing has ever run in GitHub Actions for this repository. Every step below was checked only by
-# running the same `cargo` commands locally on a `git archive HEAD` copy (see docs/ci.md); the YAML itself, the
-# action inputs and the cache behaviour have not been observed on a hosted runner.
+# NOT GREEN: no run of this workflow had passed as of 2026-12-24 (at 1c790e0). `msrv` passed; `check` failed at
+# `cargo test -p hypervkit-monitor --no-default-features` (`a_link_is_judged_by_what_it_resolves_to` in
+# `tests/disk_open_hardening.rs`), so the steps after that one have not been observed on a hosted runner.
 #
 # Action versions are pinned by tag (v4 / @stable / @1.85), not by commit SHA: no commit SHA could be verified
 # from this repository, and a SHA that was not verified would be invented.

@@ -1,11 +1,15 @@
-//! The virtual machine monitor logic that the first-boot prototype (`hypervkit-whv/tests/linux.rs`) kept inside one test,
-//! as a library: device models for the port-I/O devices a Linux guest probes, a port bus, a hypercall decoder, the
-//! integration-component exchanges that drive a heartbeat and a time-sync channel, and a [`Vm`] that owns a partition
-//! and runs it.
+//! The reusable virtual machine monitor: [`assemble`] builds the machine a [`VmConfig`] describes (a Linux boot, or a
+//! Multiboot one), [`Vm`] owns the partition and runs its processors, and the port bus, the legacy chipset, the PCI hosts
+//! and the other device models here are what its exits are served by. It began as the logic the first-boot prototype
+//! (`hypervkit-whv/tests/linux.rs`) kept inside one test.
 //!
-//! Everything except [`Vm`] is plain data and logic that needs no partition: the device models, [`PortBus`],
-//! [`HypercallHandler`] and [`IcChannel`] have unit tests that run in `cargo test`. This crate contains no `unsafe`; all
-//! of it stays in `hypervkit-whv`.
+//! Much of what a guest talks to lives in sibling crates, some re-exported here: the VMBus host and hypercall decoder
+//! (`hypervkit-vmbus`, [`HypercallHandler`]), the integration components (`hypervkit-ic`, [`IcChannel`]), the network
+//! host (`hypervkit-netvsp`, [`netvsp`]), the SCSI host (`hypervkit-storvsp`) and the virtio devices (`hypervkit-virtio`).
+//!
+//! The device models, [`PortBus`], [`ChipsetHost`] and [`PciHost`] are plain data and logic that need no partition, with
+//! unit tests that run in `cargo test`. This crate contains no `unsafe`; the partition is reached through
+//! `hypervkit-whv`.
 
 #![allow(clippy::doc_markdown)] // port numbers, VMBus and register names are prose, not code
 #![cfg_attr(test, allow(clippy::assert_is_empty))]

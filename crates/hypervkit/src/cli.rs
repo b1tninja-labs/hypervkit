@@ -931,7 +931,7 @@ RUN OPTIONS:
                             whole number of 512-byte sectors, and is never written; its path is not printed
     --linux-disk <path>     serve this file to a Linux guest as a read-only SCSI disk (a synthetic SCSI channel);
                             the Linux dialect (the default). Opened as --windows-disk opens its file, never written,
-                            path not printed. **No real Linux guest has read it yet**
+                            path not printed. One Linux guest read such a disk's partition table, in a test
     --netvsc-trailing-pad <N>
                             offer a Windows-shaped synthetic network channel (no peer: no frame goes anywhere) whose
                             received frames carry N trailing zero bytes, 0 to {max_pad}; needs --guest-dialect windows
