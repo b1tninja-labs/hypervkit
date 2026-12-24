@@ -4,6 +4,7 @@ use super::super::Monitor;
 use crate::bus::IoAccess;
 use crate::chipset_host::{ChipsetHost, IOAPIC_BASE};
 use crate::clock::ManualClock;
+#[cfg(feature = "legacy-nic")]
 use crate::legacy_pci::{CARD_MAC, E1000_MEM_BASE, LegacyNicKind, LegacyPci};
 use crate::pci_host::{PciDevices, PciHost};
 use hypervkit_whv::GuestMemory;
@@ -32,6 +33,7 @@ fn monitor() -> Monitor {
     Monitor::new(memory, Arc::new(ManualClock::new()), 1)
 }
 
+#[cfg(feature = "legacy-nic")]
 fn card() -> LegacyPci {
     LegacyPci::new(LegacyNicKind::E1000, CARD_MAC).expect("a card")
 }
@@ -47,6 +49,7 @@ fn a_bar_over_the_chipset_does_not_take_its_pages() {
     assert_eq!(m.mmio_load(IOAPIC_BASE + 0x800, 4), Some(0xffff_ffff));
 }
 
+#[cfg(feature = "legacy-nic")]
 #[test]
 fn the_legacy_card_is_asked_before_the_virtio_host() {
     let mut m = monitor();
@@ -57,6 +60,7 @@ fn the_legacy_card_is_asked_before_the_virtio_host() {
     assert_eq!(m.mmio_load(E1000_MEM_BASE + 8, 4), status);
 }
 
+#[cfg(feature = "legacy-nic")]
 #[test]
 fn the_virtio_host_has_the_configuration_ports_before_the_legacy_bus() {
     let mut m = monitor();

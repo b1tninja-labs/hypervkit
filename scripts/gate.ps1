@@ -9,6 +9,10 @@
   own Cargo.lock) through --manifest-path, plus a build of it.
 .PARAMETER Package
   Restrict every step to these packages (-p). Default: the whole workspace.
+.PARAMETER Features
+  Then each cell of the feature matrix (docs/refactor-plan-2026-12-23.md, section 6), one package at a time with
+  --no-default-features: clippy, test, `+1.85 check`, and `check --lib` without dev-dependencies. A workspace build unifies
+  features, so a green workspace says nothing about one combination.
 .PARAMETER IncludeViewer
   Also gate crates/hypervkit-viewer, which is not a workspace member. The viewer steps always cover the
   whole viewer crate, whatever -Package says.
@@ -17,7 +21,7 @@
   scripts\gate.ps1 -Package hypervkit-pci
 #>
 [CmdletBinding()]
-param([string[]]$Package, [switch]$IncludeViewer)
+param([string[]]$Package, [switch]$IncludeViewer, [switch]$Features)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -41,6 +45,25 @@ $steps = @(
     @{ Name = 'test';   Args = @('test') + $scope },
     @{ Name = 'doc';    Args = @('doc') + $scope + @('--no-deps'); Env = @{ RUSTDOCFLAGS = '-D warnings' } }
 )
+
+if ($Features) {
+    # Package, then the features of the cell (empty: none).
+    $cells = @(
+        @('hypervkit-monitor', ''), @('hypervkit-monitor', 'legacy-nic'),
+        @('hypervkit-blk', ''), @('hypervkit-blk', 'file')
+    )
+    foreach ($cell in $cells) {
+        $of = @('-p', $cell[0], '--no-default-features')
+        if ($cell[1]) { $of += @('--features', $cell[1]) }
+        $label = "$($cell[0]) [$($cell[1])]"
+        $steps += @(
+            @{ Name = "clippy $label"; Args = @('clippy') + $of + @('--all-targets', '--', '-D', 'warnings') },
+            @{ Name = "test $label";   Args = @('test') + $of },
+            @{ Name = "msrv $label";   Args = @('+1.85', 'check') + $of + @('--all-targets') },
+            @{ Name = "lib $label";    Args = @('check') + $of + @('--lib') }
+        )
+    }
+}
 
 if ($IncludeViewer) {
     $vm = @('--manifest-path', 'crates/hypervkit-viewer/Cargo.toml')

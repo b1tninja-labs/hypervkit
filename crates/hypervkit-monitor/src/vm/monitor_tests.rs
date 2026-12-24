@@ -4845,6 +4845,7 @@ mod survivors4_display {
 // ---- END round 4 survivors: channels.rs and synthdev_wiring.rs ----
 
 // ---- the legacy network card through the monitor (docs/targets/legacy.md 16.32 steps 3 to 5) ----
+#[cfg(feature = "legacy-nic")]
 mod legacy_nic {
     use super::*;
     use crate::legacy_pci::{E1000_MEM_BASE, LegacyLink, LegacyNicKind, LegacyPci};

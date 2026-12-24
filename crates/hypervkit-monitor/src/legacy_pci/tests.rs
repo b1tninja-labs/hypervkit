@@ -1,7 +1,9 @@
 #![allow(clippy::cast_possible_truncation)]
 use super::*;
+use crate::bus::IoAccess;
 use crate::bus::PortBus;
 use crate::clock::ManualClock;
+use hypervkit_mem::{GuestMemory as _, VecMemory};
 use hypervkit_nic_legacy::e1000::E1000;
 use std::sync::Arc;
 

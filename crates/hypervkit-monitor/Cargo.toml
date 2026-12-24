@@ -23,10 +23,15 @@ hypervkit-hv = { path = "../hypervkit-hv" }
 hypervkit-vmbus = { path = "../hypervkit-vmbus" }
 hypervkit-netvsp = { path = "../hypervkit-netvsp" }
 hypervkit-pci = { path = "../hypervkit-pci" }
-hypervkit-nic-legacy = { path = "../hypervkit-nic-legacy" }
+hypervkit-nic-legacy = { path = "../hypervkit-nic-legacy", optional = true }
 hypervkit-chipset = { path = "../hypervkit-chipset" }
 hypervkit-virtio = { path = "../hypervkit-virtio" }
 hypervkit-machine = { path = "../hypervkit-machine" }
+
+[features]
+default = ["legacy-nic"]
+# The NE2000 and e1000 card models on the legacy PCI bus. Off, the types of a configured card stay and boot refuses it.
+legacy-nic = ["dep:hypervkit-nic-legacy"]
 
 [dev-dependencies]
 hypervkit-initrd = { path = "../hypervkit-initrd" }

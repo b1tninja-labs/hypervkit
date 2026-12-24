@@ -515,6 +515,12 @@ impl VmConfig {
         if self.legacy_pc && self.multiboot.is_none() {
             return Err("legacy_pc needs multiboot".to_owned());
         }
+        if self.legacy_nic.is_some() && !cfg!(feature = "legacy-nic") {
+            return Err(
+                "legacy_nic: this build has no network card models (feature `legacy-nic` is off)"
+                    .to_owned(),
+            );
+        }
         if self.legacy_nic.is_some() && !self.legacy_pc {
             return Err(
                 "legacy_nic needs legacy_pc (--legacy-irq and a Multiboot kernel)".to_owned(),
@@ -676,5 +682,24 @@ impl VmConfig {
             balloon: self.balloon,
             balloon_target_pages: self.balloon_target_pages,
         }
+    }
+}
+
+#[cfg(all(test, not(feature = "legacy-nic")))]
+mod without_legacy_nic {
+    use crate::assemble::VmConfig;
+    use crate::legacy_pci::{CARD_MAC, LegacyNic, LegacyNicKind};
+
+    #[test]
+    fn a_configured_card_is_refused_by_name() {
+        let config = VmConfig {
+            legacy_nic: Some(LegacyNic {
+                kind: LegacyNicKind::E1000,
+                mac: CARD_MAC,
+                link: None,
+            }),
+            ..VmConfig::default()
+        };
+        assert!(config.check_legacy().unwrap_err().contains("`legacy-nic`"));
     }
 }
