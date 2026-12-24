@@ -1941,6 +1941,27 @@ fn the_help_text_describes_ide_compat() {
 }
 // ---- ide_compat: end ----
 
+#[test]
+fn ide_write_is_read_only_unless_ram_is_given() {
+    let base = ["--multiboot-kernel", "k", "--legacy-irq", "--ide-disk", "d"];
+    let o = run(&base).unwrap();
+    assert_eq!(o.ide_write, IdeWrite::ReadOnly);
+    assert!(!format!("{o:?}").contains("ide_write"));
+    for (value, want) in [("ro", IdeWrite::ReadOnly), ("RAM", IdeWrite::Ram)] {
+        let mut args = base.to_vec();
+        args.extend(["--ide-write", value]);
+        assert_eq!(run(&args).unwrap().ide_write, want, "{value}");
+    }
+    let mut bad = base.to_vec();
+    bad.extend(["--ide-write", "file"]);
+    assert!(err(&bad).contains("--ide-write: \"file\" is not a policy"));
+    assert_eq!(
+        err(&["--kernel", "k", "--ide-write", "ram"]),
+        "--ide-write needs --ide-disk"
+    );
+    assert!(help_text().contains("    --ide-write <ro|ram>"));
+}
+
 // ---- multiboot_smp_tables: begin ----
 #[test]
 fn multiboot_smp_tables_parses_with_a_multiboot_kernel_and_two_cpus_and_reaches_the_config() {

@@ -897,6 +897,7 @@ const FLAGS: &[&str] = &[
     "--legacy-irq",
     "--ide-disk",
     "--ide-compat",
+    "--ide-write",
     "--legacy-nic",
     "--dump-guest",
 ];

@@ -1,11 +1,12 @@
-//! The disk behind a block device: the [`BlockBackend`] trait, two backends in memory and, with the feature `file`,
-//! the module `file` (read-only disk images, and capped reads of input files under the path policy).
+//! The disk behind a block device: the [`BlockBackend`] trait, two backends in memory, a write overlay
+//! ([`overlay`]) and, with the feature `file`, the module `file` (read-only disk images, and capped reads of input files under the path policy).
 
 #![allow(clippy::doc_markdown)] // register and feature names are prose, not code
 #![allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 
 #[cfg(feature = "file")]
 pub mod file;
+pub mod overlay;
 
 /// The protocol's sector size, always 512 bytes whatever `blk_size` says (`virtio:virtio-1.4§5.2.5`).
 pub const SECTOR: usize = 512;

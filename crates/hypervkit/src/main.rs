@@ -12,6 +12,9 @@ use hypervkit::serial_attach::{self, PumpEnd, ZeroRead};
 use hypervkit_initrd::{
     KVP_DAEMON_SECONDS, hvc_writer_initrd, kvp_daemon_initrd_for, sleeper_initrd,
 };
+use hypervkit_monitor::assemble::multiboot_boot::{
+    OverlayCounters, ide_factory_from_file, ide_factory_from_file_with_overlay,
+};
 use hypervkit_monitor::assemble::{windows_clock_text, windows_tsc_hz_text};
 use hypervkit_monitor::{
     Ending, FollowHandle, FrameSource, ProbeSpec, SystemClock, TerminalFollow, Vm, VmConfig,
@@ -172,13 +175,10 @@ fn run(options: &RunOptions) -> ExitCode {
             Err(error) => return usage_failure(&error),
         }
     }
-    if let Some(path) = &options.ide_disk {
-        // Read-only, and the error names the kind of failure, not the path.
-        match hypervkit_monitor::assemble::multiboot_boot::ide_factory_from_file(path) {
-            Ok(factory) => config.ide = Some(factory),
-            Err(error) => return usage_failure(&cli::UsageError(format!("--ide-disk: {error}"))),
-        }
-    }
+    let ide_overlay = match attach_ide(options, &mut config) {
+        Ok(counters) => counters,
+        Err(error) => return usage_failure(&error),
+    };
     let booted = boot(options, &kernel, &initrd, &config);
     let mut vm = match booted {
         Ok(vm) => vm,
@@ -222,6 +222,7 @@ fn run(options: &RunOptions) -> ExitCode {
     if options.verbose {
         print_verbose_extras(&vm);
     }
+    print_ide_overlay(ide_overlay.as_deref());
     write_guest_dump(&vm, options.dump_guest.as_deref());
     // The windows clock line: empty unless one of the two clock flags is set.
     eprint!("{}", windows_clock_text(&config));
@@ -236,6 +237,40 @@ fn run(options: &RunOptions) -> ExitCode {
         println!("guest reset");
     }
     ExitCode::from(cli::exit_code(&report.ending))
+}
+
+/// `--ide-disk`: puts the disk into `config`. With `--ide-write ram` the counters of the overlay are returned.
+fn attach_ide(
+    options: &RunOptions,
+    config: &mut VmConfig,
+) -> Result<Option<Arc<OverlayCounters>>, cli::UsageError> {
+    let Some(path) = &options.ide_disk else {
+        return Ok(None);
+    };
+    // The file is opened read-only either way, and the error names the kind of failure, not the path.
+    let made = match options.ide_write {
+        cli::IdeWrite::ReadOnly => ide_factory_from_file(path).map(|factory| (factory, None)),
+        cli::IdeWrite::Ram => {
+            ide_factory_from_file_with_overlay(path, cli::IDE_OVERLAY_CAP_SECTORS)
+                .map(|(factory, counters)| (factory, Some(counters)))
+        }
+    };
+    let (factory, counters) =
+        made.map_err(|error| cli::UsageError(format!("--ide-disk: {error}")))?;
+    config.ide = Some(factory);
+    Ok(counters)
+}
+
+/// What the `--ide-write ram` overlay held and refused; nothing without one.
+fn print_ide_overlay(overlay: Option<&OverlayCounters>) {
+    if let Some(overlay) = overlay {
+        eprintln!(
+            "ide overlay: {} of {} sectors held in memory, {} writes refused at the cap",
+            overlay.sectors_held(),
+            cli::IDE_OVERLAY_CAP_SECTORS,
+            overlay.writes_refused()
+        );
+    }
 }
 
 /// What `--verbose` prints besides the report: where a Multiboot guest stood, and the exit counts.

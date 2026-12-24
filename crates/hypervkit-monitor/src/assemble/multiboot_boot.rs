@@ -22,6 +22,8 @@ use crate::multiboot_entry::entry32;
 pub use hypervkit_blk::file::{
     ReadCapError, check_input_path, read_capped, read_file_capped, read_files_within,
 };
+use hypervkit_blk::overlay::OverlayBackend;
+pub use hypervkit_blk::overlay::OverlayCounters;
 use hypervkit_blk::{BlkError, BlockBackend};
 use hypervkit_boot::elf::BootMemory;
 use hypervkit_boot::multiboot_layout as pure;
@@ -34,6 +36,7 @@ use hypervkit_boot::smp_tables::{Layout, SmpError, SmpParams};
 use hypervkit_mem::GuestMemory;
 use hypervkit_whv::{Entry32, HResult, Partition, RegisterValue};
 use std::path::Path;
+use std::sync::Arc;
 
 #[cfg(doc)]
 use super::VmConfig;
@@ -243,6 +246,30 @@ pub fn ide_factory_from_file(
     Ok(crate::chipset_host::IdeFactory::new(move || {
         crate::chipset_host::IdeBackend::new(Boxed(disk.backend()))
     }))
+}
+
+/// The disk of [`ide_factory_from_file`], writable: writes are kept in at most `cap_sectors` sectors of memory
+/// ([`OverlayBackend`]) and the file is still only read. Every disk the factory makes starts from the file again and
+/// reports into the returned counters.
+///
+/// # Errors
+///
+/// [`super::WindowsDiskError`].
+pub fn ide_factory_from_file_with_overlay(
+    path: &Path,
+    cap_sectors: u64,
+) -> Result<(crate::chipset_host::IdeFactory, Arc<OverlayCounters>), super::WindowsDiskError> {
+    let disk = super::WindowsDisk::from_file(path)?;
+    let counters = Arc::new(OverlayCounters::default());
+    let shared = counters.clone();
+    let factory = crate::chipset_host::IdeFactory::new(move || {
+        crate::chipset_host::IdeBackend::new(OverlayBackend::new(
+            Boxed(disk.backend()),
+            cap_sectors,
+            shared.clone(),
+        ))
+    });
+    Ok((factory, counters))
 }
 
 #[cfg(test)]

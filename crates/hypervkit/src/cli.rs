@@ -241,6 +241,18 @@ impl fmt::Debug for MultibootModule {
     }
 }
 
+/// The most sectors `--ide-write ram` keeps in memory: 64 MiB of 512-byte sectors (`docs/hurd-plan.md` 6.2).
+pub const IDE_OVERLAY_CAP_SECTORS: u64 = 64 * 1024 * 1024 / 512;
+
+/// What a write to the `--ide-disk` does. The file is never written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdeWrite {
+    /// The disk is read-only: a write command aborts.
+    ReadOnly,
+    /// Writes are kept in memory, up to [`IDE_OVERLAY_CAP_SECTORS`], and discarded when the run ends.
+    Ram,
+}
+
 impl fmt::Debug for MultibootOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MultibootOptions")
@@ -301,6 +313,7 @@ impl fmt::Debug for RunOptions {
             multiboot_smp_tables,
             ide_disk,
             ide_compat,
+            ide_write,
             legacy_nic,
             dump_guest,
         } = self;
@@ -347,6 +360,10 @@ impl fmt::Debug for RunOptions {
             .field("multiboot_smp_tables", multiboot_smp_tables)
             .field("ide_disk", &ide_disk.as_ref().map(|_| Hidden))
             .field("ide_compat", ide_compat);
+        // Printed only when given, so that the transcripts of runs without the flag are what they were.
+        if *ide_write != IdeWrite::ReadOnly {
+            shown.field("ide_write", ide_write);
+        }
         // Printed only when given, so that the transcripts of runs without the flag are what they were.
         if linux_disk.is_some() {
             shown.field("linux_disk", &Hidden);
@@ -470,6 +487,9 @@ pub struct RunOptions {
     /// The ATA compatibility level of the IDE disk (`--ide-compat`); [`AtaCompat::Strict`] unless `legacy` is given; needs
     /// `--ide-disk`.
     pub ide_compat: AtaCompat,
+    /// What a write to the IDE disk does (`--ide-write`); [`IdeWrite::ReadOnly`] unless `ram` is given; needs
+    /// `--ide-disk`.
+    pub ide_write: IdeWrite,
     /// A network card on the legacy PCI bus (`--legacy-nic <ne2000|e1000>`); needs `--multiboot-kernel` and `--legacy-irq`. With it
     /// `--net-switch`, `--net-peer` and `--net-dhcp` are allowed beside a Multiboot kernel and connect the card, not a virtio device.
     /// `None` unless given.
@@ -910,6 +930,9 @@ RUN OPTIONS:
     --ide-disk <path>       a read-only ATA PIO disk at the legacy primary IDE ports; the file is opened read-only, must
                             be a regular file of a whole number of 512-byte sectors, is never written, and its path is
                             not printed. Needs --legacy-irq
+    --ide-write <ro|ram>    what a write to the --ide-disk does: ro (default) aborts it; ram keeps it in memory, at most
+                            64 MiB of distinct sectors (further writes are aborted), discarded when the run ends; the
+                            file is not written either way. Needs --ide-disk
     --legacy-nic <ne2000|e1000>
                             put a network card on a legacy PCI bus: an NE2000 (RealTek RTL-8029) or an Intel e1000, with its
                             interrupt on IRQ 11. **Unverified**: no guest has run against either. With it --net-switch,
@@ -1041,6 +1064,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let mut mb_cmdline = None;
     let mut ide_disk = None;
     let mut ide_compat = None;
+    let mut ide_write = None;
     let mut legacy_nic = None;
     let mut dump_guest = None;
     let mut terminal_control = None;
@@ -1121,6 +1145,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             | "--multiboot-cmdline"
             | "--ide-disk"
             | "--ide-compat"
+            | "--ide-write"
             | "--legacy-nic"
             | "--dump-guest"
             | "--terminal-control" => {
@@ -1154,6 +1179,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--multiboot-cmdline" => mb_cmdline.replace(value).is_some(),
                     "--ide-disk" => ide_disk.replace(value).is_some(),
                     "--ide-compat" => ide_compat.replace(value).is_some(),
+                    "--ide-write" => ide_write.replace(value).is_some(),
                     "--legacy-nic" => legacy_nic.replace(value).is_some(),
                     "--dump-guest" => dump_guest.replace(value).is_some(),
                     "--terminal-control" => terminal_control.replace(value).is_some(),
@@ -1220,6 +1246,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         Some(path) => Some(PathBuf::from(path)),
     };
     let ide_compat = parse_ide_compat(ide_compat, ide_disk.is_some())?;
+    let ide_write = parse_ide_write(ide_write, ide_disk.is_some())?;
     if multiboot_smp_tables && multiboot.is_none() {
         return usage("--multiboot-smp-tables needs --multiboot-kernel");
     }
@@ -1583,6 +1610,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         multiboot_smp_tables,
         ide_disk,
         ide_compat,
+        ide_write,
         legacy_nic,
         dump_guest,
     };
@@ -1692,6 +1720,25 @@ fn parse_ide_compat(value: Option<&str>, has_disk: bool) -> Result<AtaCompat, Us
     } else {
         usage(format!(
             "--ide-compat: {value:?} is not a level (accepted values: strict, legacy)"
+        ))
+    }
+}
+
+/// The `--ide-write` value: `ro` (the default) or `ram`, and only with `--ide-disk`.
+fn parse_ide_write(value: Option<&str>, has_disk: bool) -> Result<IdeWrite, UsageError> {
+    let Some(value) = value else {
+        return Ok(IdeWrite::ReadOnly);
+    };
+    if !has_disk {
+        return usage("--ide-write needs --ide-disk");
+    }
+    if value.eq_ignore_ascii_case("ro") {
+        Ok(IdeWrite::ReadOnly)
+    } else if value.eq_ignore_ascii_case("ram") {
+        Ok(IdeWrite::Ram)
+    } else {
+        usage(format!(
+            "--ide-write: {value:?} is not a policy (accepted values: ro, ram)"
         ))
     }
 }
