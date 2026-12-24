@@ -11,8 +11,10 @@ dependencies = [
  "hypervkit-monitor",
  "hypervkit-netpeer",
  "hypervkit-netport",
+ "hypervkit-term",
  "hypervkit-vmbus-protocol",
  "hypervkit-whv",
+ "hypervkit-winsys",
 ]
 
 [[package]]
@@ -97,6 +99,7 @@ dependencies = [
  "hypervkit-pci",
  "hypervkit-storvsc-protocol",
  "hypervkit-storvsp",
+ "hypervkit-term",
  "hypervkit-virtio",
  "hypervkit-vmbus",
  "hypervkit-vmbus-protocol",
@@ -192,6 +195,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "hypervkit-term"
+version = "0.1.0"
+
+[[package]]
 name = "hypervkit-testkit"
 version = "0.1.0"
 dependencies = [
@@ -244,3 +251,7 @@ dependencies = [
  "hypervkit-vmbus",
  "hypervkit-vmbus-protocol",
 ]
+
+[[package]]
+name = "hypervkit-winsys"
+version = "0.1.0"

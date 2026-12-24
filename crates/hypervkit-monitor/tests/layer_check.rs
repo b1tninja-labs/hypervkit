@@ -96,6 +96,8 @@ const ROLES: &[(&str, Role)] = &[
     ("hypervkit-initrd", Role::Common),
     ("hypervkit-mem", Role::Common),
     ("hypervkit-netswitch", Role::Common),
+    ("hypervkit-term", Role::Common),
+    ("hypervkit-winsys", Role::Common),
     ("hypervkit-blk", Role::Host),
     ("hypervkit-boot", Role::Host),
     ("hypervkit-broker", Role::Host),
@@ -152,6 +154,8 @@ const CRATES: &[(&str, Layer)] = &[
     ("hypervkit-mem", Layer::Core),
     ("hypervkit-blk", Layer::Core),
     ("hypervkit-netswitch", Layer::Core),
+    ("hypervkit-term", Layer::Core),
+    ("hypervkit-winsys", Layer::Core),
     ("hypervkit-machine", Layer::Profile),
     ("hypervkit-boot", Layer::Platform),
     ("hypervkit-chipset", Layer::Platform),
@@ -803,4 +807,23 @@ fn test_items_and_comments_are_left_out_of_the_text_check() {
         assert_eq!(code.contains(&format!("crate::{name}")), kept, "{name}");
     }
     assert!(!code.contains("crate::e") && code.contains("crate::g"));
+}
+
+/// Every crate takes the workspace's lints, which forbid `unsafe`, except the two that call the system.
+#[test]
+fn only_whv_and_winsys_may_hold_unsafe() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut own_lints = BTreeSet::new();
+    for (name, _) in ROLES {
+        let manifest = std::fs::read_to_string(crates.join(name).join("Cargo.toml"))
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+            .replace('\r', "");
+        if !manifest.contains("[lints]\nworkspace = true\n") {
+            own_lints.insert(*name);
+        }
+    }
+    assert_eq!(
+        own_lints,
+        BTreeSet::from(["hypervkit-whv", "hypervkit-winsys"])
+    );
 }

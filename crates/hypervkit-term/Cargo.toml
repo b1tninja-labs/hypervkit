@@ -1,0 +1,11 @@
+[package]
+name = "hypervkit-term"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "hypervkit-term: the filters between a serial console and a person's terminal; no dependencies, no unsafe"
+publish = false
+
+[lints]
+workspace = true

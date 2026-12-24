@@ -1,4 +1,4 @@
-//! The Windows Hypervisor Platform layer of `hvmkit`: the only crate that may contain `unsafe` (`PLAN.md`, D2).
+//! The Windows Hypervisor Platform layer of `hvmkit`: one of the two crates that may contain `unsafe` (`PLAN.md`, D2; the other is `hypervkit-winsys`).
 //!
 //! Declarations come from the Windows SDK's `WinHvPlatform.h` and `WinHvPlatformDefs.h` (10.0.26100.0, read from disk:
 //! `docs/sources.md`, S9).
@@ -254,7 +254,6 @@ impl Drop for Partition {
 
 mod capabilities;
 mod clock_frequency;
-mod console_mode;
 mod cpuid;
 mod dirty;
 mod final_path;
@@ -276,12 +275,6 @@ pub use clock_frequency::{
     MAX_INTERRUPT_CLOCK_HZ, MAX_PROCESSOR_CLOCK_HZ, MIN_INTERRUPT_CLOCK_HZ, MIN_PROCESSOR_CLOCK_HZ,
     PROPERTY_INTERRUPT_CLOCK_FREQUENCY, PROPERTY_PROCESSOR_CLOCK_FREQUENCY,
     interrupt_clock_hz_is_valid, processor_clock_hz_is_valid,
-};
-pub use console_mode::{
-    ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_MOUSE_INPUT, ENABLE_PROCESSED_INPUT,
-    ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
-    ENABLE_WINDOW_INPUT, ModeSource, RawConsole, RawMode, RawModeError, StdinConsole,
-    StdoutConsole, VtConsole, raw_input_mode, restore_now, stdin_is_console, vt_output_mode,
 };
 pub use cpuid::{CPUID_RESULT2_SIZE, CpuidOutput, PROPERTY_CPUID_RESULT_LIST2};
 pub use dirty::{MAP_EXECUTE, MAP_READ, MAP_TRACK_DIRTY_PAGES, MAP_WRITE, dirty_bitmap_words};

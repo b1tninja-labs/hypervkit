@@ -152,7 +152,7 @@ pub enum ConsoleOfRecord {
 }
 
 /// `--terminal-control`: whether the followed serial output of a `--serial-stdin` run keeps its terminal controls
-/// ([`hypervkit_monitor::follow::terminal`]).
+/// ([`hypervkit_term::output`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TerminalControl {
     /// When standard output is a console that accepts VT sequences and there are no `--timestamps`.

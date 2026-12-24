@@ -2,8 +2,7 @@
 //!
 //! Plain logic over `std::io::Read` and a [`SerialSink`], so that nothing here needs a console or a partition:
 //!
-//! - [`EscapeFilter`] takes the bytes apart. `Ctrl-]` (0x1D) is the escape: `Ctrl-]` then `.` ends the run, `Ctrl-]`
-//!   `Ctrl-]` sends one 0x1D, and `Ctrl-]` before any other byte sends both (the prefix is eaten only when it makes a command).
+//! - [`EscapeFilter`] (of `hypervkit-term`) takes the bytes apart: `Ctrl-]` then `.` ends the run.
 //! - [`pump`] reads until the input ends or the escape asks to quit, and hands the bytes to the sink in small pieces, holding
 //!   back while the guest has much input it has not taken (for at most [`MAX_HOLD`] per piece, after which the bytes are sent
 //!   anyway and the UART drops what does not fit, counting it).
@@ -11,13 +10,10 @@
 //! Nothing is translated: a terminal's Enter arrives as `\r` in raw mode and a pipe's bytes are what the pipe holds. Echo is
 //! the guest's job.
 
+use hypervkit_term::input::EscapeFilter;
 use std::io::Read;
 use std::time::{Duration, Instant};
 
-/// The escape byte, `Ctrl-]`.
-pub const ESCAPE: u8 = 0x1D;
-/// After [`ESCAPE`]: end the run.
-pub const QUIT: u8 = b'.';
 /// What a console read of nothing stands for (see [`ZeroRead::CtrlZ`]).
 const CTRL_Z: u8 = 0x1A;
 /// Held back while the guest has more than this many bytes it has not taken.
@@ -28,40 +24,6 @@ pub const MAX_HOLD: Duration = Duration::from_millis(250);
 pub const PIECE: usize = 256;
 /// Console reads of nothing in a row after which the input is taken to be gone (so that a dead handle cannot spin).
 const MAX_ZERO_READS: u32 = 64;
-
-/// The escape sequence's state: whether the last byte was an [`ESCAPE`] not yet acted on.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct EscapeFilter {
-    escaped: bool,
-}
-
-impl EscapeFilter {
-    /// Appends to `out` what `input` sends to the guest. Returns true when the quit sequence was seen: `out` then holds what
-    /// came before it, and the rest of `input` is discarded.
-    pub fn feed(&mut self, input: &[u8], out: &mut Vec<u8>) -> bool {
-        for &byte in input {
-            if std::mem::take(&mut self.escaped) {
-                match byte {
-                    QUIT => return true,
-                    ESCAPE => out.push(ESCAPE),
-                    other => out.extend_from_slice(&[ESCAPE, other]),
-                }
-            } else if byte == ESCAPE {
-                self.escaped = true;
-            } else {
-                out.push(byte);
-            }
-        }
-        false
-    }
-
-    /// At the end of the input: a lone escape still held is sent.
-    pub fn finish(&mut self, out: &mut Vec<u8>) {
-        if std::mem::take(&mut self.escaped) {
-            out.push(ESCAPE);
-        }
-    }
-}
 
 /// Where the guest's input goes.
 pub trait SerialSink {

@@ -10,7 +10,7 @@
 //! Guest bytes are untrusted. [`TerminalFollow`] is the sink for a terminal and passes only printable ASCII, `\n`, `\r`
 //! and `\t` (see [`sanitise`]), so a guest cannot send the person's terminal an escape sequence. The one exception is asked for:
 //! [`TerminalFollow::with_terminal_control`], for an interactive serial terminal, filters the serial stream through
-//! [`terminal::TerminalFilter`], an allowlist of line editing, cursor, erase and colour controls.
+//! [`TerminalFilter`], an allowlist of line editing, cursor, erase and colour controls.
 
 use std::fmt::{self, Write as _};
 use std::io::Write;
@@ -19,8 +19,7 @@ use std::time::Duration;
 
 use crate::clock::Clock;
 
-pub mod terminal;
-use terminal::TerminalFilter;
+use hypervkit_term::output::TerminalFilter;
 
 /// Which device a chunk of followed output came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

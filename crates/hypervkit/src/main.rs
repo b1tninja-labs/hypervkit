@@ -12,12 +12,12 @@ use hypervkit::serial_attach::{self, PumpEnd, ZeroRead};
 use hypervkit_initrd::{
     KVP_DAEMON_SECONDS, hvc_writer_initrd, kvp_daemon_initrd_for, sleeper_initrd,
 };
-use hypervkit_monitor::follow::terminal::TERMINAL_RESET;
 use hypervkit_monitor::{
     Ending, FollowHandle, FrameSource, ProbeSpec, SystemClock, TerminalFollow, Vm, VmConfig,
     VmError,
 };
-use hypervkit_whv::{RawConsole, RawModeError, VtConsole};
+use hypervkit_term::output::TERMINAL_RESET;
+use hypervkit_winsys::{RawConsole, RawModeError, VtConsole};
 
 fn main() -> ExitCode {
     // `args_os`, not `args`: an argument that is not Unicode is a usage error, not a panic.
@@ -302,9 +302,9 @@ fn start_serial_stdin(vm: &Vm) -> Option<RawConsole> {
         match end {
             PumpEnd::Quit => input.stop_run(),
             // Nothing reads any more, so give the keys (Ctrl-C included) back to the system.
-            PumpEnd::Eof => hypervkit_whv::restore_now(),
+            PumpEnd::Eof => hypervkit_winsys::restore_now(),
             PumpEnd::Failed(why) => {
-                hypervkit_whv::restore_now();
+                hypervkit_winsys::restore_now();
                 eprintln!("hvmkit: serial stdin: reading failed: {why}");
             }
         }
