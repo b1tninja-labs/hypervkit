@@ -618,3 +618,21 @@ or `/proc/net/dev` reader, and nothing new was built. The console shows `hv_vmbu
 names a net device. **No NIC is claimed.** What the run does show: the init's `sendto` on the interface it looked up as `eth0` delivered
 frames to the host, the kernel's own IPv6 frames carry the MAC the host answered as source, and the guest completed the injected
 frames with the success status; that is strong evidence of a registered device, not a console confirmation.
+
+## A read-only disk for a Linux guest (2026-12-23)
+
+Until this change a Linux guest could get no disk: under the Linux profile the responder ignored an attached disk and
+answered every command as an absent target, and the Windows profile (the one that served a disk) does not answer the
+guest's 64-byte `BEGIN_INITIALIZATION`. `StorVsp::with_linux_disk` now serves the disk under the Linux profile, with the
+handshake replies unchanged; `linux_disk_probe` offers it as a channel, and `run --linux-disk <path>` is the flag (the
+Linux dialect, the default; the file is opened read-only). The default and the Windows-shaped wire bytes are unchanged.
+
+`crates/hypervkit-storvsp/tests/linux_traffic.rs` replays the guest's side from the notes; only the first handshake
+packet and the first INQUIRY of it have been observed, and the rest is read from the kernel image or the standard forms.
+**No real guest has read this disk.** The test that would show it, not yet run, starts one partition (1 vCPU, 256 MiB,
+45 s), reads the host's `WSL2` kernel file, and serves an 8 MiB disk held in memory, so it opens no disk file and has no
+network:
+
+`cargo test -p hypervkit-monitor --test storvsc_linux a_linux_guest_reads_the_read_only_disk -- --ignored --nocapture`
+
+The run report carries no disk counters for this channel; the evidence is the guest's `sda: sda1` line.

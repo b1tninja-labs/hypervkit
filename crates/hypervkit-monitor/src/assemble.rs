@@ -12,9 +12,9 @@ mod setup;
 
 pub use crate::vm::NetPump;
 pub use config::{
-    GuestClock, GuestDialect, LOWEST_CHIPSET_MMIO, NetBackendFactory, ProbeResponderFactory,
-    ProbeSpec, VmConfig, WINDOWS_DISK_ID, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE,
-    WindowsDisk, WindowsDiskError, ram_limit,
+    GuestClock, GuestDialect, LINUX_DISK_INSTANCE, LOWEST_CHIPSET_MMIO, NetBackendFactory,
+    ProbeResponderFactory, ProbeSpec, VmConfig, WINDOWS_DISK_ID, WINDOWS_DISK_INSTANCE,
+    WINDOWS_NETVSC_INSTANCE, WindowsDisk, WindowsDiskError, linux_disk_probe, ram_limit,
 };
 pub use handle::{FrameSource, Vm};
 pub use hypervkit_virtio::ata::AtaCompat;

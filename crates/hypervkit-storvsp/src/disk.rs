@@ -489,16 +489,34 @@ fn be32(b: &[u8]) -> Option<u32> {
 
 /// Answers one `EXECUTE_SRB` packet for `disk` (`max_transfer` is the `max_transfer_bytes` the guest was told). `None`
 /// when the packet cannot be trusted or `memory` refuses a write, as [`super::answer_srb_for`]; see the module notes.
+#[cfg(test)]
 pub(super) fn answer(
     disk: &mut ReadOnlyDisk,
     packet: &[u8],
     memory: &mut dyn GuestWrite,
     max_transfer: u32,
 ) -> Option<Reply> {
+    answer_for(
+        disk,
+        packet,
+        memory,
+        max_transfer,
+        StorProfile::WindowsShaped,
+    )
+}
+
+/// [`answer`], with the absent-target answers of `profile` for every other address.
+pub(super) fn answer_for(
+    disk: &mut ReadOnlyDisk,
+    packet: &[u8],
+    memory: &mut dyn GuestWrite,
+    max_transfer: u32,
+    profile: StorProfile,
+) -> Option<Reply> {
     let srb = Srb::parse(packet)?;
     if !srb.at_disk() {
         bump(&mut disk.stats.other_address);
-        return answer_srb_for(packet, memory, StorProfile::WindowsShaped);
+        return answer_srb_for(packet, memory, profile);
     }
     bump(&mut disk.stats.commands);
     let cdb = srb.cdb();

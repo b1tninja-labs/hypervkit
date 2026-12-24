@@ -97,7 +97,10 @@
 //! [`StorVspStats::refused_oversize`] (V11). [`StorProfile::LinuxObserved`] keeps type 6, flags 0 and
 //! no gate, byte for byte.
 //!
-//! # A read-only disk (`StorProfile::WindowsShaped` only)
+//! # A read-only disk
+//!
+//! [`StorVsp::with_linux_disk`] serves the disk to a Linux guest under [`StorProfile::LinuxObserved`]; no real guest has
+//! been run against it. The rest of this section is the Windows case.
 //!
 //! [`StorVsp::with_read_only_disk`] gives a Windows-shaped responder a [`disk::ReadOnlyDisk`] over a
 //! `BlockBackend`, and `EXECUTE_SRB` is then answered by [`disk`] (the boot SCSI sequence of
@@ -463,8 +466,10 @@ pub struct StorVsp {
     negotiated_version: u16,
     /// Windows profile: the largest reply payload (padded to 8) that is sent.
     max_packet_len: usize,
-    /// Windows profile: the disk `EXECUTE_SRB` is answered from, if any.
+    /// The disk `EXECUTE_SRB` is answered from, if any: under the Windows profile, or with `linux_disk`.
     disk: Option<disk::ReadOnlyDisk>,
+    /// Serve `disk` under the Linux profile too ([`StorVsp::with_linux_disk`]).
+    linux_disk: bool,
 }
 
 /// [`GuestWrite`] over the probe's bounded memory access.
@@ -499,6 +504,7 @@ impl Default for StorVsp {
             negotiated_version: 0,
             max_packet_len: MAX_PACKET_LEN,
             disk: None,
+            linux_disk: false,
         }
     }
 }
@@ -620,6 +626,16 @@ impl StorVsp {
         self.disk.as_ref().map(disk::ReadOnlyDisk::stats)
     }
 
+    /// Serves `disk`, read-only, to a Linux guest: under [`StorProfile::LinuxObserved`] `EXECUTE_SRB` is answered by
+    /// [`disk`] instead of as an absent target, and the handshake replies are unchanged. Other addresses keep the Linux
+    /// absent-target answers. [`Self::with_read_only_disk`] alone still ignores the disk under that profile.
+    #[must_use]
+    pub fn with_linux_disk(mut self, disk: disk::ReadOnlyDisk) -> Self {
+        self.disk = Some(disk);
+        self.linux_disk = true;
+        self
+    }
+
     /// Answers `EXECUTE_SRB` through [`answer_srb`] with this writer (stage 2). Without one it is dropped.
     #[must_use]
     pub fn with_guest_write(mut self, writer: Box<dyn GuestWrite + Send>) -> Self {
@@ -643,9 +659,9 @@ impl StorVsp {
         let disk = self
             .disk
             .as_mut()
-            .filter(|_| profile == StorProfile::WindowsShaped);
+            .filter(|_| profile == StorProfile::WindowsShaped || self.linux_disk);
         let reply = writer.and_then(|memory| match disk {
-            Some(disk) => disk::answer(disk, &packet.bytes, memory, max_transfer),
+            Some(disk) => disk::answer_for(disk, &packet.bytes, memory, max_transfer, profile),
             None => answer_srb_for(&packet.bytes, memory, profile),
         });
         match &reply {

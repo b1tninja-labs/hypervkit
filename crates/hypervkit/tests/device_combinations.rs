@@ -885,6 +885,7 @@ const FLAGS: &[&str] = &[
     "--ic-engine",
     "--ic-host-shaped",
     "--windows-disk",
+    "--linux-disk",
     "--netvsc-trailing-pad",
     "--windows-frequency-msrs",
     "--windows-reference-tsc",

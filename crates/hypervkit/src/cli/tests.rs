@@ -2398,3 +2398,26 @@ fn the_dump_flag_is_in_the_help() {
     assert!(help_text().contains("    --dump-guest <path>"));
 }
 // ---- dump_guest: end ----
+
+#[test]
+fn the_linux_disk_flag_needs_the_linux_dialect() {
+    let o = run(&["--kernel", "k", "--linux-disk", "d.img"]).unwrap();
+    assert_eq!(o.linux_disk.as_deref(), Some(Path::new("d.img")));
+    assert!(!format!("{o:?}").contains("d.img"));
+    assert!(device_config(&o).windows_disk.is_none());
+    assert_eq!(run(&["--kernel", "k"]).unwrap().linux_disk, None);
+    let windows = err(&[
+        "--kernel",
+        "k",
+        "--guest-dialect",
+        "windows",
+        "--linux-disk",
+        "d.img",
+    ]);
+    assert!(windows.contains("--linux-disk needs --guest-dialect linux"));
+    assert!(err(&["--kernel", "k", "--linux-disk", ""]).contains("--linux-disk is empty"));
+    let instance = "5e5e5e5e-5e5e-5e5e-5e5e-5e5e5e5e5e5e";
+    let clash = format!("ba6163d9-04a1-4d29-b605-72e2ffb1dc7f,{instance}");
+    let refused = err(&["--kernel", "k", "--linux-disk", "d.img", "--probe", &clash]);
+    assert!(refused.contains("Linux disk"), "{refused}");
+}

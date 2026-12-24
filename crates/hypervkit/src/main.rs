@@ -118,6 +118,23 @@ fn build_sim(options: &RunOptions) -> Result<netsim::NetSim, String> {
     }
 }
 
+/// Opens the files of `--windows-disk` and `--linux-disk`, read-only here and nowhere else; the error names the kind of
+/// failure, not the path.
+fn attach_disks(options: &RunOptions, config: &mut VmConfig) -> Result<(), cli::UsageError> {
+    use hypervkit_monitor::assemble::{WindowsDisk, linux_disk_probe};
+    let open = |flag: &str, path: &Path| {
+        WindowsDisk::from_file(path).map_err(|error| cli::UsageError(format!("{flag}: {error}")))
+    };
+    if let Some(path) = &options.windows_disk {
+        config.windows_disk = Some(open("--windows-disk", path)?);
+    }
+    if let Some(path) = &options.linux_disk {
+        let disk = open("--linux-disk", path)?;
+        config.probe.push(linux_disk_probe(disk));
+    }
+    Ok(())
+}
+
 fn run(options: &RunOptions) -> ExitCode {
     let (kernel, initrd) = if options.multiboot.is_some() {
         (Vec::new(), Vec::new())
@@ -146,14 +163,8 @@ fn run(options: &RunOptions) -> ExitCode {
     if cli::terminal_control_applies(options, screen.is_some()) {
         config.follow = Some(follow_sink(options, true));
     }
-    if let Some(path) = &options.windows_disk {
-        // Opened read-only here and nowhere else; the error names the kind of failure, not the path.
-        match hypervkit_monitor::assemble::WindowsDisk::from_file(path) {
-            Ok(disk) => config.windows_disk = Some(disk),
-            Err(error) => {
-                return usage_failure(&cli::UsageError(format!("--windows-disk: {error}")));
-            }
-        }
+    if let Err(error) = attach_disks(options, &mut config) {
+        return usage_failure(&error);
     }
     if let Some(mb) = &options.multiboot {
         match multiboot_boot(mb, options.mem_mib) {

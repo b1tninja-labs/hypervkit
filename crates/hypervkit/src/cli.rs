@@ -20,7 +20,8 @@ use hypervkit_monitor::assemble::multiboot_boot::{
     MAX_BOOT_CMDLINE, MAX_BOOT_MODULE_STRING, MAX_BOOT_MODULES,
 };
 use hypervkit_monitor::assemble::{
-    GuestDialect, VmConfig, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE, ram_limit,
+    GuestDialect, LINUX_DISK_INSTANCE, VmConfig, WINDOWS_DISK_INSTANCE, WINDOWS_NETVSC_INSTANCE,
+    ram_limit,
 };
 use hypervkit_monitor::fb::{FbConfig, MAX_SNAPSHOT_FILES};
 use hypervkit_monitor::legacy_pci::{CARD_MAC, LegacyNic, LegacyNicKind};
@@ -254,6 +255,7 @@ impl fmt::Debug for RunOptions {
     /// Every field, with the file paths (`--fb-snapshot`, `--windows-disk`, `--ide-disk`, and those inside the kernel,
     /// initrd and Multiboot fields) printed as `<path>`. The destructuring has no `..`: a new field fails to compile
     /// here until it is placed.
+    #[allow(clippy::too_many_lines)] // one line per field
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self {
             kernel,
@@ -289,6 +291,7 @@ impl fmt::Debug for RunOptions {
             ic_engine,
             ic_host_shaped,
             windows_disk,
+            linux_disk,
             netvsc_trailing_pad,
             windows_frequency_msrs,
             windows_reference_tsc,
@@ -345,6 +348,9 @@ impl fmt::Debug for RunOptions {
             .field("ide_disk", &ide_disk.as_ref().map(|_| Hidden))
             .field("ide_compat", ide_compat);
         // Printed only when given, so that the transcripts of runs without the flag are what they were.
+        if linux_disk.is_some() {
+            shown.field("linux_disk", &Hidden);
+        }
         if legacy_nic.is_some() {
             shown.field("legacy_nic", legacy_nic);
         }
@@ -433,6 +439,9 @@ pub struct RunOptions {
     /// A read-only disk image served to a Windows guest (`--windows-disk`); needs the Windows dialect. The file is opened
     /// by `main`, never by the parser, and the path appears in no report.
     pub windows_disk: Option<PathBuf>,
+    /// A read-only disk image served to a Linux guest (`--linux-disk`); needs the Linux dialect, the default. The file is
+    /// opened by `main`, never by the parser, and the path appears in no report.
+    pub linux_disk: Option<PathBuf>,
     /// Offer a Windows-shaped network channel whose frames carry this many trailing zero bytes (`--netvsc-trailing-pad`, 0 to
     /// [`MAX_NETVSC_TRAILING_PAD`]); needs the Windows dialect.
     pub netvsc_trailing_pad: Option<usize>,
@@ -861,6 +870,9 @@ RUN OPTIONS:
     --windows-disk <path>   serve this file to a Windows guest as a read-only SCSI disk (a synthetic SCSI channel);
                             needs --guest-dialect windows. The file is opened read-only, must be a regular file of a
                             whole number of 512-byte sectors, and is never written; its path is not printed
+    --linux-disk <path>     serve this file to a Linux guest as a read-only SCSI disk (a synthetic SCSI channel);
+                            the Linux dialect (the default). Opened as --windows-disk opens its file, never written,
+                            path not printed. **No real Linux guest has read it yet**
     --netvsc-trailing-pad <N>
                             offer a Windows-shaped synthetic network channel (no peer: no frame goes anywhere) whose
                             received frames carry N trailing zero bytes, 0 to {max_pad}; needs --guest-dialect windows
@@ -1021,6 +1033,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
     let mut ic_host_shaped = false;
     let mut guest_dialect = None;
     let mut windows_disk = None;
+    let mut linux_disk = None;
     let mut netvsc_pad = None;
     let mut windows_frequency_msrs = false;
     let mut windows_reference_tsc = false;
@@ -1102,6 +1115,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             | "--unknown-msr"
             | "--guest-dialect"
             | "--windows-disk"
+            | "--linux-disk"
             | "--netvsc-trailing-pad"
             | "--tsc-hz"
             | "--multiboot-kernel"
@@ -1134,6 +1148,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
                     "--unknown-msr" => unknown_msr.replace(value).is_some(),
                     "--guest-dialect" => guest_dialect.replace(value).is_some(),
                     "--windows-disk" => windows_disk.replace(value).is_some(),
+                    "--linux-disk" => linux_disk.replace(value).is_some(),
                     "--netvsc-trailing-pad" => netvsc_pad.replace(value).is_some(),
                     "--tsc-hz" => tsc_hz.replace(value).is_some(),
                     "--multiboot-kernel" => mb_kernel.replace(value).is_some(),
@@ -1286,6 +1301,16 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         Some(_) if !windows => {
             return usage(
                 "--windows-disk needs --guest-dialect windows: only the Windows-shaped storage responder serves a disk",
+            );
+        }
+        Some(path) => Some(PathBuf::from(path)),
+    };
+    let linux_disk = match linux_disk {
+        None => None,
+        Some("") => return usage("--linux-disk is empty"),
+        Some(_) if windows => {
+            return usage(
+                "--linux-disk needs --guest-dialect linux (the default); see --windows-disk",
             );
         }
         Some(path) => Some(PathBuf::from(path)),
@@ -1496,6 +1521,9 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
             windows_disk
                 .is_some()
                 .then_some(("Windows disk", WINDOWS_DISK_INSTANCE)),
+            linux_disk
+                .is_some()
+                .then_some(("Linux disk", LINUX_DISK_INSTANCE)),
             netvsc_trailing_pad
                 .is_some()
                 .then_some(("Windows network", WINDOWS_NETVSC_INSTANCE)),
@@ -1549,6 +1577,7 @@ fn parse_run<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<RunOptions, Us
         ic_engine,
         ic_host_shaped,
         windows_disk,
+        linux_disk,
         netvsc_trailing_pad,
         windows_frequency_msrs,
         windows_reference_tsc,
@@ -1711,6 +1740,7 @@ const REFUSED_WITH_MULTIBOOT: &[&str] = &[
     "--ic-engine",
     "--ic-host-shaped",
     "--windows-disk",
+    "--linux-disk",
     "--netvsc-trailing-pad",
     "--windows-frequency-msrs",
     "--windows-reference-tsc",

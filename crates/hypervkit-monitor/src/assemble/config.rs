@@ -19,6 +19,7 @@ use hypervkit_ic::engine::EngineConfig;
 use hypervkit_ic::proto::IcProfile;
 use hypervkit_ic::proto::timesync::ClockSource;
 use hypervkit_netvsp::{NetProfile, NetVspLink, NetVspResponder, NetVspStats, RECV_SECTION_SIZE};
+use hypervkit_storvsc_protocol::SCSI_CLASS;
 use hypervkit_storvsp::disk::{DiskError, ReadOnlyDisk};
 use hypervkit_storvsp::{StorProfile, StorVsp, StorVspStats};
 use hypervkit_virtio::ata::AtaCompat;
@@ -238,6 +239,22 @@ pub struct VmConfig {
 pub const WINDOWS_DISK_INSTANCE: [u8; 16] = [0x5d; 16];
 /// The instance GUID bytes of the synthetic network channel [`VmConfig::windows_netvsc`] offers. **Chosen**.
 pub const WINDOWS_NETVSC_INSTANCE: [u8; 16] = [0x5e; 16];
+/// The instance GUID bytes of the synthetic SCSI channel [`linux_disk_probe`] offers. **Chosen**.
+pub const LINUX_DISK_INSTANCE: [u8; 16] = [0x5e; 16];
+
+/// The synthetic SCSI channel that serves `disk`, read-only, to a Linux guest, for [`VmConfig::probe`]
+/// ([`StorVsp::with_linux_disk`]). No real guest has been run against it.
+#[must_use]
+pub fn linux_disk_probe(disk: WindowsDisk) -> ProbeSpec {
+    ProbeSpec::new(SCSI_CLASS, LINUX_DISK_INSTANCE, "linux-disk").with_responder(
+        ProbeResponderFactory::new(move || match disk.make_disk() {
+            Ok(disk) => Box::new(StorVsp::new().with_linux_disk(disk)),
+            // The constructors of [`WindowsDisk`] refuse an empty backend; one from a factory gets no disk.
+            Err(_) => Box::new(StorVsp::new()),
+        }),
+    )
+}
+
 /// The disk id a [`WindowsDisk`] has unless [`WindowsDisk::with_id`] says otherwise: what the guest keeps to recognise the
 /// disk (serial and device designator), never derived from a host path. **Chosen**; stable across runs.
 pub const WINDOWS_DISK_ID: [u8; 16] = *b"hvworker-wdisk-0";

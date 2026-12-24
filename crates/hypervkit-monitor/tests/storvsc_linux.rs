@@ -15,8 +15,12 @@
 //! with the 36 bytes `7F .. 1F`, REPORT LUNS empty, anything else 0x20) with a type-11 completion. It asserts only that
 //! the handshake still worked, that at least one `EXECUTE_SRB` was answered and the run did not end badly; what the guest
 //! printed afterwards is printed and recorded in `docs/vmbus-storage-plan.md`. It asserts no disk and none exists.
+//!
+//! The third, `a_linux_guest_reads_the_read_only_disk`, gives the same guest [`linux_disk_probe`] over a disk held in
+//! memory. **It has never been run.**
 
 use hypervkit_initrd::sleeper_initrd;
+use hypervkit_monitor::assemble::{WindowsDisk, linux_disk_probe};
 use hypervkit_monitor::{Ending, Vm, VmConfig, probe_report_text};
 use hypervkit_storvsp::{StorVsp, StorVspStats};
 use hypervkit_vmbus::probe::ProbeEvent;
@@ -156,4 +160,57 @@ fn storvsc_absent_target_is_answered() {
         .collect::<Vec<_>>();
     assert!(failed.is_empty(), "probe failed with -110: {failed:?}");
     // Not asserted, on purpose: what the guest did with the completions (see docs/vmbus-storage-plan.md). No disk exists.
+}
+
+/// 8 MiB with one partition table entry: type 0x83 from sector 2048 to the end.
+fn partitioned_image() -> Vec<u8> {
+    let mut image = vec![0u8; 8 << 20];
+    image[446 + 4] = 0x83;
+    image[446 + 8..446 + 12].copy_from_slice(&2048u32.to_le_bytes());
+    image[446 + 12..446 + 16].copy_from_slice(&(16384u32 - 2048).to_le_bytes());
+    image[510..512].copy_from_slice(&[0x55, 0xaa]);
+    image
+}
+
+#[test]
+#[ignore = "boots the host's WSL2 kernel with a read-only synthetic SCSI disk held in memory in a hypervisor partition for up to 45 seconds; run on purpose"]
+fn a_linux_guest_reads_the_read_only_disk() {
+    let kernel = std::fs::read(KERNEL).expect("kernel");
+    let disk = WindowsDisk::from_image(partitioned_image()).expect("image");
+    let config = VmConfig {
+        probe: vec![linux_disk_probe(disk)],
+        ..VmConfig::default()
+    };
+    let initrd = sleeper_initrd();
+    let mut vm =
+        Vm::boot_linux_with_config(&kernel, &initrd, COMMAND_LINE, RAM, 1, &config).expect("boot");
+    let report = vm.run(DEADLINE);
+    drop(vm);
+    let serial = report.serial_text();
+    println!("{serial}");
+    println!("{}", probe_report_text(&report));
+    assert!(
+        !matches!(report.ending, Ending::Failed(_) | Ending::Unhandled(_)),
+        "the run ended badly: {}",
+        report.ending
+    );
+    // The kernel prints the partition only after it has read sector 0 from the disk.
+    assert!(serial.contains("sda: sda1"), "no partition was read");
+}
+
+/// Runs with no partition: the channel [`linux_disk_probe`] offers is served by a responder that answers the Linux
+/// guest's first packet in the Linux shape.
+#[test]
+fn the_linux_disk_probe_is_a_scsi_channel_with_a_linux_responder() {
+    let disk = WindowsDisk::from_image(partitioned_image()).expect("image");
+    let spec = linux_disk_probe(disk);
+    assert_eq!(spec.class, hypervkit_storvsc_protocol::SCSI_CLASS);
+    let mut responder = spec.responder.expect("a responder").make();
+    // BEGIN_INITIALIZATION as the guest sends it: 64 bytes, transaction id -3, completion requested.
+    let mut bytes = vec![0u8; 80];
+    bytes[..8].copy_from_slice(&[6, 0, 2, 0, 10, 0, 1, 0]);
+    bytes[8..16].copy_from_slice(&(u64::MAX - 2).to_le_bytes());
+    bytes[16] = 7;
+    let packet = hypervkit_vmbus_protocol::packet::Packet::from_bytes(0, bytes).expect("packet");
+    assert_eq!(responder.on_packet(&packet).len(), 1);
 }
