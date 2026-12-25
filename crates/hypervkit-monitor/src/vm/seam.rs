@@ -21,8 +21,11 @@
 //! # Pause
 //!
 //! Pause is a monitor-level hold: every processor is cancelled and the monitor withholds the answer to its next exit or
-//! cancel, so no processor re-enters the guest until resume. **Unconfirmed: nothing here has run it against WHP.** It is
-//! tested only against a scripted [`Hypervisor`]. What the guest's clocks do across a pause is not handled (the monitor's
+//! cancel, so no processor re-enters the guest until resume. [`RunState::Paused`] is reported, and the pause counted, only
+//! once every processor has handed back its run and waits for that answer; a pause resumed before then is never reported.
+//! **Unconfirmed: nothing here has run it against WHP**, including that a cancel of a processor not yet running ends its
+//! next run at once (if it does not, [`RunState::Paused`] waits for that processor's next exit). It is tested only against a
+//! scripted [`Hypervisor`]. What the guest's clocks do across a pause is not handled (the monitor's
 //! clock keeps running), and a run's deadline keeps counting while paused.
 
 use super::{Ending, Monitor, Request, WakeReason};
@@ -77,7 +80,7 @@ pub enum Command {
 pub enum RunState {
     /// The processors are running.
     Running,
-    /// A pause took effect: the monitor holds the processors.
+    /// A pause took effect: the monitor holds every processor, and none is running the guest.
     Paused,
     /// A graceful stop was asked for and its wait has not run out.
     Stopping,
@@ -354,12 +357,23 @@ impl ControlHandle {
     }
 }
 
+/// How far a pause has got.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pause {
+    /// Not asked for.
+    Off,
+    /// Asked for, and not yet every processor is held, so [`RunState::Paused`] has not been reported.
+    Asked,
+    /// Every processor is held, and that has been reported.
+    Held,
+}
+
 /// What the monitor keeps for an attached seam.
 pub(crate) struct ControlState {
     shared: Arc<Shared>,
     serial_seen: usize,
     console_seen: usize,
-    paused: bool,
+    pause: Pause,
     stopping: bool,
     announced: bool,
     graceful_deadline: Option<Duration>,
@@ -382,7 +396,7 @@ impl Monitor {
             shared: shared.clone(),
             serial_seen: 0,
             console_seen: 0,
-            paused: false,
+            pause: Pause::Off,
             stopping: false,
             announced: false,
             graceful_deadline: None,
@@ -461,24 +475,38 @@ impl Monitor {
             step.end = Some(Ending::HostStopped);
         }
         let want = shared.want_paused.load(Ordering::Acquire);
-        if want != control.paused {
-            control.paused = want;
+        if want != (control.pause != Pause::Off) {
             step.pause = Some(want);
-            let state = match (want, control.stopping) {
-                (true, _) => RunState::Paused,
-                (false, true) => RunState::Stopping,
-                (false, false) => RunState::Running,
-            };
-            if want {
-                shared.with(|inner| inner.stats.pauses = inner.stats.pauses.saturating_add(1));
+            // `Paused` is reported by `control_held`, once the run loop holds every processor.
+            let next = if want { Pause::Asked } else { Pause::Off };
+            if std::mem::replace(&mut control.pause, next) == Pause::Held {
+                let state = if control.stopping {
+                    RunState::Stopping
+                } else {
+                    RunState::Running
+                };
+                shared.push_event(Event::State(state));
             }
-            shared.push_event(Event::State(state));
         }
         if shared.stats_requested.swap(false, Ordering::AcqRel) {
             let snapshot = self.stats_snapshot(&shared);
             shared.push_event(Event::Stats(snapshot));
         }
         step
+    }
+
+    /// The run loop holds every processor of a paused run: counts the pause and reports [`RunState::Paused`], once per
+    /// pause.
+    pub(crate) fn control_held(&mut self) {
+        let Some(control) = self.control.as_mut() else {
+            return;
+        };
+        if control.pause == Pause::Asked {
+            control.pause = Pause::Held;
+            let shared = &control.shared;
+            shared.with(|inner| inner.stats.pauses = inner.stats.pauses.saturating_add(1));
+            shared.push_event(Event::State(RunState::Paused));
+        }
     }
 
     fn stats_snapshot(&self, shared: &Shared) -> StatsSnapshot {

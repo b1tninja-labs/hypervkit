@@ -45,8 +45,8 @@ struct Rec {
     drops: Arc<AtomicU32>,
     /// Whether processor `n` is inside `run_once` now.
     inside: Vec<AtomicBool>,
-    /// While set, `run_once` waits (ignoring a cancel) before it hands out its next scripted result.
-    hold: AtomicBool,
+    /// While set, processor `n`'s `run_once` waits (ignoring a cancel) before it hands out its next scripted result.
+    hold: Vec<AtomicBool>,
 }
 
 impl Rec {
@@ -57,7 +57,7 @@ impl Rec {
             calls: Mutex::new(Vec::new()),
             drops,
             inside: (0..cpus).map(|_| AtomicBool::new(false)).collect(),
-            hold: AtomicBool::new(false),
+            hold: (0..cpus).map(|_| AtomicBool::new(false)).collect(),
         }
     }
 
@@ -78,8 +78,11 @@ impl Rec {
 impl Rec {
     fn run_once_inner(&self, vp: u32) -> Result<Run, HResult> {
         let limit = Instant::now() + Duration::from_secs(10);
-        while self.hold.load(Ordering::Acquire) {
-            assert!(Instant::now() < limit, "the hold was never released");
+        while self.hold[vp as usize].load(Ordering::Acquire) {
+            // An error, not a panic: a processor thread that panics never says `Gone`, and the run would not end.
+            if Instant::now() > limit {
+                return Err(HResult(-1));
+            }
             std::thread::sleep(Duration::from_millis(1));
         }
         if let Some(next) = self.script.lock().unwrap()[vp as usize].pop_front() {
@@ -251,7 +254,7 @@ fn run_with_seam(
     deadline: Option<Duration>,
     act: impl FnOnce(&super::ControlHandle) + Send,
 ) -> (Ending, super::ControlHandle) {
-    let mut m = monitor(1);
+    let mut m = monitor(u32::try_from(hv.inside.len()).unwrap());
     let handle = m.attach_control(ControlConfig { ring_bytes });
     let done = AtomicBool::new(false);
     let ending = std::thread::scope(|scope| {
@@ -491,11 +494,11 @@ fn pause_holds_the_processors_and_resume_lets_them_go_and_a_stop_ends_a_paused_r
             seen.extend(h.drain(&mut cursor, 1));
             seen.contains(&Event::State(RunState::Paused))
         });
-        std::thread::sleep(Duration::from_millis(30));
+        // `Paused` says the processor is held already: nothing to wait for.
+        assert!(!hv.is_inside(0), "a paused processor is inside run_once");
         let held = run_once_calls(&hv);
         std::thread::sleep(Duration::from_millis(60));
         assert_eq!(run_once_calls(&hv), held, "a paused processor ran again");
-        assert!(!hv.is_inside(0), "a paused processor is inside run_once");
         h.send(Command::Resume);
         wait_until("a processor to run again", || run_once_calls(&hv) > held);
         h.send(Command::Pause);
@@ -544,33 +547,112 @@ fn console_input_and_a_balloon_target_reach_the_queues_the_older_handles_feed() 
     assert_eq!(*m.balloon_queue.lock().unwrap(), Some(7));
 }
 
+fn cancelled(hv: &Rec, vp: u32) -> bool {
+    hv.calls().contains(&format!("cancel {vp}"))
+}
+
+fn states(events: &[Event]) -> Vec<RunState> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::State(s) => Some(*s),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn an_exit_that_arrives_while_paused_is_handled_but_its_processor_is_held() {
     let script = vec![Ok(Run::Exited(out_byte(b'x', 0x100)))];
     let hv = Rec::new(1, Arc::new(AtomicU32::new(0))).script(0, script);
-    hv.hold.store(true, Ordering::Release);
+    hv.hold[0].store(true, Ordering::Release);
     let (ending, handle) = run_with_seam(&hv, 64, None, |h| {
         wait_until("the processor to be inside run_once", || hv.is_inside(0));
         h.send(Command::Pause);
+        // The monitor has taken the pause, and the processor has not come out of the guest.
+        wait_until("the cancel", || cancelled(&hv, 0));
         let mut cursor = ConsoleCursor::default();
-        let mut seen = Vec::new();
+        let mut seen = h.drain(&mut cursor, 10);
+        assert_eq!(states(&seen), vec![RunState::Running], "not yet held");
+        assert_eq!(h.stats().pauses, 0);
+        // Now the exit comes out of the guest.
+        hv.hold[0].store(false, Ordering::Release);
         wait_until("the pause", || {
             seen.extend(h.drain(&mut cursor, 10));
             seen.contains(&Event::State(RunState::Paused))
         });
-        // Now the exit comes out of the guest.
-        hv.hold.store(false, Ordering::Release);
+        assert!(!hv.is_inside(0));
         wait_until("the exit to be handled", || {
             seen.extend(h.drain(&mut cursor, 10));
             console_text(&seen).0 == b"x"
         });
         std::thread::sleep(Duration::from_millis(40));
         assert_eq!(run_once_calls(&hv), 1, "the held processor ran again");
-        assert!(!hv.is_inside(0));
         h.send(Command::Resume);
         wait_until("the processor to run again", || run_once_calls(&hv) > 1);
         h.send(Command::Stop(StopMode::Force));
     });
     assert_eq!(ending, Ending::HostStopped);
+    assert_eq!(handle.stats().pauses, 1);
+}
+
+#[test]
+fn paused_waits_for_every_processor() {
+    let hv = Rec::new(2, Arc::new(AtomicU32::new(0)));
+    hv.hold[1].store(true, Ordering::Release);
+    let (ending, handle) = run_with_seam(&hv, 64, None, |h| {
+        wait_until("both processors to be inside run_once", || {
+            hv.is_inside(0) && hv.is_inside(1)
+        });
+        h.send(Command::Pause);
+        wait_until("processor 0 to come out", || !hv.is_inside(0));
+        // Two queries answered one after the other: the monitor has made passes since processor 0 came out.
+        let mut cursor = ConsoleCursor::default();
+        let mut seen = Vec::new();
+        for answered in 1..=2 {
+            h.send(Command::QueryStats);
+            wait_until("the snapshot", || {
+                seen.extend(h.drain(&mut cursor, 1));
+                seen.iter().filter(|e| matches!(e, Event::Stats(_))).count() == answered
+            });
+        }
+        assert_eq!(
+            states(&seen),
+            vec![RunState::Running],
+            "processor 1 is not held"
+        );
+        hv.hold[1].store(false, Ordering::Release);
+        wait_until("the pause", || h.stats().pauses == 1);
+        assert!(!hv.is_inside(0) && !hv.is_inside(1));
+        h.send(Command::Stop(StopMode::Force));
+    });
+    assert_eq!(ending, Ending::HostStopped);
     let _ = handle;
+}
+
+#[test]
+fn a_pause_resumed_before_the_processor_is_held_is_neither_reported_nor_counted() {
+    let hv = Rec::new(1, Arc::new(AtomicU32::new(0)));
+    hv.hold[0].store(true, Ordering::Release);
+    let (ending, handle) = run_with_seam(&hv, 64, None, |h| {
+        wait_until("the processor to be inside run_once", || hv.is_inside(0));
+        h.send(Command::Pause);
+        wait_until("the cancel", || cancelled(&hv, 0));
+        h.send(Command::Resume);
+        // A query sent after the resume is answered in the pass that takes the resume or a later one.
+        h.send(Command::QueryStats);
+        let mut cursor = ConsoleCursor::default();
+        let mut seen = Vec::new();
+        wait_until("the snapshot", || {
+            seen.extend(h.drain(&mut cursor, 1));
+            seen.iter().any(|e| matches!(e, Event::Stats(_)))
+        });
+        hv.hold[0].store(false, Ordering::Release);
+        wait_until("the processor to run again", || run_once_calls(&hv) > 1);
+        seen.extend(h.drain(&mut cursor, 1));
+        assert_eq!(states(&seen), vec![RunState::Running]);
+        h.send(Command::Stop(StopMode::Force));
+    });
+    assert_eq!(ending, Ending::HostStopped);
+    assert_eq!(handle.stats().pauses, 0);
 }

@@ -173,6 +173,10 @@ pub(crate) fn run_vps_limited(
                 &answers,
                 stop.load(Ordering::Acquire),
             );
+            // A pause is true only once every processor has handed back its run and waits for an answer.
+            if paused && u32::try_from(parked.len()) == Ok(live) {
+                monitor.control_held();
+            }
             if !stop.load(Ordering::Acquire) && monitor.power_off_by_text() {
                 finish(Ending::GuestPoweredOff, &mut ending);
             }
