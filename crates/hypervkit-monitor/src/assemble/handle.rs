@@ -454,6 +454,32 @@ impl Vm {
                 host
             }
         });
+        Self::with_monitor(
+            partition,
+            memory,
+            clock,
+            cpus,
+            chipset,
+            pci,
+            multiboot.map(|p| p.report),
+            ram,
+            config,
+        )
+    }
+
+    /// The last step of a boot: the monitor over the mapped memory, and the handle that owns it and the partition. A function of its own so that the large `Monitor` temporaries are not all in one stack frame.
+    #[allow(clippy::too_many_arguments)] // what the boot steps made
+    fn with_monitor(
+        partition: Partition,
+        memory: GuestMemory,
+        clock: Arc<dyn Clock>,
+        cpus: u8,
+        chipset: Option<ChipsetHost>,
+        pci: Option<PciHost>,
+        multiboot: Option<MultibootReport>,
+        ram: u64,
+        config: &VmConfig,
+    ) -> Result<Self, VmError> {
         let mut monitor = Monitor::new(memory, clock, u32::from(cpus));
         monitor.chipset = chipset.map(|host| Box::new(host) as _);
         monitor.bus.set_sleep_regs(SleepRegs::new(
@@ -476,7 +502,7 @@ impl Vm {
             partition,
             monitor,
             fb,
-            multiboot: multiboot.map(|p| p.report),
+            multiboot,
         })
     }
 

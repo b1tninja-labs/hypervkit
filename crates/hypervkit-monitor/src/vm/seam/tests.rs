@@ -427,7 +427,7 @@ fn a_forced_stop_ends_a_run_that_has_no_deadline_and_the_partition_is_released_b
             h.send(Command::Stop(StopMode::Force));
         });
         assert_eq!(drops.load(Ordering::Acquire), 0, "released too early");
-        assert!(hv.calls().contains(&"cancel 0".to_string()));
+        assert!(hv.calls().iter().any(|c| c == "cancel 0"));
         (ending, handle)
     };
     assert_eq!(ending, Ending::HostStopped);

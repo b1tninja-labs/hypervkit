@@ -882,7 +882,6 @@ fn extreme(make_seed: u64) {
 }
 
 #[test]
-
 fn extreme_guest_addresses_do_not_overflow_the_device_arithmetic() {
     extreme(0xe77);
 }

@@ -1147,7 +1147,7 @@ mod tests {
         let q = Queue::new(l, false, false).unwrap();
         let _ = trace::take();
         assert!(q.set_no_notify(&mut m, true).is_err());
-        assert!(trace::take().contains(&"seqcst".to_string()));
+        assert!(trace::take().iter().any(|t| t == "seqcst"));
     }
 
     #[test]

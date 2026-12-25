@@ -109,7 +109,7 @@ fn a_shutdown_channel_negotiates_then_waits_for_the_host_and_records_the_reply()
     channel.request_shutdown();
     let log = step(&mut channel, &mut memory, later, &mut results, &mut signals);
     assert!(
-        log.contains(&"ic shutdown written: true".to_string()),
+        log.iter().any(|l| l == "ic shutdown written: true"),
         "{log:?}"
     );
     assert_eq!(channel.stage, 4);
@@ -322,7 +322,7 @@ fn a_heartbeat_channel_ends_with_the_reply_sequence_number() {
     let negotiate = ic::negotiate::build(&[IcVersion::new(3, 0)], &[IcVersion::new(3, 0)]).unwrap();
     guest_reply(&send, &mut memory, ic::NEGOTIATE_TYPE, 0, &negotiate);
     let log = step(&mut channel, &mut memory, later, &mut results, &mut signals);
-    assert!(log.contains(&"ic heartbeat written: true".to_string()));
+    assert!(log.iter().any(|l| l == "ic heartbeat written: true"));
     assert_eq!(channel.stage, 2);
     let request = recv.read(&mut memory);
     let payload = &request[0][IC_AT + ic::HEADER_SIZE..IC_AT + ic::HEADER_SIZE + 40];
@@ -354,7 +354,7 @@ fn a_timesync_channel_records_whether_the_status_was_zero() {
             ic::negotiate::build(&[IcVersion::new(3, 0)], &[IcVersion::new(4, 0)]).unwrap();
         guest_reply(&send, &mut memory, ic::NEGOTIATE_TYPE, 0, &negotiate);
         let log = step(&mut channel, &mut memory, later, &mut results, &mut signals);
-        assert!(log.contains(&"ic timesync written: true".to_string()));
+        assert!(log.iter().any(|l| l == "ic timesync written: true"));
         let request = recv.read(&mut memory);
         let header = IcHeader::parse_prefix(&request[0][IC_AT..]).unwrap();
         assert_eq!(header.msg_type, TIMESYNC_TYPE);
@@ -544,7 +544,7 @@ fn a_windows_time_sync_channel_offers_4_0_only_and_sends_a_24_byte_sample_from_i
     let (mut channel, mut memory, send, recv, mut results, log) =
         windows_negotiated(IcKind::TimeSync, true, (4, 0));
     assert!(
-        log.contains(&"ic timesync written: true".to_string()),
+        log.iter().any(|l| l == "ic timesync written: true"),
         "{log:?}"
     );
     assert_eq!(channel.stage, 2);
@@ -635,7 +635,7 @@ fn a_windows_heartbeat_channel_sends_16_bytes_with_seq_1_and_reads_a_16_byte_rep
     let (mut channel, mut memory, send, recv, mut results, log) =
         windows_negotiated(IcKind::Heartbeat, false, (3, 0));
     assert!(
-        log.contains(&"ic heartbeat written: true".to_string()),
+        log.iter().any(|l| l == "ic heartbeat written: true"),
         "{log:?}"
     );
     let request = recv.read(&mut memory);
