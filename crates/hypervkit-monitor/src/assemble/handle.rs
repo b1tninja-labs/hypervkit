@@ -480,6 +480,20 @@ impl Vm {
         ram: u64,
         config: &VmConfig,
     ) -> Result<Self, VmError> {
+        // Built before the monitor takes the memory, so that a card that does not build cannot free the memory while the
+        // partition still maps it (parameters are dropped last first, which would take the memory before the partition).
+        let card = match config
+            .legacy_nic
+            .as_ref()
+            .map(crate::legacy_pci::LegacyNic::build)
+            .transpose()
+        {
+            Ok(card) => card,
+            Err(e) => {
+                drop(partition);
+                return Err(VmError::Pci(format!("legacy network card: {e}")));
+            }
+        };
         let mut monitor = Monitor::new(memory, clock, u32::from(cpus));
         monitor.chipset = chipset.map(|host| Box::new(host) as _);
         monitor.bus.set_sleep_regs(SleepRegs::new(
@@ -488,10 +502,7 @@ impl Vm {
             S5_SLP_TYP,
         ));
         monitor.set_pci(pci);
-        if let Some(nic) = &config.legacy_nic {
-            let card = nic
-                .build()
-                .map_err(|e| VmError::Pci(format!("legacy network card: {e}")))?;
+        if let Some(card) = card {
             monitor.bus.set_legacy_pci(card);
         }
         monitor.configure_services(config);
