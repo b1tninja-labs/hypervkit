@@ -1,18 +1,22 @@
 //! Transmit checksum insertion, for legacy descriptors (IC, CSO, CSS) and for extended data descriptors whose
-//! POPTS bits use the offsets of the last context descriptor (IPCSS, IPCSO, IPCSE, TUCSS, TUCSO, TUCSE).
+//! POPTS bits use the offsets of the last non-segmentation context descriptor (IPCSS, IPCSO, IPCSE, TUCSS, TUCSO,
+//! TUCSE).
 //!
-//! Sources (`docs/sources.md` S14). The Intel software developer's manual was **not** read.
+//! Sources (`docs/sources.md` S14): Intel's 8254x software developer's manual, revision 4.0 (the "SDM" below).
 //!
-//! * Field layouts and bit values: Intel's BSD-3-Clause driver headers in FreeBSD, `e1000_hw.h` (`e1000_tx_desc`,
-//!   `e1000_data_desc`, `e1000_context_desc`) and `e1000_defines.h`.
-//! * The end offsets are inclusive and zero means the end of the packet; CSS is taken from the first descriptor of a
-//!   packet and IC, CSO and POPTS from the last: the BSD-2-Clause emulator `bhyve` (`pci_e82545.c`). An emulator, not
-//!   the chip: **unconfirmed** against hardware. FreeBSD's `em_txrx.c` (IPCSE = header end minus one, TUCSE = 0) and
-//!   Linux's `e1000_main.c` (POPTS on every data descriptor) agree with it for what they write.
-//! * The sum: RFC 1071 section 1. The range includes the checksum field, so whatever the driver put there (the TCP or
-//!   UDP pseudo-header sum) is part of the result.
+//! * Field layouts and bit values: SDM 3.3.3, 3.3.6, 3.3.6.1, 3.3.7, 3.3.7.1 and 3.3.7.3.
+//! * An end offset is the last byte summed and zero means the end of the packet (SDM 3.3.6). CSS is taken from the
+//!   first descriptor of a packet, IC and CSO from the last (SDM 3.3.3, 3.3.3.1), POPTS from the first data
+//!   descriptor (SDM 3.3.7, 3.3.7.3).
+//! * A context descriptor with TSE set loads the segmentation context, not this one (SDM 3.3.6.1, 3.5.5, 3.6).
+//! * The sum covers the checksum field, so whatever the driver put there (the TCP or UDP pseudo-header sum) is part
+//!   of the result (SDM 3.5.8).
+//! * Offsets outside the packet: the SDM says IC is ignored (3.3.3.1) and the checksum is not inserted for IPCSO
+//!   (3.3.6, 3.6; 3.6 calls the two checksums identical); the packet is still sent. It calls IPCSS outside the
+//!   packet unpredictable and says nothing on an end offset beyond the packet or before the start: the model skips
+//!   the insertion there too (its own choice).
 //! * A computed zero is stored as all ones in a TCP/UDP or legacy insertion (RFC 768; equal in one's complement
-//!   arithmetic). What the chip stores is **unconfirmed**.
+//!   arithmetic). The SDM does not say what the chip stores: **unconfirmed**.
 
 /// One insertion: sum the frame from `start` through `end` and store the complement at `offset`. All three are
 /// guest-chosen byte offsets into the frame.
@@ -84,26 +88,19 @@ impl Request {
         }
     }
 
-    /// Make every insertion, or none: `false` if any of them does not fit the frame.
-    pub(super) fn apply(self, frame: &mut [u8]) -> bool {
-        if [self.ip, self.tu]
-            .iter()
-            .flatten()
-            .any(|f| !f.fits(frame.len()))
-        {
-            return false;
+    /// Make each insertion that fits the frame, IP first; returns how many were made and how many were skipped.
+    pub(super) fn apply(self, frame: &mut [u8]) -> (u64, u64) {
+        let (mut made, mut skipped) = (0, 0);
+        for (field, zero_as_ones) in [(self.ip, false), (self.tu, true)] {
+            let Some(f) = field else { continue };
+            if f.fits(frame.len()) {
+                f.insert(frame, zero_as_ones);
+                made += 1;
+            } else {
+                skipped += 1;
+            }
         }
-        if let Some(f) = self.ip {
-            f.insert(frame, false);
-        }
-        if let Some(f) = self.tu {
-            f.insert(frame, true);
-        }
-        true
-    }
-
-    pub(super) fn count(self) -> u64 {
-        u64::from(self.ip.is_some()) + u64::from(self.tu.is_some())
+        (made, skipped)
     }
 }
 

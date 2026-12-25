@@ -215,16 +215,21 @@ fn padding_follows_the_checksum() {
     let out = send(&mut r, 0, &f, context(IP, TU_UDP, 0), BOTH).unwrap();
     assert_eq!(out.len(), 60);
     assert!(ip_ok(&out) && l4_ok(&out[..f.len()]));
-    // an offset in the padding is outside the packet
-    assert_eq!(
-        send(&mut r, 2, &f, context(IP, (34, 50, 0), 0), e::POPTS_TXSM),
-        None
-    );
+    // an offset in the padding is outside the packet: nothing is inserted
+    let ctx = context(IP, (34, 50, 0), 0);
+    let out = send(&mut r, 2, &f, ctx, e::POPTS_TXSM).unwrap();
+    assert_eq!((&out[..f.len()], out.len()), (&f[..], 60));
     assert_eq!(r.dev.counters().tx_checksum_bad_offsets, 1);
 }
 
+/// `f` with its IP or transport checksum filled in.
+fn filled(f: &[u8], popts: u8) -> Vec<u8> {
+    let mut r = up();
+    send(&mut r, 0, f, context(IP, TU_TCP, 0), popts).unwrap()
+}
+
 #[test]
-fn context_offsets_outside_the_frame_drop_it() {
+fn a_context_offset_outside_the_frame_skips_that_checksum_only() {
     let f = packet(TCP, 10);
     let len = f.len() as u8;
     let bad = [
@@ -236,39 +241,78 @@ fn context_offsets_outside_the_frame_drop_it() {
         (14, 24, u16::MAX),
         (14, 24, 13),
     ];
+    let ip_only = filled(&f, e::POPTS_IXSM);
+    let tu_only = filled(&f, e::POPTS_TXSM);
     for field in bad {
-        for (ip, tu, popts) in [(field, TU_TCP, BOTH), (IP, field, BOTH)] {
+        for (ip, tu, want) in [(field, TU_TCP, &tu_only), (IP, field, &ip_only)] {
             let mut r = up();
             assert_eq!(
-                send(&mut r, 0, &f, context(ip, tu, 0), popts),
-                None,
+                send(&mut r, 0, &f, context(ip, tu, 0), BOTH).as_ref(),
+                Some(want),
                 "{field:?}"
             );
             let c = r.dev.counters();
-            assert_eq!((c.tx_checksum_bad_offsets, c.tx_frames_dropped), (1, 1));
-            assert_eq!(c.tx_checksums_inserted, 0);
-            assert_eq!(
-                r.tx_status(1),
-                e::STAT_DD,
-                "the driver still gets its descriptor back"
-            );
+            assert_eq!((c.tx_checksum_bad_offsets, c.tx_frames_dropped), (1, 0));
+            assert_eq!(c.tx_checksums_inserted, 1);
         }
     }
 }
 
 #[test]
-fn legacy_offsets_outside_the_frame_drop_it() {
-    for (cso, css) in [(50, 64), (50, 255), (63, 34), (255, 34)] {
+fn a_legacy_offset_outside_the_frame_sends_it_unchanged() {
+    let f = packet(TCP, 10);
+    let len = f.len() as u8;
+    for (cso, css) in [(50, len), (50, 255), (len - 1, 34), (255, 34)] {
         let mut r = up();
-        put(&mut r, 0, legacy(TX_BUF, 64, cso, EOP_RS | e::CMD_IC, css));
+        r.put_bytes(TX_BUF, &f);
+        let d = legacy(TX_BUF, f.len(), cso, EOP_RS | e::CMD_IC, css);
+        put(&mut r, 0, d);
         r.wr(e::TDT, 1);
-        assert_eq!(r.dev.take_tx(), None, "{cso} {css}");
-        assert_eq!(r.dev.counters().tx_checksum_bad_offsets, 1);
-        // the next packet is clean
-        put(&mut r, 1, legacy(TX_BUF, 64, 62, EOP_RS | e::CMD_IC, 34));
-        r.wr(e::TDT, 2);
-        assert!(r.dev.take_tx().is_some());
+        assert_eq!(r.dev.take_tx().as_ref(), Some(&f), "{cso} {css}");
+        let c = r.dev.counters();
+        assert_eq!((c.tx_checksum_bad_offsets, c.tx_checksums_inserted), (1, 0));
     }
+}
+
+#[test]
+fn popts_comes_from_the_first_data_descriptor() {
+    let f = packet(TCP, 40);
+    for (first, last) in [(BOTH, 0), (0, BOTH)] {
+        let mut r = up();
+        r.put_bytes(TX_BUF, &f);
+        put(&mut r, 0, context(IP, TU_TCP, 0));
+        put(&mut r, 1, data(TX_BUF, 20, e::CMD_DEXT, first));
+        put(&mut r, 2, data(TX_BUF + 20, f.len() - 20, DATA, last));
+        r.wr(e::TDT, 3);
+        let out = r.dev.take_tx().unwrap();
+        if first == BOTH {
+            assert!(ip_ok(&out) && l4_ok(&out));
+        } else {
+            assert_eq!(out, f);
+        }
+        // the next packet does not inherit the choice
+        put(&mut r, 3, data(TX_BUF, f.len(), DATA, last));
+        r.wr(e::TDT, 4);
+        assert_eq!(r.dev.take_tx().unwrap() == f, last == 0);
+    }
+}
+
+#[test]
+fn a_segmentation_context_does_not_replace_the_checksum_context() {
+    let mut r = up();
+    let f = packet(TCP, 40);
+    put(&mut r, 0, context(IP, TU_TCP, 0));
+    put(&mut r, 1, context((0, 0, 0), (0, 2, 0), e::CMD_TSE));
+    r.put_bytes(TX_BUF, &f);
+    put(&mut r, 2, data(TX_BUF, f.len(), DATA, BOTH));
+    r.wr(e::TDT, 3);
+    let out = r.dev.take_tx().unwrap();
+    assert!(ip_ok(&out) && l4_ok(&out));
+    // a segmentation context alone leaves no checksum context
+    let mut r = up();
+    let tso = context(IP, TU_TCP, e::CMD_TSE);
+    assert_eq!(send(&mut r, 0, &f, tso, BOTH), None);
+    assert_eq!(r.dev.counters().tx_checksum_no_context, 1);
 }
 
 #[test]

@@ -6,8 +6,8 @@
 //! 12 with DD (bit 0), done only for descriptors with RS; TXQE is raised when the ring runs empty; short frames are
 //! padded to 60 bytes when TCTL.PSP is set.
 //!
-//! An extended context descriptor (`DEXT` with type 0) sets the checksum offsets used by the packets after it, and an
-//! extended data descriptor (type 1) carries a 20-bit length. Checksum insertion is in [`super::offload`], with its
+//! An extended context descriptor (`DEXT` with type 0) without TSE sets the checksum offsets used by the packets
+//! after it, and an extended data descriptor (type 1) carries a 20-bit length. Checksum insertion is in [`super::offload`], with its
 //! sources; it happens before padding. TCP segmentation (TSE) is not modelled: such a packet is dropped and counted.
 
 use super::offload::{Context, Field, Request};
@@ -71,7 +71,10 @@ impl E1000 {
             } else {
                 match (dw2 >> 20) & 0xf {
                     0 => {
-                        self.tx_context = Some(Context::parse(&d));
+                        // with TSE it loads the segmentation context, which is not modelled
+                        if cmd & CMD_TSE == 0 {
+                            self.tx_context = Some(Context::parse(&d));
+                        }
                         bump(&mut self.counters.tx_context_descriptors);
                         (0, false)
                     }
@@ -84,9 +87,13 @@ impl E1000 {
                 }
             };
             if data {
-                // CSS of a legacy packet comes from its first descriptor
-                if self.tx_chain_descs == 0 && cmd & CMD_DEXT == 0 {
-                    self.tx_css = d[13];
+                // byte 13 of a packet's first data descriptor: CSS (legacy) or POPTS (extended)
+                if self.tx_chain_descs == 0 {
+                    if cmd & CMD_DEXT == 0 {
+                        self.tx_css = d[13];
+                    } else {
+                        self.tx_popts = d[13];
+                    }
                 }
                 if cmd & CMD_DEXT != 0 && cmd & CMD_TSE != 0 && !self.tx_discard {
                     bump(&mut self.counters.tx_tso_refused);
@@ -117,8 +124,8 @@ impl E1000 {
         }
     }
 
-    /// The insertions the end-of-packet descriptor `d` asks for. A POPTS bit with no context descriptor since reset
-    /// drops the packet.
+    /// The insertions the packet ending at descriptor `d` asks for. A POPTS bit with no context descriptor since
+    /// reset drops the packet.
     fn checksum_request(&mut self, d: &[u8; 16]) -> Request {
         let cmd = d[11];
         if cmd & CMD_DEXT == 0 {
@@ -131,7 +138,8 @@ impl E1000 {
                 }),
             };
         }
-        let (ixsm, txsm) = (d[13] & POPTS_IXSM != 0, d[13] & POPTS_TXSM != 0);
+        let popts = self.tx_popts;
+        let (ixsm, txsm) = (popts & POPTS_IXSM != 0, popts & POPTS_TXSM != 0);
         if !(ixsm || txsm) {
             return Request::default();
         }
@@ -193,21 +201,19 @@ impl E1000 {
             bump(&mut c.tx_empty_frames);
         } else {
             let mut frame = std::mem::take(&mut self.tx_partial);
-            if request.apply(&mut frame) {
-                c.tx_checksums_inserted = c.tx_checksums_inserted.saturating_add(request.count());
-                if self.tctl & TCTL_PSP != 0 && frame.len() < MIN_FRAME {
-                    frame.resize(MIN_FRAME, 0);
-                }
-                bump(&mut c.tx_frames);
-                self.tx_out.push_back(frame);
-            } else {
-                bump(&mut c.tx_checksum_bad_offsets);
-                bump(&mut c.tx_frames_dropped);
+            let (made, skipped) = request.apply(&mut frame);
+            c.tx_checksums_inserted = c.tx_checksums_inserted.saturating_add(made);
+            c.tx_checksum_bad_offsets = c.tx_checksum_bad_offsets.saturating_add(skipped);
+            if self.tctl & TCTL_PSP != 0 && frame.len() < MIN_FRAME {
+                frame.resize(MIN_FRAME, 0);
             }
+            bump(&mut c.tx_frames);
+            self.tx_out.push_back(frame);
         }
         self.tx_partial.clear();
         self.tx_chain_descs = 0;
         self.tx_css = 0;
+        self.tx_popts = 0;
         self.tx_discard = false;
     }
 }

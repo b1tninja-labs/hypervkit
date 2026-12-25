@@ -290,11 +290,11 @@ pub struct Counters {
     pub tx_bad_index: u64,
     /// Transmit descriptors consumed.
     pub tx_descriptors: u64,
-    /// Context descriptors read; the last one holds the checksum offsets.
+    /// Context descriptors read; the last one without TSE holds the checksum offsets.
     pub tx_context_descriptors: u64,
     /// Checksums inserted into frames handed to the host.
     pub tx_checksums_inserted: u64,
-    /// Frames dropped because a checksum start, offset or end does not fit the frame.
+    /// Checksums not inserted because their start, offset or end does not fit the frame (which is still sent).
     pub tx_checksum_bad_offsets: u64,
     /// Frames dropped because POPTS asked for a checksum and no context descriptor had been read since reset.
     pub tx_checksum_no_context: u64,
@@ -396,7 +396,9 @@ pub struct E1000 {
     tx_discard: bool,
     /// CSS of the legacy packet being gathered.
     tx_css: u8,
-    /// The last context descriptor, until reset.
+    /// POPTS of the extended packet being gathered.
+    tx_popts: u8,
+    /// The last context descriptor without TSE, until reset.
     tx_context: Option<offload::Context>,
     counters: Counters,
 }
@@ -445,6 +447,7 @@ impl E1000 {
             tx_chain_descs: 0,
             tx_discard: false,
             tx_css: 0,
+            tx_popts: 0,
             tx_context: None,
             counters: Counters::default(),
         };
@@ -569,6 +572,7 @@ impl E1000 {
         self.tx_chain_descs = 0;
         self.tx_discard = false;
         self.tx_css = 0;
+        self.tx_popts = 0;
         self.tx_context = None;
     }
 
