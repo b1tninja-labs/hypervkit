@@ -52,8 +52,8 @@ pub const MAX_PACKETS_PER_PASS: usize = 64;
 /// behind it (an IC message is a few dozen bytes). The host's choice.
 pub const MAX_PACKET_BYTES: usize = 4096;
 
-/// Most guest packets one channel writes log lines for over its life (two lines each); later packets are still
-/// handled. The host's choice.
+/// Most guest packets one channel writes log lines for over its life (two lines each, and a third for a negotiation
+/// reply it refuses); later packets are still handled. The host's choice.
 pub const MAX_LOGGED_PACKETS: u32 = 32;
 
 /// Bytes before the IC header in a ring packet: the 16-byte packet descriptor and the 8-byte pipe header.
@@ -175,6 +175,9 @@ pub struct IcChannel {
     diagnosed: bool,
     /// Guest packets whose log lines were written, up to [`MAX_LOGGED_PACKETS`].
     logged_packets: u32,
+    /// The packet being handled came after the last logged one: a refused negotiation reply writes no line. A guest can
+    /// repeat such a reply for ever, since it leaves the channel at stage 1.
+    refusals_muted: bool,
     /// Guest packets this channel took from its ring over its life.
     packets_read: u64,
     /// Which guest's dialect the channel speaks; the default is the Linux-observed one.
@@ -251,6 +254,7 @@ impl IcChannel {
             probe: false,
             diagnosed: false,
             logged_packets: 0,
+            refusals_muted: false,
             packets_read: 0,
             profile: IcProfile::LinuxObserved,
             clock: None,
@@ -523,6 +527,27 @@ impl IcChannel {
         ));
     }
 
+    /// Writes the line of a guest packet while the channel is under [`MAX_LOGGED_PACKETS`]; returns whether it did, and
+    /// mutes the refusal lines of a packet it did not.
+    fn note_packet(&mut self, packet: &[u8], log: &mut Vec<String>) -> bool {
+        let log_it = self.logged_packets < MAX_LOGGED_PACKETS;
+        self.refusals_muted = !log_it;
+        if log_it {
+            self.logged_packets += 1;
+            log.push(format!(
+                "guest ring packet {:02x?}",
+                &packet[..packet.len().min(64)]
+            ));
+            if self.logged_packets == MAX_LOGGED_PACKETS {
+                log.push(format!(
+                    "ic {:?}: {MAX_LOGGED_PACKETS} guest packets logged; later ones are handled without a line",
+                    self.kind
+                ));
+            }
+        }
+        log_it
+    }
+
     /// Steps the exchange at clock time `now`: sends the negotiation request once [`NEGOTIATE_DELAY`] has passed, then
     /// answers each packet the guest has written. Every request written is followed by `signal(relid)`, which raises the
     /// guest's event flag and returns a line for the log.
@@ -570,20 +595,7 @@ impl IcChannel {
         }
         for packet in packets {
             self.packets_read += 1;
-            let log_it = self.logged_packets < MAX_LOGGED_PACKETS;
-            if log_it {
-                self.logged_packets += 1;
-                log.push(format!(
-                    "guest ring packet {:02x?}",
-                    &packet[..packet.len().min(64)]
-                ));
-                if self.logged_packets == MAX_LOGGED_PACKETS {
-                    log.push(format!(
-                        "ic {:?}: {MAX_LOGGED_PACKETS} guest packets logged; later ones are handled without a line",
-                        self.kind
-                    ));
-                }
-            }
+            let log_it = self.note_packet(&packet, log);
             if self.engine {
                 self.on_engine_packet(packet.get(IC_AT..).unwrap_or_default(), results, log);
                 continue;
@@ -684,6 +696,13 @@ impl IcChannel {
         }
     }
 
+    /// Logs why a negotiation reply led nowhere, unless the packet is past the log cap ([`MAX_LOGGED_PACKETS`]).
+    fn note_refusal(&self, log: &mut Vec<String>, line: impl FnOnce() -> String) {
+        if !self.refusals_muted {
+            log.push(line());
+        }
+    }
+
     /// The versions a heartbeat or time-sync negotiation reply chose, by the Windows rules, or `None` (with a line in the
     /// log) when the reply is "no common version", not understood or refused.
     fn windows_negotiation_versions(
@@ -700,24 +719,27 @@ impl IcChannel {
         let (frame, message) = match parsed {
             Ok((f, m)) => (f.first().copied(), m.first().copied()),
             Err(ic::IcError::NoCommonVersion) => {
-                log.push(format!("ic {:?} negotiation: no common version", self.kind));
+                self.note_refusal(log, || {
+                    format!("ic {:?} negotiation: no common version", self.kind)
+                });
                 return None;
             }
             Err(_) => (None, None),
         };
         let offered = self.kind.message_versions_for(self.profile);
         let (Some(frame), Some(message)) = (frame, message) else {
-            log.push(format!(
-                "ic {:?} negotiation reply not understood",
-                self.kind
-            ));
+            self.note_refusal(log, || {
+                format!("ic {:?} negotiation reply not understood", self.kind)
+            });
             return None;
         };
         if header.status != 0 || !offered.contains(&message) {
-            log.push(format!(
-                "ic {:?} negotiation reply refused: status {:#x}, chose ({frame:?}, {message:?})",
-                self.kind, header.status
-            ));
+            self.note_refusal(log, || {
+                format!(
+                    "ic {:?} negotiation reply refused: status {:#x}, chose ({frame:?}, {message:?})",
+                    self.kind, header.status
+                )
+            });
             return None;
         }
         Some(IcVersions { frame, message })
@@ -749,7 +771,9 @@ impl IcChannel {
                     timesync::build_windows_sample(&*c.0, timesync::FLAG_SAMPLE, false).ok()
                 });
                 let Some(sample) = sample else {
-                    log.push("ic timesync: no clock source, no sample sent".to_owned());
+                    self.note_refusal(log, || {
+                        "ic timesync: no clock source, no sample sent".to_owned()
+                    });
                     return;
                 };
                 let request = sample.to_payload_for(self.profile).ok().and_then(|p| {
@@ -817,7 +841,9 @@ impl IcChannel {
             if header.status == 0
                 && ic::negotiate::parse_reply(payload) == Err(ic::IcError::NoCommonVersion)
             {
-                log.push(format!("ic {:?} negotiation: no common version", self.kind));
+                self.note_refusal(log, || {
+                    format!("ic {:?} negotiation: no common version", self.kind)
+                });
             }
             if log_it || (header.status == 0 && chosen.is_some()) {
                 log.push(format!(

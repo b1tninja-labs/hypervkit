@@ -1440,3 +1440,45 @@ fn a_guest_waiting_for_room_in_its_send_ring_is_signalled_when_a_pass_frees_it()
     );
     assert_eq!(signals.0.len(), before + 1, "once");
 }
+
+#[test]
+fn past_the_log_cap_a_refused_negotiation_reply_writes_no_line() {
+    let failure = ic::negotiate::failure_reply_payload().to_vec();
+    let accepted = negotiation_reply();
+    // (kind, profile, under the engine, reply status, reply payload): every reply leaves the channel at stage 1.
+    let windows = IcProfile::WindowsShaped;
+    let linux = IcProfile::LinuxObserved;
+    let cases = [
+        (IcKind::Heartbeat, windows, false, 0, failure.clone()),
+        (IcKind::Heartbeat, windows, false, 0, vec![1; 4]),
+        (
+            IcKind::Heartbeat,
+            windows,
+            false,
+            0x8000_4005,
+            accepted.clone(),
+        ),
+        (IcKind::TimeSync, windows, false, 0, accepted.clone()), // no clock source
+        (IcKind::Heartbeat, windows, true, 0, failure.clone()),
+        (IcKind::Shutdown, linux, false, 0, failure.clone()),
+        (IcKind::Kvp, windows, true, 0, failure.clone()),
+    ];
+    for (kind, profile, engine, status, payload) in cases {
+        let (channel, mut memory, send, _) = channel(kind);
+        let mut channel = channel.with_profile(profile);
+        if engine {
+            channel = channel.with_engine();
+        }
+        let (mut results, mut signals) = (IcResults::default(), Signals(Vec::new()));
+        let later = Duration::from_secs(2);
+        step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        for _ in 0..MAX_LOGGED_PACKETS {
+            guest_reply(&send, &mut memory, ic::NEGOTIATE_TYPE, status, &payload);
+            step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        }
+        guest_reply(&send, &mut memory, ic::NEGOTIATE_TYPE, status, &payload);
+        let log = step(&mut channel, &mut memory, later, &mut results, &mut signals);
+        assert_eq!(channel.stage, 1, "{kind:?} engine {engine}");
+        assert!(log.is_empty(), "{kind:?} engine {engine}: {log:?}");
+    }
+}
