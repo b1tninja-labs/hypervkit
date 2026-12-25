@@ -117,6 +117,18 @@ impl Chip {
         None
     }
 
+    /// Whether input `i` itself could be served now: requested, unmasked and not blocked by an in-service input of equal or
+    /// higher priority. A higher priority request does not count against it.
+    fn servable(&self, i: u8) -> bool {
+        self.initialized
+            && (self.irr() & !self.imr) & (1 << i) != 0
+            && (1..=8u8)
+                .map(|p| (self.lowest + p) & 7)
+                .take_while(|&j| j != i)
+                .chain([i])
+                .all(|j| self.isr & (1 << j) == 0)
+    }
+
     /// Takes the interrupt: moves it from request to in-service (or, with auto-EOI, straight through).
     fn accept(&mut self, i: u8) {
         let bit = 1u8 << i;
@@ -344,12 +356,48 @@ impl Pic8259 {
         self.intr_vector()
     }
 
-    /// The vector [`acknowledge`](Pic8259::acknowledge) would return now, with nothing changed: what a delivery path holds
-    /// while the processor cannot take the interrupt. The acknowledge itself, which sets ISR and clears IRR
-    /// (`x86platform:8259a§interrupt-sequence`), waits until it can.
+    /// The line (0 to 15) the next [`acknowledge`](Pic8259::acknowledge) would serve; `None` when INT is not asserted.
     #[must_use]
-    pub fn next_vector(&self) -> Option<u8> {
-        self.clone().intr_vector()
+    pub fn next_irq(&self) -> Option<u8> {
+        let mut pair = self.clone();
+        pair.sync_cascade();
+        let i = pair.chips[0].pending()?;
+        if i == 2 && !pair.chips[0].single {
+            pair.chips[1].pending().map(|j| j + 8)
+        } else {
+            Some(i)
+        }
+    }
+
+    /// The vector [`acknowledge_irq`](Pic8259::acknowledge_irq) would return for line `irq` (0 to 15), with nothing changed:
+    /// `Some` when that line is requested, unmasked (through the cascade, for the slave's) and not blocked by an in-service
+    /// input, whether or not a higher priority request has come since.
+    #[must_use]
+    pub fn servable_vector(&self, irq: u8) -> Option<u8> {
+        let (chip, n) = match irq {
+            2 | 16.. => return None,
+            0..=7 => (0, irq),
+            _ => (1, irq - 8),
+        };
+        let c = &self.chips[chip];
+        (c.servable(n) && (chip == 0 || self.chips[0].servable(2)))
+            .then(|| c.vector_base.wrapping_add(n))
+    }
+
+    /// The interrupt acknowledge cycle for a processor that took line `irq` before a higher priority request arrived. A host
+    /// that reaches its processor late uses it to keep the order a real one would have seen. `None`, with nothing changed,
+    /// when [`servable_vector`](Pic8259::servable_vector) is.
+    pub fn acknowledge_irq(&mut self, irq: u8) -> Option<u8> {
+        self.sync_cascade();
+        let vector = self.servable_vector(irq)?;
+        if irq < 8 {
+            self.chips[0].accept(irq);
+        } else {
+            self.chips[1].accept(irq - 8);
+            self.chips[0].accept(2);
+        }
+        self.sync_cascade();
+        Some(vector)
     }
 
     /// The vector an acknowledge would return for line `irq` (0 to 15): the chip's ICW2 base plus the input number.

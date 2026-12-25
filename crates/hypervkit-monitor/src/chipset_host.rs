@@ -50,7 +50,9 @@
 //!   PIC would give ([`ChipsetHost::peek_extint`]), injects it into processor 0 as an external interrupt when the processor
 //!   can take one (otherwise it asks for an interrupt-window exit), and only then is the PIC acknowledged
 //!   ([`ChipsetHost::extint_injected`]). Until then a mask, a fallen level line, an EOI or a new vector base act as on a
-//!   request that was never taken. The `VmConfig::legacy_irq` path uses it; the default of this type is unchanged.
+//!   request that was never taken. A vector the processor could not take stays the next one while the PIC could still
+//!   serve it, whatever higher priority request comes later ([`ChipsetHost::extint_held`]). The `VmConfig::legacy_irq`
+//!   path uses it; the default of this type is unchanged.
 //! - **COM1 output** is kept in [`LegacyReport::com1_output`] (at most [`COM1_OUTPUT_CAP`] bytes, the rest counted in
 //!   [`LegacyReport::com1_output_dropped`]) and, as the monitor serves each port write ([`ChipsetHost::serve_port`]), also
 //!   handed to the serial device of the [`PortBus`], the one `RunReport::serial`, the follow sink and the power-off scan
@@ -405,6 +407,9 @@ struct Legacy {
 /// The external-interrupt route's state.
 #[derive(Default)]
 struct ExtInt {
+    /// The line that was waiting when the processor could not take it: it goes next, ahead of a higher priority request
+    /// that comes later (see [`ChipsetHost::extint_held`]).
+    held: Option<u8>,
     /// An interrupt-window exit has been asked for and has not come yet.
     window_armed: bool,
     counts: ExtIntReport,
@@ -418,7 +423,20 @@ impl Legacy {
             if !self.pic.intr_pending() {
                 e.window_armed = false;
             }
+            // Masked, fallen or blocked since: it was never taken.
+            if e.held
+                .is_some_and(|irq| self.pic.servable_vector(irq).is_none())
+            {
+                e.held = None;
+            }
         }
+    }
+
+    /// The line and vector processor 0 is due: the held one, else the one the PIC would give.
+    fn offered(&self) -> Option<(u8, u8)> {
+        let e = self.extint.as_ref()?;
+        let irq = e.held.or_else(|| self.pic.next_irq())?;
+        Some((irq, self.pic.servable_vector(irq)?))
     }
 
     fn claims(&self, port: u16) -> bool {
@@ -604,14 +622,30 @@ impl ChipsetHost {
         self
     }
 
-    /// The vector waiting for processor 0, if the external-interrupt route is on and the PIC has one to give. The PIC has
-    /// not acknowledged it yet.
+    /// The vector waiting for processor 0, if the external-interrupt route is on and the PIC has one to give: the one
+    /// [`ChipsetHost::extint_held`] kept, else the highest priority one. The PIC has not acknowledged it yet.
     #[must_use]
     pub fn peek_extint(&self) -> Option<u8> {
         self.legacy
             .as_ref()
-            .filter(|l| l.extint.is_some())
-            .and_then(|l| l.pic.next_vector())
+            .and_then(|l| l.offered())
+            .map(|(_, vector)| vector)
+    }
+
+    /// Processor 0 could not take the vector [`ChipsetHost::peek_extint`] gave: it stays the next one while the PIC could
+    /// still serve it, whatever arrives later. Nothing is acknowledged.
+    ///
+    /// A real processor takes a request within microseconds of `sti`; this one is reached only when the monitor stops it,
+    /// about 60 times a second, against a timer of 100 Hz. Choosing by priority at that late moment would find IRQ 0 there
+    /// every time and starve every other line (`docs/targets/legacy.md` 16.80).
+    pub fn extint_held(&mut self) {
+        let Some(l) = self.legacy.as_mut() else {
+            return;
+        };
+        let offered = l.offered().map(|(irq, _)| irq);
+        if let Some(e) = l.extint.as_mut() {
+            e.held = offered;
+        }
     }
 
     /// Whether an interrupt-window exit has been asked for and has not come.
@@ -629,10 +663,12 @@ impl ChipsetHost {
         let Some(l) = self.legacy.as_mut() else {
             return;
         };
+        let offered = l.offered();
         let Some(e) = l.extint.as_mut() else {
             return;
         };
-        if let Some(vector) = l.pic.acknowledge() {
+        e.held = None;
+        if let Some(vector) = offered.and_then(|(irq, _)| l.pic.acknowledge_irq(irq)) {
             l.counts.pic_deliveries = l.counts.pic_deliveries.saturating_add(1);
             l.counts.last_vector = Some(vector);
         }
@@ -1441,6 +1477,10 @@ impl device::ExtInt for ChipsetHost {
 
     fn deferred(&mut self) {
         self.extint_deferred();
+    }
+
+    fn held(&mut self) {
+        self.extint_held();
     }
 
     fn window_exit(&mut self) {

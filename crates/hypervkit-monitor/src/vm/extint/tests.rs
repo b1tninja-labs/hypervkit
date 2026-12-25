@@ -666,3 +666,5 @@ fn an_interrupt_is_not_written_over_a_page_fault_the_processor_has_not_taken() {
     assert_eq!(queued(&m), None);
     assert!(!m.fault_pending);
 }
+
+mod gnumach;

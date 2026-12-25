@@ -418,3 +418,41 @@ fn an_acknowledge_with_nothing_pending_returns_none_and_changes_nothing() {
     assert_eq!(p.acknowledge(), None);
     assert_eq!(p.in_service(0) | p.in_service(1), 0);
 }
+
+#[test]
+fn a_held_line_can_be_acknowledged_after_a_higher_priority_request_but_not_past_a_mask_or_an_in_service_input()
+ {
+    let mut pic = Pic8259::new();
+    for (port, value) in [
+        (MASTER_CMD, 0x11),
+        (MASTER_DATA, 0x20),
+        (MASTER_DATA, 0x04),
+        (MASTER_DATA, 0x01),
+        (SLAVE_CMD, 0x11),
+        (SLAVE_DATA, 0x28),
+        (SLAVE_DATA, 0x02),
+        (SLAVE_DATA, 0x01),
+        (MASTER_DATA, 0x00),
+        (SLAVE_DATA, 0x00),
+    ] {
+        pic.io_write(port, value);
+    }
+    pic.raise_irq(14);
+    assert_eq!(pic.next_irq(), Some(14));
+    pic.raise_irq(0);
+    assert_eq!(pic.next_irq(), Some(0));
+    assert_eq!(pic.servable_vector(14), Some(0x2e));
+    for (port, mask) in [(SLAVE_DATA, 0x40), (MASTER_DATA, 0x04)] {
+        pic.io_write(port, mask);
+        assert_eq!(pic.acknowledge_irq(14), None, "masked at {port:#x}");
+        pic.io_write(port, 0);
+    }
+    assert_eq!(pic.acknowledge_irq(14), Some(0x2e));
+    assert_eq!((pic.in_service(0), pic.in_service(1)), (0x04, 0x40));
+    assert_eq!(pic.acknowledge(), Some(0x20), "IRQ 0 nests over it");
+    pic.raise_irq(4);
+    assert_eq!(pic.servable_vector(4), None, "IRQ 0 is in service");
+    assert_eq!(pic.acknowledge_irq(4), None);
+    assert_eq!(pic.servable_vector(2), None);
+    assert_eq!(pic.servable_vector(16), None);
+}

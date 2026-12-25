@@ -141,3 +141,24 @@ fn a_vector_waiting_over_a_new_vector_base_goes_out_with_the_new_one() {
     let _ = h.sync();
     assert_eq!(h.peek_extint(), Some(0x4b));
 }
+
+#[test]
+fn a_held_vector_goes_before_a_later_tick_until_the_guest_masks_it() {
+    for mask in [false, true] {
+        let (mut h, clock) = host(11, 0x01);
+        raise_irq4(&mut h);
+        h.extint_held();
+        raise_irq0(&mut h, &clock);
+        assert_eq!(h.peek_extint(), Some(0x24), "it waited first");
+        if mask {
+            outb(&mut h, 0x21, 0x10);
+            assert_eq!(h.peek_extint(), Some(0x20));
+            outb(&mut h, 0x21, 0x00);
+            assert_eq!(h.peek_extint(), Some(0x20), "masked: the hold is gone");
+        } else {
+            h.extint_injected();
+            assert_eq!(in_service(&h, 0), 0x10);
+            assert_eq!(h.peek_extint(), Some(0x20), "then the tick, nested");
+        }
+    }
+}

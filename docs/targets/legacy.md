@@ -1952,3 +1952,13 @@ Release build of `3369b37`, same command line and 420 s deadline as 16.77. gnuma
 | stops requested | 19,932 | 25,737 |
 
 The tick rate could not be compared, because the guest did not run the same work. The symptoms (a disk interrupt that never arrives and a serial console that stops transmitting) say interrupts are being lost or starved. The suspect, from the diff and not confirmed by a run, is `b8635ab` (the 8259 is acknowledged when the vector is injected, not when it is queued), with `6cf4e91` the other change on the delivery path.
+
+### 16.80 Cause of 16.79: the late acknowledge let the tick overtake every other line (2026-12-25, host tests only, no run)
+
+`b8635ab` moved the 8259 acknowledge to the injection, and with it the choice by priority. The monitor reaches a running processor by cancelling it, about 60 times a second in the failed run (25,737 stops in 420 s), and the PIT ticks at 100 Hz, so IRQ 0 was requested again at nearly every chance and, being the highest priority, was chosen. IRQ 14 and IRQ 4 waited without end: `hd0: irq timeout` and `Tty was stuck`, while the clock that times them out kept running. Before `b8635ab` the vector was acknowledged at the sync after the guest's end of interrupt and queued, so it went in order of arrival.
+
+`vm/extint/tests/gnumach.rs` scripts it (masking, end of interrupt before the work, `IF` clear in the handler, no interrupt-window exit; the handler's order is from memory, **unconfirmed**). Its three tests pass on `bb7b588` and on `6cf4e91` and take only vector 0x20 on `3369b37`. `6cf4e91` is not the cause.
+
+The fix keeps the late acknowledge. A vector processor 0 could not take stays the next one while the PIC could still serve it (`ChipsetHost::extint_held`, `Pic8259::acknowledge_irq`), so a tick that comes later nests after it and does not replace it.
+
+Not established: that a partition boots with the fix (no run); why no interrupt-window exit arrives, which is what makes delivery this late; and how much of the fall in injected interrupts is this, since the failed run did different work.

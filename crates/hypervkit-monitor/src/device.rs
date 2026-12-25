@@ -56,6 +56,8 @@ pub trait ExtInt {
     fn window_armed(&self) -> bool;
     /// The waiting vector was injected: the controller is acknowledged now.
     fn injected(&mut self);
+    /// The processor could not take the waiting vector: it stays the next one, whatever arrives later.
+    fn held(&mut self);
     /// The processor could not take it: an interrupt-window exit was asked for.
     fn deferred(&mut self);
     /// The interrupt-window exit came.

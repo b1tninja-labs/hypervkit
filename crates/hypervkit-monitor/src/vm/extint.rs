@@ -22,6 +22,11 @@
 //!   was the periodic cancel below. The request is kept because it costs one register write and the header documents it, but
 //!   nothing relies on it.
 //!
+//! **Order.** The PIC is acknowledged at the injection, but the vector is chosen when the processor first could not take
+//! it: the monitor reaches a running processor much later than a real `sti` would (the cancel below, about 60 times a
+//! second in the run of `docs/targets/legacy.md` 16.79), so a choice by priority at the injection gave a 100 Hz tick
+//! every time and the disk and serial lines nothing (16.80).
+//!
 //! A processor that executed `hlt` under the emulated APIC reads `HaltSuspend` (bit 1 of `WHvRegisterInternalActivityState`,
 //! 0x80000005, :1212-1223) and stays halted when an interruption is written, so the injection clears that bit too (measured
 //! 2026-12-20: without it the handler never ran).
@@ -159,6 +164,8 @@ impl Monitor {
                 }
             }
         }
+        // What could not go now goes first at the next chance: the tick must not overtake it for ever.
+        extint.held();
         if extint.window_armed() {
             return;
         }
