@@ -7,8 +7,8 @@
 //!
 //! - BS, TAB, LF, CR and printable ASCII; well-formed UTF-8 text, except C1 controls and the invisible formatting and
 //!   direction characters;
-//! - CSI cursor movement, erase (not `3J`, the scrollback), insert, delete, scroll, scroll region, SGR (without the font
-//!   selections 10 to 19), save and restore cursor;
+//! - CSI cursor movement, erase (one parameter only, and not `3J`, the scrollback), insert, delete, scroll, scroll
+//!   region, SGR (without the font selections 10 to 19), save and restore cursor;
 //! - the modes `4` (insert), `?1` (cursor keys), `?7` (wrap), `?25` (cursor shown), `?47`, `?1047`, `?1049` (alternate screen);
 //! - `ESC 7`, `ESC 8`, `ESC D`, `ESC E`, `ESC M`.
 //!
@@ -80,6 +80,9 @@ pub struct TerminalFilter {
     hidden: bool,
     coloured: bool,
     moved: bool,
+    /// Whether any cursor save was made while coloured, or with wrap off: a restore can bring either back.
+    saved_colour: bool,
+    saved_no_wrap: bool,
 }
 
 impl TerminalFilter {
@@ -94,6 +97,8 @@ impl TerminalFilter {
     pub fn reset(&mut self, out: &mut Vec<u8>) {
         if self.alternate {
             out.extend_from_slice(b"\x1b[?1049l");
+            // That restores the saved cursor, and what was saved with it.
+            self.restore();
         }
         if self.coloured {
             out.extend_from_slice(b"\x1b[0m");
@@ -125,6 +130,16 @@ impl TerminalFilter {
         if std::mem::take(&mut self.coloured) {
             out.extend_from_slice(b"\x1b[0m");
         }
+    }
+
+    fn save(&mut self) {
+        self.saved_colour |= self.coloured;
+        self.saved_no_wrap |= self.no_wrap;
+    }
+
+    fn restore(&mut self) {
+        self.coloured |= self.saved_colour;
+        self.no_wrap |= self.saved_no_wrap;
     }
 
     fn byte(&mut self, byte: u8, out: &mut Vec<u8>) {
@@ -243,6 +258,11 @@ impl TerminalFilter {
             0x20..=0x2F => State::Intermediate(0),
             b'7' | b'8' | b'D' | b'E' | b'M' => {
                 self.moved = true;
+                match byte {
+                    b'7' => self.save(),
+                    b'8' => self.restore(),
+                    _ => {}
+                }
                 out.extend_from_slice(&[ESC, byte]);
                 State::Ground
             }
@@ -288,9 +308,17 @@ impl TerminalFilter {
         }
         match last {
             b'A'..=b'H' | b'f' | b'd' | b'`' | b'S' | b'T' => self.moved = true,
-            b'J' | b'K' if first <= 2 => {}
+            // One parameter only: a terminal that applies every one of a list would take a `3` from a later place.
+            b'J' | b'K' if params.len() == 1 && first <= 2 => {}
             b'@' | b'P' | b'X' | b'L' | b'M' => {}
-            b's' | b'u' if params == [None] => self.moved = true,
+            b's' | b'u' if params == [None] => {
+                self.moved = true;
+                if last == b's' {
+                    self.save();
+                } else {
+                    self.restore();
+                }
+            }
             b'r' if params.len() <= 2 => {
                 self.region = params.iter().any(Option::is_some);
                 self.moved = true;
@@ -311,7 +339,16 @@ impl TerminalFilter {
                 Some(1) => self.cursor_keys = set,
                 Some(7) => self.no_wrap = !set,
                 Some(25) => self.hidden = !set,
-                Some(47 | 1047 | 1049) => self.alternate = set,
+                Some(47 | 1047) => self.alternate = set,
+                // 1049 also saves the cursor on the way in and restores it on the way out.
+                Some(1049) => {
+                    self.alternate = set;
+                    if set {
+                        self.save();
+                    } else {
+                        self.restore();
+                    }
+                }
                 _ => continue,
             }
             sequence(out, true, &[param], if set { b'h' } else { b'l' });

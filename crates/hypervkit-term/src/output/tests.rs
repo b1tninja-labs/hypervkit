@@ -278,3 +278,66 @@ fn reset_undoes_only_what_the_guest_left_set() {
     alternate.reset(&mut out);
     assert_eq!(out, b"\x1b[?1049l");
 }
+
+/// ED and EL take one selective parameter (ECMA-48), and a terminal that applies every one of a list would let `3` erase the
+/// scrollback from the second place.
+#[test]
+fn an_erase_with_more_than_one_parameter_is_dropped() {
+    for hostile in [
+        &b"\x1b[2;3J"[..],
+        b"\x1b[0;3J",
+        b"\x1b[;3J",
+        b"\x1b[1;2;3J",
+        b"\x1b[0;3K",
+    ] {
+        assert_eq!(whole_and_split(hostile), b"", "{hostile:?}");
+    }
+}
+
+/// Restoring the cursor (and leaving the alternate screen of 1049) restores what was saved with it, so the colour the
+/// guest had then is set again even after it was turned off.
+#[test]
+fn a_colour_brought_back_by_a_restore_is_still_undone() {
+    for (save, restore) in [
+        (&b"\x1b7"[..], &b"\x1b8"[..]),
+        (b"\x1b[s", b"\x1b[u"),
+        (b"\x1b[?1049h", b"\x1b[?1049l"),
+    ] {
+        let mut guest = b"\x1b[31m".to_vec();
+        guest.extend_from_slice(save);
+        guest.extend_from_slice(b"\x1b[0m");
+        guest.extend_from_slice(restore);
+
+        let mut filter = TerminalFilter::default();
+        let mut out = Vec::new();
+        filter.feed(&guest, &mut out);
+        out.clear();
+        filter.plain(&mut out);
+        assert_eq!(out, b"\x1b[0m", "{restore:?}");
+
+        let mut filter = TerminalFilter::default();
+        filter.feed(&guest, &mut out);
+        out.clear();
+        filter.reset(&mut out);
+        assert!(out.starts_with(b"\x1b[0m"), "{restore:?}: {out:?}");
+    }
+
+    // Left in the alternate screen: the reset's own 1049l restores the red cursor, so the colour is undone after it.
+    let mut filter = TerminalFilter::default();
+    let mut out = Vec::new();
+    filter.feed(b"\x1b[31m\x1b[?1049h\x1b[0m", &mut out);
+    out.clear();
+    filter.reset(&mut out);
+    assert_eq!(out, b"\x1b[?1049l\x1b[0m");
+}
+
+/// Some terminals save autowrap with the cursor too.
+#[test]
+fn wrap_turned_off_before_a_save_is_turned_on_again_after_a_restore() {
+    let mut filter = TerminalFilter::default();
+    let mut out = Vec::new();
+    filter.feed(b"\x1b[?7l\x1b7\x1b[?7h\x1b8", &mut out);
+    out.clear();
+    filter.reset(&mut out);
+    assert!(out.starts_with(b"\x1b[?7h"), "{out:?}");
+}
