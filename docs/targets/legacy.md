@@ -1919,3 +1919,19 @@ The model skipped context descriptors and ignored the checksum options, so a dri
 **Frames past netdde's read limit wait.** netdde's `ei_receive` (`FUN_08054b70`, decompiled, no run) reads at most 9 frames and then acknowledges PRX and RXE even if frames remain, so the rest wait for the next arrival. A real 8390 behaves the same, since PRX marks a reception and not a non-empty ring (unconfirmed, from memory), so the model adds no interrupt for this; `rx_remind` is the one labelled exception, for a frame the host is holding back from a full ring.
 
 **`hurd.boot.login` has its ignored test** (`crates/hypervkit/tests/hurd_login_real.rs`), compiled and not run. It gives the guest a switch with a peer at 10.0.2.2 and no NAT, unlike the manual runs.
+
+### 16.77 `apt-get update` finishes (2026-12-25, one partition, owner's word in chat)
+
+Release build of `bb7b588`, same command line as the run of 16.73, 420 s deadline. `apt-get update` printed `Fetched 16.0 MB in 59s (273 kB/s)` and exited 0. The run of 16.73 had 12.8 of 15.7 MB at its deadline.
+
+| Counter | 16.73 | this run |
+|---|---|---|
+| frames the NAT sent and the card took | 47,273 | 11,118 |
+| `tcp_duplicate_acks` | 8,826 | 0 |
+| `tcp_fast_retransmits` | 374 | 0 |
+| `tcp_retransmits` | 205 | 0 |
+| `tcp_partial_resends` | not counted | 0 |
+| `tcp_flight_capped` | not counted | 6,235 |
+| frames held | 40,009 | 0 |
+
+The card dropped nothing and refused nothing, and the NAT reported no retransmission or timeout. This fits the reading in 16.74, that netdde loses frames silently when more arrive than pfinet queues, but the loss itself was not observed. Two changes since 16.73 could matter, the NAT's congestion control with its cap of 8 frames in flight and the network poll of 16.76, and one run does not separate them. The netnat fixes on `2a458d5` and after were not in this build.
