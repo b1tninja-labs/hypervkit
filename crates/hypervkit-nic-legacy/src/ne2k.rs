@@ -387,9 +387,10 @@ impl Ne2k {
     }
 
     /// Whether PSTART, PSTOP, BNRY and CURR describe a usable ring: `0x40 <= pstart < pstop <= 0x80`, CURR inside
-    /// `[pstart, pstop)` and BNRY there or one page under it. gnumach's `ei_receive` writes `next_frame - 1` to BNRY
-    /// with no wrap check, so a frame that ends at PSTOP leaves `pstart - 1` there (read in the driver source, a
-    /// fork's `linux/src/drivers/net/8390.c`, 2026-12-24).
+    /// `[pstart, pstop)` and BNRY there or one page under it. The 8390 driver's `ei_receive` writes `next_frame - 1` to
+    /// BNRY with no wrap check, so a frame that ends at PSTOP leaves `pstart - 1` there (read in gnumach's copy, a
+    /// fork's `linux/src/drivers/net/8390.c`, 2026-12-24; the guest that showed it runs `netdde`'s copy of the Linux
+    /// driver, which was not read).
     pub fn ring_is_valid(&self) -> bool {
         let r = self.ring_registers();
         r.pstart >= BUF_START_PAGE

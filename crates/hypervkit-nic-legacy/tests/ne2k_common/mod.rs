@@ -196,7 +196,7 @@ impl Driver {
             let len = usize::from(count) - 4;
             let data = self.block_input((u16::from(this) << 8) + 4, len);
             out.push(data);
-            // No wrap check: gnumach's `ei_receive` writes `next_frame - 1` as it is, so a frame that ends at PSTOP
+            // No wrap check: the 8390 driver's `ei_receive` writes `next_frame - 1` as it is, so a frame that ends at PSTOP
             // leaves BNRY one page under the ring.
             self.out(3, next - 1);
         }
