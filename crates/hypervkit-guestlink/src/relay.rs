@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use hypervkit_virtio::vsock::{CloseReason, ConnId, ConnInfo, ConnState, VsockBackend, VsockError};
 
 use crate::channel::{CarrierEnd, ChannelState, CloseCause, GuestChannel, GuestLink};
+use crate::clock::{self, Clock};
 use crate::pipe::{CHUNK, Job, Phase, Pipe, Shared, SocketSlot, lock};
 use crate::waker::Waker;
 
@@ -151,6 +152,7 @@ struct Binding {
 /// The monitor's end: owns the bindings between pipes and backend connections. Not `Sync`; keep it with the
 /// backend.
 pub struct Relay {
+    clock: Clock,
     shared: Arc<Shared>,
     cfg: RelayConfig,
     bindings: Vec<Binding>,
@@ -168,6 +170,12 @@ impl Relay {
     /// A relay and its handle. `waker` is called (coalesced) when a thread leaves work for [`Self::pump`].
     #[must_use]
     pub fn new(cfg: RelayConfig, waker: Arc<dyn Waker>) -> (Self, LinkHandle) {
+        Self::with_clock(cfg, waker, clock::system())
+    }
+
+    /// [`Self::new`] with the connect and shutdown timeouts measured by `clock`.
+    #[must_use]
+    pub fn with_clock(cfg: RelayConfig, waker: Arc<dyn Waker>, clock: Clock) -> (Self, LinkHandle) {
         let cfg = RelayConfig {
             max_connections: cfg.effective_max_connections(),
             conn_buffer: cfg.conn_buffer.clamp(MIN_CONN_BUFFER, MAX_CONN_BUFFER),
@@ -181,6 +189,7 @@ impl Relay {
             Self {
                 shared: shared.clone(),
                 cfg,
+                clock,
                 bindings: Vec::new(),
                 peak: 0,
             },
@@ -243,7 +252,7 @@ impl Relay {
                         half_closed: false,
                         shutdown_at: None,
                         shutdown_called: false,
-                        opened_at: Instant::now(),
+                        opened_at: (self.clock)(),
                         local_done_at: None,
                         last_unsent: 0,
                     });
@@ -252,9 +261,10 @@ impl Relay {
             }
         }
         let cfg = self.cfg;
+        let now = (self.clock)();
         let mut peak = self.peak;
         self.bindings.retain_mut(|b| {
-            let done = service(b, backend, &cfg, shutting, &mut rep);
+            let done = service(b, backend, &cfg, now, shutting, &mut rep);
             if done {
                 let st = b.pipe.lock();
                 peak = peak.max(st.peak_to).max(st.peak_from);
@@ -288,7 +298,7 @@ impl Drop for Relay {
 
 impl Binding {
     /// Advance the two timeout clocks after a pass. `active`: bytes moved on a side someone still serves.
-    fn tick_clocks(&mut self, st: &crate::pipe::St, info: &ConnInfo, active: bool) {
+    fn tick_clocks(&mut self, st: &crate::pipe::St, info: &ConnInfo, active: bool, now: Instant) {
         // The shutdown clock starts when the outbox is empty, not when SHUTDOWN was requested: the bytes queued
         // before it are held back by the guest's credit, not by a silent guest.
         if self.shutdown_called
@@ -296,7 +306,7 @@ impl Binding {
             && info.unsent == 0
             && self.shutdown_at.is_none()
         {
-            self.shutdown_at = Some(Instant::now());
+            self.shutdown_at = Some(now);
         }
         // The idle clock of a finished local side: it restarts whenever the outbox drains or bytes move.
         let local_finished = st.local_eof || st.no_more_to_guest || info.peer_receive_shutdown;
@@ -305,7 +315,7 @@ impl Binding {
         if !local_finished {
             self.local_done_at = None;
         } else if active || self.local_done_at.is_none() {
-            self.local_done_at = Some(Instant::now());
+            self.local_done_at = Some(now);
         }
     }
 }
@@ -315,6 +325,7 @@ fn service(
     b: &mut Binding,
     backend: &mut VsockBackend,
     cfg: &RelayConfig,
+    now: Instant,
     shutting: bool,
     rep: &mut PumpReport,
 ) -> bool {
@@ -340,7 +351,7 @@ fn service(
     };
     match info.state {
         ConnState::Connecting => {
-            if b.opened_at.elapsed() >= cfg.connect_timeout {
+            if now.saturating_duration_since(b.opened_at) >= cfg.connect_timeout {
                 let _ = backend.close(b.id);
                 rep.backend_changed = true;
                 pipe.finish(&mut st, CloseCause::Timeout);
@@ -402,8 +413,8 @@ fn service(
             let active = (pulled > 0 && !st.reader_gone)
                 || rep.to_guest > moved_before
                 || (!st.from_guest.is_empty() && !st.reader_gone);
-            b.tick_clocks(&st, &info, active);
-            let expired = |t: Instant| t.elapsed() >= cfg.shutdown_timeout;
+            b.tick_clocks(&st, &info, active, now);
+            let expired = |t: Instant| now.saturating_duration_since(t) >= cfg.shutdown_timeout;
             if b.shutdown_at.is_some_and(expired) || b.local_done_at.is_some_and(expired) {
                 let _ = backend.close(b.id);
                 rep.backend_changed = true;

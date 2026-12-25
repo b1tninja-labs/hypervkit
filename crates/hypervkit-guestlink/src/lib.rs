@@ -33,6 +33,7 @@
 //! per connection are capped ([`RelayConfig`]).
 
 mod channel;
+mod clock;
 pub mod hvsock;
 mod hvsock_link;
 mod hvsock_relay;
@@ -42,6 +43,7 @@ mod relay;
 mod waker;
 
 pub use channel::{CarrierEnd, ChannelState, CloseCause, GuestChannel, GuestLink};
+pub use clock::Clock;
 pub use hvsock_link::{
     ConnId, DEFAULT_HVSOCK_CONNECTIONS, HVSOCK_TOTAL_MEMORY_CAP, HvSockError, HvSockLink,
     HvSockPeer, HvSockStats, MAX_HVSOCK_CONNECTIONS, PeerEvent, close_cause,

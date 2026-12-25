@@ -27,6 +27,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::channel::{ChannelState, GuestChannel, GuestLink};
+use crate::clock::{self, Clock};
 use crate::hvsock_link::MAX_HVSOCK_CONNECTIONS;
 use crate::pipe::lock;
 use crate::relay::Listener;
@@ -188,6 +189,7 @@ struct Inner {
     connect_timeout: Duration,
     idle_timeout: Option<Duration>,
     max_lifetime: Option<Duration>,
+    clock: Clock,
     stop: AtomicBool,
     live: AtomicUsize,
     conns: Mutex<Vec<JoinHandle<()>>>,
@@ -236,6 +238,21 @@ impl HvSockRelay {
         Self::serve_on(link, addr, port, cfg)
     }
 
+    /// [`Self::serve`] with the connect, idle and lifetime limits measured by `clock`.
+    ///
+    /// # Errors
+    /// The bind or thread error.
+    pub fn serve_with_clock(
+        link: Arc<dyn GuestLink>,
+        bind_port: u16,
+        port: u32,
+        cfg: HvSockRelayConfig,
+        clock: Clock,
+    ) -> io::Result<Self> {
+        let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, bind_port));
+        Self::start(link, addr, port, cfg, clock)
+    }
+
     /// [`Self::serve`] on an explicit address, which must be a loopback address: anything else, the unspecified
     /// addresses included, is refused before a socket is created.
     ///
@@ -246,6 +263,16 @@ impl HvSockRelay {
         addr: SocketAddr,
         port: u32,
         cfg: HvSockRelayConfig,
+    ) -> io::Result<Self> {
+        Self::start(link, addr, port, cfg, clock::system())
+    }
+
+    fn start(
+        link: Arc<dyn GuestLink>,
+        addr: SocketAddr,
+        port: u32,
+        cfg: HvSockRelayConfig,
+        clock: Clock,
     ) -> io::Result<Self> {
         if !addr.ip().is_loopback() {
             return Err(Error::new(
@@ -263,6 +290,7 @@ impl HvSockRelay {
             connect_timeout: cfg.connect_timeout,
             idle_timeout: cfg.idle_timeout,
             max_lifetime: cfg.max_lifetime,
+            clock,
             stop: AtomicBool::new(false),
             live: AtomicUsize::new(0),
             conns: Mutex::new(Vec::new()),
@@ -383,6 +411,8 @@ fn serve_client(inner: &Arc<Inner>, stream: TcpStream) {
     }
     let _ = stream.set_nodelay(true);
     let me = inner.clone();
+    // The limits count from the accept, not from when the thread is first scheduled.
+    let started = (inner.clock)();
     let spawned = thread::Builder::new()
         .name("guestlink-hv-conn".into())
         .spawn(move || {
@@ -392,7 +422,7 @@ fn serve_client(inner: &Arc<Inner>, stream: TcpStream) {
                 idle: me.idle_timeout,
                 lifetime: me.max_lifetime,
             };
-            let counter = match pump(&me.stop, limits, stream, channel) {
+            let counter = match pump(&me.stop, &me.clock, started, limits, stream, channel) {
                 End::Completed => &me.counters.completed,
                 End::Aborted => &me.counters.aborted,
                 End::ConnectTimeout => &me.counters.connect_timed_out,
@@ -437,8 +467,14 @@ enum End {
 /// was raised or a limit passed. Both are closed on return: the stream by drop, the channel by drop (a cancel if it
 /// is live, which gives the link's slot back).
 #[allow(clippy::too_many_lines)]
-fn pump(stop: &AtomicBool, limits: Limits, mut s: TcpStream, mut ch: Box<dyn GuestChannel>) -> End {
-    let started = Instant::now();
+fn pump(
+    stop: &AtomicBool,
+    clock: &Clock,
+    started: Instant,
+    limits: Limits,
+    mut s: TcpStream,
+    mut ch: Box<dyn GuestChannel>,
+) -> End {
     let mut last_progress = started;
     let mut nap = IDLE;
     // Local to channel: bytes read from the socket and not yet taken by the channel.
@@ -538,7 +574,7 @@ fn pump(stop: &AtomicBool, limits: Limits, mut s: TcpStream, mut ch: Box<dyn Gue
         if fin_sent && ((local_eof && shut_sent) || write_dead || channel_over) {
             break End::Completed;
         }
-        let now = Instant::now();
+        let now = clock();
         if progress {
             last_progress = now;
         }

@@ -3,6 +3,9 @@
 //! connection (F7). Public API only, no partition.
 #![allow(clippy::missing_panics_doc, clippy::cast_possible_truncation)]
 
+#[path = "common/manual.rs"]
+mod manual;
+
 use std::collections::BTreeSet;
 use std::io::{self, Read};
 use std::net::TcpStream;
@@ -17,6 +20,7 @@ use hypervkit_guestlink::{
     HvSockRelayConfig, MAX_CONN_BUFFER, MAX_HVSOCK_CONNECTIONS, MAX_RELAY_CONNECTIONS,
     MIN_CONN_BUFFER, NoopWaker, PeerEvent, RELAY_TOTAL_BUFFER_CAP, Relay, RelayConfig,
 };
+use manual::{CountingLink, ManualClock, Turns};
 
 const PORT: u32 = 0x4857;
 const LIMIT: Duration = Duration::from_secs(15);
@@ -472,44 +476,69 @@ fn client(r: &HvSockRelay) -> TcpStream {
     c
 }
 
+/// Send from the guest until the local client, which is not reading, takes no more: the link's receive budget is
+/// then full and stays full over `channel`'s relay turns, so the relay holds bytes it cannot write. Returns the
+/// count sent.
+fn flood_until_stalled(
+    peer: &hypervkit_guestlink::HvSockPeer,
+    id: u64,
+    turns: &Turns,
+    channel: usize,
+) -> usize {
+    let chunk = vec![0x5a_u8; 16 * 1024];
+    let mut sent = 0usize;
+    let end = Instant::now() + LIMIT;
+    loop {
+        assert!(
+            Instant::now() < end && sent < 1 << 30,
+            "the reader never stalled"
+        );
+        match peer.send_some(id, &chunk).unwrap() {
+            0 => {
+                turns.wait(channel, 20);
+                if peer.window(id).unwrap() == 0 {
+                    return sent;
+                }
+            }
+            n => sent += n,
+        }
+    }
+}
+
+const STALL_IDLE: Duration = Duration::from_millis(300);
+
+/// A relay with a 300 ms idle timeout on a clock only the test moves.
+fn stall_relay(l: &HvSockLink, max: usize) -> (HvSockRelay, ManualClock, Turns) {
+    let cfg = HvSockRelayConfig {
+        max_connections: max,
+        idle_timeout: Some(STALL_IDLE),
+        ..HvSockRelayConfig::default()
+    };
+    let clock = ManualClock::new();
+    let (counting, turns) = CountingLink::new(l.clone());
+    let r = HvSockRelay::serve_with_clock(Arc::new(counting), 0, PORT, cfg, clock.clock()).unwrap();
+    (r, clock, turns)
+}
+
 #[test]
 fn a_stalled_reader_with_bytes_pending_is_given_more_patience_than_a_quiet_connection() {
     let l = link_with(HvConfig::new(64 * 1024, 64 * 1024, 16 * 1024).unwrap(), 4);
     let peer = l.peer();
-    let idle = Duration::from_millis(300);
-    let cfg = HvSockRelayConfig {
-        max_connections: 4,
-        idle_timeout: Some(idle),
-        ..HvSockRelayConfig::default()
-    };
-    let r = HvSockRelay::serve(Arc::new(l.clone()), 0, PORT, cfg).unwrap();
+    let (r, clock, turns) = stall_relay(&l, 4);
     // The quiet connection: accepted by the guest, nobody says anything.
     let _quiet = client(&r);
     accept_next(&peer);
     // The slow reader: the guest floods it and the local client never reads, so bytes are pending for it.
     let slow = client(&r);
     let id = accept_next(&peer);
-    let chunk = vec![0x5a_u8; 16 * 1024];
-    let (mut sent, mut last_sent) = (0usize, Instant::now());
-    let end = Instant::now() + LIMIT;
-    while last_sent.elapsed() < Duration::from_millis(150) {
-        assert!(
-            Instant::now() < end && sent < 1 << 30,
-            "the reader never stalled"
-        );
-        match peer.send_some(id, &chunk).unwrap() {
-            0 => thread::sleep(Duration::from_millis(2)),
-            n => {
-                sent += n;
-                last_sent = Instant::now();
-            }
-        }
-    }
-    // The quiet one is cut after one idle timeout; the stalled one outlives it by more than that again.
+    flood_until_stalled(&peer, id, &turns, 1);
+    // The quiet one is cut after one idle timeout; the stalled one outlives it, up to four of them.
+    clock.advance(STALL_IDLE);
     wait_for("the quiet connection to be cut", || {
         r.stats().idle_timed_out >= 1
     });
-    thread::sleep(2 * idle / 3);
+    clock.advance(Duration::from_millis(899));
+    turns.wait(1, 3);
     let s = r.stats();
     assert_eq!(
         s.idle_timed_out, 1,
@@ -521,10 +550,11 @@ fn a_stalled_reader_with_bytes_pending_is_given_more_patience_than_a_quiet_conne
         "the stalled reader still holds its slot"
     );
     // The patience is bounded: a reader that never drains is cut too, and counted.
+    clock.advance(Duration::from_millis(1));
     wait_for("the stalled reader to be cut", || {
         r.stats().idle_timed_out == 2
     });
-    assert_eq!(r.live_connections(), 0);
+    wait_for("the slots", || r.live_connections() == 0);
     drop(slow);
 }
 
@@ -532,70 +562,44 @@ fn a_stalled_reader_with_bytes_pending_is_given_more_patience_than_a_quiet_conne
 fn a_stalled_reader_that_resumes_reading_is_not_cut() {
     let l = link_with(HvConfig::new(64 * 1024, 64 * 1024, 16 * 1024).unwrap(), 2);
     let peer = l.peer();
-    let idle = Duration::from_millis(300);
-    let cfg = HvSockRelayConfig {
-        max_connections: 2,
-        idle_timeout: Some(idle),
-        ..HvSockRelayConfig::default()
-    };
-    let r = HvSockRelay::serve(Arc::new(l.clone()), 0, PORT, cfg).unwrap();
+    let (r, clock, turns) = stall_relay(&l, 2);
     let mut slow = client(&r);
     let id = accept_next(&peer);
-    let chunk = vec![0x33_u8; 16 * 1024];
-    let (mut sent, mut last_sent) = (0usize, Instant::now());
-    let end = Instant::now() + LIMIT;
-    while last_sent.elapsed() < Duration::from_millis(150) {
-        assert!(
-            Instant::now() < end && sent < 1 << 30,
-            "the reader never stalled"
-        );
-        match peer.send_some(id, &chunk).unwrap() {
-            0 => thread::sleep(Duration::from_millis(2)),
-            n => {
-                sent += n;
-                last_sent = Instant::now();
-            }
-        }
-    }
+    let sent = flood_until_stalled(&peer, id, &turns, 0);
     // Longer than one idle timeout, shorter than four: still there.
-    thread::sleep(idle + idle / 3);
+    clock.advance(STALL_IDLE + STALL_IDLE / 3);
+    turns.wait(0, 3);
     assert_eq!(r.stats().idle_timed_out, 0);
     assert_eq!(r.live_connections(), 1);
-    // The reader drains what is buffered: the guest's window opens again and the connection carries on.
-    slow.set_read_timeout(Some(Duration::from_millis(300)))
-        .unwrap();
-    let mut got = 0usize;
-    let mut buf = vec![0u8; 64 * 1024];
-    while let Ok(n) = slow.read(&mut buf) {
-        if n == 0 {
-            break;
-        }
-        got += n;
-    }
-    assert!(got > 0);
+    // The reader drains everything the guest sent, and the connection carries on.
+    let mut got = vec![0u8; sent];
+    slow.read_exact(&mut got).unwrap();
+    assert!(sent > 0);
+    turns.wait(0, 3);
     assert_eq!(r.stats().idle_timed_out, 0);
+    assert_eq!(r.live_connections(), 1);
 }
 
-struct CountingLink {
+struct RecordingLink {
     inner: HvSockLink,
     turns: Arc<Mutex<Vec<Instant>>>,
 }
 
-struct CountingChannel {
+struct RecordingChannel {
     inner: Box<dyn GuestChannel>,
     turns: Arc<Mutex<Vec<Instant>>>,
 }
 
-impl GuestLink for CountingLink {
+impl GuestLink for RecordingLink {
     fn open(&self, port: u32) -> io::Result<Box<dyn GuestChannel>> {
-        Ok(Box::new(CountingChannel {
+        Ok(Box::new(RecordingChannel {
             inner: self.inner.open(port)?,
             turns: self.turns.clone(),
         }))
     }
 }
 
-impl GuestChannel for CountingChannel {
+impl GuestChannel for RecordingChannel {
     fn read(&mut self, max: usize) -> io::Result<Option<Vec<u8>>> {
         self.inner.read(max)
     }
@@ -617,7 +621,7 @@ fn an_idle_connection_wakes_far_less_than_once_a_millisecond() {
     let l = link_with(small(), 4);
     let peer = l.peer();
     let turns = Arc::new(Mutex::new(Vec::<Instant>::new()));
-    let counting = CountingLink {
+    let counting = RecordingLink {
         inner: l.clone(),
         turns: turns.clone(),
     };

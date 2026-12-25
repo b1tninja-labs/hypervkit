@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use hypervkit_guestlink::{LinkHandle, PumpReport, Relay, RelayConfig};
+use hypervkit_guestlink::{Clock, LinkHandle, PumpReport, Relay, RelayConfig};
 use hypervkit_virtio::vsock::{
     HOST_CID, OP_CREDIT_REQUEST, OP_CREDIT_UPDATE, OP_REQUEST, OP_RESPONSE, OP_RST, OP_RW,
     OP_SHUTDOWN, SHUTDOWN_RECEIVE, SHUTDOWN_SEND, TYPE_STREAM, VsockBackend, VsockHdr,
@@ -272,13 +272,19 @@ pub struct Rig {
 
 impl Rig {
     pub fn new(cfg: RelayConfig, guest: Guest) -> Self {
+        Self::with_clock(cfg, guest, Arc::new(Instant::now))
+    }
+
+    /// [`Rig::new`] with the relay's timeouts measured by `clock`.
+    pub fn with_clock(cfg: RelayConfig, guest: Guest, clock: Clock) -> Self {
         let wakes = Arc::new(AtomicUsize::new(0));
         let w = wakes.clone();
-        let (relay, link) = Relay::new(
+        let (relay, link) = Relay::with_clock(
             cfg,
             Arc::new(move || {
                 w.fetch_add(1, Ordering::SeqCst);
             }),
+            clock,
         );
         Self {
             relay,

@@ -2,10 +2,13 @@
 //! `docs/bounds-audit-2026-12-20.md` U1, U3). Public API only, no partition.
 #![allow(clippy::missing_panics_doc, clippy::cast_possible_truncation)]
 
+#[path = "common/manual.rs"]
+mod manual;
+
 use std::io::Read;
 use std::net::TcpStream;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -16,6 +19,7 @@ use hypervkit_guestlink::{
     ChannelState, CloseCause, GuestLink, HvSockLink, HvSockPeer, HvSockRelay, HvSockRelayConfig,
     MAX_HVSOCK_CONNECTIONS, MIN_LINK_BYTES_PER_CONNECTION, PeerEvent, RELAY_TOTAL_MEMORY_CAP,
 };
+use manual::{CountingLink, ManualClock, Turns};
 
 const PORT: u32 = 0x4857;
 const LIMIT: Duration = Duration::from_secs(15);
@@ -46,6 +50,7 @@ fn client(r: &HvSockRelay) -> TcpStream {
 
 /// A peer that accepts every connect request and then says nothing, ever.
 struct AcceptingPeer {
+    accepted: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -54,11 +59,15 @@ impl AcceptingPeer {
     fn spawn(peer: HvSockPeer) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let s = stop.clone();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let count = accepted.clone();
         let thread = thread::spawn(move || {
             while !s.load(Ordering::Acquire) {
                 match peer.next_event() {
                     Some(PeerEvent::ConnectRequest { id, .. }) => {
-                        let _ = peer.accept(id);
+                        if peer.accept(id).is_ok() {
+                            count.fetch_add(1, Ordering::AcqRel);
+                        }
                     }
                     Some(PeerEvent::Closed { .. }) => {}
                     None => thread::sleep(Duration::from_millis(2)),
@@ -66,9 +75,19 @@ impl AcceptingPeer {
             }
         });
         Self {
+            accepted,
             stop,
             thread: Some(thread),
         }
+    }
+}
+
+impl AcceptingPeer {
+    /// Wait until the guest end has accepted `n` connections: from then on no connect timeout applies to them.
+    fn wait_accepted(&self, n: usize) {
+        wait_for("the guest to accept", || {
+            self.accepted.load(Ordering::Acquire) == n
+        });
     }
 }
 
@@ -90,13 +109,21 @@ fn short(max: usize) -> HvSockRelayConfig {
     }
 }
 
+/// A relay whose limits are measured by a clock only the test moves.
+fn timed(l: &HvSockLink, cfg: HvSockRelayConfig) -> (HvSockRelay, ManualClock, Turns) {
+    let clock = ManualClock::new();
+    let (counting, turns) = CountingLink::new(l.clone());
+    let r = HvSockRelay::serve_with_clock(Arc::new(counting), 0, PORT, cfg, clock.clock()).unwrap();
+    (r, clock, turns)
+}
+
 // --- F1: connect timeout ---
 
 #[test]
 fn a_guest_that_never_answers_gives_every_slot_back_and_the_next_client_is_served() {
     // Nobody drives the peer end: every connect request stays unanswered.
     let l = link(16);
-    let r = HvSockRelay::serve(Arc::new(l.clone()), 0, PORT, short(4)).unwrap();
+    let (r, clock, _) = timed(&l, short(4));
     let mut held: Vec<TcpStream> = (0..4).map(|_| client(&r)).collect();
     wait_for("the cap to fill", || r.live_connections() == 4);
     // The cap is full: a fifth client is closed at once.
@@ -104,6 +131,7 @@ fn a_guest_that_never_answers_gives_every_slot_back_and_the_next_client_is_serve
     let mut b = [0u8; 1];
     assert_eq!(over.read(&mut b).unwrap_or(0), 0);
     assert_eq!(r.stats().refused_at_cap, 1);
+    clock.advance(Duration::from_millis(200));
     // After the connect timeout every slot is free, the link's too, and each client was closed.
     wait_for("the slots to be released", || r.live_connections() == 0);
     assert_eq!(l.live_connections(), 0);
@@ -121,12 +149,16 @@ fn a_guest_that_never_answers_gives_every_slot_back_and_the_next_client_is_serve
 #[test]
 fn a_local_fin_against_a_guest_that_never_ends_its_side_is_cut_after_the_idle_timeout() {
     let l = link(16);
-    let _agent = AcceptingPeer::spawn(l.peer());
-    let r = HvSockRelay::serve(Arc::new(l.clone()), 0, PORT, short(2)).unwrap();
+    let agent = AcceptingPeer::spawn(l.peer());
+    let (r, clock, _) = timed(&l, short(2));
     let c = client(&r);
-    wait_for("the connection", || r.stats().accepted == 1);
+    agent.wait_accepted(1);
     c.shutdown(std::net::Shutdown::Write).unwrap();
-    wait_for("the idle cut", || r.live_connections() == 0);
+    // Repeatedly: the relay renews the idle clock when it reads the FIN, whenever that is.
+    wait_for("the idle cut", || {
+        clock.advance(Duration::from_millis(400));
+        r.live_connections() == 0
+    });
     assert_eq!(r.stats().idle_timed_out, 1);
     assert_eq!(r.stats().aborted, 0);
     assert_eq!(l.live_connections(), 0);
@@ -135,9 +167,14 @@ fn a_local_fin_against_a_guest_that_never_ends_its_side_is_cut_after_the_idle_ti
 #[test]
 fn an_idle_local_client_is_cut_and_its_slot_reusable() {
     let l = link(16);
-    let _agent = AcceptingPeer::spawn(l.peer());
-    let r = HvSockRelay::serve(Arc::new(l), 0, PORT, short(1)).unwrap();
+    let agent = AcceptingPeer::spawn(l.peer());
+    let (r, clock, turns) = timed(&l, short(1));
     let _idle = client(&r);
+    agent.wait_accepted(1);
+    clock.advance(Duration::from_millis(399));
+    turns.wait(0, 3);
+    assert_eq!(r.stats().idle_timed_out, 0);
+    clock.advance(Duration::from_millis(1));
     wait_for("the idle cut", || r.stats().idle_timed_out == 1);
     wait_for("the slot", || r.live_connections() == 0);
     let _next = client(&r);
@@ -147,15 +184,16 @@ fn an_idle_local_client_is_cut_and_its_slot_reusable() {
 #[test]
 fn idle_for_less_than_the_timeout_is_kept() {
     let l = link(16);
-    let _agent = AcceptingPeer::spawn(l.peer());
+    let agent = AcceptingPeer::spawn(l.peer());
     let cfg = HvSockRelayConfig {
         idle_timeout: Some(Duration::from_secs(30)),
         ..short(1)
     };
-    let r = HvSockRelay::serve(Arc::new(l), 0, PORT, cfg).unwrap();
+    let (r, clock, turns) = timed(&l, cfg);
     let _c = client(&r);
-    wait_for("the connection", || r.stats().accepted == 1);
-    thread::sleep(Duration::from_millis(600));
+    agent.wait_accepted(1);
+    clock.advance(Duration::from_secs(29));
+    turns.wait(0, 3);
     assert_eq!(r.live_connections(), 1);
     assert_eq!(r.stats().idle_timed_out, 0);
 }
@@ -163,15 +201,16 @@ fn idle_for_less_than_the_timeout_is_kept() {
 #[test]
 fn no_idle_timeout_never_cuts_a_quiet_connection() {
     let l = link(16);
-    let _agent = AcceptingPeer::spawn(l.peer());
+    let agent = AcceptingPeer::spawn(l.peer());
     let cfg = HvSockRelayConfig {
         idle_timeout: None,
         ..short(1)
     };
-    let r = HvSockRelay::serve(Arc::new(l), 0, PORT, cfg).unwrap();
+    let (r, clock, turns) = timed(&l, cfg);
     let _c = client(&r);
-    wait_for("the connection", || r.stats().accepted == 1);
-    thread::sleep(Duration::from_millis(800));
+    agent.wait_accepted(1);
+    clock.advance(Duration::from_secs(86_400));
+    turns.wait(0, 3);
     assert_eq!(r.live_connections(), 1);
 }
 
