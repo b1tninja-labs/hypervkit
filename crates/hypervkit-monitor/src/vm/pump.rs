@@ -16,7 +16,9 @@ use std::sync::{Arc, Mutex};
 ///
 /// The closure gets the monitor clock in milliseconds since the [`Vm`] was created (the clock of [`Vm::boot_linux_with_clock`], monotonic). It is
 /// called once per servicing pass (a wake-up with no exit, which with a hook installed happens at least every 50 ms), once
-/// per memory-access exit and once more on an exit after which a legacy network card handed its link a frame, never in a loop, so the work per pass is the closure's own bound. Clones share the one closure.
+/// per memory-access exit, once on any other exit that finds 50 ms gone since the last call, and once more on an exit after
+/// which a legacy network card handed its link a frame, never in a loop, so the work per pass is the closure's own bound.
+/// Clones share the one closure.
 #[derive(Clone)]
 pub struct NetPump(Arc<Mutex<PumpFn>>);
 

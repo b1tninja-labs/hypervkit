@@ -52,9 +52,16 @@ impl Monitor {
         let Some(pump) = &self.net_pump else {
             return;
         };
-        let millis = u64::try_from(self.clock.now().as_millis()).unwrap_or(u64::MAX);
+        self.last_net_pump = self.clock.now();
+        let millis = u64::try_from(self.last_net_pump.as_millis()).unwrap_or(u64::MAX);
         pump.call(millis);
         self.net_pump_calls += 1;
+    }
+
+    /// Whether a hook is installed and [`NET_POLL`] has passed since its last call. Exits closer together than that keep
+    /// the monitor from ever waiting it out, so an exit asks this.
+    pub(crate) fn net_poll_due(&self) -> bool {
+        self.net_pump.is_some() && self.clock.now() >= self.last_net_pump + NET_POLL
     }
 
     /// Hands the follow sink, if any, the serial and console bytes written since the last call.
@@ -89,8 +96,8 @@ impl Monitor {
             consider(self.last_service + OUTBOX_RETRY, WakeReason::Poll);
         }
         if self.net_pump.is_some() {
-            // A frame another port puts on the switch raises no exit; look again unless an exit comes first.
-            consider(self.last_service + NET_POLL, WakeReason::Poll);
+            // A frame another port puts on the switch raises no exit; look again NET_POLL after the last look.
+            consider(self.last_net_pump + NET_POLL, WakeReason::Poll);
         }
         for at in self.channels.iter().filter_map(IcChannel::request_due) {
             consider(at, WakeReason::Timer);

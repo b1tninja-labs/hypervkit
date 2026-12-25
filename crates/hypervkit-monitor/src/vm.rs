@@ -116,8 +116,8 @@ const POWER_OFF_GRACE: Duration = Duration::from_millis(300);
 /// observed); with a signal the reply arrives as an exit. Once every channel has answered nothing polls.
 const REPLY_POLL: Duration = Duration::from_millis(50);
 /// How long after the last servicing pass the monitor looks again while a network pump hook is installed
-/// ([`VmConfig::net_pump`]): a frame that another port of the switch (a peer, a second guest) queues for the guest raises no
-/// exit. The host's choice, the same as [`REPLY_POLL`].
+/// ([`VmConfig::net_pump`]), counted from the hook's last call: a frame that another port of the switch (a peer, a second
+/// guest) queues for the guest raises no exit. The host's choice, the same as [`REPLY_POLL`].
 const NET_POLL: Duration = Duration::from_millis(50);
 
 #[cfg(test)]

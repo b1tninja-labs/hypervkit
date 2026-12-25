@@ -104,9 +104,10 @@ impl Monitor {
                 exit.rip
             )));
         }
-        if exit.reason == EXIT_MEMORY_ACCESS {
-            // A device register was touched, perhaps a queue kick: move frames through the switch, then serve the host
-            // input the console was holding and the frames the switch delivered.
+        if exit.reason == EXIT_MEMORY_ACCESS || self.net_poll_due() {
+            // A device register was touched, perhaps a queue kick, or the poll interval has passed among other exits:
+            // move frames through the switch, then serve the host input the console was holding and the frames the
+            // switch delivered.
             self.pump_net();
             self.pump_console();
         }

@@ -119,6 +119,9 @@ pub(crate) struct Monitor {
     pub(crate) probe_log: ProbeLog,
     /// The host-side network pump ([`VmConfig::net_pump`]).
     pub(crate) net_pump: Option<NetPump>,
+    /// Clock time of the last [`Monitor::pump_net`] call; [`NET_POLL`](super::NET_POLL) runs from it, not from
+    /// `last_service`, which every exit moves.
+    pub(crate) last_net_pump: Duration,
     /// Calls of the pump so far.
     pub(crate) net_pump_calls: u64,
     /// The Windows disk's device ([`VmConfig::windows_disk`]), which publishes its counters.
@@ -207,6 +210,7 @@ impl Monitor {
             probe_sent: Vec::new(),
             probe_log: ProbeLog::default(),
             net_pump: None,
+            last_net_pump: Duration::ZERO,
             net_pump_calls: 0,
             engine: None,
             windows_disk_stats: None,

@@ -407,6 +407,27 @@ fn a_memory_access_exit_moves_net_frames_and_console_input_and_a_port_exit_does_
     assert_eq!(m.net_pump_calls, 2);
 }
 
+/// The poll interval runs from the last call of the pump, not from the last exit: a guest busy on port I/O (NE2000 remote
+/// DMA, a polled status register) exits more often than that and would otherwise never have the switch polled.
+#[test]
+fn port_exits_closer_together_than_the_net_poll_do_not_postpone_the_net_pump() {
+    let hv = Rig::new();
+    let (mut m, clock) = chipset_monitor(1);
+    let ticks = Arc::new(Mutex::new(Vec::new()));
+    let seen = ticks.clone();
+    m.net_pump = Some(NetPump::new(move |ms| seen.lock().unwrap().push(ms)));
+    // One port exit every 10 ms for 200 ms.
+    for _ in 0..20 {
+        clock.advance(Duration::from_millis(10));
+        assert_eq!(m.handle_exit(&hv, 0, &out_port(0x80, 1, 0)), Step::Continue);
+    }
+    assert_eq!(*ticks.lock().unwrap(), [50, 100, 150, 200]);
+    // Exits do not move the next poll either, so an idle stretch after one waits only for what is left.
+    clock.advance(Duration::from_millis(30));
+    assert_eq!(m.handle_exit(&hv, 0, &out_port(0x80, 1, 0)), Step::Continue);
+    assert_eq!(m.wait_for_due(), Some(Duration::from_millis(20)));
+}
+
 /// Row 4.
 #[test]
 fn power_off_ends_the_run_only_on_the_io_port_exit_that_wrote_it() {
