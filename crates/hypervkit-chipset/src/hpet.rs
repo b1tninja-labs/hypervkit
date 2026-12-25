@@ -2,8 +2,9 @@
 //!
 //! Sources. ACPI 6.6 reserves the `HPET` table signature and points at the "IA-PC High Precision Event Timer Table"
 //! document (`uefi:acpi-6.6§5.2.6`, Table 5.6); the table layout itself is not in ACPI and **the IA-PC HPET
-//! specification is not in the `primarysource` catalogue** (checked 2026-12-19). Every register fact below is
-//! `(unconfirmed)`, written from the author's memory of that specification.
+//! specification was not in the `primarysource` catalogue** when this was written (checked 2026-12-19). Every register fact
+//! below is `(unconfirmed)`, written from the author's memory of that specification, except the points under "Checked
+//! against" (it is in the catalogue since, as `hpet-1.0a`).
 //!
 //! Register map (unconfirmed), all 64-bit registers, 1 KiB block: 0x000 general capabilities and ID (read-only: bits 7:0
 //! revision, 12:8 last timer index, 13 64-bit counter, 15 legacy-route capable, 31:16 vendor, 63:32 counter period in
@@ -19,6 +20,11 @@
 //! distance under half the width), not only on exact equality, so that a comparator written slightly in the past still
 //! fires; a one-shot fires once and disarms; a periodic timer that fell behind fires **once** per [`Hpet::advance_to`]
 //! call and moves its comparator past the counter; a comparator is armed by writing it.
+//!
+//! Checked against IA-PC HPET 1.0a (`hpet-1.0a`, read through `primarysource`, 2026-12-25): a write to a periodic
+//! timer's comparator is its period whether or not value-set is also writing the comparator (§2.3.9.2.2, "the last value
+//! written to that register"), and a level timer with its interrupt disabled still sets its status bit without asserting
+//! the line (§2.3.8, `Tn_INT_ENB_CNF`).
 //!
 //! Arming. A comparator is armed only by a write that *completes* it: the high dword in 64-bit mode, the low dword in
 //! 32-bit mode, or a qword write. A low-dword-only write to a 64-bit comparator updates the stored bits but leaves the
@@ -259,11 +265,15 @@ impl Hpet {
         }
     }
 
-    /// Timers whose level-triggered status bit is set (the interrupt line is asserted), as a bit mask. A caller that
+    /// Timers that assert their level-triggered line (status bit set and interrupt enabled), as a bit mask. A caller that
     /// wires the line into an I/O APIC re-reads this after every register write and after [`advance`](Hpet::advance).
     #[must_use]
     pub fn level_lines(&self) -> u32 {
-        self.status
+        self.timers
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.int_enb)
+            .fold(0, |lines, (i, _)| lines | (self.status & (1 << i)))
     }
 
     /// Where timer `timer`'s interrupt would go now.
@@ -326,24 +336,29 @@ impl Hpet {
                     let steps = whole + 1;
                     t.cmp = t.cmp.wrapping_add(steps.wrapping_mul(per))
                         & if t.mode32 { mask } else { u64::MAX };
-                    t.arm(counter);
+                    // The next match is ahead by 1..=`per` ticks, however long the period: not for `arm` to guess, which
+                    // takes a comparator more than half the width ahead for one just passed.
+                    t.arm_wait = t.cmp.wrapping_sub(counter) & mask;
+                    t.arm_cnt = counter;
                 } else {
                     t.armed = false;
                 }
             } else {
                 t.armed = false;
             }
-            if !t.int_enb {
-                continue;
-            }
+            let int_enb = t.int_enb;
             let route = self.route_of(i);
             let as_level = self.timers[i].level && !matches!(route, Route::Fsb { .. });
             let bit = 1u32 << i;
             if as_level {
-                if self.status & bit != 0 {
+                let was_set = self.status & bit != 0;
+                self.status |= bit;
+                if was_set {
                     continue;
                 }
-                self.status |= bit;
+            }
+            if !int_enb {
+                continue;
             }
             out.push(Fire {
                 timer: i as u8,
@@ -433,15 +448,17 @@ impl Hpet {
     }
 
     /// A write of `part` (already shifted; `mask` is the access mask before shifting) to timer `n`'s comparator
-    /// register. Merges with the period in period mode and with the comparator otherwise, and arms only when the write
-    /// reaches the top bit of the active width.
+    /// register. Merges with the period in periodic mode, and also with the comparator unless the timer is periodic with
+    /// value-set clear; a comparator write arms only when it reaches the top bit of the active width.
     fn write_cmp(&mut self, n: usize, shift: u32, mask: u64, part: u64) {
         let counter = self.counter_at(self.clock.now_ns());
         let t = &mut self.timers[n];
         let hole = !(mask << shift);
-        if t.periodic && !t.val_set {
+        if t.periodic {
             t.period = (t.period & hole) | part;
-            return;
+            if !t.val_set {
+                return;
+            }
         }
         let top = if t.mode32 { 31 } else { 63 };
         if t.mode32 && shift >= 32 {

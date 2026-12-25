@@ -28,6 +28,10 @@ and behavioural rule in the four models is from the author's memory.** What woul
 | RTC: register map 0x00-0x0D, bit layouts of A/B/C/D, 244 us UIP window, rate-select table, century at 0x32, SET clearing UIE, 12-hour PM bit, alarm "don't care" = top two bits set, reset values 0x26/0x02 | Motorola MC146818 datasheet; the ACPI FADT `CENTURY` field for 0x32 (`uefi:acpi-6.6§5.2.9`, not read for this crate) |
 | PIC: ICW/OCW decoding, port numbers, ELCR ports 0x4D0/0x4D1 and their writable bits, priority rotation, spurious vector = input 7, cascade on input 2 | Intel 8259A datasheet; the PC/AT or ICH documentation for the ELCR |
 
+Since 2026-12-25 the IA-PC HPET specification is in the catalogue (`hpet-1.0a`). Read there, and only these: a periodic
+timer's comparator write is its period (§2.3.9.2.2), and a level timer with its interrupt disabled sets status without
+asserting the line (§2.3.8). The rest of the HPET row above has not been checked against it.
+
 ## Model choices that are not hardware claims
 
 HPET comparators fire on reach-or-pass rather than exact equality; a late periodic timer fires once per `advance_to`;

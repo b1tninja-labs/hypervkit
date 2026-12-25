@@ -318,6 +318,7 @@ fn periodic_with_zero_period_fires_once_and_stops() {
     h.mmio_write(tcfg(0), 8, (1 << 2) | (1 << 3) | (1 << 6) | (8 << 9));
     enable(&mut h);
     h.mmio_write(tcmp(0), 8, 10);
+    h.mmio_write(tcmp(0), 8, 0); // the period
     clock.advance_ns(10_000);
     assert_eq!(h.advance().len(), 1);
     assert_eq!(h.next_deadline(), None);
