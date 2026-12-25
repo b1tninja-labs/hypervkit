@@ -54,7 +54,7 @@ pub trait ExtInt {
     fn peek(&self) -> Option<u8>;
     /// Whether an interrupt-window exit has been asked for and not yet seen.
     fn window_armed(&self) -> bool;
-    /// The waiting vector was injected.
+    /// The waiting vector was injected: the controller is acknowledged now.
     fn injected(&mut self);
     /// The processor could not take it: an interrupt-window exit was asked for.
     fn deferred(&mut self);

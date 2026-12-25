@@ -36,7 +36,7 @@
 //! - **Sizes.** Every register takes byte accesses only, except the IDE data port 0x1F0, which takes 1, 2 and 4 bytes. Any
 //!   other width is *refused* as the RTC's are: reads give all ones, writes are dropped, the access is counted.
 //! - **Interrupt delivery.** Each [`ChipsetHost::sync`] polls the PIT, drives IRQ 4 and IRQ 14 to the line levels of their
-//!   devices, then acknowledges the PIC until it has nothing deliverable (at most [`MAX_ACKS_PER_SYNC`]), and returns one
+//!   devices. It then acknowledges the PIC until it has nothing deliverable (at most [`MAX_ACKS_PER_SYNC`]), and returns one
 //!   fixed, edge-triggered, physical-destination-0 request per vector acknowledged. The guest's EOI is the port write to the
 //!   PIC (0x20 or 0xA0), which the next sync follows. **These lines do not reach the I/O APIC pins**, and a delivery as a
 //!   fixed interrupt is a stand-in: a guest that stays in 8259 mode never writes the local APIC's EOI, so whether the
@@ -46,10 +46,11 @@
 //!   does not): the platform accepts the request (`Ok`) and the emulated APIC, software-disabled, drops it, while the PIC
 //!   already holds the vector in service, so no second one follows (measured 2026-12-20,
 //!   `docs/multiboot-cli-real-run-2026-12-20.md`). [`ChipsetHost::with_extint_delivery`] switches the legacy vectors to the
-//!   route a real 8259 takes: they are not returned by [`ChipsetHost::sync`] but queued for the monitor
-//!   ([`ChipsetHost::peek_extint`]), which injects them into processor 0 as an external interrupt when the processor can take
-//!   one and otherwise asks for an interrupt-window exit. The `VmConfig::legacy_irq` path uses it; the default of this type is
-//!   unchanged.
+//!   route a real 8259 takes: [`ChipsetHost::sync`] neither acknowledges nor returns them. The monitor reads the vector the
+//!   PIC would give ([`ChipsetHost::peek_extint`]), injects it into processor 0 as an external interrupt when the processor
+//!   can take one (otherwise it asks for an interrupt-window exit), and only then is the PIC acknowledged
+//!   ([`ChipsetHost::extint_injected`]). Until then a mask, a fallen level line, an EOI or a new vector base act as on a
+//!   request that was never taken. The `VmConfig::legacy_irq` path uses it; the default of this type is unchanged.
 //! - **COM1 output** is kept in [`LegacyReport::com1_output`] (at most [`COM1_OUTPUT_CAP`] bytes, the rest counted in
 //!   [`LegacyReport::com1_output_dropped`]) and, as the monitor serves each port write ([`ChipsetHost::serve_port`]), also
 //!   handed to the serial device of the [`PortBus`], the one `RunReport::serial`, the follow sink and the power-off scan
@@ -110,10 +111,6 @@ pub const COM1_OUTPUT_CAP: usize = 4 << 20;
 /// The most interrupt acknowledges one [`ChipsetHost::sync`] makes. A guest in the 8259's automatic-EOI mode could
 /// otherwise drain every pending line in one pass; with this cap the rest wait for the next sync.
 pub const MAX_ACKS_PER_SYNC: usize = 16;
-/// The most PIC vectors held for injection while the processor cannot take one (the host's choice, not an observed value):
-/// the 8259 holds one in service per priority level, so a guest that nests more than eight is not modelled. A vector past
-/// the cap is dropped and counted ([`ExtIntReport::dropped`]).
-pub const EXTINT_QUEUE_CAP: usize = 16;
 /// The PIC input the primary IDE channel drives.
 pub const IDE_IRQ: u8 = 14;
 /// The ISA lines of the legacy devices.
@@ -279,7 +276,7 @@ pub struct LegacyReport {
     pub ide_accesses: u32,
     /// Writes to 0x43 the caller was told to forward to the channel-2 model on the bus.
     pub pit_shared_writes: u32,
-    /// Interrupt vectors the PIC acknowledged and the host turned into platform requests.
+    /// Interrupt vectors the PIC acknowledged: turned into platform requests, or injected.
     pub pic_deliveries: u32,
     /// The last vector acknowledged.
     pub last_vector: Option<u8>,
@@ -334,12 +331,8 @@ pub struct ExtIntReport {
     /// Times the monitor cancelled processor 0 so that it could inject (the processor was running or halted, so its registers
     /// could not be written).
     pub stops_requested: u32,
-    /// Vectors dropped because [`EXTINT_QUEUE_CAP`] were already waiting.
-    pub dropped: u32,
     /// Injections the platform refused (a register read or write that failed).
     pub failures: u32,
-    /// The most vectors that waited at once.
-    pub max_queued: u32,
 }
 
 impl ExtIntReport {
@@ -347,14 +340,8 @@ impl ExtIntReport {
     #[must_use]
     pub fn text(&self) -> String {
         format!(
-            "chipset legacy extint: injected {} deferred {} window exits {} stops requested {} dropped {} failures {} max queued {}",
-            self.injected,
-            self.deferred,
-            self.window_exits,
-            self.stops_requested,
-            self.dropped,
-            self.failures,
-            self.max_queued
+            "chipset legacy extint: injected {} deferred {} window exits {} stops requested {} failures {}",
+            self.injected, self.deferred, self.window_exits, self.stops_requested, self.failures
         )
     }
 }
@@ -418,14 +405,22 @@ struct Legacy {
 /// The external-interrupt route's state.
 #[derive(Default)]
 struct ExtInt {
-    /// Vectors the PIC acknowledged and the processor has not taken, oldest first.
-    queue: std::collections::VecDeque<u8>,
     /// An interrupt-window exit has been asked for and has not come yet.
     window_armed: bool,
     counts: ExtIntReport,
 }
 
 impl Legacy {
+    /// Forgets the interrupt-window request when the PIC has nothing left to give: left armed it would throttle the cancel
+    /// for the next vector (see [`ChipsetHost::extint_injected`]).
+    fn settle_extint(&mut self) {
+        if let Some(e) = self.extint.as_mut() {
+            if !self.pic.intr_pending() {
+                e.window_armed = false;
+            }
+        }
+    }
+
     fn claims(&self, port: u16) -> bool {
         Pic8259::claims(port)
             || Pit8254::claims(port)
@@ -609,22 +604,14 @@ impl ChipsetHost {
         self
     }
 
-    /// The vector waiting for processor 0, if the external-interrupt route is on and one is queued.
+    /// The vector waiting for processor 0, if the external-interrupt route is on and the PIC has one to give. The PIC has
+    /// not acknowledged it yet.
     #[must_use]
     pub fn peek_extint(&self) -> Option<u8> {
         self.legacy
             .as_ref()
-            .and_then(|l| l.extint.as_ref())
-            .and_then(|e| e.queue.front().copied())
-    }
-
-    /// Whether more than the front vector waits.
-    #[must_use]
-    pub fn extint_backlog(&self) -> bool {
-        self.legacy
-            .as_ref()
-            .and_then(|l| l.extint.as_ref())
-            .is_some_and(|e| e.queue.len() > 1)
+            .filter(|l| l.extint.is_some())
+            .and_then(|l| l.pic.next_vector())
     }
 
     /// Whether an interrupt-window exit has been asked for and has not come.
@@ -636,19 +623,27 @@ impl ChipsetHost {
             .is_some_and(|e| e.window_armed)
     }
 
-    /// The monitor injected the front vector: drops it from the queue and counts it.
+    /// The monitor injected the vector [`ChipsetHost::peek_extint`] gave: acknowledges it at the PIC and counts it. Call it
+    /// with no guest access or [`ChipsetHost::sync`] in between, so that both name the same interrupt.
     pub fn extint_injected(&mut self) {
-        if let Some(e) = self.legacy.as_mut().and_then(|l| l.extint.as_mut()) {
-            e.queue.pop_front();
-            e.counts.injected = e.counts.injected.saturating_add(1);
-            // The request for a window was for the vector now delivered, and no window exit is observed to spend it
-            // (`docs/hurd-r6-gnumach-boot-2026-12-20.md`): left armed it throttled every later cancel to one in 10 ms and
-            // gnumach's 100 Hz tick arrived at about 65 Hz. A vector still waiting asks again (`deliver_extint`).
-            e.window_armed = false;
+        let Some(l) = self.legacy.as_mut() else {
+            return;
+        };
+        let Some(e) = l.extint.as_mut() else {
+            return;
+        };
+        if let Some(vector) = l.pic.acknowledge() {
+            l.counts.pic_deliveries = l.counts.pic_deliveries.saturating_add(1);
+            l.counts.last_vector = Some(vector);
         }
+        e.counts.injected = e.counts.injected.saturating_add(1);
+        // The request for a window was for the vector now delivered, and no window exit is observed to spend it
+        // (`docs/hurd-r6-gnumach-boot-2026-12-20.md`): left armed it throttled every later cancel to one in 10 ms and
+        // gnumach's 100 Hz tick arrived at about 65 Hz. A vector still waiting asks again (`deliver_extint`).
+        e.window_armed = false;
     }
 
-    /// The processor could not take the front vector and the monitor asked for an interrupt-window exit.
+    /// The processor could not take the waiting vector and the monitor asked for an interrupt-window exit.
     pub fn extint_deferred(&mut self) {
         if let Some(e) = self.legacy.as_mut().and_then(|l| l.extint.as_mut()) {
             e.window_armed = true;
@@ -987,6 +982,7 @@ impl ChipsetHost {
             l.counts.pic_accesses = l.counts.pic_accesses.saturating_add(1);
             if access.write {
                 l.pic.io_write(port, byte);
+                l.settle_extint();
                 0
             } else {
                 u32::from(l.pic.io_read(port).unwrap_or(0xff))
@@ -1174,17 +1170,10 @@ impl ChipsetHost {
                 l.pic.lower_irq(irq);
             }
         }
-        // The PIC acknowledges here, ahead of the processor: take back what the guest has masked, or what is gone, since.
-        if let Some(e) = l.extint.as_mut() {
-            let pic = &mut l.pic;
-            let counts = &mut l.counts;
-            e.queue.retain(|&vector| {
-                let gone = pic.retract(vector);
-                if gone {
-                    counts.pic_deliveries = counts.pic_deliveries.saturating_sub(1);
-                }
-                !gone
-            });
+        // On the external-interrupt route the acknowledge waits for the processor (`extint_injected`).
+        if l.extint.is_some() {
+            l.settle_extint();
+            return;
         }
         for _ in 0..MAX_ACKS_PER_SYNC {
             if !l.pic.intr_pending() {
@@ -1195,16 +1184,6 @@ impl ChipsetHost {
             };
             l.counts.pic_deliveries = l.counts.pic_deliveries.saturating_add(1);
             l.counts.last_vector = Some(vector);
-            if let Some(e) = l.extint.as_mut() {
-                if e.queue.len() < EXTINT_QUEUE_CAP {
-                    e.queue.push_back(vector);
-                    let queued = u32::try_from(e.queue.len()).unwrap_or(u32::MAX);
-                    e.counts.max_queued = e.counts.max_queued.max(queued);
-                } else {
-                    e.counts.dropped = e.counts.dropped.saturating_add(1);
-                }
-                continue;
-            }
             self.pending.push(InterruptControl {
                 interrupt_type: InterruptType::Fixed,
                 destination_mode: DestinationMode::Physical,
@@ -1479,6 +1458,9 @@ impl device::ExtInt for ChipsetHost {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod extint_tests;
 
 #[cfg(test)]
 mod nic_tests;

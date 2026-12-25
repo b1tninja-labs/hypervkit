@@ -1,10 +1,13 @@
 //! A pair of Intel 8259A programmable interrupt controllers in the PC/AT arrangement: a master and a slave cascaded on
 //! the master's input 2, the slave's output feeding it.
 //!
-//! Sources. None read: **the 8259A datasheet is not in the `primarysource` catalogue** (checked 2026-12-19). ACPI 6.6
+//! Sources. Of the 8259A datasheet (`x86platform:8259a`, Intel 231468-003) **only the interrupt sequence has been read for
+//! this model** (`§interrupt-sequence`, 2026-12-25): at the processor's acknowledge (INTA) the highest priority ISR bit is
+//! set and its IRR bit reset, automatic EOI resets the ISR bit at the end of the last INTA pulse, and a request gone by
+//! then gives input 7. ACPI 6.6
 //! says a system with a dual-8259 setup sets the `PCAT_COMPAT` flag of the MADT and that "the 8259 vectors must be
 //! disabled (that is, masked) when enabling the ACPI APIC operation" (`uefi:acpi-6.6§5.2.12`, Table 5.20), which is the
-//! only fact here with a source. Every register and protocol fact below is `(unconfirmed)`, from the author's memory.
+//! other fact here with a source. Every other register and protocol fact below is `(unconfirmed)`, from the author's memory.
 //!
 //! Ports (unconfirmed): master command/data 0x20/0x21, slave 0xA0/0xA1, edge/level control registers 0x4D0/0x4D1.
 //! Command port: bit 4 set = ICW1; otherwise bit 3 set = OCW3; otherwise OCW2. Data port: ICW2 (vector base, low three
@@ -125,22 +128,6 @@ impl Chip {
         } else {
             self.isr |= bit;
         }
-    }
-
-    /// Undoes [`Chip::accept`] for input `i` when the request is masked or, for a level input, its line has fallen. An edge
-    /// is latched again.
-    fn retract(&mut self, i: u8, masked_above: bool) -> bool {
-        let bit = 1u8 << i;
-        let level = (self.elcr | self.force_level) & bit != 0;
-        let fallen = level && self.line & bit == 0;
-        if !(masked_above || self.imr & bit != 0 || fallen) {
-            return false;
-        }
-        self.isr &= !bit;
-        if !level {
-            self.irr_edge |= bit;
-        }
-        true
     }
 
     fn highest_in_service(&self) -> Option<u8> {
@@ -357,27 +344,12 @@ impl Pic8259 {
         self.intr_vector()
     }
 
-    /// Takes back an acknowledge whose `vector` the processor has not taken, if the guest has since masked the line or a
-    /// level line has fallen: a processor acknowledges only when it takes the interrupt, so this one never happened.
-    /// True when it was taken back; the caller then drops the vector. That a real 8259A behaves so is **unconfirmed**
-    /// (from memory: it chooses the vector at the acknowledge cycle).
-    pub fn retract(&mut self, vector: u8) -> bool {
-        let found = (0..2).find_map(|chip| {
-            let n = vector.checked_sub(self.chips[chip].vector_base)?;
-            (n < 8).then_some((chip, n))
-        });
-        let Some((chip, n)) = found else {
-            return false;
-        };
-        let cascade_masked = chip == 1 && self.chips[0].imr & 0x04 != 0;
-        if !self.chips[chip].retract(n, cascade_masked) {
-            return false;
-        }
-        if chip == 1 && self.chips[1].isr == 0 {
-            self.chips[0].isr &= !0x04;
-        }
-        self.sync_cascade();
-        true
+    /// The vector [`acknowledge`](Pic8259::acknowledge) would return now, with nothing changed: what a delivery path holds
+    /// while the processor cannot take the interrupt. The acknowledge itself, which sets ISR and clears IRR
+    /// (`x86platform:8259a§interrupt-sequence`), waits until it can.
+    #[must_use]
+    pub fn next_vector(&self) -> Option<u8> {
+        self.clone().intr_vector()
     }
 
     /// The vector an acknowledge would return for line `irq` (0 to 15): the chip's ICW2 base plus the input number.

@@ -312,16 +312,48 @@ fn an_interrupt_window_exit_without_a_chipset_is_not_answered() {
 }
 
 #[test]
-fn a_second_vector_is_asked_for_through_a_window_after_the_first_is_injected() {
+fn a_lower_priority_vector_waits_for_the_eoi_of_the_one_injected() {
     let (mut m, _) = monitor_with(2);
+    assert_eq!(queued(&m), Some(0x20), "IRQ 0 outranks IRQ 4");
+    let hv = Fake::new(IF | 2);
+    m.deliver_extint(&hv, Some(0));
+    assert_eq!(
+        hv.writes(),
+        [[(REG_PENDING_INTERRUPTION, pending_external_interrupt(0x20))]],
+        "IRQ 0 in service blocks IRQ 4: no window is asked for"
+    );
+    assert_eq!(queued(&m), None);
+    out(m.chipset.as_mut().unwrap().host_mut(), 0x20, 0x20);
     assert_eq!(queued(&m), Some(0x24));
-    assert!(m.chipset.as_ref().unwrap().host().extint_backlog());
+}
+
+#[test]
+fn a_second_vector_is_asked_for_through_a_window_after_the_first_is_injected_in_automatic_eoi() {
+    let (mut m, clock) = monitor_with(0);
+    let host = m.chipset.as_mut().unwrap().host_mut();
+    for (port, value) in [
+        (0x20, 0x11),
+        (0x21, 0x20),
+        (0x21, 0x04),
+        (0x21, 0x03), // ICW4: automatic EOI
+        (0x21, 0x00),
+        (0x3f9, 0x01),
+        (0x3fc, 0x08),
+        (0x43, 0x30),
+        (0x40, 0xa9),
+        (0x40, 0x04),
+    ] {
+        out(host, port, value);
+    }
+    assert_eq!(host.push_com1_input(b"x"), 1);
+    clock.advance(Duration::from_micros(1500));
+    assert!(host.sync().is_empty());
     let hv = Fake::new(IF | 2);
     m.deliver_extint(&hv, Some(0));
     assert_eq!(
         hv.writes(),
         [
-            vec![(REG_PENDING_INTERRUPTION, pending_external_interrupt(0x24))],
+            vec![(REG_PENDING_INTERRUPTION, pending_external_interrupt(0x20))],
             vec![(
                 REG_DELIVERABILITY_NOTIFICATIONS,
                 DELIVERABILITY_INTERRUPT_NOTIFICATION
@@ -329,9 +361,9 @@ fn a_second_vector_is_asked_for_through_a_window_after_the_first_is_injected() {
         ],
         "the first goes in, then a window for the second"
     );
-    assert_eq!(queued(&m), Some(0x20));
+    assert_eq!(queued(&m), Some(0x24));
     let c = counts(&m);
-    assert_eq!((c.injected, c.deferred, c.max_queued), (1, 1, 2));
+    assert_eq!((c.injected, c.deferred), (1, 1));
 }
 
 #[test]
@@ -547,7 +579,7 @@ fn out_sync(m: &mut Monitor, port: u16, value: u8) {
     out(host, port, value);
     assert!(
         host.sync().is_empty(),
-        "the external-interrupt route queues, it does not return"
+        "the external-interrupt route holds them, it does not return them"
     );
 }
 

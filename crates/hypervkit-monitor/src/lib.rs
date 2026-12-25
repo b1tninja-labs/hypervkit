@@ -38,8 +38,7 @@ pub use assemble::{
 };
 pub use bus::{IoAccess, PortBus};
 pub use chipset_host::{
-    ChipsetHost, ChipsetReport, EXTINT_QUEUE_CAP, ExtIntReport, IdeBackend, IdeFactory,
-    LegacyReport,
+    ChipsetHost, ChipsetReport, ExtIntReport, IdeBackend, IdeFactory, LegacyReport,
 };
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use devices::{CmosStub, Pit, Pm1a, SleepRegs, Uart16550};
