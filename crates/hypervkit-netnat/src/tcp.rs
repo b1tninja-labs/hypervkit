@@ -330,6 +330,8 @@ impl Flow {
             if window == 0 {
                 // The guest is alive and full: keep probing.
                 self.retries = 0;
+            } else if self.guest_window == 0 && self.flight() != 0 {
+                self.reopened();
             } else if self.flight() != 0
                 && seg.data.is_empty()
                 && seg.flags & FIN == 0
@@ -359,6 +361,20 @@ impl Flow {
             self.rto = limits::RTO_MS;
         }
         self.guest_window = window;
+    }
+
+    /// The guest's window has opened again and it has not taken what is in flight, a probe as a rule: that goes again
+    /// from `snd_una` at once. Left to the timer it would wait out the backoff, and duplicates cannot bring it back,
+    /// since `recover` covers data in flight at a timeout.
+    fn reopened(&mut self) {
+        self.resend_head = false;
+        self.duplicates = 0;
+        self.limited = 0;
+        self.sent.clear();
+        self.snd_nxt = self.snd_una;
+        self.timer = None;
+        self.retries = 0;
+        self.rto = limits::RTO_MS;
     }
 
     /// A duplicate acknowledgment: fast retransmit and fast recovery (RFC 5681 section 3.2, RFC 6582 section 3.2).

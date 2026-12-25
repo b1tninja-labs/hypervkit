@@ -984,3 +984,29 @@ fn one_lost_segment_costs_one_segment_of_resends() {
     assert_eq!(sent, BODY + 1000, "only the lost segment goes twice");
     assert_eq!(n.counters().tcp_retransmits, 0);
 }
+
+/// The probe byte that a full guest did not take is the first thing sent when its window reopens. Waiting for the
+/// timer instead would stall: duplicates for data in flight at a timeout start no fast retransmit (RFC 6582 section 3.2).
+#[test]
+fn a_reopened_window_resends_the_probe_that_was_not_taken() {
+    let (mut n, mut p) = download(100_000);
+    let start = p.ack;
+    p.window = 0;
+    p.send(&mut n, ACK, &[], 3);
+    assert!(p.take(&mut n, 4).is_empty());
+    let mut now = 4;
+    for wait in [limits::RTO_MS, 2 * limits::RTO_MS] {
+        now += wait;
+        let probe = p.take(&mut n, now);
+        assert_eq!((offsets(&probe, start), probe[0].data.len()), (vec![0], 1));
+        // Refused: the acknowledgment does not move.
+        p.send(&mut n, ACK, &[], now);
+        assert!(p.take(&mut n, now).is_empty());
+    }
+    p.window = 65535;
+    p.send(&mut n, ACK, &[], now + 1);
+    assert_eq!(
+        offsets(&p.take(&mut n, now + 1), start),
+        [0, 1000, 2000, 3000]
+    );
+}
