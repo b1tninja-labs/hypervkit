@@ -1939,3 +1939,16 @@ The card dropped nothing and refused nothing, and the NAT reported no retransmis
 ### 16.78 Closed-window and retransmit-ceiling fixes in the NAT (2026-12-25, host tests only, no run)
 
 The NAT's maximum retransmission timeout is 60 s (RFC 6298 section 2; it was 8 s, so a silent guest was reset after 55 s). While the guest's window is closed, the NAT's bare acknowledgments and resets carry the sequence number the guest expects, not one past it, and a window that reopens with nothing in flight no longer inherits the persist timer. These changes are tested only against a fake guest; the download of 16.77 was run without them.
+
+### 16.79 On `3369b37` the Hurd guest no longer boots: disk interrupts time out (2026-12-25, one partition, owner's word in chat)
+
+Release build of `3369b37`, same command line and 420 s deadline as 16.77. gnumach reached the partition check and then printed `hd0: irq timeout: status=0x50` repeatedly, two `ide0: reset: success`, and `end_request: I/O error, dev 03:00, sector 0` / `unable to read partition table`. The boot went on to load the two modules, `ext2fs` printed one character of its bootstrap line, and the console then repeated `Tty c1138c00 was stuck` until the deadline. No login, no `apt-get update`, and no frame reached the card, so networking was not tested.
+
+| Counter | 16.77 (`bb7b588`) | this run |
+|---|---|---|
+| exits | 1,049,973 | 126,583 |
+| external interrupts injected | 59,339 | 25,383 |
+| deferred | 47,457 | 24,828 |
+| stops requested | 19,932 | 25,737 |
+
+The tick rate could not be compared, because the guest did not run the same work. The symptoms (a disk interrupt that never arrives and a serial console that stops transmitting) say interrupts are being lost or starved. The suspect, from the diff and not confirmed by a run, is `b8635ab` (the 8259 is acknowledged when the vector is injected, not when it is queued), with `6cf4e91` the other change on the delivery path.
