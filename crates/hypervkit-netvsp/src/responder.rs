@@ -813,10 +813,7 @@ impl NetVspResponder {
             Self::read_request(packet, memory, DATA_LIMITS).map_err(DataReject::Read)
         };
         match read {
-            Ok(message) => match parse_rndis_data(&message) {
-                Ok(frame) => self.deliver(frame),
-                Err(why) => self.malformed(why),
-            },
+            Ok(message) => self.deliver_messages(&message),
             Err(DataReject::Read(Reject::Layout)) => {
                 bump(&mut self.stats.data_malformed);
                 bump(&mut self.stats.data_bad_layout);
@@ -939,9 +936,33 @@ impl NetVspResponder {
             bump(&mut self.stats.data_unreadable);
             return;
         };
-        match parse_rndis_data(&message) {
-            Ok(frame) => self.deliver(frame),
-            Err(why) => self.malformed(why),
+        self.deliver_messages(&message);
+    }
+
+    /// The frames of one transfer: the `PACKET_MSG`s that follow one another by their `msg_len`, as many as
+    /// `INITIALIZE_C` allows ([`RNDIS_MAX_PACKETS`]; the alignment factor it gives is 0, so nothing lies between
+    /// them). Zero bytes after a message are padding. Anything else that gives no frame, a message past the limit
+    /// included, is counted and ends the transfer. [`NetProfile::WindowsShaped`] allows one message and reads one.
+    fn deliver_messages(&mut self, message: &[u8]) {
+        let mut rest = message;
+        let mut left = match self.profile {
+            NetProfile::LinuxObserved => RNDIS_MAX_PACKETS,
+            NetProfile::WindowsShaped => RNDIS_MAX_PACKETS_WINDOWS,
+        };
+        loop {
+            match parse_rndis_data(rest) {
+                Ok(frame) => self.deliver(frame),
+                Err(why) => return self.malformed(why),
+            }
+            left -= 1;
+            let next = u32_at(rest, 4).and_then(|l| usize::try_from(l).ok());
+            rest = next.and_then(|l| rest.get(l..)).unwrap_or_default();
+            if self.profile == NetProfile::WindowsShaped || rest.iter().all(|&b| b == 0) {
+                return;
+            }
+            if left == 0 {
+                return self.malformed(DataError::BadLayout);
+            }
         }
     }
 

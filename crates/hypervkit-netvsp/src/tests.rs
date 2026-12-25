@@ -1149,6 +1149,61 @@ fn a_frame_in_a_send_section_reaches_the_sink_with_its_macs_and_ethertype() {
     assert_eq!((s.data_malformed, s.accounted()), (0, s.packets));
 }
 
+/// `INITIALIZE_C` allows `RNDIS_MAX_PACKETS` messages per transfer, so every one of them is a frame the guest sent.
+#[test]
+fn every_packet_msg_of_one_transfer_reaches_the_sink() {
+    let (mut w, link) = data_world();
+    let two = [
+        rndis_data(&eth(1, 0x0800, 60), 0),
+        rndis_data(&eth(2, 0x0806, 42), 12),
+    ]
+    .concat();
+    put_section(&mut w, 0, &two);
+    assert_completion_only(
+        &w.send(&inband_send(1, 0, 0, two.len() as u32)),
+        1,
+        "inband",
+    );
+    put_gpa(&mut w, &[DATA_PFN], 0, &two);
+    assert_completion_only(&w.send(&data_gpa(2, two.len(), 0, &[DATA_PFN])), 2, "gpa");
+    let sink = link.sink().snapshot();
+    assert_eq!((sink.frames, sink.bytes), (4, 2 * (60 + 42)));
+    let s = w.r.stats();
+    assert_eq!((s.data_frames, s.data_malformed), (4, 0));
+    assert_eq!(s.accounted(), s.packets);
+}
+
+#[test]
+fn what_follows_the_first_packet_msg_is_padding_or_counted() {
+    let (mut w, link) = data_world();
+    let one = rndis_data(&eth(1, 0x0800, 60), 0);
+    let send = |w: &mut World, bytes: &[u8]| {
+        put_section(w, 0, bytes);
+        assert_completion_only(
+            &w.send(&inband_send(1, 0, 0, bytes.len() as u32)),
+            1,
+            "send",
+        );
+        let s = w.r.stats();
+        assert_eq!(s.accounted(), s.packets);
+        (s.data_frames, s.data_malformed)
+    };
+    // Zero bytes after a message are padding.
+    assert_eq!(send(&mut w, &[one.clone(), vec![0; 100]].concat()), (1, 0));
+    // A second message that does not parse is counted; the first one is delivered.
+    assert_eq!(
+        send(&mut w, &[one.clone(), vec![0xee; 100]].concat()),
+        (2, 1)
+    );
+    // No more messages are delivered than `INITIALIZE_C` allows.
+    let many = one.repeat(RNDIS_MAX_PACKETS as usize + 1);
+    assert_eq!(send(&mut w, &many), (2 + u64::from(RNDIS_MAX_PACKETS), 2));
+    assert_eq!(
+        link.sink().snapshot().frames,
+        2 + u64::from(RNDIS_MAX_PACKETS)
+    );
+}
+
 #[test]
 fn a_send_section_is_checked_against_the_buffer_the_guest_registered() {
     let (mut w, link) = data_world();

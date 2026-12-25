@@ -65,8 +65,11 @@
 //!
 //! # Stage 3: the frame path
 //!
-//! **Guest to host.** A `SEND_RNDIS_PKT` of channel type 0 carries one RNDIS `PACKET_MSG` ([`RNDIS_PACKET_HEADER`] = 44
-//! bytes, then per-packet information the host ignores, then the frame). Inband (type 6) the message is in a section of
+//! **Guest to host.** A `SEND_RNDIS_PKT` of channel type 0 carries RNDIS `PACKET_MSG`s ([`RNDIS_PACKET_HEADER`] = 44
+//! bytes, then per-packet information the host ignores, then the frame), one after another by `msg_len`, at most
+//! [`RNDIS_MAX_PACKETS`] ([`NetProfile::WindowsShaped`] advertises and reads one). That a guest puts several in one
+//! transfer when allowed is **unconfirmed** for Linux (from memory of `netvsc.c`) and read from the decompile for
+//! Windows (`docs/ghidra-netvsc-datapath-findings.md` G3). Inband (type 6) the message is in a section of
 //! the send buffer the guest registered (`section index @8`, `size @0xc`; the index must be below
 //! `pages * 4096 / SEND_SECTION_SIZE`, the size from a RNDIS header up to [`SEND_SECTION_SIZE`], every product
 //! checked, and the GPADL is read through [`ProbeMemory::read_gpadl`]); in a type-9 packet it is the concatenation of

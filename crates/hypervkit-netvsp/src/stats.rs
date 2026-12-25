@@ -92,7 +92,8 @@ pub struct NetVspStats {
     pub data_frames: u64,
     /// Bytes of those frames.
     pub data_bytes: u64,
-    /// Data packets that were completed without a frame reaching the sink (every reason below counts here too).
+    /// Data messages that were completed without a frame reaching the sink (every reason below counts here too). A
+    /// packet that carries several messages counts at most one, the first that gave no frame.
     pub data_malformed: u64,
     /// ... the RNDIS message was not a `PACKET_MSG`.
     pub data_not_packet_msg: u64,
