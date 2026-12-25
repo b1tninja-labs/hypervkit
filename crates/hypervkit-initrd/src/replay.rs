@@ -171,7 +171,10 @@ fn replay_code() -> Vec<u8> {
 /// One member of a newc archive: name, mode, device number, contents.
 type Read<'a> = (&'a str, u32, (u32, u32), &'a [u8]);
 
-/// The members of a newc archive up to its trailer; `None` if it is not one.
+/// The members of a newc archive up to its trailer; `None` if it is not one, or if writing them out again would lose
+/// something: bytes other than zero padding after the trailer (the kernel unpacks further archives there, `linuxdoc`
+/// `driver-api/early-userspace/buffer-format`), or a hard link (a non-directory with `c_nlink` above 1, of which one
+/// name alone may carry the data; [`cpio`] gives every member its own inode).
 fn members(archive: &[u8]) -> Option<Vec<Read<'_>>> {
     let mut at = 0usize;
     let mut out = Vec::new();
@@ -192,22 +195,29 @@ fn members(archive: &[u8]) -> Option<Vec<Read<'_>>> {
         let data_at = name_end.next_multiple_of(4);
         let data = archive.get(data_at..data_at.checked_add(size)?)?;
         if name == "TRAILER!!!" {
-            return Some(out);
+            let rest = &archive[data_at + size..];
+            return rest.iter().all(|&byte| byte == 0).then_some(out);
         }
-        out.push((name, field(1)?, (field(9)?, field(10)?), data));
+        let mode = field(1)?;
+        if mode & 0o170_000 != 0o040_000 && field(4)? > 1 {
+            return None;
+        }
+        out.push((name, mode, (field(9)?, field(10)?), data));
         at = (data_at + size).next_multiple_of(4);
     }
 }
 
 /// `archive` with its `/init` moved to `/init.next` behind one that copies the earlier kernel log to `/dev/hvc0` first,
-/// and with the `/dev/hvc0` node if it had none. `None` when `archive` is not a newc archive with an `init` in it.
+/// and with the `/dev/hvc0` node if it had none. `None` when `archive` is not a newc archive with an `init` in it, when it
+/// already has an `init.next`, or when the rewrite would lose part of it (a second archive behind the trailer, a hard
+/// link).
 #[must_use]
 pub fn with_log_replay(archive: &[u8]) -> Option<Vec<u8>> {
     let old = members(archive)?;
-    if !old.iter().any(|member| member.0 == "init") {
+    let has = |name: &str| old.iter().any(|member| member.0 == name);
+    if !has("init") || has(NEXT) {
         return None;
     }
-    let has = |name: &str| old.iter().any(|member| member.0 == name);
     let replay = elf(&replay_code());
     let mut new: Vec<Read<'_>> = Vec::new();
     if !has("dev") {
@@ -261,6 +271,31 @@ mod tests {
         assert_eq!(members(&archive[..archive.len() - 20]), None);
         assert_eq!(with_log_replay(&archive), None, "no init");
         assert_eq!(with_log_replay(b"not an archive"), None);
+    }
+
+    #[test]
+    fn an_archive_the_rewrite_would_damage_is_refused() {
+        let init: Read<'_> = ("init", 0o100_755, (0, 0), b"#!");
+        let archive = cpio(&[init]);
+        // Zero padding after the trailer is part of the format.
+        let mut padded = archive.clone();
+        padded.resize(512, 0);
+        assert!(with_log_replay(&padded).is_some());
+        // A second archive behind the first would be dropped.
+        let mut two = padded;
+        two.extend(cpio(&[("lib/modules", 0o100_644, (0, 0), b"more")]));
+        assert_eq!(with_log_replay(&two), None, "concatenated");
+        // A hard link's other name has no data of its own, and the rewrite gives every member its own inode.
+        let mut linked = cpio(&[("bin/sh", 0o100_755, (0, 0), &[]), init]);
+        linked[6 + 4 * 8 + 7] = b'2'; // c_nlink of the first member
+        assert_eq!(with_log_replay(&linked), None, "hard link");
+        // A directory's link count says nothing about hard links.
+        let mut directory = cpio(&[("bin", 0o040_755, (0, 0), &[]), init]);
+        directory[6 + 4 * 8 + 7] = b'2';
+        assert!(with_log_replay(&directory).is_some());
+        // The name the archive's own /init is moved to is already taken.
+        let taken = cpio(&[init, (NEXT, 0o100_755, (0, 0), b"#!")]);
+        assert_eq!(with_log_replay(&taken), None, "init.next");
     }
 
     #[test]
