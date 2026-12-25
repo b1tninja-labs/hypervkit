@@ -1935,3 +1935,7 @@ Release build of `bb7b588`, same command line as the run of 16.73, 420 s deadlin
 | frames held | 40,009 | 0 |
 
 The card dropped nothing and refused nothing, and the NAT reported no retransmission or timeout. This fits the reading in 16.74, that netdde loses frames silently when more arrive than pfinet queues, but the loss itself was not observed. Two changes since 16.73 could matter, the NAT's congestion control with its cap of 8 frames in flight and the network poll of 16.76, and one run does not separate them. The netnat fixes on `2a458d5` and after were not in this build.
+
+### 16.78 Closed-window and retransmit-ceiling fixes in the NAT (2026-12-25, host tests only, no run)
+
+The NAT's maximum retransmission timeout is 60 s (RFC 6298 section 2; it was 8 s, so a silent guest was reset after 55 s). While the guest's window is closed, the NAT's bare acknowledgments and resets carry the sequence number the guest expects, not one past it, and a window that reopens with nothing in flight no longer inherits the persist timer. These changes are tested only against a fake guest; the download of 16.77 was run without them.
