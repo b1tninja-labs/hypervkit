@@ -4,7 +4,7 @@
 mod common;
 
 use std::io::ErrorKind;
-use std::net::{Ipv4Addr, Shutdown, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -546,4 +546,64 @@ fn config_is_clamped() {
     );
     assert_eq!(r.config().max_connections, 1);
     assert_eq!(r.config().conn_buffer, MAX_CONN_BUFFER);
+}
+
+/// One client at a time, so that whatever the first one still holds shows in what happens to the next.
+fn one_client(guest: Guest) -> (Rig, TcpStream, SocketAddr) {
+    let cfg = RelayConfig {
+        max_connections: 1,
+        conn_buffer: 4 * 1024 * 1024,
+        ..RelayConfig::default()
+    };
+    let (mut r, addr) = rig(cfg, guest);
+    let c = client(addr);
+    r.until("connected", |r| r.relay.stats().connections == 1);
+    (r, c, addr)
+}
+
+fn assert_refused_until_closed(r: &mut Rig, first: TcpStream, addr: SocketAddr) {
+    r.until("the connection has ended", drained);
+    r.settle(100);
+    let mut next = client(addr);
+    let mut got = Vec::new();
+    r.until("the next client is turned away", |_| {
+        nb_read(&mut next, &mut got, usize::MAX) != Rd::Open
+    });
+    assert_eq!(r.relay.stats().connections, 0);
+    drop(first);
+    r.settle(200);
+    let _again = client(addr);
+    r.until("a client is served once the first has closed", |r| {
+        r.relay.stats().connections == 1
+    });
+}
+
+/// A client that sends FIN and never reads, against a guest that answers with more than the kernel will buffer:
+/// its writer thread blocks in `send`, which on Windows no `shutdown` of the socket ends.
+#[cfg(windows)]
+#[test]
+fn a_client_that_never_reads_still_counts_after_its_connection_ends() {
+    let mut guest = Guest::listening(PORT);
+    guest.greeting = pattern(3 * 1024 * 1024, 5);
+    guest.close_after_host_fin = true;
+    let (mut r, c, addr) = one_client(guest);
+    c.shutdown(Shutdown::Write).unwrap();
+    assert_refused_until_closed(&mut r, c, addr);
+}
+
+/// The other thread: no `shutdown` ends a blocked `recv` on Windows either.
+#[cfg(windows)]
+#[test]
+fn a_silent_client_still_counts_after_its_connection_ends() {
+    let (mut r, mut c, addr) = one_client(echo_guest());
+    let (mut off, mut got) = (0, Vec::new());
+    r.until("the reader has read once", |_| {
+        nb_write(&mut c, b"x", &mut off);
+        nb_read(&mut c, &mut got, usize::MAX);
+        got.len() == 1
+    });
+    // A `shutdown` that comes before the `recv` does end it: give the reader time to be back in one.
+    std::thread::sleep(Duration::from_millis(500));
+    r.guest.reset_all();
+    assert_refused_until_closed(&mut r, c, addr);
 }

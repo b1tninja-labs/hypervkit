@@ -277,14 +277,18 @@ impl Supervisor {
     ///
     /// # Errors
     /// `INVALID_ARGUMENT` for an unusable name, `ALREADY_EXISTS` for a name in use, `POLICY_DENIED` when the table
-    /// holds [`MAX_WORKERS`] rows.
+    /// holds [`MAX_WORKERS`] rows. A name of the form of an id (`vm-` and digits) is unusable: ids are never reused,
+    /// and [`Supervisor::resolve`] must not give a removed VM's id to another.
     pub fn define(&mut self, name: &str, spec: StartSpec) -> Result<String, SupError> {
         let name_ok = !name.is_empty()
             && name.len() <= MAX_VM_NAME
             && name
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-        if !name_ok {
+        let id_like = name
+            .strip_prefix("vm-")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if !name_ok || id_like {
             return Err(err(ErrorCode::InvalidArgument, "unusable VM name"));
         }
         if self.rows.iter().any(|r| r.name == name) {
@@ -549,6 +553,7 @@ impl Supervisor {
         }
         row.last_seen_ms = now_ms;
         let phase = row.phase;
+        let killed = row.kill_deadline_ms.is_some();
         match (phase, message) {
             (Phase::Spawned, Message::Event(hello @ Event::Hello { .. })) => {
                 let Ok(proto) = choose_version(&Message::Event(hello.clone()), P2_VERSIONS) else {
@@ -571,6 +576,8 @@ impl Supervisor {
             }
             (Phase::HelloSent { id, proto }, Message::Reply(reply)) if reply.id == Some(id) => {
                 match &reply.outcome {
+                    // A kill came during the handshake: the guest is not started, and the deadline ends the worker.
+                    Ok(ReplyBody::Hello { proto: chosen, .. }) if *chosen == proto && killed => {}
                     Ok(ReplyBody::Hello { proto: chosen, .. }) if *chosen == proto => {
                         let spec = self.row(vm).map(|r| r.spec.clone()).unwrap_or_default();
                         match self.send_tracked(vm, Request::Start(spec)) {

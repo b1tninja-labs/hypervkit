@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use hypervkit_virtio::vsock::{CloseReason, ConnId, ConnInfo, ConnState, VsockBackend, VsockError};
 
 use crate::channel::{CarrierEnd, ChannelState, CloseCause, GuestChannel, GuestLink};
-use crate::pipe::{CHUNK, Job, Phase, Pipe, Shared, lock};
+use crate::pipe::{CHUNK, Job, Phase, Pipe, Shared, SocketSlot, lock};
 use crate::waker::Waker;
 
 /// Connections a relay admits unless [`RelayConfig::max_connections`] says otherwise.
@@ -39,7 +39,8 @@ pub const MAX_CONNECT_TIMEOUT: Duration = Duration::from_secs(600);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RelayConfig {
     /// Most live relay connections (local clients plus in-process channels), 1 to [`MAX_RELAY_CONNECTIONS`].
-    /// A client over the cap is closed at once.
+    /// A client over the cap is closed at once. The same number bounds local clients whose threads have not
+    /// returned, which an ended connection's can do until its client reads or closes.
     pub max_connections: usize,
     /// Most bytes held per connection in each direction, [`MIN_CONN_BUFFER`] to [`MAX_CONN_BUFFER`]. Besides
     /// this, one socket chunk (16 KiB) can be in a thread's hands, the backend holds its own inbox (credit
@@ -736,6 +737,11 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>, stop: &AtomicBool, 
 
 /// One local client: reserve a slot, start the two socket threads.
 fn serve_client(shared: &Arc<Shared>, stream: TcpStream, guest_port: u32) {
+    // Both threads hold this; an early return below drops it with the client.
+    let Some(slot) = SocketSlot::reserve(shared) else {
+        return;
+    };
+    let slot = Arc::new(slot);
     let Ok(pipe) = shared.open_pipe(guest_port) else {
         return; // over the cap: dropping the stream closes it
     };
@@ -745,10 +751,13 @@ fn serve_client(shared: &Arc<Shared>, stream: TcpStream, guest_port: u32) {
         return;
     };
     pipe.add_socket(kill);
-    let p = pipe.clone();
+    let (p, held) = (pipe.clone(), slot.clone());
     if thread::Builder::new()
         .name("guestlink-read".into())
-        .spawn(move || reader(&p, stream))
+        .spawn(move || {
+            reader(&p, stream);
+            drop(held);
+        })
         .is_err()
     {
         pipe.local_gone();
@@ -757,7 +766,10 @@ fn serve_client(shared: &Arc<Shared>, stream: TcpStream, guest_port: u32) {
     let p = pipe.clone();
     if thread::Builder::new()
         .name("guestlink-write".into())
-        .spawn(move || writer(&p, wr))
+        .spawn(move || {
+            writer(&p, wr);
+            drop(slot);
+        })
         .is_err()
     {
         pipe.local_gone();

@@ -1175,3 +1175,56 @@ fn the_orphan_scan_clears_a_process_that_was_given_up_on() {
     host.set_fail_terminate(false);
     sup.start(&vm, t + 1).unwrap();
 }
+
+#[test]
+fn a_kill_during_the_handshake_never_starts_the_guest() {
+    let (mut sup, host, vm) = one();
+    sup.start(&vm, 0).unwrap();
+    let pid = pid_of(&sup, &vm);
+    sup.on_message(&vm, &worker_hello(), 1);
+    let (id, _) = last_request(&host, pid);
+    sup.kill(&vm, 2).unwrap();
+    sup.on_message(
+        &vm,
+        &reply(
+            id,
+            ReplyBody::Hello {
+                proto: 1,
+                caps: vec![],
+            },
+        ),
+        3,
+    );
+    assert!(
+        !host.sent_to(pid).iter().any(|m| matches!(
+            m,
+            Message::Request {
+                request: Request::Start(_),
+                ..
+            }
+        )),
+        "start was sent to a killed VM"
+    );
+    sup.tick(2 + KILL_WAIT_MS);
+    assert_eq!(sup.row(&vm).unwrap().state, State::Stopped);
+    assert_eq!(sup.counters().violations, 0);
+}
+
+#[test]
+fn a_name_that_reads_as_an_id_is_refused() {
+    // Ids are never reused, so a request for a removed VM must find nothing, not a later VM named like it.
+    let (mut sup, _, vm) = one();
+    sup.remove(&vm).unwrap();
+    assert_eq!(
+        sup.define(&vm, spec()).unwrap_err().code,
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(sup.resolve(&vm), None);
+    assert_eq!(
+        sup.define("vm-77", spec()).unwrap_err().code,
+        ErrorCode::InvalidArgument
+    );
+    for name in ["vm-", "vm-a1", "vm1", "my-vm-1"] {
+        sup.define(name, spec()).unwrap();
+    }
+}

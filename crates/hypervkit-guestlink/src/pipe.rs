@@ -22,6 +22,8 @@ pub(crate) struct Shared {
     waker: Arc<dyn Waker>,
     wake_pending: AtomicBool,
     live: AtomicUsize,
+    /// Local clients with a socket thread that has not returned. It can outlive the connection: see [`SocketSlot`].
+    socket_clients: AtomicUsize,
     pub(crate) max_connections: usize,
     pub(crate) conn_buffer: usize,
     pub(crate) shutdown: AtomicBool,
@@ -35,6 +37,7 @@ impl Shared {
             waker,
             wake_pending: AtomicBool::new(false),
             live: AtomicUsize::new(0),
+            socket_clients: AtomicUsize::new(0),
             max_connections,
             conn_buffer,
             shutdown: AtomicBool::new(false),
@@ -99,6 +102,40 @@ impl Shared {
         }
         self.wake();
         Ok(pipe)
+    }
+}
+
+/// A local client's claim on the thread cap, held by both of its socket threads until each returns.
+///
+/// Apart from the connection slot, which the monitor frees when the connection ends: on Windows no `shutdown` ends a
+/// blocked `recv` or `send`, so a client that neither reads nor closes keeps its threads and buffers after that.
+pub(crate) struct SocketSlot(Arc<Shared>);
+
+impl SocketSlot {
+    /// `None` when [`Shared::max_connections`] clients still have threads.
+    pub(crate) fn reserve(shared: &Arc<Shared>) -> Option<Self> {
+        let mut n = shared.socket_clients.load(Ordering::Acquire);
+        loop {
+            if n >= shared.max_connections {
+                return None;
+            }
+            match shared.socket_clients.compare_exchange(
+                n,
+                n + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(now) => n = now,
+            }
+        }
+        Some(Self(shared.clone()))
+    }
+}
+
+impl Drop for SocketSlot {
+    fn drop(&mut self) {
+        self.0.socket_clients.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
