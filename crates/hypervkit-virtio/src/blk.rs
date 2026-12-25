@@ -371,15 +371,22 @@ impl<B: BlockBackend> BlkDevice<B> {
             } else {
                 (Outcome::Bad, (0, 0))
             };
-            let (status, used) = match outcome {
+            let (status, data_written) = match outcome {
                 Outcome::Done {
                     status,
                     data_written,
-                } => (status, data_written.saturating_add(1)),
+                } => (status, data_written),
                 Outcome::Bad => {
                     out.needs_reset = true;
-                    (S_IOERR, 1)
+                    (S_IOERR, 0)
                 }
+            };
+            // `len` counts bytes written from the first device-writable one (`virtio:virtio-1.4§2.7.8.2`). The status
+            // byte is the last: with no data written it is within `len` only when it is all there is to write.
+            let used = if data_written > 0 || chain.writable_len() == 1 {
+                data_written.saturating_add(1)
+            } else {
+                0
             };
             let have_status = status_seg.1 == 1 && ordered;
             if have_status && !write_checked(mem, status_seg.0, &[status]) {

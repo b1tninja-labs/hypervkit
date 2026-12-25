@@ -2,7 +2,7 @@
 //! (`requestq`, queue 0), no feature bits and no configuration space of its own.
 
 use crate::device::{Budget, Served, VirtioDevice};
-use crate::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, MmioDevice, MmioEvent};
+use crate::mmio::{F_EVENT_IDX, F_INDIRECT_DESC, MmioDevice, MmioEvent, status};
 use crate::queue::Queue;
 use hypervkit_mem::GuestMemory;
 
@@ -157,21 +157,18 @@ impl<S: EntropySource> RngDevice<S> {
         value: u64,
         mem: &mut M,
     ) -> MmioEvent {
+        let was_ok = self.mmio.driver_ok();
         let event = self.mmio.write(offset, size, value);
+        // The feature set is final only now. Nothing was consumed before DRIVER_OK, so a queue made ready earlier
+        // can be rebuilt from it.
+        if !was_ok && self.mmio.driver_ok() {
+            self.build_queue();
+        }
         match event {
             MmioEvent::QueueReady {
                 queue: 0,
                 ready: true,
-            } => {
-                self.queue = self.mmio.queue_layout(0).and_then(|l| {
-                    Queue::new(
-                        l,
-                        self.mmio.negotiated(F_INDIRECT_DESC),
-                        self.mmio.negotiated(F_EVENT_IDX),
-                    )
-                    .ok()
-                });
-            }
+            } => self.build_queue(),
             MmioEvent::QueueReady {
                 queue: 0,
                 ready: false,
@@ -191,13 +188,30 @@ impl<S: EntropySource> RngDevice<S> {
         self.more_work
     }
 
-    /// Serve the queue again without a notification: what a host does while [`RngDevice::more_work`] is set.
+    fn build_queue(&mut self) {
+        let features = self.mmio.accepted_features();
+        self.queue = self.mmio.queue_layout(0).and_then(|l| {
+            Queue::new(
+                l,
+                features & F_INDIRECT_DESC != 0,
+                features & F_EVENT_IDX != 0,
+            )
+            .ok()
+        });
+    }
+
+    /// Serve the queue again without a notification: what a host does while [`RngDevice::more_work`] is set. Like a
+    /// notification it does nothing before DRIVER_OK or after DEVICE_NEEDS_RESET.
     pub fn pump<M: GuestMemory + ?Sized>(&mut self, mem: &mut M) {
         self.serve(mem);
     }
 
     fn serve<M: GuestMemory + ?Sized>(&mut self, mem: &mut M) {
         self.more_work = false;
+        // "The device MUST NOT consume buffers ... before DRIVER_OK" (`virtio:virtio-1.4§2.1.2`).
+        if !self.mmio.driver_ok() || self.mmio.status() & status::DEVICE_NEEDS_RESET != 0 {
+            return;
+        }
         let Some(queue) = self.queue.as_mut() else {
             return;
         };

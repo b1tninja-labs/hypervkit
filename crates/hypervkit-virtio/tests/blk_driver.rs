@@ -261,7 +261,7 @@ fn out_of_range_requests_fail_with_ioerr_and_change_nothing() {
         );
         let used = w.take_used(Q).unwrap();
         assert_eq!(status(&w), expect, "read of {sectors} at {sector}");
-        let want_len = if expect == blk::S_OK { 513 } else { 1 };
+        let want_len = if expect == blk::S_OK { 513 } else { 0 };
         assert_eq!(used, (u32::from(head), want_len));
     }
     // A write past the end.
@@ -324,6 +324,24 @@ fn an_unknown_request_type_is_unsupported() {
         assert_eq!(status(&w), blk::S_UNSUPP, "type {ty}");
     }
     assert!(!needs_reset(&mut w));
+}
+
+/// `virtio:virtio-1.4§2.7.8.2`: at least `len` bytes, counted from the first device-writable byte, were written.
+/// The status byte is the last one, so a request that wrote no data cannot claim any of a longer writable part.
+#[test]
+fn a_failed_request_with_a_data_buffer_claims_no_bytes_it_did_not_write() {
+    let mut w = world();
+    w.bring_up(WANT, 1);
+    header(&mut w, 0x1234_5678, 0);
+    assert!(w.mem.write(0xC000, &[0x5A; 512]));
+    submit(
+        &mut w,
+        0,
+        &[(HDR, 16, false), (0xC000, 512, true), (STATUS, 1, true)],
+    );
+    assert_eq!(w.take_used(Q), Some((0, 0)));
+    assert_eq!(status(&w), blk::S_UNSUPP);
+    assert_eq!(w.mem_bytes(0xC000, 512), [0x5A; 512]);
 }
 
 #[test]
@@ -459,7 +477,7 @@ fn seg_max_and_size_max_are_enforced() {
             (STATUS, 1, true),
         ],
     );
-    assert_eq!(w.take_used(Q), Some((0, 1)));
+    assert_eq!(w.take_used(Q), Some((0, 0)));
     assert_eq!(status(&w), blk::S_IOERR);
 
     // One segment above size_max.
@@ -469,7 +487,7 @@ fn seg_max_and_size_max_are_enforced() {
         0,
         &[(HDR, 16, false), (0xC000, 1536, true), (STATUS, 1, true)],
     );
-    assert_eq!(w.take_used(Q), Some((0, 1)));
+    assert_eq!(w.take_used(Q), Some((0, 0)));
     assert_eq!(status(&w), blk::S_IOERR);
     assert!(!needs_reset(&mut w));
 }

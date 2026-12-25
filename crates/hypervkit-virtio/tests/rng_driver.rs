@@ -120,6 +120,14 @@ impl Driver {
         );
     }
 
+    fn driver_ok_after_features_ok(&mut self) {
+        self.wr(
+            reg::STATUS,
+            status::ACKNOWLEDGE | status::DRIVER | status::FEATURES_OK,
+        );
+        self.driver_ok();
+    }
+
     fn bring_up(&mut self, want: u64) {
         assert!(self.negotiate(want));
         self.setup_queue();
@@ -341,4 +349,62 @@ fn notifying_before_driver_ok_is_ignored_and_nothing_is_consumed() {
     d.driver_ok();
     assert_eq!(d.wr(reg::QUEUE_NOTIFY, 0), MmioEvent::QueueNotify(0));
     assert_eq!(d.take_used(), Some((0, 4)));
+}
+
+/// `virtio:virtio-1.4§2.1.2`: the device MUST NOT consume buffers before `DRIVER_OK`. `pump` is a second way in,
+/// beside the notification, and is held to the same rule.
+#[test]
+fn a_pump_before_driver_ok_consumes_nothing() {
+    let mut d = Driver::new();
+    assert!(d.negotiate(F_VERSION_1));
+    d.setup_queue();
+    d.put_desc(DESC, 0, 0x8000, 4, DESC_F_WRITE, 0);
+    d.offer(0);
+    d.dev.pump(&mut d.mem);
+    assert_eq!(d.used_idx(), 0);
+    d.driver_ok();
+    d.dev.pump(&mut d.mem);
+    assert_eq!(d.take_used(), Some((0, 4)));
+}
+
+/// A broken queue stays stopped until the reset: `pump` does not go on past `DEVICE_NEEDS_RESET`.
+#[test]
+fn a_pump_after_needs_reset_consumes_nothing() {
+    let mut d = Driver::new();
+    d.bring_up(F_VERSION_1);
+    d.put_desc(DESC, 0, 0x8000, 8, 0, 0); // device-readable: a driver error
+    d.put_desc(DESC, 1, 0x8100, 4, DESC_F_WRITE, 0);
+    assert!(d.mem.write(AVAIL + 4 + 2, &1u16.to_le_bytes()));
+    d.avail_idx = 1; // slot 1 is published with slot 0
+    d.offer(0);
+    assert_ne!(d.rd(reg::STATUS) & status::DEVICE_NEEDS_RESET, 0);
+    assert_eq!(d.used_idx(), 1);
+    d.dev.pump(&mut d.mem);
+    assert_eq!(d.used_idx(), 1);
+}
+
+/// The queue follows the feature set `FEATURES_OK` froze, not what the driver had written when it made the queue
+/// ready.
+#[test]
+fn a_feature_dropped_after_queue_ready_is_not_in_force() {
+    let mut d = Driver::new();
+    d.wr(reg::STATUS, status::ACKNOWLEDGE | status::DRIVER);
+    d.wr(reg::DRIVER_FEATURES_SEL, 1);
+    d.wr(
+        reg::DRIVER_FEATURES,
+        u32::try_from(F_VERSION_1 >> 32).unwrap(),
+    );
+    d.wr(reg::DRIVER_FEATURES_SEL, 0);
+    d.wr(
+        reg::DRIVER_FEATURES,
+        u32::try_from(F_INDIRECT_DESC).unwrap(),
+    );
+    d.setup_queue();
+    d.wr(reg::DRIVER_FEATURES, 0);
+    d.driver_ok_after_features_ok();
+    d.put_desc(0x9000, 0, 0x8000, 8, DESC_F_WRITE, 0);
+    d.put_desc(DESC, 0, 0x9000, 16, DESC_F_INDIRECT, 0);
+    d.offer(0);
+    assert_eq!(d.take_used(), None);
+    assert_ne!(d.rd(reg::STATUS) & status::DEVICE_NEEDS_RESET, 0);
 }
