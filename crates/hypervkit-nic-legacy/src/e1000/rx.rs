@@ -1,4 +1,9 @@
-//! The receive side: filter a frame, copy it into the buffer of the descriptor at RDH, write the descriptor back.
+//! The receive side: filter a frame, copy it into the buffers of the descriptors from RDH on, write them back.
+//!
+//! From Intel's 8254x manual: a frame longer than a buffer spans descriptors and only the last has EOP (3.2.3); a
+//! descriptor with a null buffer address gets DD and no data (3.2.5); nothing is stored past RDT (3.2.6); the long
+//! packet limit includes the CRC, BAM, the multicast offset and the buffer sizes (13.4.22). A frame that does not fit
+//! the posted descriptors is dropped whole with RXO (the receive FIFO, which would hold it, is not modelled).
 //!
 //! `netdde` facts (16.30, `0x08090e20`): the legacy 16-byte descriptor is read from `RDBAL + 16 * RDH`; RCTL bits
 //! `EN` `0x2`, `UPE` `0x8`, `MPE` `0x10`, `LPE` `0x20`, `BAM` `0x8000`, the multicast offset in bits 12 and 13,
@@ -6,13 +11,9 @@
 //! `0x2010000` 16384; the multicast table is a bit array indexed by a 12-bit hash (`hash >> 5` dword, `hash & 31`
 //! bit); the handler tests ICR `0x40` (RXO).
 //!
-//! Unconfirmed (from memory), tested by the driver's receive clean path (not decompiled): the descriptor layout
-//! (address 8 bytes, length 2, checksum 2, status 1, errors 1, special 2), status DD `0x1` and EOP `0x2`, the 4-byte
-//! CRC counted in the written length unless RCTL.SECRC is set (the Linux 2.6 driver subtracts 4 unconditionally),
-//! the buffer sizes 1024, 512 and 256 for BSIZE 1 to 3 without BSEX, the multicast hash
-//! `((mac[4] >> (4 - mo)) | (mac[5] << (4 + mo))) & 0xfff` (`FUN_0808c9b0` was not read), the RXDMT0 threshold of
-//! `RCTL.RDMTS`, the VLAN filter lookup, that a frame needing more than one descriptor is not delivered, and that
-//! RXT0 is raised for every frame (the delay timers RDTR and RADV are stored and ignored).
+//! The manual also gives the descriptor layout, DD and EOP and the CRC counted in the length unless RCTL.SECRC is set
+//! (3.2.3). Not modelled: the receive delay timers (RDTR and RADV are stored, RXT0 is raised for every frame) and the
+//! packet checksum (written as zero, with no checksum-performed bit).
 
 use super::{
     E1000, GuestMemory, INT_RXDMT0, INT_RXO, INT_RXT0, MAX_RX_FRAME, MAX_RX_FRAME_NO_LPE,
@@ -62,8 +63,9 @@ impl E1000 {
     /// The 12-bit multicast hash of `dst` for the RCTL multicast offset.
     fn mc_hash(&self, dst: &[u8]) -> usize {
         let mo = (self.rctl >> RCTL_MO_SHIFT) & 3;
-        let v = u32::from(dst[4]) >> (4 - mo) | u32::from(dst[5]) << (4 + mo);
-        (v & 0xfff) as usize
+        // MO 00b to 11b select address bits [47:36], [46:35], [45:34] and [43:32]
+        let shift = [4, 3, 2, 0][mo as usize];
+        usize::from((u16::from_le_bytes([dst[4], dst[5]]) >> shift) & 0xfff)
     }
 
     /// Whether the address filter accepts a frame to `frame` (at least 14 bytes).
@@ -74,8 +76,9 @@ impl E1000 {
         if !self.vlan_ok(frame) {
             return false;
         }
-        if broadcast {
-            return self.rctl & RCTL_BAM != 0;
+        // without BAM a broadcast is still a multicast that another filter may match
+        if broadcast && self.rctl & RCTL_BAM != 0 {
+            return true;
         }
         if multicast {
             if self.rctl & RCTL_MPE != 0 {
@@ -111,8 +114,8 @@ impl E1000 {
         self.vfta[vid >> 5] >> (vid & 31) & 1 != 0
     }
 
-    /// Offer `frame` (an Ethernet frame without FCS) to the guest. Returns `true` when it was written into a
-    /// posted buffer; every other outcome is a counted drop ([`crate::e1000::Counters`]). Raises ICR.RXT0 on
+    /// Offer `frame` (an Ethernet frame without FCS) to the guest. Returns `true` when it was written into
+    /// posted buffers; every other outcome is a counted drop ([`crate::e1000::Counters`]). Raises ICR.RXT0 on
     /// delivery, ICR.RXDMT0 when the free descriptors fall to the threshold, and ICR.RXO when the ring had no
     /// descriptor.
     pub fn receive<M: GuestMemory + ?Sized>(&mut self, mem: &mut M, frame: &[u8]) -> bool {
@@ -125,7 +128,7 @@ impl E1000 {
             return false;
         }
         let limit = if self.rctl & RCTL_LPE != 0 {
-            MAX_RX_FRAME
+            MAX_RX_FRAME - CRC_LEN
         } else {
             MAX_RX_FRAME_NO_LPE
         };
@@ -150,44 +153,10 @@ impl E1000 {
             self.icr |= INT_RXO;
             return false;
         }
-        let at = base + 16 * u64::from(self.rdh);
-        let mut d = [0u8; 16];
-        if !mem.read(at, &mut d) {
-            bump(&mut self.counters.memory_faults);
+        let Some(next) = self.store(mem, frame, base, n) else {
             return false;
-        }
-        let buf = u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]);
-        let crc = if self.rctl & RCTL_SECRC == 0 {
-            CRC_LEN
-        } else {
-            0
         };
-        let total = frame.len() + crc;
-        if total > self.rx_buffer_size() {
-            bump(&mut self.counters.rx_buffer_too_small);
-            return false;
-        }
-        if buf.checked_add(total as u64).is_none() {
-            bump(&mut self.counters.rx_bad_descriptor);
-            return false;
-        }
-        let mut data = Vec::with_capacity(total);
-        data.extend_from_slice(frame);
-        if crc != 0 {
-            data.extend_from_slice(&crc32(frame).to_le_bytes());
-        }
-        if !mem.write(buf, &data) {
-            bump(&mut self.counters.memory_faults);
-            return false;
-        }
-        // length (2), checksum (2), status, errors, special (2)
-        let len = u16::try_from(total).unwrap_or(u16::MAX).to_le_bytes();
-        let wb = [len[0], len[1], 0, 0, STAT_DD | STAT_EOP, 0, 0, 0];
-        if !mem.write(at + 8, &wb) {
-            bump(&mut self.counters.memory_faults);
-            return false;
-        }
-        self.rdh = if self.rdh + 1 == n { 0 } else { self.rdh + 1 };
+        self.rdh = next;
         bump(&mut self.counters.rx_frames);
         self.icr |= INT_RXT0;
         let free = (self.rdt + n - self.rdh) % n;
@@ -196,5 +165,86 @@ impl E1000 {
             self.icr |= INT_RXDMT0;
         }
         true
+    }
+
+    /// Write `frame` into the buffers of the descriptors from RDH on and write them back. Returns the new RDH, or
+    /// `None` after counting why nothing was delivered. `n` is the ring size and RDT is below it.
+    fn store<M: GuestMemory + ?Sized>(
+        &mut self,
+        mem: &mut M,
+        frame: &[u8],
+        base: u64,
+        n: u32,
+    ) -> Option<u32> {
+        let crc = if self.rctl & RCTL_SECRC == 0 {
+            CRC_LEN
+        } else {
+            0
+        };
+        let total = frame.len() + crc;
+        let size = self.rx_buffer_size();
+        // Plan first, so that a frame that cannot be stored whole leaves every descriptor posted. RDT < n, so the walk
+        // ends within the ring.
+        let mut plan = Vec::new();
+        let mut next = self.rdh;
+        let mut left = total;
+        while left > 0 {
+            if next == self.rdt {
+                bump(&mut self.counters.rx_buffer_too_small);
+                self.icr |= INT_RXO;
+                return None;
+            }
+            let at = base + 16 * u64::from(next);
+            let mut d = [0u8; 8];
+            if !mem.read(at, &mut d) {
+                bump(&mut self.counters.memory_faults);
+                return None;
+            }
+            let buf = u64::from_le_bytes(d);
+            let len = if buf == 0 { 0 } else { left.min(size) };
+            if buf.checked_add(len as u64).is_none() {
+                bump(&mut self.counters.rx_bad_descriptor);
+                return None;
+            }
+            left -= len;
+            plan.push((at, buf, len));
+            next = if next + 1 == n { 0 } else { next + 1 };
+        }
+        let mut data = Vec::with_capacity(total);
+        data.extend_from_slice(frame);
+        if crc != 0 {
+            data.extend_from_slice(&crc32(frame).to_le_bytes());
+        }
+        let mut rest = data.as_slice();
+        for &(_, buf, len) in &plan {
+            let (chunk, tail) = rest.split_at(len);
+            rest = tail;
+            if len != 0 && !mem.write(buf, chunk) {
+                bump(&mut self.counters.memory_faults);
+                return None;
+            }
+        }
+        let mut left = total;
+        for &(at, _, len) in &plan {
+            left -= len;
+            let written = if len == 0 {
+                // a null descriptor: DD in the status byte, every other bit unchanged
+                mem.write(at + 12, &[STAT_DD])
+            } else {
+                // length (2), checksum (2), status, errors, special (2); len <= 16384
+                let l = u16::try_from(len).unwrap_or(u16::MAX).to_le_bytes();
+                let status = if left == 0 {
+                    STAT_DD | STAT_EOP
+                } else {
+                    STAT_DD
+                };
+                mem.write(at + 8, &[l[0], l[1], 0, 0, status, 0, 0, 0])
+            };
+            if !written {
+                bump(&mut self.counters.memory_faults);
+                return None;
+            }
+        }
+        Some(next)
     }
 }

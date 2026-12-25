@@ -38,7 +38,8 @@ fn tx_ring_length_zero_is_refused() {
 fn tx_ring_length_not_a_multiple_of_128_is_refused() {
     let mut r = tx_rig();
     r.put_tx_desc(0, TX_BUF, 64, EOP_RS);
-    r.wr(e::TDLEN, 16 * 9);
+    // the low seven bits of the length are ignored: 64 reads back as zero
+    r.wr(e::TDLEN, 16 * 4);
     r.wr(e::TDT, 1);
     assert_eq!(r.dev.take_tx(), None);
     assert_eq!(r.dev.counters().tx_bad_ring, 1);
@@ -265,7 +266,7 @@ fn rx_bad_rings_are_refused() {
     let f = frame_to(MAC, 64);
     r.wr(e::RDLEN, 0);
     assert!(!r.dev.receive(&mut r.mem, &f));
-    r.wr(e::RDLEN, 16 * 9);
+    r.wr(e::RDLEN, 16 * 4);
     assert!(!r.dev.receive(&mut r.mem, &f));
     r.wr(e::RDLEN, RING_DESCS * 16);
     r.wr(e::RDBAH, 0xffff_ffff);
@@ -321,11 +322,11 @@ fn rx_runts_oversize_and_disabled_are_counted() {
     r.wr(e::RCTL, rc & !e::RCTL_EN);
     assert!(!r.dev.receive(&mut r.mem, &frame_to(MAC, 64)));
     assert_eq!(r.dev.counters().rx_disabled_drops, 1);
-    // with LPE the cap rises, but the 2048-byte buffer still refuses a 2000-byte + CRC frame? it fits
+    // with LPE the cap rises, and a frame over one 2048-byte buffer takes two
     r.wr(e::RCTL, rc | e::RCTL_LPE);
     assert!(r.dev.receive(&mut r.mem, &frame_to(MAC, 2040)));
-    assert!(!r.dev.receive(&mut r.mem, &frame_to(MAC, 2045)));
-    assert_eq!(r.dev.counters().rx_buffer_too_small, 1);
+    assert!(r.dev.receive(&mut r.mem, &frame_to(MAC, 2045)));
+    assert_eq!(r.rd(e::RDH), 3);
     assert!(
         !r.dev
             .receive(&mut r.mem, &frame_to(MAC, e::MAX_RX_FRAME + 1))
@@ -373,16 +374,16 @@ fn readonly_registers_ignore_writes() {
 }
 
 #[test]
-fn narrow_accesses_merge_and_do_not_clear_icr() {
+fn narrow_reads_clear_icr_and_narrow_writes_are_ignored() {
     let mut r = Rig::new();
     r.wr(e::ICS, 0x81);
     assert_eq!(r.dev.mmio_read(u64::from(e::ICR), 1), 0x81);
-    assert_eq!(r.dev.mmio_read(u64::from(e::ICR), 2), 0x81);
-    assert_eq!(r.rd(e::ICR), 0x81, "narrow reads did not clear");
+    assert_eq!(r.dev.mmio_read(u64::from(e::ICR), 2), 0);
     r.wr(e::TIPG, 0x0060_2008);
     r.dev
         .mmio_write(&mut r.mem, u64::from(e::TIPG) + 1, 1, 0xab);
-    assert_eq!(r.rd(e::TIPG), 0x0060_ab08);
+    assert_eq!(r.rd(e::TIPG), 0x0060_2008);
+    assert_eq!(r.dev.counters().partial_writes, 1);
 }
 
 #[test]

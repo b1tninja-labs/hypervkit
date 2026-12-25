@@ -164,7 +164,8 @@ impl E1000 {
             return;
         }
         self.tx_chain_descs += 1;
-        if len == 0 {
+        // a null address or a zero length transfers no data (3.3.3); taken to hold for extended data descriptors too
+        if len == 0 || addr == 0 {
             return;
         }
         let total = (self.tx_partial.len() as u64).saturating_add(len);
@@ -218,13 +219,13 @@ impl E1000 {
     }
 }
 
-/// A descriptor ring from its registers: the length must be non-zero, a multiple of 128 and at most
-/// [`MAX_RING_BYTES`], and `base + length` must not wrap. The base ignores its low four bits.
+/// A descriptor ring from its registers: the length must be non-zero and at most [`MAX_RING_BYTES`], and
+/// `base + length` must not wrap. The registers already dropped the low bits the hardware ignores.
 pub(super) fn ring(bah: u32, bal: u32, len: u32) -> Option<(u64, u32)> {
-    if len == 0 || len % 128 != 0 || len > MAX_RING_BYTES {
+    if len == 0 || len > MAX_RING_BYTES {
         return None;
     }
-    let base = ((u64::from(bah) << 32) | u64::from(bal)) & !0xf;
+    let base = (u64::from(bah) << 32) | u64::from(bal);
     base.checked_add(u64::from(len))?;
     Some((base, len / 16))
 }

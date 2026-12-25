@@ -326,8 +326,12 @@ fn receive_buffer_sizes_follow_rctl() {
     r.setup_rx(RX_RING, RING_DESCS, 3 << 16);
     r.post_rx(3);
     assert!(recv(&mut r, &frame_to(MAC, 200)));
-    assert!(!recv(&mut r, &frame_to(MAC, 253)), "253 + 4 > 256");
-    assert_eq!(r.dev.counters().rx_buffer_too_small, 1);
+    assert_eq!(r.rd(e::RDH), 1);
+    assert!(
+        recv(&mut r, &frame_to(MAC, 253)),
+        "253 + 4 > 256: two buffers"
+    );
+    assert_eq!(r.rd(e::RDH), 3);
 }
 
 #[test]
@@ -365,8 +369,9 @@ fn filter_multicast_hash() {
     let mc = [0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb];
     assert!(!recv(&mut r, &frame_to(mc, 64)));
     for mo in 0..4u32 {
-        // the hash of Linux's e1000_hash_mc_addr for this offset
-        let h = ((u32::from(mc[4]) >> (4 - mo)) | (u32::from(mc[5]) << (4 + mo))) & 0xfff;
+        // address bits [47:36], [46:35], [45:34] and [43:32] (8254x manual 13.4.22)
+        let h =
+            (u32::from(u16::from_le_bytes([mc[4], mc[5]])) >> [4, 3, 2, 0][mo as usize]) & 0xfff;
         let rc = r.rd(e::RCTL) & !(3 << e::RCTL_MO_SHIFT) | (mo << e::RCTL_MO_SHIFT);
         r.wr(e::RCTL, rc);
         for i in 0..128 {

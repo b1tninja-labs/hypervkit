@@ -7,8 +7,8 @@
 //!
 //! # Sources
 //!
-//! There is no Intel datasheet in the catalogue (`docs/targets/legacy.md` 16.27). Each fact carries one of these
-//! tags:
+//! Each fact carries one of these tags (a section number alone is Intel's 8254x Software Developer's Manual, read
+//! through the `primarysource` catalogue):
 //!
 //! * `netdde 0x...`: read from the decompile of `/hurd/netdde` (the Linux 2.6 `e1000` driver, DDE port), at that
 //!   address, in `docs/targets/legacy.md` 16.29 and 16.30 or in this pass (the second reading of 2026-12-21: the
@@ -169,6 +169,8 @@ pub const INT_RXDMT0: u32 = 0x10;
 pub const INT_RXO: u32 = 0x40;
 /// ICR: receiver timer, a packet was received (in `0x9d`: `0x80`).
 pub const INT_RXT0: u32 = 0x80;
+/// ICR: MDI access complete (8254x manual 13.4.17).
+pub const INT_MDAC: u32 = 0x200;
 /// Interrupt bits the model keeps in ICR, IMS, ICS. Unconfirmed (from memory: the implemented bits of the 8254x).
 pub const INT_IMPLEMENTED: u32 = 0x0001_f6df;
 
@@ -235,7 +237,7 @@ pub const MAX_TX_CHAIN_DESCRIPTORS: usize = 64;
 pub const MAX_TX_QUEUE: usize = 256;
 /// Largest descriptor ring in bytes (the host's choice, not an observed value): 4096 descriptors.
 pub const MAX_RING_BYTES: u32 = 0x1_0000;
-/// Largest receive frame accepted (the host's choice, not an observed value), with long packets enabled.
+/// Largest receive packet accepted with long packets enabled, CRC included (8254x manual 13.4.22).
 pub const MAX_RX_FRAME: usize = 16 * 1024;
 /// Largest receive frame without long packets enabled, CRC excluded (the standard Ethernet frame). Unconfirmed
 /// (from memory).
@@ -257,6 +259,8 @@ const SCRATCH_REGS: [u32; 14] = [
 pub struct Counters {
     /// Register accesses with a size other than 1, 2 or 4, or not inside one dword.
     pub bad_access: u64,
+    /// Register writes of less than a dword, which are ignored (8254x manual 13.2).
+    pub partial_writes: u64,
     /// Reads of offsets the model does not implement.
     pub unknown_reads: u64,
     /// Writes to offsets the model does not implement.
@@ -283,8 +287,7 @@ pub struct Counters {
     pub phy_readonly_writes: u64,
     /// Transmit kicks while TCTL.EN was clear.
     pub tx_disabled_kicks: u64,
-    /// Transmit kicks with a ring length that is zero, not a multiple of 128 or over [`MAX_RING_BYTES`], or a base
-    /// that wraps.
+    /// Transmit kicks with a ring length that is zero or over [`MAX_RING_BYTES`], or a base that wraps.
     pub tx_bad_ring: u64,
     /// Transmit kicks with TDH or TDT beyond the ring.
     pub tx_bad_index: u64,
@@ -330,7 +333,7 @@ pub struct Counters {
     pub rx_no_descriptor_drops: u64,
     /// Frames dropped because the receive ring or its indices were invalid.
     pub rx_bad_ring: u64,
-    /// Frames that did not fit the posted buffer.
+    /// Frames that needed more descriptors than were posted; also raises RXO.
     pub rx_buffer_too_small: u64,
     /// Frames dropped because the buffer address wraps.
     pub rx_bad_descriptor: u64,
@@ -523,7 +526,8 @@ impl E1000 {
     }
 
     /// Whether a frame would be lost now only because the guest has posted no buffer: the receiver is enabled, the ring
-    /// is valid and RDH == RDT. A caller that can wait keeps the frame and offers it again.
+    /// is valid and RDH == RDT. A caller that can wait keeps the frame and offers it again. A frame that needs more
+    /// descriptors than are posted, but finds at least one, is not covered and is dropped by [`E1000::receive`].
     pub fn rx_full(&self) -> bool {
         self.rctl & RCTL_EN != 0
             && self
@@ -683,9 +687,9 @@ impl E1000 {
         self.peek(reg)
     }
 
-    /// Read `size` (1, 2 or 4) bytes at byte `offset` of BAR 0. Only a 4-byte aligned read of ICR clears it; a
-    /// narrower read of any register has no side effect (unconfirmed (from memory): real hardware needs dword
-    /// accesses). A bad size or an access across a dword reads zero and is counted in [`Counters::bad_access`].
+    /// Read `size` (1, 2 or 4) bytes at byte `offset` of BAR 0. A narrower read reads all 32 bits of the register,
+    /// side effects included (a read of any byte of ICR clears it; 8254x manual 13.2). A bad size or an access across
+    /// a dword reads zero and is counted in [`Counters::bad_access`].
     pub fn mmio_read(&mut self, offset: u64, size: usize) -> u32 {
         let Ok(offset) = u32::try_from(offset) else {
             bump(&mut self.counters.unknown_reads);
@@ -700,22 +704,13 @@ impl E1000 {
             bump(&mut self.counters.bad_access);
             return 0;
         }
-        let reg = offset & !3;
-        if size == 4 {
-            return self.read_dword(reg);
-        }
-        let v = if Self::is_known(reg) {
-            self.peek(reg)
-        } else {
-            bump(&mut self.counters.unknown_reads);
-            0
-        };
+        let v = self.read_dword(offset & !3);
         (v >> (8 * lane)) & width_mask(size)
     }
 
     /// Write `size` (1, 2 or 4) bytes at byte `offset` of BAR 0. A write to TDT, or to TCTL that sets the enable
-    /// bit, drains the transmit ring through `mem`. A narrow write is merged into the register without side
-    /// effects on the other lanes (unconfirmed (from memory): real hardware needs dword accesses).
+    /// bit, drains the transmit ring through `mem`. A write of less than a dword is ignored and counted in
+    /// [`Counters::partial_writes`] (8254x manual 13.2).
     pub fn mmio_write<M: GuestMemory + ?Sized>(
         &mut self,
         mem: &mut M,
@@ -736,14 +731,11 @@ impl E1000 {
             bump(&mut self.counters.bad_access);
             return;
         }
-        let reg = offset & !3;
-        if size == 4 {
-            self.write_dword(mem, reg, value);
+        if size != 4 {
+            bump(&mut self.counters.partial_writes);
             return;
         }
-        let mask = width_mask(size) << (8 * lane);
-        let merged = (self.peek(reg) & !mask) | ((value << (8 * lane)) & mask);
-        self.write_dword(mem, reg, merged);
+        self.write_dword(mem, offset, value);
     }
 
     fn write_dword<M: GuestMemory + ?Sized>(&mut self, mem: &mut M, reg: u32, v: u32) {
@@ -785,16 +777,16 @@ impl E1000 {
                 }
             }
             TIPG => self.tipg = v & 0x3fff_ffff,
-            RDBAL => self.rdbal = v,
+            RDBAL => self.rdbal = v & !0xf,
             RDBAH => self.rdbah = v,
-            RDLEN => self.rdlen = v & 0x000f_ffff,
+            RDLEN => self.rdlen = v & 0x000f_ff80,
             RDH => self.rdh = v & 0xffff,
             RDT => self.rdt = v & 0xffff,
             RDTR => self.rdtr = v & 0xffff,
             RADV => self.radv = v & 0xffff,
-            TDBAL => self.tdbal = v,
+            TDBAL => self.tdbal = v & !0xf,
             TDBAH => self.tdbah = v,
-            TDLEN => self.tdlen = v & 0x000f_ffff,
+            TDLEN => self.tdlen = v & 0x000f_ff80,
             TDH => self.tdh = v & 0xffff,
             TDT => {
                 self.tdt = v & 0xffff;
@@ -832,7 +824,11 @@ impl E1000 {
         let reg = (v >> 16) & 0x1f;
         let addr = (v >> 21) & 0x1f;
         let op = (v >> 26) & 0x3;
-        let mut out = v & 0x0fff_0000 & !0x1000_0000;
+        // bit 29 is the interrupt enable; bit 28, READY, is set below
+        let mut out = v & 0x2fff_0000;
+        if v & 0x2000_0000 != 0 {
+            self.icr |= INT_MDAC;
+        }
         let mut data = 0u16;
         let mut error = addr != 1;
         match op {
@@ -868,13 +864,8 @@ impl E1000 {
                 if self.ioaddr >= REG_BAR_SIZE as u32 || self.ioaddr & 3 != 0 {
                     bump(&mut self.counters.io_bad_address);
                     0
-                } else if size == 4 {
-                    return self.read_dword(self.ioaddr);
-                } else if Self::is_known(self.ioaddr) {
-                    self.peek(self.ioaddr)
                 } else {
-                    bump(&mut self.counters.unknown_reads);
-                    0
+                    self.read_dword(self.ioaddr)
                 }
             }
             _ => {
@@ -898,20 +889,16 @@ impl E1000 {
             bump(&mut self.counters.bad_access);
             return;
         }
-        let mask = if size == 4 {
-            u32::MAX
-        } else {
-            width_mask(size) << (8 * lane)
-        };
+        let mask = width_mask(size) << (8 * lane);
         match offset & !3 {
             0 => self.ioaddr = (self.ioaddr & !mask) | ((value << (8 * lane)) & mask),
             4 => {
                 if self.ioaddr >= REG_BAR_SIZE as u32 || self.ioaddr & 3 != 0 {
                     bump(&mut self.counters.io_bad_address);
+                } else if size != 4 {
+                    bump(&mut self.counters.partial_writes);
                 } else {
-                    let reg = self.ioaddr;
-                    let merged = (self.peek(reg) & !mask) | ((value << (8 * lane)) & mask);
-                    self.write_dword(mem, reg, if size == 4 { value } else { merged });
+                    self.write_dword(mem, self.ioaddr, value);
                 }
             }
             _ => bump(&mut self.counters.io_bad_offset),
