@@ -43,8 +43,10 @@ pub const FLIGHT_SEGMENTS_MIN: usize = 2;
 pub const RETRIES: u32 = 8;
 /// First retransmission timeout, in milliseconds; it doubles up to [`RTO_MAX_MS`].
 pub const RTO_MS: u64 = 1_000;
-/// Largest retransmission timeout.
-pub const RTO_MAX_MS: u64 = 8_000;
+/// Largest retransmission timeout, also the longest interval between probes of a closed window. A maximum may be no less
+/// than 60 s (RFC 6298 section 2, rule 2.5). With [`RETRIES`] a silent guest is reset after about four minutes, over the
+/// 100 s of RFC 9293 section 3.8.3.
+pub const RTO_MAX_MS: u64 = 60_000;
 /// A UDP flow with no datagram for this long is closed.
 pub const UDP_IDLE_MS: u64 = 60_000;
 /// An open TCP connection with no segment and no host data for this long is reset.

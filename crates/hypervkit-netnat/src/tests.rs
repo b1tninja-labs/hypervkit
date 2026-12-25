@@ -1010,3 +1010,85 @@ fn a_reopened_window_resends_the_probe_that_was_not_taken() {
         [0, 1000, 2000, 3000]
     );
 }
+
+#[test]
+fn a_fin_sent_into_a_closed_window_goes_again_when_it_opens() {
+    let mut n = nat();
+    let mut p = Peer::open(&mut n);
+    p.window = 0;
+    p.send(&mut n, ACK, &[], 3);
+    n.sockets_mut().only().eof = true;
+    for now in [4, 5] {
+        for _ in p.take(&mut n, now) {
+            p.send(&mut n, ACK, &[], now);
+        }
+    }
+    p.window = 65535;
+    p.send(&mut n, ACK, &[], 6);
+    let got = p.take(&mut n, 7);
+    assert!(
+        got.iter().any(|g| g.flags & FIN != 0 && g.seq == p.ack),
+        "{got:?}"
+    );
+}
+
+/// RFC 6298 section 2 (2.5) allows a maximum RTO of no less than 60 s, and RFC 9293 section 3.8.3 asks that a
+/// connection be retried for at least 100 s.
+#[test]
+fn a_silent_guest_is_retried_for_at_least_a_hundred_seconds() {
+    let (mut n, mut p) = download(1000);
+    assert_eq!(p.take(&mut n, 10).len(), 1);
+    for now in (1000..=100_000).step_by(100) {
+        assert!(
+            p.take(&mut n, now).iter().all(|g| g.flags & RST == 0),
+            "reset at {now}"
+        );
+    }
+    assert_eq!(n.tcp_flows(), 1);
+}
+
+/// A receiver with a zero window accepts a segment without data only at exactly the next sequence number it expects
+/// (RFC 9293 section 3.10.7.4), so an acknowledgment sent past an unaccepted probe is thrown away.
+#[test]
+fn an_acknowledgment_into_a_closed_window_is_one_the_guest_accepts() {
+    let (mut n, mut p) = download(100_000);
+    p.window = 0;
+    p.send(&mut n, ACK, &[], 3);
+    assert!(p.take(&mut n, 4).is_empty());
+    let now = 4 + limits::RTO_MS;
+    assert_eq!(p.take(&mut n, now)[0].data.len(), 1);
+    p.send(&mut n, ACK, &[], now);
+    p.send(&mut n, ACK | PSH, b"more", now + 1);
+    let got = p.take(&mut n, now + 1);
+    assert_eq!((got.len(), got[0].ack, got[0].seq), (1, p.seq, p.ack));
+}
+
+#[test]
+fn the_reset_of_a_guest_with_a_closed_window_is_one_it_accepts() {
+    let (mut n, mut p) = download(100_000);
+    p.window = 0;
+    p.send(&mut n, ACK, &[], 3);
+    let mut now = 4;
+    let reset = loop {
+        assert!(now < 2_000_000, "never reset");
+        if let Some(g) = p.take(&mut n, now).into_iter().find(|g| g.flags & RST != 0) {
+            break g;
+        }
+        now += 100;
+    };
+    assert_eq!(reset.seq, p.ack);
+}
+
+/// A window that opens shortly before the persist timer runs out: what is then sent gets a whole timeout.
+#[test]
+fn a_window_that_opens_late_does_not_inherit_the_persist_timer() {
+    let (mut n, mut p) = download(100_000);
+    p.window = 0;
+    p.send(&mut n, ACK, &[], 3);
+    assert!(p.take(&mut n, 4).is_empty());
+    p.window = 65535;
+    p.send(&mut n, ACK, &[], 3 + limits::RTO_MS);
+    assert_eq!(p.take(&mut n, 3 + limits::RTO_MS).len(), 4);
+    assert!(p.take(&mut n, 5 + limits::RTO_MS).is_empty());
+    assert_eq!(n.counters().tcp_retransmits, 0);
+}

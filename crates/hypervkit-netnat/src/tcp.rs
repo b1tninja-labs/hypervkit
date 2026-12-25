@@ -218,6 +218,16 @@ impl Flow {
         send(self.mac, self.key, h, &[], data, out);
     }
 
+    /// The sequence number of a segment without data. A closed window accepts only the number the guest expects next
+    /// (RFC 9293 section 3.10.7.4), and `snd_nxt` is past that while a probe is outstanding.
+    fn bare_seq(&self) -> u32 {
+        if self.guest_window == 0 {
+            self.snd_una
+        } else {
+            self.snd_nxt
+        }
+    }
+
     fn syn_ack(&mut self, out: &mut Out) {
         let mut options = vec![2, 4];
         options.extend_from_slice(&limits::MSS.to_be_bytes());
@@ -249,7 +259,7 @@ impl Flow {
         let seq = if self.state == State::Connecting {
             0
         } else {
-            self.snd_nxt
+            self.bare_seq()
         };
         self.emit(seq, flags, &[], out);
     }
@@ -330,7 +340,7 @@ impl Flow {
             if window == 0 {
                 // The guest is alive and full: keep probing.
                 self.retries = 0;
-            } else if self.guest_window == 0 && self.flight() != 0 {
+            } else if self.guest_window == 0 {
                 self.reopened();
             } else if self.flight() != 0
                 && seg.data.is_empty()
@@ -365,7 +375,8 @@ impl Flow {
 
     /// The guest's window has opened again and it has not taken what is in flight, a probe as a rule: that goes again
     /// from `snd_una` at once. Left to the timer it would wait out the backoff, and duplicates cannot bring it back,
-    /// since `recover` covers data in flight at a timeout.
+    /// since `recover` covers data in flight at a timeout. With nothing in flight this only stops the persist timer, so
+    /// that what is sent next gets a whole timeout.
     fn reopened(&mut self) {
         self.resend_head = false;
         self.duplicates = 0;
@@ -674,7 +685,7 @@ impl Flow {
         }
         if self.ack_due && *budget > 0 {
             *budget -= 1;
-            self.emit(self.snd_nxt, ACK, &[], out);
+            self.emit(self.bare_seq(), ACK, &[], out);
         }
         true
     }
