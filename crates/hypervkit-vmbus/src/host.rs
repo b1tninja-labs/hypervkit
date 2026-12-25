@@ -502,7 +502,8 @@ impl Host {
 
     /// Reads, from guest memory, every packet the guest has written to each open probe channel's send ring, records
     /// it, and writes the responder's replies (if any) to the guest's receive ring. Returns the packets read. The
-    /// caller signals the guest if it wants replies seen; this does not.
+    /// caller signals the guest if it wants replies seen, and when [`ProbeStats::space_signals`] rose (the guest was
+    /// waiting for room in its send ring); this does not.
     pub fn poll_probes(&mut self, memory: &mut impl GuestMemory) -> usize {
         // Every pass comes through here, most with nothing to read, so nothing is allocated to find that out: the rings
         // are kept with the probe and built again only when what the channel and its GPADL say has changed.

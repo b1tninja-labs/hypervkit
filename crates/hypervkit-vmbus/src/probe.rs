@@ -589,6 +589,9 @@ pub struct ProbeStats {
     /// Polls that stopped reading packets with the ring not empty because the poll's [`PollBudget`] could not cover
     /// another responder call; the packets stay in the ring for the next poll.
     pub budget_limited_polls: u64,
+    /// Polls that freed the room the guest was waiting for in its send ring ([`Ring::reader_made_room`]); the guest
+    /// is to be signalled for each.
+    pub space_signals: u64,
 }
 
 impl ProbeStats {
@@ -609,6 +612,7 @@ impl ProbeStats {
         add(&mut self.replies_deferred, other.replies_deferred);
         add(&mut self.backpressure_polls, other.backpressure_polls);
         add(&mut self.budget_limited_polls, other.budget_limited_polls);
+        add(&mut self.space_signals, other.space_signals);
     }
 }
 
@@ -771,6 +775,7 @@ impl Probe {
         }
         let mut at = read;
         let mut taken = 0;
+        let mut taken_bytes = 0;
         let mut budget = PollBudget::new();
         loop {
             // The indices before and after one attempt to read: the guest runs while the host reads, so a ring that
@@ -790,6 +795,7 @@ impl Probe {
             let raw = send.read_limited(memory, 1, MAX_PROBE_BYTES);
             let got = raw.len();
             for bytes in raw {
+                taken_bytes += bytes.len() + 8;
                 let next = (at + bytes.len() + 8) % size;
                 let Some(packet) = Packet::from_bytes(at, bytes) else {
                     break;
@@ -814,6 +820,9 @@ impl Probe {
                 }
             }
             break;
+        }
+        if send.reader_made_room(memory, taken_bytes) {
+            self.stats.space_signals = self.stats.space_signals.saturating_add(1);
         }
         if self.pending.is_empty() {
             self.originate(recv, memory, gpadls, &mut budget);

@@ -5130,3 +5130,35 @@ mod legacy_nic {
         assert!(!log.iter().any(|l| l.starts_with("legacy nic")), "{log:?}");
     }
 }
+
+/// Writes the u32 at `offset` of `ring`'s header page, as the guest does.
+fn guest_sets(m: &mut Monitor, ring: &Ring, offset: u64, value: u32) {
+    let at = ring.pages()[0] * 4096 + offset;
+    assert!(hypervkit_mem::GuestMemory::write(
+        &mut Mem(&mut m.memory),
+        at,
+        &value.to_le_bytes()
+    ));
+}
+
+#[test]
+fn a_guest_waiting_for_room_in_its_send_ring_is_signalled_though_nothing_is_replied() {
+    let hv = Fake::new(1);
+    let (mut m, _) = probe_monitor();
+    let (send, _) = open_probe(&mut m, &hv, 3, 0x40, 4);
+    // One data page a side. The guest says it uses the pending send size and waits for 1600 bytes.
+    guest_sets(&mut m, &send, 0x40, 1);
+    guest_sets(&mut m, &send, 0xc, 1600);
+    for txid in [1, 2] {
+        guest_writes(&mut m, &send, txid, &[0x5a; 1500]);
+    }
+    m.service(&hv, WakeReason::Poll);
+    assert_eq!(
+        std::mem::take(&mut *hv.signals.lock().unwrap()),
+        [(0, 2, 3)]
+    );
+    // There was room for that much before this packet, so the guest waits for nothing and is left alone.
+    guest_writes(&mut m, &send, 3, &[0x5a; 100]);
+    m.service(&hv, WakeReason::Poll);
+    assert!(hv.signals.lock().unwrap().is_empty());
+}

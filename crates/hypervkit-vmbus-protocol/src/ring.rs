@@ -171,6 +171,37 @@ impl Ring {
         Some((usize::try_from(write).ok()?, usize::try_from(read).ok()?))
     }
 
+    /// For the reader of this ring, after it took `taken` bytes (each packet and its 8-byte trailer): whether the
+    /// writer was waiting for that room, so the reader signals it. The writer says so with feature bit 0 at +0x40 and
+    /// the bytes it waits for at +0xc; 0 there means it waits for nothing. True only when the free space has just gone
+    /// from no more than that size to more than it, so a writer is signalled once and not at every read
+    /// (`docs/sources.md` S13). The interrupt mask plays no part.
+    #[must_use]
+    pub fn reader_made_room(&self, memory: &impl GuestMemory, taken: usize) -> bool {
+        // The read index is published before the pending size is read, so a writer that sets the size after this look
+        // sees the new index when it checks for room again.
+        fence(Ordering::SeqCst);
+        let word = |offset: u64| {
+            let mut bytes = [0; 4];
+            memory
+                .read(self.head() + offset, &mut bytes)
+                .then(|| u32::from_le_bytes(bytes))
+        };
+        if word(0x40).is_none_or(|bits| bits & 1 == 0) {
+            return false;
+        }
+        let pending = word(0xc).and_then(|size| usize::try_from(size).ok());
+        let (Some(pending @ 1..), Some((write, read))) = (pending, self.indices(memory)) else {
+            return false;
+        };
+        let size = self.data_size();
+        if write >= size || read >= size {
+            return false;
+        }
+        let free = size - (write + size - read) % size;
+        free > pending && free.saturating_sub(taken) <= pending
+    }
+
     /// Bytes `at..at + len` of the data area, wrapping; an unbacked page reads as zeros. `len` is the caller's to
     /// bound.
     #[must_use]
@@ -385,6 +416,47 @@ mod tests {
         assert_eq!(m.read(0x1ffe, 4), Some(vec![1, 2, 3, 4]));
         assert!(m.read(0x2ffe, 4).is_none());
         assert!(!m.write(0x2ffe, &[0; 4]));
+    }
+
+    /// Whether a reader that takes one of the two 1528-byte packets of a one-page ring is to signal its writer, for
+    /// these feature bits, pending send size and interrupt mask.
+    fn signal_after_one(feature: u32, pending: u32, mask: u32) -> [bool; 2] {
+        let (ring, mut mem) = ring(2, 0x500);
+        for _ in 0..2 {
+            assert!(ring.write(&mut mem, &[1; 1500]));
+        }
+        for (offset, value) in [(0x40, feature), (0xc, pending), (8, mask)] {
+            assert!(mem.write((0x500 << 12) + offset, &value.to_le_bytes()));
+        }
+        [(); 2].map(|()| {
+            let taken = ring.read_limited(&mut mem, 1, usize::MAX)[0].len() + 8;
+            ring.reader_made_room(&mem, taken)
+        })
+    }
+
+    #[test]
+    fn the_reader_signals_a_waiting_writer_once_when_the_room_it_wants_appears() {
+        // 1040 bytes are free with both packets in the ring, 2568 after one read and all 4096 after the second.
+        assert_eq!(signal_after_one(1, 1040, 0), [true, false]);
+        assert_eq!(signal_after_one(1, 2567, 0), [true, false]);
+        assert_eq!(signal_after_one(1, 2568, 0), [false, true]);
+        assert_eq!(signal_after_one(1, 4096, 0), [false, false]);
+        assert_eq!(
+            signal_after_one(1, 1039, 0),
+            [false, false],
+            "there was room already"
+        );
+        assert_eq!(
+            signal_after_one(1, 1600, 1),
+            [true, false],
+            "the mask plays no part"
+        );
+        assert_eq!(signal_after_one(1, 0, 0), [false, false], "nobody waits");
+        assert_eq!(
+            signal_after_one(0, 1600, 0),
+            [false, false],
+            "the writer does not use the size"
+        );
     }
 
     #[test]

@@ -102,12 +102,15 @@ impl Monitor {
     }
 
     /// Reads what the guest wrote to each open probe channel, collects the records and, for a probe whose responder
-    /// wrote replies, signals the guest as the IC path does.
+    /// wrote replies or whose reading freed the room the guest was waiting for, signals the guest as the IC path does.
     fn service_probes(&mut self, hv: &impl Hypervisor) {
         if self.probes_open.is_empty() {
             return;
         }
-        let sent = |host: &Host, id: ChannelId| host.probe_stats(id).map_or(0, |s| s.replies_sent);
+        let sent = |host: &Host, id: ChannelId| {
+            host.probe_stats(id)
+                .map_or(0, |s| s.replies_sent.saturating_add(s.space_signals))
+        };
         // Kept from pass to pass so that an idle pass allocates nothing.
         self.probe_sent.clear();
         self.probe_sent

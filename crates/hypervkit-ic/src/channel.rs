@@ -560,10 +560,15 @@ impl IcChannel {
         if self.stage < 1 {
             return;
         }
-        for packet in self
+        let packets = self
             .send
-            .read_limited(memory, MAX_PACKETS_PER_PASS, MAX_PACKET_BYTES)
-        {
+            .read_limited(memory, MAX_PACKETS_PER_PASS, MAX_PACKET_BYTES);
+        // A guest that found its send ring full waits to be told of the room this read made.
+        let taken = packets.iter().map(|p| p.len() + 8).sum();
+        if self.send.reader_made_room(memory, taken) {
+            log.push(signal(self.relid));
+        }
+        for packet in packets {
             self.packets_read += 1;
             let log_it = self.logged_packets < MAX_LOGGED_PACKETS;
             if log_it {

@@ -1402,3 +1402,41 @@ fn without_the_policy_or_under_the_linux_profile_the_negotiation_timing_is_uncha
     }
 }
 // ---- immediate negotiation: end ----
+
+#[test]
+fn a_guest_waiting_for_room_in_its_send_ring_is_signalled_when_a_pass_frees_it() {
+    let (mut channel, mut memory, send, _, mut results, mut signals) =
+        negotiated(IcKind::Heartbeat, (3, 0));
+    let header = send.pages()[0] * 4096;
+    assert!(GuestMemory::write(
+        &mut memory,
+        header + 0x40,
+        &1u32.to_le_bytes()
+    ));
+    // Three pages of data: two 4000-byte packets leave less than the 8000 bytes waited for.
+    assert!(GuestMemory::write(
+        &mut memory,
+        header + 0xc,
+        &8000u32.to_le_bytes()
+    ));
+    for _ in 0..2 {
+        assert!(send.write(&mut memory, &[0; 4000]));
+    }
+    let before = signals.0.len();
+    step(
+        &mut channel,
+        &mut memory,
+        Duration::from_secs(9),
+        &mut results,
+        &mut signals,
+    );
+    assert_eq!(signals.0[before..], [2]);
+    step(
+        &mut channel,
+        &mut memory,
+        Duration::from_secs(10),
+        &mut results,
+        &mut signals,
+    );
+    assert_eq!(signals.0.len(), before + 1, "once");
+}
