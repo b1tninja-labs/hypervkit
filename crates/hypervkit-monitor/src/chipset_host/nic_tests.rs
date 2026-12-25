@@ -104,3 +104,33 @@ fn without_a_nic_irq_the_line_is_ignored() {
     assert_eq!(vectors(&mut h), []);
     assert_eq!(h.nic_irqs(), 0);
 }
+
+/// With the external-interrupt route the PIC acknowledges at `sync`, before the processor can take the vector. A guest
+/// that masks the line in between (with `IF` clear) must not get it, and must get it when it unmasks.
+#[test]
+fn a_vector_waiting_for_the_processor_is_withdrawn_when_the_guest_masks_the_line() {
+    let mut h = host(true).with_extint_delivery();
+    h.set_nic_line(true);
+    let _ = h.sync();
+    assert_eq!(h.peek_extint(), Some(0x2b));
+    outb(&mut h, 0xa1, 0x08);
+    let _ = h.sync();
+    assert_eq!(h.peek_extint(), None, "masked before the processor took it");
+    outb(&mut h, 0xa1, 0x00);
+    let _ = h.sync();
+    assert_eq!(h.peek_extint(), Some(0x2b), "the level is still there");
+}
+
+#[test]
+fn a_vector_waiting_for_the_processor_is_withdrawn_when_the_line_falls() {
+    let mut h = host(true).with_extint_delivery();
+    h.set_nic_line(true);
+    let _ = h.sync();
+    h.set_nic_line(false);
+    let _ = h.sync();
+    assert_eq!(h.peek_extint(), None);
+    // Nothing is left in service: the next assertion is delivered.
+    h.set_nic_line(true);
+    let _ = h.sync();
+    assert_eq!(h.peek_extint(), Some(0x2b));
+}

@@ -284,7 +284,7 @@ pub use msr::{
     MSR_ACTION_ENTRY_SIZE, MsrAccess, MsrAction, MsrActionEntry, PROPERTY_MSR_ACTION_LIST,
     PROPERTY_X64_MSR_EXIT_BITMAP, REG_DELIVERABILITY_NOTIFICATIONS, REG_INTERNAL_ACTIVITY_STATE,
     REG_INTERRUPT_STATE, REG_PENDING_EVENT, REG_PENDING_INTERRUPTION, encode_action_list,
-    pending_external_interrupt, pending_gp_fault,
+    pending_external_interrupt, pending_gp_fault, pending_page_fault,
 };
 pub use regs::{
     CODE_SELECTOR, CODE32_ATTRIBUTES, CR0_PROTECTED, DATA_SELECTOR, DATA32_ATTRIBUTES, Entry32,

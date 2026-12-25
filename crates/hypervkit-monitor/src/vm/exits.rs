@@ -353,8 +353,11 @@ impl Monitor {
         let (route, memory) = self.route();
         let mut memory = GuestStringMemory(memory);
         let mut ports = MonitorPorts(route);
-        answer_string_io(hv, vp, next, ctx, &mut memory, &mut ports)
-            .map(|answered| answered.map(|_summary| ()))
+        let answered = answer_string_io(hv, vp, next, ctx, &mut memory, &mut ports)?;
+        if vp == 0 && answered.is_ok_and(|summary| summary.page_fault) {
+            self.fault_pending = true;
+        }
+        Ok(answered.map(|_summary| ()))
     }
 
     /// An MSR exit, answered from the table in `crate::msr`; `None` when the table does not cover the access.

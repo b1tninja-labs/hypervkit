@@ -339,8 +339,8 @@ mod adapter {
     use crate::vm::Ending;
     use crate::vm::monitor::{Monitor, Step};
     use hypervkit_whv::{
-        EXIT_IO_PORT, ExitContext, GuestMemory, InterruptControl, Run, SegmentInfo, TranslateFlags,
-        TranslateResult, Translation,
+        EXIT_IO_PORT, ExitContext, GuestMemory, InterruptControl, REG_PENDING_EVENT, Run,
+        SegmentInfo, TranslateFlags, TranslateResult, Translation,
     };
     use std::sync::{Arc, Mutex};
 
@@ -720,7 +720,8 @@ mod adapter {
             done,
             StringIoSummary {
                 elements: 256,
-                cap_reached: false
+                cap_reached: false,
+                page_fault: false
             }
         );
         assert_eq!(dev.ins, 256);
@@ -819,7 +820,8 @@ mod adapter {
             done,
             StringIoSummary {
                 elements: MAX_STRING_ELEMENTS,
-                cap_reached: true
+                cap_reached: true,
+                page_fault: false
             }
         );
         assert_eq!(dev.ins, u32::try_from(MAX_STRING_ELEMENTS).unwrap());
@@ -1139,7 +1141,7 @@ mod adapter {
         }
 
         #[test]
-        fn a_page_that_does_not_translate_ends_the_run_without_a_partial_element() {
+        fn a_page_that_does_not_translate_faults_the_guest_with_the_progress_kept() {
             let hv = paged(&[(0x10, 1)]);
             let mut mem = Paged::with(&[1]);
             let mut dev = Dev {
@@ -1147,12 +1149,58 @@ mod adapter {
                 ..Dev::default()
             };
             let c = Ctx::ins(2, 0x1f0, true, 4, 0x1_0ffd);
-            let why = answer(&hv, &c, &mut mem, &mut dev).unwrap_err();
-            assert!(why.contains("PageNotPresent"), "{why}");
-            assert!(why.contains("after 1 of 4"), "{why}");
+            answer(&hv, &c, &mut mem, &mut dev).unwrap().unwrap();
             assert_eq!(mem.byte(0x1ffd), Some(&0x01));
-            assert_eq!(mem.byte(0x1fff), Some(&0));
-            assert_eq!(hv.writes(), 0);
+            assert_eq!(mem.byte(0x1fff), Some(&0), "no partial element");
+            assert_eq!(
+                dev.ins, 1,
+                "the port is not read for the element that faults"
+            );
+            // `#PF` for a supervisor write to a page that is not present; `Rip` stays on the instruction.
+            assert_eq!(
+                hv.last(),
+                [
+                    (reg::RCX, 3),
+                    (reg::RDI, 0x1_0fff),
+                    (reg::CR2, 0x1_1000),
+                    (REG_PENDING_EVENT, page_fault_event(2)),
+                ]
+            );
+        }
+
+        #[test]
+        fn outs_from_a_page_that_does_not_translate_faults_the_guest_as_a_read_from_ring_3() {
+            let hv = paged(&[]);
+            let mut mem = Paged::with(&[1]);
+            let mut dev = Dev::default();
+            let mut c = Ctx::outs(2, 0x1f0, true, 2, 0x1_0000);
+            c.state |= 3; // CPL 3
+            answer(&hv, &c, &mut mem, &mut dev).unwrap().unwrap();
+            assert!(dev.outs.is_empty());
+            assert_eq!(
+                hv.last(),
+                [
+                    (reg::RCX, 2),
+                    (reg::RSI, 0x1_0000),
+                    (reg::CR2, 0x1_0000),
+                    (REG_PENDING_EVENT, page_fault_event(4)),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_page_fault_through_the_monitor_holds_back_the_next_external_interrupt() {
+            let hv = paged(&[]);
+            let mut m = monitor();
+            let c = Ctx::outs(1, 0x3f8, true, 1, 0x300);
+            assert_eq!(m.handle_exit(&hv, 0, &c.exit()), Step::Continue);
+            assert!(m.fault_pending);
+            assert!(hv.last().iter().all(|w| w.0 != reg::RIP));
+        }
+
+        /// The low 64 bits of the pending-event register for `#PF` with `code`.
+        fn page_fault_event(code: u64) -> u64 {
+            1 | (1 << 8) | (14 << 16) | (code << 32)
         }
 
         #[test]

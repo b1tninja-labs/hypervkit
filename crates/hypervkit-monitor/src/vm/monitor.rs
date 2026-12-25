@@ -143,6 +143,8 @@ pub(crate) struct Monitor {
     // ---- extint: begin (own block) ----
     /// The clock time of the last cancel of processor 0 for an external interrupt (`vm::extint`).
     pub(crate) extint_last_stop: Option<Duration>,
+    /// Processor 0 was given a page fault it may not have taken yet: an external interrupt must not be written over it.
+    pub(crate) fault_pending: bool,
     // ---- extint: end ----
     // ---- control: begin (own block) ----
     /// The `Control` seam, when [`Vm::control`] attached it.
@@ -224,6 +226,7 @@ impl Monitor {
             // ---- mmio_string: end ----
             // ---- extint: begin (own block) ----
             extint_last_stop: None,
+            fault_pending: false,
             // ---- extint: end ----
             // ---- control: begin (own block) ----
             control: None,

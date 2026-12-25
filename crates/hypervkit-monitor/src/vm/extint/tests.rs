@@ -9,8 +9,8 @@ use crate::clock::ManualClock;
 use hypervkit_whv::{
     DELIVERABILITY_INTERRUPT_NOTIFICATION, EXIT_INTERRUPT_WINDOW, ExitContext, GuestMemory,
     HResult, INTERNAL_ACTIVITY_HALT_SUSPEND, InterruptControl, REG_DELIVERABILITY_NOTIFICATIONS,
-    REG_INTERNAL_ACTIVITY_STATE, REG_INTERRUPT_STATE, REG_PENDING_INTERRUPTION, RegisterValue, Run,
-    pending_external_interrupt, reg,
+    REG_INTERNAL_ACTIVITY_STATE, REG_INTERRUPT_STATE, REG_PENDING_EVENT, REG_PENDING_INTERRUPTION,
+    RegisterValue, Run, pending_external_interrupt, reg,
 };
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,6 +23,7 @@ struct Fake {
     interrupt_state: Mutex<u64>,
     pending: Mutex<u64>,
     activity: Mutex<u64>,
+    event: Mutex<u64>,
     fail_reads: bool,
     fail_writes: bool,
     reads: Mutex<u32>,
@@ -38,6 +39,7 @@ impl Fake {
             interrupt_state: Mutex::new(0),
             pending: Mutex::new(0),
             activity: Mutex::new(0),
+            event: Mutex::new(0),
             fail_reads: false,
             fail_writes: false,
             reads: Mutex::new(0),
@@ -92,6 +94,7 @@ impl Hypervisor for Fake {
                     REG_INTERRUPT_STATE => *self.interrupt_state.lock().unwrap(),
                     REG_PENDING_INTERRUPTION => *self.pending.lock().unwrap(),
                     REG_INTERNAL_ACTIVITY_STATE => *self.activity.lock().unwrap(),
+                    REG_PENDING_EVENT => *self.event.lock().unwrap(),
                     _ => 0,
                 })
             })
@@ -610,4 +613,24 @@ fn an_ide_vector_waits_for_a_processor_that_cannot_take_it_and_nien_keeps_it_fro
     let hv = Fake::new(IF | 2);
     m.deliver_extint(&hv, Some(0));
     assert!(hv.writes().is_empty() && hv.cancels().is_empty());
+}
+
+#[test]
+fn an_interrupt_is_not_written_over_a_page_fault_the_processor_has_not_taken() {
+    let (mut m, _clock) = monitor_with(1);
+    let hv = Fake::new(IF);
+    *hv.event.lock().unwrap() = 1;
+    m.fault_pending = true;
+    m.deliver_extint(&hv, Some(0));
+    assert!(
+        hv.writes()
+            .iter()
+            .flatten()
+            .all(|w| w.0 != REG_PENDING_INTERRUPTION)
+    );
+    assert_eq!(queued(&m), Some(0x20), "it waits");
+    *hv.event.lock().unwrap() = 0;
+    m.deliver_extint(&hv, Some(0));
+    assert_eq!(queued(&m), None);
+    assert!(!m.fault_pending);
 }

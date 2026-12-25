@@ -1174,6 +1174,18 @@ impl ChipsetHost {
                 l.pic.lower_irq(irq);
             }
         }
+        // The PIC acknowledges here, ahead of the processor: take back what the guest has masked, or what is gone, since.
+        if let Some(e) = l.extint.as_mut() {
+            let pic = &mut l.pic;
+            let counts = &mut l.counts;
+            e.queue.retain(|&vector| {
+                let gone = pic.retract(vector);
+                if gone {
+                    counts.pic_deliveries = counts.pic_deliveries.saturating_sub(1);
+                }
+                !gone
+            });
+        }
         for _ in 0..MAX_ACKS_PER_SYNC {
             if !l.pic.intr_pending() {
                 break;

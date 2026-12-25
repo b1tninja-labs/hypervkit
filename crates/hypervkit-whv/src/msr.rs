@@ -84,6 +84,19 @@ pub fn pending_gp_fault() -> crate::RegisterValue {
     crate::RegisterValue(bytes)
 }
 
+/// The value of [`REG_PENDING_EVENT`] that injects `#PF` with `error_code` for the linear address `address`: the layout of
+/// [`pending_gp_fault`] with vector 14, `ErrorCode` in bytes 4 to 7 and `ExceptionParameter` (the faulting address) in
+/// bytes 8 to 15. That `ExceptionParameter` reaches `CR2` is **unconfirmed**, so a caller writes `CR2` as well.
+#[must_use]
+pub fn pending_page_fault(error_code: u32, address: u64) -> crate::RegisterValue {
+    let mut bytes = [0u8; 16];
+    let first: u32 = 1 | (1 << 8) | (14 << 16);
+    bytes[..4].copy_from_slice(&first.to_le_bytes());
+    bytes[4..8].copy_from_slice(&error_code.to_le_bytes());
+    bytes[8..].copy_from_slice(&address.to_le_bytes());
+    crate::RegisterValue(bytes)
+}
+
 /// `WHvRegisterPendingInterruption` on x64 (`WinHvPlatformDefs.h:312`; the layout is `WHV_X64_PENDING_INTERRUPTION_REGISTER`,
 /// :974-989): the interruption the processor takes at its next entry. Read it before writing: one already pending is not
 /// to be overwritten.

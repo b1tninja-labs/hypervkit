@@ -127,6 +127,22 @@ impl Chip {
         }
     }
 
+    /// Undoes [`Chip::accept`] for input `i` when the request is masked or, for a level input, its line has fallen. An edge
+    /// is latched again.
+    fn retract(&mut self, i: u8, masked_above: bool) -> bool {
+        let bit = 1u8 << i;
+        let level = (self.elcr | self.force_level) & bit != 0;
+        let fallen = level && self.line & bit == 0;
+        if !(masked_above || self.imr & bit != 0 || fallen) {
+            return false;
+        }
+        self.isr &= !bit;
+        if !level {
+            self.irr_edge |= bit;
+        }
+        true
+    }
+
     fn highest_in_service(&self) -> Option<u8> {
         (1..=8u8)
             .map(|p| (self.lowest + p) & 7)
@@ -339,6 +355,29 @@ impl Pic8259 {
     /// `None` instead because the caller only acknowledges after seeing [`intr_pending`](Pic8259::intr_pending).
     pub fn acknowledge(&mut self) -> Option<u8> {
         self.intr_vector()
+    }
+
+    /// Takes back an acknowledge whose `vector` the processor has not taken, if the guest has since masked the line or a
+    /// level line has fallen: a processor acknowledges only when it takes the interrupt, so this one never happened.
+    /// True when it was taken back; the caller then drops the vector. That a real 8259A behaves so is **unconfirmed**
+    /// (from memory: it chooses the vector at the acknowledge cycle).
+    pub fn retract(&mut self, vector: u8) -> bool {
+        let found = (0..2).find_map(|chip| {
+            let n = vector.checked_sub(self.chips[chip].vector_base)?;
+            (n < 8).then_some((chip, n))
+        });
+        let Some((chip, n)) = found else {
+            return false;
+        };
+        let cascade_masked = chip == 1 && self.chips[0].imr & 0x04 != 0;
+        if !self.chips[chip].retract(n, cascade_masked) {
+            return false;
+        }
+        if chip == 1 && self.chips[1].isr == 0 {
+            self.chips[0].isr &= !0x04;
+        }
+        self.sync_cascade();
+        true
     }
 
     /// The vector an acknowledge would return for line `irq` (0 to 15): the chip's ICW2 base plus the input number.

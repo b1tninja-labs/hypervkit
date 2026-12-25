@@ -22,7 +22,10 @@
 //!   with paging on (`CR0.PG`) it is a linear address (cut to 32 bits outside 64-bit mode) and each 4 KiB page of it
 //!   is translated through the processor's page tables (`WHvTranslateGva`, validating the access and asking for the
 //!   accessed and dirty bits to be set; that WHP sets them is **unconfirmed**). gnumach's IDE driver needs this
-//!   (`docs/targets/legacy.md` 16.12). A page that does not translate ends the run; no page fault is injected.
+//!   (`docs/targets/legacy.md` 16.12). A page that is not present, or that the access may not use, is the guest's to
+//!   handle: the elements already moved stay moved, `Rcx` and `Rsi` or `Rdi` say what is left, `Rip` stays on the
+//!   instruction and a page fault is injected (`CR2` and the error code; the layout of the pending event and what WHP
+//!   reports for these cases are **unconfirmed** against a partition). Any other translation failure ends the run.
 //! * An element is refused with [`StringIoStatus::OffsetWrap`] when its offset would pass the top of the address width
 //!   (or below zero with the direction flag set) instead of wrapping silently.
 //! * At most [`MAX_STRING_ELEMENTS`] elements move per call. A larger `rep` count ends in
@@ -33,7 +36,8 @@
 
 use super::hypervisor::Hypervisor;
 use hypervkit_whv::{
-    HResult, IoPortContext, RegisterValue, SegmentOverride, TranslateFlags, TranslateResult, reg,
+    HResult, IoPortContext, REG_PENDING_EVENT, RegisterValue, SegmentOverride, TranslateFlags,
+    TranslateResult, pending_page_fault, reg,
 };
 
 /// The most elements one call moves. The host's choice, not an observed value: 4096 elements of at most 4 bytes is
@@ -105,8 +109,8 @@ pub enum StringIoStatus {
     /// The next element's offset would wrap the address width; nothing at that element was touched. The caller
     /// should treat it as a general-protection fault (the processor would fault on a segment limit) or end the run.
     OffsetWrap,
-    /// Guest memory refused the access at `addr`. The caller should inject a page fault or end the run. For an `ins`
-    /// the port was already read for that element, so `device_read_lost` is true and that value is gone.
+    /// Guest memory refused the access at `addr`. The caller should inject a page fault or end the run. When an `ins`
+    /// passed [`StringMemory::probe_write`] and its write still failed, `device_read_lost` is true and that value is gone.
     MemoryFault {
         /// The address handed to the memory trait.
         addr: u64,
@@ -148,6 +152,14 @@ pub trait StringMemory {
     /// # Errors
     /// [`MemFault`] when any byte is outside guest memory; nothing is written.
     fn write(&mut self, addr: u64, data: &[u8]) -> Result<(), MemFault>;
+    /// Whether a write of `len` bytes at `addr` can go ahead, asked before an `ins` reads the port so that a fault loses
+    /// nothing. The default says yes and leaves [`StringMemory::write`] to refuse.
+    ///
+    /// # Errors
+    /// [`MemFault`] when the write would be refused.
+    fn probe_write(&mut self, _addr: u64, _len: usize) -> Result<(), MemFault> {
+        Ok(())
+    }
 }
 
 /// The device behind the port.
@@ -210,6 +222,13 @@ pub fn run_string_io(
             let value = u32::from_le_bytes(buf);
             dev.port_out(req.port, req.size, value);
         } else {
+            if mem.probe_write(addr, usize::from(req.size)).is_err() {
+                status = StringIoStatus::MemoryFault {
+                    addr,
+                    device_read_lost: false,
+                };
+                break;
+            }
             let value = dev.port_in(req.port, req.size);
             let all = value.to_le_bytes();
             let bytes = &all[..usize::from(req.size)];
@@ -338,6 +357,8 @@ pub struct StringIoSummary {
     pub elements: u64,
     /// [`MAX_STRING_ELEMENTS`] moved and more remain: `RIP` was left on the instruction.
     pub cap_reached: bool,
+    /// A page fault was injected: `RIP` was left on the instruction.
+    pub page_fault: bool,
 }
 
 /// `RFLAGS.DF` (bit 10).
@@ -348,11 +369,12 @@ const CR0_PG: u64 = 1 << 31;
 /// Answers one string I/O exit of processor `vp`: reads `RFLAGS` and `CR0`, builds the request, runs it against `mem` and
 /// `dev`, then writes back `Rcx` (with `rep`), `Rsi` or `Rdi`, and `Rip` (advanced to `next_rip` only when the
 /// instruction finished; left alone after a [`StringIoStatus::CapReached`] so the guest re-executes it with the
-/// remaining count, **unconfirmed** against WHP).
+/// remaining count, **unconfirmed** against WHP). A page the guest's tables do not allow writes back the same registers,
+/// `CR2` and a pending `#PF`.
 ///
 /// `Ok(Err(_))` is a failed register read or write; `Err(text)` is an exit that cannot be answered (a refused request,
-/// an offset wrap, a memory fault or, with paging on, a page that does not translate) and ends the run. Nothing is
-/// written back in that case: the guest state a fault leaves is not resumed.
+/// an offset wrap, a memory fault or, with paging on, a translation failure that is not the guest's page fault) and ends
+/// the run. Nothing is written back in that case: the guest state is not resumed.
 ///
 /// # Errors
 /// As above, the `Err` text.
@@ -392,11 +414,16 @@ pub(crate) fn answer_string_io(
         };
         run_string_io(&req, &mut paged, dev)
     };
+    let mut fault = None;
     let finished = match out.status {
         StringIoStatus::Complete => true,
         StringIoStatus::CapReached => false,
+        StringIoStatus::MemoryFault { .. } if failed.as_ref().is_some_and(|f| f.page.is_some()) => {
+            fault = failed.and_then(|f| f.page);
+            false
+        }
         stopped => {
-            let why = failed.map_or_else(String::new, |f| format!(" ({f})"));
+            let why = failed.map_or_else(String::new, |f| format!(" ({})", f.why));
             return Err(format!(
                 "string I/O on port {:#x} stopped after {} of {} elements: {stopped:?}{why}",
                 req.port,
@@ -417,9 +444,18 @@ pub(crate) fn answer_string_io(
     if finished {
         writes.push((reg::RIP, RegisterValue::from_u64(next_rip)));
     }
+    if let Some(page) = fault {
+        // Error code: bit 0 the page was present, bit 1 a write, bit 2 from ring 3.
+        let code = u32::from(page.present)
+            | (u32::from(!req.write) << 1)
+            | (u32::from(ctx.execution_state & 3 == 3) << 2);
+        writes.push((reg::CR2, RegisterValue::from_u64(page.linear)));
+        writes.push((REG_PENDING_EVENT, pending_page_fault(code, page.linear)));
+    }
     Ok(hv.set_registers(vp, &writes).map(|()| StringIoSummary {
         elements: out.done,
-        cap_reached: !finished,
+        cap_reached: out.status == StringIoStatus::CapReached,
+        page_fault: fault.is_some(),
     }))
 }
 
@@ -432,8 +468,21 @@ struct Paged<'a, H: Hypervisor> {
     physical: &'a mut dyn StringMemory,
     /// The last page translated (linear page, physical page), so a `rep` costs one translation per page.
     last: Option<(u64, u64)>,
-    /// Why the last translation failed, for the text that ends the run.
-    failed: &'a mut Option<String>,
+    /// Why the last translation failed.
+    failed: &'a mut Option<Failed>,
+}
+
+/// A failed translation: the text that ends the run, or the page fault the guest is to take.
+struct Failed {
+    why: String,
+    page: Option<PageFault>,
+}
+
+#[derive(Clone, Copy)]
+struct PageFault {
+    linear: u64,
+    /// The page is mapped but the access is not allowed.
+    present: bool,
 }
 
 /// The pieces of one element: its physical address and length, the second only when it straddles a page.
@@ -446,16 +495,28 @@ impl<H: Hypervisor> Paged<'_, H> {
             Some((from, to)) if from == page => return Ok(to | (linear & 0xfff)),
             _ => {}
         }
+        let mut fault = None;
         let why = match self.hv.translate_gva(self.vp, linear, self.flags) {
             Ok(t) if t.result == TranslateResult::Success => {
                 let to = t.gpa & !0xfff;
                 self.last = Some((page, to));
                 return Ok(to | (linear & 0xfff));
             }
-            Ok(t) => format!("linear {linear:#x} did not translate: {:?}", t.result),
+            Ok(t) => {
+                if matches!(
+                    t.result,
+                    TranslateResult::PageNotPresent | TranslateResult::PrivilegeViolation
+                ) {
+                    fault = Some(PageFault {
+                        linear,
+                        present: t.result == TranslateResult::PrivilegeViolation,
+                    });
+                }
+                format!("linear {linear:#x} did not translate: {:?}", t.result)
+            }
             Err(e) => format!("translating linear {linear:#x}: {e:?}"),
         };
-        *self.failed = Some(why);
+        *self.failed = Some(Failed { why, page: fault });
         Err(MemFault)
     }
 
@@ -500,6 +561,10 @@ impl<H: Hypervisor> StringMemory for Paged<'_, H> {
             self.physical.write(next, tail)?;
         }
         Ok(())
+    }
+
+    fn probe_write(&mut self, addr: u64, len: usize) -> Result<(), MemFault> {
+        self.pieces(addr, len).map(drop)
     }
 }
 

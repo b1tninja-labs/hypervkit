@@ -41,7 +41,7 @@ use super::{Hypervisor, Monitor};
 use hypervkit_whv::{
     DELIVERABILITY_INTERRUPT_NOTIFICATION, INTERNAL_ACTIVITY_HALT_SUSPEND,
     REG_DELIVERABILITY_NOTIFICATIONS, REG_INTERNAL_ACTIVITY_STATE, REG_INTERRUPT_STATE,
-    REG_PENDING_INTERRUPTION, RegisterValue, pending_external_interrupt, reg,
+    REG_PENDING_EVENT, REG_PENDING_INTERRUPTION, RegisterValue, pending_external_interrupt, reg,
 };
 use std::time::Duration;
 
@@ -57,6 +57,8 @@ const RFLAGS_IF: u64 = 1 << 9;
 const INTERRUPT_SHADOW: u64 = 1;
 /// `WHV_X64_PENDING_INTERRUPTION_REGISTER.InterruptionPending`.
 const INTERRUPTION_PENDING: u64 = 1;
+/// `WHV_X64_PENDING_EXCEPTION_EVENT.EventPending`.
+const EVENT_PENDING: u64 = 1;
 
 /// Whether a processor with these register values can take an external interrupt now.
 pub(crate) const fn can_take_external_interrupt(
@@ -122,7 +124,16 @@ impl Monitor {
                 return;
             }
         };
-        if can_take_external_interrupt(rflags, interrupt_state, pending) {
+        if self.fault_pending {
+            // An exception the processor has not entered yet goes first; reading the register says whether it has.
+            let event = hv.get_registers(0, &[REG_PENDING_EVENT]);
+            let Ok([event]) = event.as_deref() else {
+                extint.failed("reading the pending event");
+                return;
+            };
+            self.fault_pending = event.as_u64() & EVENT_PENDING != 0;
+        }
+        if !self.fault_pending && can_take_external_interrupt(rflags, interrupt_state, pending) {
             let mut writes = vec![(
                 REG_PENDING_INTERRUPTION,
                 RegisterValue::from_u64(pending_external_interrupt(vector)),
