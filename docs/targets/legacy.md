@@ -1962,3 +1962,18 @@ The tick rate could not be compared, because the guest did not run the same work
 The fix keeps the late acknowledge. A vector processor 0 could not take stays the next one while the PIC could still serve it (`ChipsetHost::extint_held`, `Pic8259::acknowledge_irq`), so a tick that comes later nests after it and does not replace it.
 
 Not established: that a partition boots with the fix (no run); why no interrupt-window exit arrives, which is what makes delivery this late; and how much of the fall in injected interrupts is this, since the failed run did different work.
+
+### 16.81 With the fix of 16.80 the guest boots and `apt-get update` finishes (2026-12-25, one partition, owner's word in chat)
+
+Release build of a `git archive` copy of `e8f3614`, same command line, driver script and 420 s deadline as 16.77. The login prompt came at 158 s, `root` logged in, name resolution and the `wget` download worked, and `apt-get update` printed `Fetched 16.0 MB in 39s (411 kB/s)` and exited 0 (16.77: 59 s, 273 kB/s). No `irq timeout` and no `was stuck` line. One run each, so the difference in download time is not explained.
+
+| Counter | 16.77 (`bb7b588`) | this run |
+|---|---|---|
+| exits | 1,049,973 | 1,059,921 |
+| external interrupts injected | 59,339 | 53,888 |
+| deferred | 47,457 | 44,015 |
+| stops requested | 19,932 | 26,909 |
+| card frames dropped, received and sent | 0, 0 | 0, 0 |
+| NAT TCP retransmits, timeouts | 0, 0 | 1, 0 |
+
+This confirms that the boot failure of 16.79 is gone. The guest's tick rate was not measured: the run logs no guest clock, and the injected count is a total over all lines. Whether the fewer injections are the merged ticks of the late acknowledge is not established.
