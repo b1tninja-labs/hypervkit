@@ -161,6 +161,26 @@ fn a_ring_the_guest_programmed_badly_refuses_every_frame() {
     assert!(d.nic.receive(&frame(MAC, 60)));
 }
 
+/// netdde's `ei_receive` reads at most 9 frames and then acknowledges PRX and RXE. PRX is an event, not the level of
+/// the ring: the frames left behind raise nothing until another one arrives (as a real 8390, unconfirmed (from memory)).
+#[test]
+fn frames_left_after_the_receive_acknowledgment_wait_for_the_next_arrival() {
+    let mut d = started(0x04, [0; 8]);
+    d.out(0x0f, 0x3f);
+    for i in 0..12 {
+        assert!(d.nic.receive(&frame(MAC, 60 + i)));
+    }
+    assert_eq!(d.rx_poll_at_most(9).len(), 9);
+    d.out(7, 0x05);
+    assert!(
+        !d.nic.irq_asserted(),
+        "three unread frames must not raise PRX"
+    );
+    assert!(d.nic.receive(&frame(MAC, 100)));
+    assert!(d.nic.irq_asserted());
+    assert_eq!(d.rx_poll_at_most(9).len(), 4);
+}
+
 #[test]
 fn would_overflow_is_true_exactly_while_the_ring_has_no_room() {
     let mut d = started(0x04, [0; 8]);

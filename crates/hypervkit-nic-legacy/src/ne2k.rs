@@ -18,8 +18,9 @@
 //!   from a hash taking `crc >> 29` as the byte and `(crc >> 26) & 7` as the bit, CR 0x20, then RCR 0x04
 //!   (broadcast), 0x0c (broadcast and multicast) or 0x1c (also promiscuous).
 //! * **unconfirmed (from memory)** - everything else, the usual DP8390/NS8390 behaviour as the Linux 2.6 `8390.c`
-//!   core uses it (`ei_start_xmit`, `ei_interrupt`, `ei_receive`, `ei_rx_overrun`), none of which was decompiled. Each
-//!   such item says so and names the driver path that would test it.
+//!   core uses it (`ei_start_xmit`, `ei_interrupt`, `ei_receive`, `ei_rx_overrun`). Each such item says so and names
+//!   the driver path that would test it. `ei_receive` (`FUN_08054b70`) and `ei_interrupt` (`FUN_08055520`) have been
+//!   decompiled since; the items have not all been checked against them.
 //!
 //! # Caps (the host's choice, not an observed value)
 //!
@@ -807,9 +808,13 @@ impl Ne2k {
     }
 
     /// Raise the receive interrupt again for frames still unread in a full ring, for a caller that is holding a frame
-    /// back. A driver may read only some of the ring on one interrupt and wait for the next arrival to read on
-    /// (unconfirmed (from memory): `ei_receive` stops after a fixed number of frames), and no arrival can happen while
-    /// the caller waits for room.
+    /// back. **Not behaviour of a real card**, which sets PRX only when a frame arrives: it stands in for the arrivals
+    /// (and the overwrite interrupt) the wire would have gone on delivering while the caller keeps the frame to itself.
+    /// netdde's `ei_receive` (`FUN_08054b70`) reads at most 9 frames and then acknowledges PRX and RXE, whatever is
+    /// left, so without an arrival the rest would stay.
+    ///
+    /// Only for a held frame. Frames left unread in a ring with room wait for the next arrival here as on a real card
+    /// (unconfirmed (from memory): no DP8390 datasheet is in the catalogue).
     pub fn rx_remind(&mut self) {
         self.isr |= isr::PRX;
     }

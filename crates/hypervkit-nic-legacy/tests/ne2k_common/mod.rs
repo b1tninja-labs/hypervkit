@@ -180,8 +180,13 @@ impl Driver {
 
     /// `ei_receive`: drain every frame in the ring, return them.
     pub fn rx_poll(&mut self) -> Vec<Vec<u8>> {
+        self.rx_poll_at_most(64)
+    }
+
+    /// The same walk, stopping after `max` frames: netdde's `FUN_08054b70` stops after 9.
+    pub fn rx_poll_at_most(&mut self, max: usize) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
-        for _ in 0..64 {
+        for _ in 0..max {
             self.out(0, 0x62);
             let curr = self.inb(7);
             self.out(0, 0x22);
