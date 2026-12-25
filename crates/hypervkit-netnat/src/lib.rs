@@ -29,9 +29,14 @@
 //!
 //! IPv4 only, no fragments, no IP options forwarded. ICMP is answered for the gateway only. TCP toward the guest is
 //! minimal: it takes segments in order only (RFC 9293 section 3.10.7.4 says later ones SHOULD be held; here they are
-//! dropped and acknowledged, the link being an ordered in-process queue), retransmits from the oldest unacknowledged
-//! byte, negotiates MSS (section 3.7.1) and window scale (RFC 7323 section 2.2), and has no SACK, timestamps, urgent
-//! data or congestion control.
+//! dropped and acknowledged, the link being an ordered in-process queue), and negotiates MSS (section 3.7.1) and window
+//! scale (RFC 7323 section 2.2). Toward the guest it has slow start, congestion avoidance, fast retransmit and fast
+//! recovery (RFC 5681 sections 3.1 and 3.2) with limited transmit, the `NewReno` response to partial acknowledgments
+//! (RFC 6582 section 3.2), and a cap of [`limits::FLIGHT_SEGMENTS`] segments in flight. A third duplicate
+//! acknowledgment or a timeout resends the oldest unacknowledged segment; after a timeout the rest follows in slow
+//! start. It has no SACK, timestamps, urgent data, ECN, round-trip time estimate (the first timeout is fixed,
+//! [`limits::RTO_MS`], and the backoff ends at any new acknowledgment) or restart window after an idle period
+//! (RFC 5681 section 4.1).
 //!
 //! All guest input is hostile: every table, buffer and per-poll amount is bounded (the constants of [`limits`]) and
 //! every frame or request that is not served is counted in [`Counters`].

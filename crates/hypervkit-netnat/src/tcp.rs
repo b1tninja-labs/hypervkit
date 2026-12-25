@@ -99,6 +99,19 @@ pub(crate) struct Flow {
     ack_due: bool,
     /// The window last offered to the guest, in bytes.
     offered: usize,
+    /// The congestion window and slow start threshold, in bytes (RFC 5681 section 3.1).
+    cwnd: usize,
+    ssthresh: usize,
+    /// The last sequence number sent when loss was last seen (RFC 6582 section 3.2).
+    recover: u32,
+    /// In fast recovery.
+    recovering: bool,
+    /// The segment at `snd_una` is to be sent again.
+    resend_head: bool,
+    /// Bytes in flight that limited transmit sent beyond `cwnd` (RFC 5681 section 3.2 step 2 leaves them out).
+    limited: usize,
+    /// Where each segment in flight ends, oldest first.
+    sent: VecDeque<u32>,
     rto: u64,
     timer: Option<u64>,
     retries: u32,
@@ -139,6 +152,15 @@ impl Flow {
             write_shut: false,
             ack_due: false,
             offered: 0,
+            cwnd: 0,
+            ssthresh: usize::MAX,
+            // One before the initial sequence number: RFC 6582 section 3.2 step 1 says the number itself, with which
+            // a loss of the very first data byte could not be retransmitted before the timer.
+            recover: iss.wrapping_sub(1),
+            recovering: false,
+            resend_head: false,
+            limited: 0,
+            sent: VecDeque::new(),
             rto: limits::RTO_MS,
             timer: None,
             retries: 0,
@@ -154,6 +176,21 @@ impl Flow {
     /// Whether a SYN with this sequence number replaces this connection.
     pub(crate) fn reusable(&self, seq: u32) -> bool {
         self.state == State::TimeWait && seq != self.irs
+    }
+
+    /// Segments sent and not yet acknowledged.
+    pub(crate) fn in_flight(&self) -> usize {
+        self.sent.len()
+    }
+
+    /// Bytes (and FIN) sent and not yet acknowledged.
+    fn flight(&self) -> usize {
+        self.snd_max.wrapping_sub(self.snd_una) as usize
+    }
+
+    /// The initial window (RFC 5681 section 3.1).
+    fn initial_window(&self) -> usize {
+        self.mss * if self.mss > 1095 { 3 } else { 4 }
     }
 
     fn room(&self) -> usize {
@@ -255,6 +292,12 @@ impl Flow {
             self.snd_una = seg.ack;
             self.snd_nxt = seg.ack;
             self.snd_max = seg.ack;
+            // A lost SYN-ACK leaves a window of one segment (RFC 5681 section 3.1).
+            self.cwnd = if self.rto == limits::RTO_MS {
+                self.initial_window()
+            } else {
+                self.mss
+            };
             self.timer = None;
             self.retries = 0;
             self.rto = limits::RTO_MS;
@@ -287,16 +330,13 @@ impl Flow {
             if window == 0 {
                 // The guest is alive and full: keep probing.
                 self.retries = 0;
-            } else if self.snd_nxt != self.snd_una
+            } else if self.flight() != 0
                 && seg.data.is_empty()
+                && seg.flags & FIN == 0
                 && window == self.guest_window
             {
-                self.duplicates += 1;
-                bump(&mut out.counters.tcp_duplicate_acks);
-                if self.duplicates == 3 {
-                    bump(&mut out.counters.tcp_fast_retransmits);
-                    self.snd_nxt = self.snd_una;
-                }
+                // A duplicate as RFC 5681 section 2 defines it.
+                self.duplicate(out);
             }
         } else {
             let data = acked.min(self.to_guest.len());
@@ -308,12 +348,120 @@ impl Flow {
             if after(self.snd_una, self.snd_nxt) {
                 self.snd_nxt = self.snd_una;
             }
+            while self.sent.front().is_some_and(|&end| !after(end, seg.ack)) {
+                self.sent.pop_front();
+            }
+            self.advanced(acked, out);
             self.timer = None;
             self.retries = 0;
             self.duplicates = 0;
+            self.limited = 0;
             self.rto = limits::RTO_MS;
         }
         self.guest_window = window;
+    }
+
+    /// A duplicate acknowledgment: fast retransmit and fast recovery (RFC 5681 section 3.2, RFC 6582 section 3.2).
+    fn duplicate(&mut self, out: &mut Out) {
+        self.duplicates = self.duplicates.saturating_add(1);
+        bump(&mut out.counters.tcp_duplicate_acks);
+        if self.recovering {
+            // One more segment has left the path (step 4).
+            self.cwnd = self.cwnd.saturating_add(self.mss);
+        } else if self.duplicates == 3 && after(self.snd_una.wrapping_sub(1), self.recover) {
+            // Not for data already in flight when loss was last seen: those duplicates answer our own resends.
+            bump(&mut out.counters.tcp_fast_retransmits);
+            let flight = self.flight().saturating_sub(self.limited);
+            self.ssthresh = (flight / 2).max(2 * self.mss);
+            self.cwnd = self.ssthresh + 3 * self.mss;
+            self.recover = self.snd_max.wrapping_sub(1);
+            self.recovering = true;
+            self.resend_head = true;
+        }
+    }
+
+    /// The congestion window after an acknowledgment of `acked` new bytes; `snd_una` has moved already.
+    fn advanced(&mut self, acked: usize, out: &mut Out) {
+        if !self.recovering {
+            if self.cwnd < self.ssthresh {
+                // Slow start (RFC 5681 section 3.1, equation 2).
+                self.cwnd += acked.min(self.mss);
+            } else {
+                // Congestion avoidance (equation 3, rounded up to one byte).
+                self.cwnd += (self.mss * self.mss / self.cwnd).max(1);
+            }
+            // Only against overflow: what may be in flight is limited elsewhere.
+            self.cwnd = self.cwnd.min(1 << 30);
+            // Keep `recover` close behind, so that the comparison survives the sequence numbers wrapping.
+            let floor = self.snd_una.wrapping_sub(2);
+            if after(floor, self.recover) {
+                self.recover = floor;
+            }
+        } else if after(self.recover, self.snd_una.wrapping_sub(1)) {
+            // A partial acknowledgment: the next hole is at `snd_una` (RFC 6582 section 3.2 step 3).
+            bump(&mut out.counters.tcp_partial_resends);
+            self.resend_head = true;
+            self.cwnd = self.cwnd.saturating_sub(acked);
+            if acked >= self.mss {
+                self.cwnd += self.mss;
+            }
+            self.cwnd = self.cwnd.max(self.mss);
+        } else {
+            // Everything in flight at the loss is acknowledged: deflate (the first choice of step 3).
+            self.cwnd = self.ssthresh.min(self.flight().max(self.mss) + self.mss);
+            self.recovering = false;
+            self.resend_head = false;
+        }
+    }
+
+    /// The retransmission timer ran out with data in flight or waiting. The oldest unacknowledged segment goes first
+    /// (RFC 6298 section 5, rule 5.4); what follows it is sent again as slow start allows.
+    fn timed_out(&mut self) {
+        if self.flight() != 0 {
+            // A closed window is not a sign of congestion, so a probe leaves the window alone.
+            if self.guest_window != 0 {
+                // Held at the second timeout of the same segment (RFC 5681 section 3.1, equation 4).
+                if self.retries == 1 {
+                    self.ssthresh = (self.flight() / 2).max(2 * self.mss);
+                }
+                self.cwnd = self.mss;
+            }
+            self.recover = self.snd_max.wrapping_sub(1);
+        }
+        self.recovering = false;
+        self.resend_head = false;
+        self.duplicates = 0;
+        self.limited = 0;
+        self.sent.clear();
+        self.snd_nxt = self.snd_una;
+    }
+
+    /// Sends the segment at `snd_una` again, with the FIN if that is all that follows it.
+    fn resend(&mut self, out: &mut Out) -> bool {
+        let flight = self.flight();
+        let data = self.to_guest.len();
+        let n = data
+            .min(self.mss)
+            .min(flight)
+            .min(self.guest_window as usize);
+        let fin = self.host_eof && !self.fin_acked && n == data && flight > data;
+        if n == 0 && !fin {
+            return false;
+        }
+        let payload: Vec<u8> = self.to_guest.range(..n).copied().collect();
+        let mut flags = ACK;
+        if n > 0 && n == data {
+            flags |= PSH;
+        }
+        if fin {
+            flags |= FIN;
+        }
+        self.emit(self.snd_una, flags, &payload, out);
+        let end = self.snd_una.wrapping_add(n as u32 + u32::from(fin));
+        if after(end, self.snd_nxt) {
+            self.snd_nxt = end;
+        }
+        true
     }
 
     /// The data and FIN of a segment, taken in order only.
@@ -352,6 +500,7 @@ impl Flow {
         now: u64,
         out: &mut Out,
         budget: &mut usize,
+        flights: &mut usize,
     ) -> bool {
         match self.state {
             State::Connecting => {
@@ -399,7 +548,7 @@ impl Flow {
                     || !self.to_host.is_empty()
                         && now.saturating_sub(self.last) < limits::HANDSHAKE_MS
             }
-            State::Open => self.tick_open(sockets, now, out, budget),
+            State::Open => self.tick_open(sockets, now, out, budget, flights),
         }
     }
 
@@ -457,6 +606,7 @@ impl Flow {
         now: u64,
         out: &mut Out,
         budget: &mut usize,
+        flights: &mut usize,
     ) -> bool {
         if now.saturating_sub(self.last) >= limits::TCP_IDLE_MS {
             bump(&mut out.counters.tcp_timeouts);
@@ -480,18 +630,42 @@ impl Flow {
                 self.reset(out);
                 return false;
             }
-            if self.snd_nxt != self.snd_una {
+            if self.flight() != 0 {
                 bump(&mut out.counters.tcp_retransmits);
                 if (self.guest_window as usize) < self.mss {
                     bump(&mut out.counters.tcp_small_window_timeouts);
                 }
             }
-            self.snd_nxt = self.snd_una;
+            *flights = flights.saturating_sub(self.sent.len());
+            self.timed_out();
             self.rto = (self.rto * 2).min(limits::RTO_MAX_MS);
             self.timer = None;
             expired = true;
         }
 
+        if self.resend_head && *budget > 0 && self.resend(out) {
+            *budget -= 1;
+            self.resend_head = false;
+        }
+        self.transmit(expired, out, budget, flights);
+        let waiting = self.snd_nxt != self.snd_una
+            || !self.to_guest.is_empty()
+            || (self.host_eof && !self.fin_acked);
+        if !waiting {
+            self.timer = None;
+        } else if self.timer.is_none() {
+            self.timer = Some(now.saturating_add(self.rto));
+        }
+        if self.ack_due && *budget > 0 {
+            *budget -= 1;
+            self.emit(self.snd_nxt, ACK, &[], out);
+        }
+        true
+    }
+
+    /// Sends from `snd_nxt` as far as the guest's window, the congestion window and the flight cap allow. `expired`:
+    /// the timer has just run out, so a closed window is probed.
+    fn transmit(&mut self, expired: bool, out: &mut Out, budget: &mut usize, flights: &mut usize) {
         while *budget > 0 {
             let offset = self.snd_nxt.wrapping_sub(self.snd_una) as usize;
             // Past the data: the FIN is in flight.
@@ -501,12 +675,37 @@ impl Flow {
             let left = self.to_guest.len() - offset;
             let mut window = self.guest_window as usize;
             // A closed window is probed with one byte when the timer runs out.
-            if window == 0 && expired {
+            let probe = window == 0 && expired;
+            if probe {
                 window = 1;
             }
-            let n = left.min(self.mss).min(window.saturating_sub(offset));
+            // Limited transmit: each of the first two duplicates lets one segment not sent before out (RFC 5681
+            // section 3.2 step 1).
+            let extra = if self.recovering || self.snd_nxt != self.snd_max {
+                0
+            } else {
+                self.duplicates.min(2) as usize
+            };
+            let congestion = self.cwnd.saturating_add(extra * self.mss);
+            let limit = if probe {
+                window
+            } else {
+                window.min(congestion)
+            };
+            let n = left.min(self.mss).min(limit.saturating_sub(offset));
+            // The congestion window does not cut a segment short: a runt would cost the guest a whole buffer.
+            if offset > 0 && congestion < window && n < self.mss && n < left {
+                break;
+            }
             let fin = self.host_eof && !self.fin_acked && n == left;
             if n == 0 && !fin {
+                break;
+            }
+            if !probe
+                && self.sent.len() >= limits::FLIGHT_SEGMENTS_MIN + extra
+                && *flights >= limits::FLIGHT_SEGMENTS + extra
+            {
+                bump(&mut out.counters.tcp_flight_capped);
                 break;
             }
             let data: Vec<u8> = self.to_guest.range(offset..offset + n).copied().collect();
@@ -521,6 +720,11 @@ impl Flow {
             self.emit(seq, flags, &data, out);
             *budget -= 1;
             self.snd_nxt = seq.wrapping_add(n as u32 + u32::from(fin));
+            self.sent.push_back(self.snd_nxt);
+            *flights += 1;
+            if offset + n > self.cwnd && !self.recovering {
+                self.limited += n.min(offset + n - self.cwnd);
+            }
             if after(self.snd_nxt, self.snd_max) {
                 out.counters.tcp_bytes_to_guest =
                     out.counters.tcp_bytes_to_guest.saturating_add(n as u64);
@@ -530,18 +734,5 @@ impl Flow {
                 break;
             }
         }
-        let waiting = self.snd_nxt != self.snd_una
-            || !self.to_guest.is_empty()
-            || (self.host_eof && !self.fin_acked);
-        if !waiting {
-            self.timer = None;
-        } else if self.timer.is_none() {
-            self.timer = Some(now.saturating_add(self.rto));
-        }
-        if self.ack_due && *budget > 0 {
-            *budget -= 1;
-            self.emit(self.snd_nxt, ACK, &[], out);
-        }
-        true
     }
 }

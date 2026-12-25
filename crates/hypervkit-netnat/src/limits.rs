@@ -30,6 +30,15 @@ pub const UDP_READS_PER_TICK: usize = 4;
 pub const UDP_PAYLOAD: usize = 1472;
 /// TCP maximum segment size on the guest side.
 pub const MSS: u16 = 1460;
+/// Segments toward the guest sent and not yet acknowledged, over all connections together: the guest's receive path may
+/// hold only a few frames (4 to 20 by a reading of driver source, not measured), and the NAT sends much faster than it
+/// drains. A connection alone gets all of them. So that none is shut out by another's, each may always have
+/// [`FLIGHT_SEGMENTS_MIN`] of its own (two, so that a guest that acknowledges every second segment does not wait for its
+/// delayed acknowledgment), and up to two more while duplicate acknowledgments say that segments have arrived; the
+/// total can therefore pass this with several connections busy.
+pub const FLIGHT_SEGMENTS: usize = 8;
+/// Segments one connection may have in flight whatever the others hold (see [`FLIGHT_SEGMENTS`]).
+pub const FLIGHT_SEGMENTS_MIN: usize = 2;
 /// Retransmissions before a connection is reset.
 pub const RETRIES: u32 = 8;
 /// First retransmission timeout, in milliseconds; it doubles up to [`RTO_MAX_MS`].

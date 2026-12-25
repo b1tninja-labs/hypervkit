@@ -64,6 +64,12 @@ pub struct Counters {
     pub tcp_duplicate_acks: u64,
     /// Resends started by the third of them, without waiting for the timer.
     pub tcp_fast_retransmits: u64,
+    /// Resends started by an acknowledgment that covers only part of what was in flight at a fast retransmit: a
+    /// further segment of the same window was lost.
+    pub tcp_partial_resends: u64,
+    /// Ticks in which a connection had data and window for another segment and [`limits::FLIGHT_SEGMENTS`] held it
+    /// back.
+    pub tcp_flight_capped: u64,
     /// Acknowledgments that offer no window: the guest is full.
     pub tcp_zero_window_acks: u64,
     /// Retransmission timeouts that ran out while the guest's window was under one segment.
@@ -619,9 +625,18 @@ impl<S: Sockets> Nat<S> {
         self.turn = self.turn.wrapping_add(1);
         let mut gone = Vec::new();
         let n = self.tcp.len();
+        // Segments in flight over all connections, for the shared cap.
+        let mut flights = self.tcp.iter().map(Flow::in_flight).sum();
         for k in 0..n {
             let at = (self.turn + k) % n;
-            if !self.tcp[at].tick(&mut self.sockets, self.now, &mut self.out, budget) {
+            let flow = &mut self.tcp[at];
+            if !flow.tick(
+                &mut self.sockets,
+                self.now,
+                &mut self.out,
+                budget,
+                &mut flights,
+            ) {
                 gone.push(at);
             }
         }

@@ -322,7 +322,12 @@ fn repeated_acknowledgments_and_full_windows_are_counted() {
     }
     assert_eq!(n.counters().tcp_duplicate_acks, 3);
     assert_eq!(n.counters().tcp_fast_retransmits, 1);
-    assert_eq!(p.take(&mut n, 14).len(), 3, "sent again at once");
+    let again = p.take(&mut n, 14);
+    assert_eq!(
+        (again.len(), again[0].seq),
+        (1, p.ack),
+        "the first one, at once"
+    );
     assert_eq!(n.counters().tcp_retransmits, 0, "the timer did not run out");
     p.window = 0;
     p.send(&mut n, ACK, &[], 15);
@@ -668,4 +673,314 @@ fn garbage_is_counted_and_never_panics() {
         }
         assert!(n.tcp_flows() <= limits::TCP_FLOWS && n.udp_flows() <= limits::UDP_FLOWS);
     }
+}
+
+/// A connection whose host has `bytes` waiting; the guest offers its largest window.
+fn download(bytes: usize) -> (Nat<Fake>, Peer) {
+    let mut n = nat();
+    let p = Peer::open(&mut n);
+    n.sockets_mut().only().incoming.extend(vec![7; bytes]);
+    (n, p)
+}
+
+/// Where each segment of `got` starts, from `from`.
+fn offsets(got: &[Got], from: u32) -> Vec<u32> {
+    got.iter().map(|g| g.seq.wrapping_sub(from)).collect()
+}
+
+#[test]
+fn a_download_starts_with_the_initial_window_and_grows_by_slow_start() {
+    let (mut n, mut p) = download(100_000);
+    let start = p.ack;
+    // Four segments, as the MSS of 1000 is not over 1095.
+    assert_eq!(offsets(&p.take(&mut n, 10), start), [0, 1000, 2000, 3000]);
+    p.ack = start + 1000;
+    p.send(&mut n, ACK, &[], 11);
+    assert_eq!(offsets(&p.take(&mut n, 12), start), [4000, 5000]);
+}
+
+#[test]
+fn the_third_duplicate_resends_one_segment_and_a_partial_ack_the_next_hole() {
+    let (mut n, mut p) = download(100_000);
+    let start = p.ack;
+    assert_eq!(p.take(&mut n, 10).len(), 4);
+    // One new segment for each of the first two duplicates.
+    for (now, new) in [(11, 4000), (12, 5000)] {
+        p.send(&mut n, ACK, &[], now);
+        assert_eq!(offsets(&p.take(&mut n, now), start), [new]);
+    }
+    p.send(&mut n, ACK, &[], 13);
+    let got = offsets(&p.take(&mut n, 13), start);
+    assert_eq!(got[0], 0, "the missing one");
+    assert!(
+        got[1..].iter().all(|&o| o >= 6000),
+        "nothing else again: {got:?}"
+    );
+    // The resend arrives, and the segment at 2000 was lost as well.
+    p.ack = start + 2000;
+    p.send(&mut n, ACK, &[], 14);
+    let got = offsets(&p.take(&mut n, 14), start);
+    assert_eq!(got[0], 2000, "without three more duplicates");
+    assert!(got[1..].iter().all(|&o| o >= 6000), "{got:?}");
+    let c = n.counters();
+    assert_eq!((c.tcp_fast_retransmits, c.tcp_partial_resends), (1, 1));
+}
+
+#[test]
+fn a_timeout_sends_one_segment_then_slow_starts_and_its_duplicates_are_not_a_new_loss() {
+    let (mut n, mut p) = download(100_000);
+    let start = p.ack;
+    assert_eq!(p.take(&mut n, 10).len(), 4);
+    let now = 10 + limits::RTO_MS;
+    assert_eq!(offsets(&p.take(&mut n, now), start), [0]);
+    for i in 1..=3 {
+        p.send(&mut n, ACK, &[], now + i);
+    }
+    // Limited transmit is all that they release: segment 0 again would be a second fast retransmit.
+    assert!(!offsets(&p.take(&mut n, now + 4), start).contains(&0));
+    assert_eq!(n.counters().tcp_fast_retransmits, 0);
+    p.ack = start + 1000;
+    p.send(&mut n, ACK, &[], now + 5);
+    assert_eq!(offsets(&p.take(&mut n, now + 6), start)[..2], [1000, 2000]);
+}
+
+#[test]
+fn a_lost_fin_is_sent_again_by_the_timer_and_by_a_partial_ack() {
+    let (mut n, mut p) = download(500);
+    n.sockets_mut().only().eof = true;
+    let start = p.ack;
+    assert_ne!(p.take(&mut n, 10)[0].flags & FIN, 0);
+    let got = p.take(&mut n, 10 + limits::RTO_MS);
+    assert_eq!((got.len(), got[0].data.len()), (1, 500));
+    assert_ne!(got[0].flags & FIN, 0);
+    p.ack = start + 501;
+    p.send(&mut n, ACK, &[], 2000);
+    assert!(p.take(&mut n, 5000).is_empty(), "nothing is left to send");
+
+    // The last of five segments carries the FIN and is lost together with the first.
+    let (mut n, mut p) = download(4500);
+    n.sockets_mut().only().eof = true;
+    let start = p.ack;
+    assert_eq!(p.take(&mut n, 10).len(), 4);
+    for now in 11..14 {
+        p.send(&mut n, ACK, &[], now);
+        p.take(&mut n, now);
+    }
+    p.ack = start + 4000;
+    p.send(&mut n, ACK, &[], 15);
+    let got = p.take(&mut n, 16);
+    assert_eq!(offsets(&got, start), [4000]);
+    assert_ne!(got[0].flags & FIN, 0);
+    assert_eq!(n.counters().tcp_retransmits, 0);
+}
+
+#[test]
+fn a_window_probe_does_not_shrink_the_congestion_window() {
+    let (mut n, mut p) = download(100_000);
+    p.window = 0;
+    p.send(&mut n, ACK, &[], 3);
+    assert!(p.take(&mut n, 4).is_empty());
+    assert_eq!(p.take(&mut n, 4 + limits::RTO_MS)[0].data.len(), 1);
+    p.window = 65535;
+    p.ack += 1;
+    p.send(&mut n, ACK, &[], 2000);
+    // The initial window still, in whole segments.
+    let got = p.take(&mut n, 2001);
+    assert_eq!(
+        got.iter().map(|g| g.data.len()).collect::<Vec<_>>(),
+        [1000; 4]
+    );
+}
+
+#[test]
+fn no_more_than_the_flight_cap_is_unacknowledged() {
+    let (mut n, mut p) = download(100_000);
+    let start = p.ack;
+    let mut sent = 0;
+    for now in 10..40 {
+        for g in p.take(&mut n, now) {
+            sent = sent.max(g.seq.wrapping_sub(start) + g.data.len() as u32);
+        }
+        let acked = p.ack.wrapping_sub(start);
+        assert!((sent - acked) as usize <= limits::FLIGHT_SEGMENTS * 1000);
+        if sent > acked {
+            p.ack += 1000;
+            p.send(&mut n, ACK, &[], now);
+        }
+    }
+    assert!(sent >= 30_000, "{sent}");
+    assert!(n.counters().tcp_flight_capped > 0);
+}
+
+#[test]
+fn connections_share_the_flight_cap_and_none_is_shut_out() {
+    let mut n = nat();
+    let mut peers = Vec::new();
+    for i in 0..3u16 {
+        let mut p = Peer::new(SocketAddrV4::new(SERVER, 80));
+        p.port += i;
+        n.input(&p.frame(SYN, &[2, 4, 3, 232], &[]), 0);
+        p.seq += 1;
+        for s in n.sockets_mut().open.values_mut() {
+            s.status = Some(TcpStatus::Connected);
+        }
+        n.tick(1);
+        p.ack = segments(&drain(&mut n))[0].seq.wrapping_add(1);
+        p.send(&mut n, ACK, &[], 2);
+        peers.push(p);
+    }
+    for s in n.sockets_mut().open.values_mut() {
+        s.incoming.extend(vec![7; 50_000]);
+    }
+    n.tick(3);
+    let mut each = [0usize; 3];
+    for f in drain(&mut n) {
+        let ip = wire::parse_ipv4(&f[14..]).unwrap();
+        each[usize::from(wire::parse_tcp(&ip).unwrap().dst_port - 40000)] += 1;
+    }
+    let total: usize = each.iter().sum();
+    assert!(
+        each.iter().all(|&k| k >= limits::FLIGHT_SEGMENTS_MIN),
+        "{each:?}"
+    );
+    assert!(
+        total <= limits::FLIGHT_SEGMENTS + 2 * limits::FLIGHT_SEGMENTS_MIN,
+        "{each:?}"
+    );
+}
+
+/// A guest whose receive path holds `QUEUE` frames: of each burst, what does not fit is lost. It keeps segments that
+/// arrive early and acknowledges every one.
+#[test]
+fn a_guest_with_few_receive_buffers_gets_a_download_without_timeouts() {
+    const QUEUE: usize = 6;
+    const SIZE: u32 = 500_000;
+    let (mut n, mut p) = download(SIZE as usize);
+    let start = p.ack;
+    let (mut have, mut early) = (0u32, std::collections::BTreeMap::new());
+    let (mut frames, mut lost, mut now) = (0, 0, 10);
+    while have < SIZE && now < 100_000 {
+        let got = p.take(&mut n, now);
+        frames += got.len();
+        lost += got.len().saturating_sub(QUEUE);
+        for g in got.iter().take(QUEUE) {
+            let at = g.seq.wrapping_sub(start);
+            if at >= have {
+                early.insert(at, g.data.len() as u32);
+            }
+            while let Some((&at, &len)) = early.first_key_value() {
+                if at > have {
+                    break;
+                }
+                have = have.max(at + len);
+                early.pop_first();
+            }
+            p.ack = start.wrapping_add(have);
+            p.send(&mut n, ACK, &[], now);
+        }
+        now += 10;
+    }
+    let c = n.counters();
+    assert_eq!(have, SIZE, "{c:?}");
+    assert!(
+        lost > 0,
+        "the queue is smaller than the cap, so something is lost"
+    );
+    assert_eq!(c.tcp_retransmits, 0, "{c:?}");
+    assert!(frames < 575, "{frames} frames for 500 segments, {c:?}");
+}
+
+#[test]
+fn acknowledgments_of_resent_data_do_not_start_another_fast_retransmit() {
+    let mut n = nat();
+    let mut p = Peer::open(&mut n);
+    n.sockets_mut().only().incoming.extend(&[7; 3000]);
+    assert_eq!(p.take(&mut n, 10).len(), 3);
+    for now in 11..14 {
+        p.send(&mut n, ACK, &[], now);
+    }
+    let again = p.take(&mut n, 14);
+    assert_eq!((again.len(), again[0].seq), (1, p.ack));
+    assert_eq!(n.counters().tcp_fast_retransmits, 1);
+    // The guest had the last two segments already: it now holds all 3000 bytes, and more data is on its way to it
+    // when further acknowledgments with that number arrive, as copies of what it holds would cause.
+    p.ack = p.ack.wrapping_add(3000);
+    p.send(&mut n, ACK, &[], 15);
+    n.sockets_mut().only().incoming.extend(&[8; 3000]);
+    assert_eq!(
+        p.take(&mut n, 16).len(),
+        2,
+        "two segments, the window after the loss"
+    );
+    for now in 17..20 {
+        p.send(&mut n, ACK, &[], now);
+    }
+    assert_eq!(n.counters().tcp_fast_retransmits, 1);
+    // Limited transmit sends the third, which was never sent; nothing goes again.
+    let got = p.take(&mut n, 20);
+    assert_eq!(offsets(&got, p.ack), [2000]);
+    // Once an acknowledgment covers more than that, a loss is recovered fast again.
+    p.ack = p.ack.wrapping_add(1000);
+    p.send(&mut n, ACK, &[], 21);
+    for now in 22..25 {
+        p.send(&mut n, ACK, &[], now);
+    }
+    assert_eq!(n.counters().tcp_fast_retransmits, 2);
+    let again = p.take(&mut n, 25);
+    assert_eq!(offsets(&again, p.ack), [0]);
+}
+
+#[test]
+fn acknowledgments_after_a_timeout_do_not_start_a_fast_retransmit() {
+    let mut n = nat();
+    let mut p = Peer::open(&mut n);
+    n.sockets_mut().only().incoming.extend(&[7; 3000]);
+    assert_eq!(p.take(&mut n, 10).len(), 3);
+    assert_eq!(p.take(&mut n, 10 + limits::RTO_MS).len(), 1);
+    p.ack = p.ack.wrapping_add(1000);
+    p.send(&mut n, ACK, &[], 1100);
+    for now in 1101..1104 {
+        p.send(&mut n, ACK, &[], now);
+    }
+    assert_eq!(n.counters().tcp_duplicate_acks, 3);
+    assert_eq!(n.counters().tcp_fast_retransmits, 0);
+}
+
+/// A guest that keeps what arrives out of order and acknowledges every segment, with one segment lost once.
+#[test]
+fn one_lost_segment_costs_one_segment_of_resends() {
+    const BODY: usize = 200_000;
+    let mut n = nat();
+    let mut p = Peer::open(&mut n);
+    let body: Vec<u8> = (0..BODY).map(|i| (i % 251) as u8).collect();
+    n.sockets_mut().only().incoming.extend(&body);
+    let first = p.ack;
+    let mut have = vec![false; BODY];
+    let (mut next, mut sent, mut lost) = (0usize, 0usize, false);
+    let mut wire: std::collections::VecDeque<Got> = p.take(&mut n, 10).into();
+    let mut now = 11;
+    while next < BODY && now < 20_000 {
+        now += 1;
+        if let Some(g) = wire.pop_front() {
+            sent += g.data.len();
+            let at = g.seq.wrapping_sub(first) as usize;
+            if !lost && at == 20_000 {
+                lost = true;
+            } else {
+                assert_eq!(&body[at..at + g.data.len()], &g.data[..]);
+                have[at..at + g.data.len()].fill(true);
+                while next < BODY && have[next] {
+                    next += 1;
+                }
+                p.ack = first.wrapping_add(next as u32);
+                p.send(&mut n, ACK, &[], now);
+            }
+        }
+        wire.extend(p.take(&mut n, now));
+    }
+    assert_eq!(next, BODY, "the transfer finished");
+    assert!(lost);
+    assert_eq!(n.counters().tcp_fast_retransmits, 1);
+    assert_eq!(sent, BODY + 1000, "only the lost segment goes twice");
+    assert_eq!(n.counters().tcp_retransmits, 0);
 }
